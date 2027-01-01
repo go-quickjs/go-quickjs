@@ -227,3 +227,41 @@ func testKeepsPreparedCode(t *testing.T, end func(h *heap.Heap)) {
 		}
 	}
 }
+
+// A store that no barrier told of, made after a runtime's last collection, is
+// found as the test that made the runtime ends (lookAtEnd): into an object that
+// an open mark has been at, and into one where no mark is open.
+func TestLookAtEndFindsAStore(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		for _, lost := range []bool{true, false} {
+			t.Run(fmt.Sprintf("open=%v/lost=%v", open, lost), func(t *testing.T) {
+				t.Parallel()
+				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true},
+					heapSteps: &heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1000}}})
+				noGoCycles(t, r)
+				stressRun(t, r, `var o = {x: 1}; 1`)
+				for range 3 {
+					r.heap.CollectMinor()
+				}
+				if !open {
+					r.heap.CollectMajor()
+				}
+				if lost {
+					r.heap.MisTell(func(heap.Ref) heap.Ref { return heap.RefNull })
+				}
+				// The run's own frames are gone at the look, and with them
+				// all else that has the object.
+				if _, err := r.Run(compileForTest(t, `o.x = {y: 2}; 1`)); err != nil {
+					t.Fatal(err)
+				}
+				if err := lookAtEnd(r); (err != nil) != lost {
+					t.Errorf("the look at the end says %v", err)
+				}
+				if lost {
+					r.ReleaseClosed() // the heap is broken: no other look
+				}
+			})
+		}
+	}
+}

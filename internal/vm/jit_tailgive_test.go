@@ -4,12 +4,11 @@ package vm
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // tailGiveSrc has two strict functions call each other in tail position
@@ -852,16 +851,16 @@ function run(k) { var s = 0; for (var j = 0; j < k; j++) s = (s + deep(40, -100)
 }
 
 // TestJITTailGiveKeepsOperands gives frames Go entered to other functions'
-// code (jitRegTailTo) with a collection at every call of Go, whose freed
-// memory is filled with other values: the call's function, receiver and
-// arguments, each read from a property or an element that is cleared
-// before the call, are the callee's all the same. Between Go's giving the
-// frame and the jump, the caller's code writes the callee's window from the
-// context's operands alone, which hold them, and reads no cell of its own:
-// the frame is the callee's by then. The callee is one function, one of
-// several, one called through Function.prototype.call, and a method.
+// code (jitRegTailTo) with a collection at every third call, which overwrites
+// what it finds dead: the call's function, receiver and arguments, each read
+// from a property or an element that is cleared before the call, are the
+// callee's all the same. Between Go's giving the frame and the jump, the
+// caller's code writes the callee's window from the context's operands alone;
+// nothing collects there (jitGoArgsHeld), and from the jump on the window is
+// what holds them. The callee is one function, one of several, one called
+// through Function.prototype.call, and a method.
 func TestJITTailGiveKeepsOperands(t *testing.T) {
-	// Serial: forced collections.
+	// Serial: the write-barrier flag.
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
@@ -893,31 +892,12 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 		}
 		for _, name := range []string{"oneA", "manyA", "callA", "mA"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
-				// Serial: forced collections, the write-barrier flag.
-				var held []any
-				collecting := false
-				var rts [2]*Runtime
+				// Serial: the write-barrier flag.
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.noBaseline = true
 					jc.noInline = func(fn *bytecode.Function) bool { return !strings.HasPrefix(fn.Name, "sum") }
-					jc.goCallWork = func() {
-						if !collecting {
-							return
-						}
-						runtime.GC()
-						// The engine's own collector meets no other call of
-						// Go with its operands still in the context
-						// (jitGoArgsHeld).
-						if ssa.GoOp(rts[0].jit.ssaCtx.GoOp&0xff) == ssa.GoCall {
-							rts[0].heap.CollectMajor()
-						}
-						held = held[:0]
-						for range 512 {
-							held = append(held, make([]Value, 2), make([]Value, 4))
-						}
-					}
 				})
-				rts = regNativeRuntimes(t, src)
+				rts := regNativeRuntimes(t, src)
 				entry := []any{name, Int(8), Int(200)}
 				for range 12 {
 					tailGiveRun(t, rts, "run", entry...)
@@ -925,13 +905,16 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 				if marking {
 					jitMarkingForTest(t)
 				}
-				collecting = true
+				r := rts[0]
+				r.heap.SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 3})
+				before := r.heap.MemoryStats().MajorGCs
 				entry[1], entry[2] = Int(40), Int(80)
-				if _, given := tailGiveRun(t, rts, "run", entry...); given == 0 {
+				if _, given := tailGiveRun(t, rts, "run", entry...); given < 100 {
 					countFatalf(t, "no frame given to the callee's code: the test makes no call it is about")
 				}
-				collecting = false
-				runtime.KeepAlive(held)
+				if n := r.heap.MemoryStats().MajorGCs - before; n < 1000 {
+					t.Errorf("%d collections, want more than 1,000", n)
+				}
 			})
 		}
 	}

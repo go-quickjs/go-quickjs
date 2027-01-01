@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/conformance"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -28,8 +29,26 @@ func TestDiffers(t *testing.T) {
 		{resultFail, "a", resultFail, "b",
 			"with the JIT it fails or is skipped: a; in the interpreter it fails or is skipped: b"},
 	} {
-		if got := differs(c.res, c.reason, c.ires, c.ireason); got != c.want {
+		if got := (mode{jit: true}).differs(c.res, c.reason, c.ires, c.ireason); got != c.want {
 			t.Errorf("got %q; want %q", got, c.want)
+		}
+	}
+}
+
+// TestDiffersNamesTheMode checks what a report calls each mode.
+func TestDiffersNamesTheMode(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		how  mode
+		want string
+	}{
+		{mode{uncalled: regcomp.UncalledReparse}, "every function parsed again"},
+		{mode{uncalled: regcomp.UncalledFreeze}, "every function frozen"},
+		{mode{jit: true, uncalled: regcomp.UncalledFreeze}, "the JIT and every function frozen"},
+	} {
+		want := "with " + c.want + " it fails or is skipped: a; in the interpreter it passes"
+		if got := c.how.differs(resultFail, "a", resultPass, ""); got != want {
+			t.Errorf("got %q; want %q", got, want)
 		}
 	}
 }
@@ -44,7 +63,7 @@ func TestRunWithTheJITOrWithout(t *testing.T) {
 		if (f(4) !== 6) throw new Error("a wrong sum")`}
 	for _, withJIT := range []bool{false, true} {
 		var stats vm.JITStats
-		if res, reason := runWith(&conformance.Suite{}, test, nil, &stats, withJIT); res != resultPass {
+		if res, reason := runWith(&conformance.Suite{}, test, nil, &stats, mode{jit: withJIT}); res != resultPass {
 			t.Fatalf("with the JIT %v: %s", withJIT, reason)
 		}
 		ran := stats.Entries != 0 || stats.Baseline != 0

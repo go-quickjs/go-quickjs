@@ -348,10 +348,24 @@ func (f *Func) checkPass(pass string) {
 	}
 }
 
+// checksPass reports whether a function of the verifier's build that is as
+// large as those made for a linear compile's sake is checked after this pass:
+// after each fourth, or all the checks together take longer than all else.
+// What a pass breaks is found after it in the smaller ones, which are nearly
+// all there are.
+func (f *Func) checksPass() bool {
+	const large = 10_000
+	f.passes++
+	return f.CheckPasses || f.NumValues() < large || f.passes%4 == 0
+}
+
 // checkPassNow is checkPass's check, out of line.
 //
 //go:noinline
 func (f *Func) checkPassNow(pass string) {
+	if !f.checksPass() {
+		return
+	}
 	err := checkDefined(f)
 	if err == nil {
 		err = checkDominance(f)

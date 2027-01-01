@@ -5,9 +5,11 @@ package vm
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -86,7 +88,12 @@ const rehomeSetup = `
 // pointers. Its polls run the collector, at every eighth, or at each
 // while *check is set, when they count in *kept those where an array of
 // the last pool fill took is still alive after one it took later has
-// been collected: the entry's, kept in a's slot.
+// been collected: the entry's, kept in a's slot. A poll where no register
+// holds that array, but a word of the goroutine's stack names it, is not
+// counted: what a call of Go left there stays until another writes over it, and
+// each poll's frames lie where the last one's did and need not write that word.
+// On arm64 the frame of jitHostCall had one for 41 to 156 polls, in one run of
+// eight to fifty.
 func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]*heapWeakObj, check *bool, kept *int) *Runtime {
 	t.Helper()
 	pool := new(int)
@@ -98,7 +105,17 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]*heapWea
 		r.jitState().stressBudget = 64
 		// This runtime's alone, not the test's (jitTestSwitch), which
 		// would reach the others it made.
-		polls := 0
+		polls, left := 0, 0
+		t.Cleanup(func() {
+			if left != 0 {
+				t.Logf("%d polls found an array of a turn before that a word of the goroutine's stack names", left)
+			}
+		})
+		// inSlot reports whether a register of the VM's stack holds the array
+		// whose reference's complement not is.
+		inSlot := func(not heap.Ref) bool {
+			return slices.ContainsFunc(r.stack[:r.stackHigh], func(v Value) bool { return v.IsObject() && ^heap.Ref(v.Object()) == not })
+		}
 		r.jitTest.noRehome = noRehome
 		// Every poll that may bring the frame up to date does, so that
 		// the collector forced at each sees it so; the runtime's own
@@ -123,7 +140,11 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]*heapWea
 				if !(*made)[i].alive() {
 					gone = true
 				} else if gone {
-					*kept++
+					if not := (*made)[i].not; !inSlot(not) && r.heap.OnStack(not) {
+						left++
+					} else {
+						*kept++
+					}
 					break
 				}
 			}

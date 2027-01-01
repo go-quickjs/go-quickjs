@@ -100,6 +100,10 @@ type Options struct {
 	// what is in scope there, as a direct eval's call site does. The code is
 	// for one runtime: the scopes capture what a debugger may read.
 	Debug bool
+	// Uncalled is what the compiled functions keep until their first calls:
+	// other than regcomp.UncalledAge in a tool's or a test's compiles alone,
+	// whose first calls are then made as those that come late in a program.
+	Uncalled regcomp.Uncalled
 	// TypedProto, if not nil, names the functions the typed call path's
 	// prototype gives a typed twin, in place of QJS_TYPEDPROTO's
 	// (typedProto): a test's.
@@ -516,7 +520,7 @@ func Compile(prog *ast.Program, opts Options) (fn *bytecode.Function, err error)
 	rec, group := c.reg, c.astGroup
 	fn = c.done()
 	regTopCode(prog.Body, fn, rec)
-	regcomp.AgeASTs(group)
+	opts.Uncalled.Leave(group)
 	return fn, nil
 }
 

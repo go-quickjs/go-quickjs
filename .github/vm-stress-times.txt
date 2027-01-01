@@ -29,7 +29,7 @@ TestJITCallStateLiveInSets 43
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
 TestEdgeClockFallsByEdgesRun 39
-TestJITAnswerUnderAView 33 own
+TestJITAnswerUnderADeepView 33 own
 TestJITBreakingFirstCalls 32
 TestJITConversionsBreakCode 32
 TestRegNativeGenerated 31 source

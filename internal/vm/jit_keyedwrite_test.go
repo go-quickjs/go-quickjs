@@ -217,6 +217,20 @@ func jitNativeEntries(r *Runtime) uint64 {
 	return n
 }
 
+// jitRanForTest notes the entries of r's native code. What it returns fails
+// the test where there was none since: a count of the calls of Go or of the
+// exits native code made meanwhile, which was to be small, would be so where
+// all ran in the interpreter.
+func jitRanForTest(t testing.TB, r *Runtime) func() {
+	entries := jitNativeEntries(r)
+	return func() {
+		t.Helper()
+		if jitNativeEntries(r) == entries {
+			t.Error("no native code ran: the counts of its calls of Go and exits say nothing")
+		}
+	}
+}
+
 // jitCountWarmGoCalls is jitCountGoCalls of src, an expression, with the
 // realm's and the JIT's caches filled: a turn's end and a collection let go
 // of them (realm_caches.go), and a turn's first uses call Go to fill them

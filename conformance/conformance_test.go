@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/conformance"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/memstat"
@@ -46,7 +47,8 @@ var (
 	noBlFlag   = flag.Bool("conformance.nobaseline", false, "with -conformance.jit, the optimizing tier alone, the baseline tier off (WithJITBaseline(false))")
 	blFlag     = flag.Bool("conformance.baseline", false, "with -conformance.jit, give every function baseline code at its first run, the optimizing tier off (each runtime's SetJITBaselineFirst)")
 	quirksFlag = flag.Bool("conformance.nodequirks", false, "make every runtime WithNodeQuirks, which fails the tests where V8 departs from the standard: with -conformance.compare, those are the interpreter's and the JIT's alike")
-	compareTo  = flag.Bool("conformance.compare", false, "with -conformance.jit, run each test in the interpreter too, and fail where the two outcomes differ; a test both fail alike is no error under -conformance.nodequirks")
+	compareTo  = flag.Bool("conformance.compare", false, "with -conformance.jit or -conformance.uncalled, run each test in the interpreter too, its functions as usual, and fail where the two outcomes differ; a test both fail alike is no error under -conformance.nodequirks")
+	uncalled   = flag.String("conformance.uncalled", "", "reparse: every function lets go of its AST as soon as it is compiled, its first call parsing its text again; freeze: it is frozen too, but for evaluated code's. Both are what a function first called late in a program meets, which no test's is")
 	reportPath = flag.String("conformance.report", "",
 		"write the list of failing tests to this file")
 	subdirFlag = flag.String("conformance.dir", "",
@@ -159,8 +161,12 @@ func TestConformance(t *testing.T) {
 		// -conformance.compare.
 		interp string
 	}
-	if *compareTo && !*jitFlag {
-		t.Fatal("-conformance.compare compares the JIT's outcomes with the interpreter's: give -conformance.jit too")
+	how, err := flagMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *compareTo && how == (mode{}) {
+		t.Fatal("-conformance.compare compares another run's outcomes with the interpreter's: give -conformance.jit or -conformance.uncalled too")
 	}
 	outcomes := make([]outcome, len(tests))
 	next := int64(-1)
@@ -201,8 +207,8 @@ func TestConformance(t *testing.T) {
 				outcomes[i] = outcome{res: res, reason: reason, jit: jitStats}
 				if *compareTo {
 					var none vm.JITStats
-					ires, ireason := runWith(suite, tests[i], forcedFeatures, &none, false)
-					outcomes[i].interp = differs(res, reason, ires, ireason)
+					ires, ireason := runWith(suite, tests[i], forcedFeatures, &none, mode{})
+					outcomes[i].interp = how.differs(res, reason, ires, ireason)
 				}
 			}
 		}()
@@ -278,7 +284,7 @@ func TestConformance(t *testing.T) {
 	t.Logf("test262: %d passed, %d failed, %d skipped (%.2f%% of executed)",
 		pass, fail, skip, rate)
 	if *compareTo {
-		t.Logf("the interpreter against the JIT: %d of %d outcomes differ", differ, len(tests))
+		t.Logf("the interpreter against %s: %d of %d outcomes differ", how, differ, len(tests))
 		if fail*100 > total {
 			// V8 departs from the standard in far fewer.
 			t.Errorf("%d of %d tests fail in both", fail, total)
@@ -402,9 +408,49 @@ func areaOf(path string) string {
 	return parts[0]
 }
 
-// differs says how a test's outcome with the JIT differs from the
+// mode is what sets a run of a test apart from the interpreter's ordinary
+// one.
+type mode struct {
+	jit      bool
+	uncalled regcomp.Uncalled
+}
+
+// flagMode is the mode -conformance.jit and -conformance.uncalled ask for.
+func flagMode() (mode, error) {
+	m := mode{jit: *jitFlag}
+	switch *uncalled {
+	case "":
+	case "reparse":
+		m.uncalled = regcomp.UncalledReparse
+	case "freeze":
+		m.uncalled = regcomp.UncalledFreeze
+	default:
+		return m, fmt.Errorf("-conformance.uncalled=%s: want reparse or freeze", *uncalled)
+	}
+	if m.uncalled != regcomp.UncalledAge && *debugger {
+		return m, errors.New("-conformance.uncalled: a debugger's code keeps its ASTs")
+	}
+	return m, nil
+}
+
+// String names the mode as a report's sentence has it.
+func (m mode) String() string {
+	var s []string
+	if m.jit {
+		s = append(s, "the JIT")
+	}
+	switch m.uncalled {
+	case regcomp.UncalledReparse:
+		s = append(s, "every function parsed again")
+	case regcomp.UncalledFreeze:
+		s = append(s, "every function frozen")
+	}
+	return strings.Join(s, " and ")
+}
+
+// differs says how a test's outcome in mode m differs from the
 // interpreter's, or nothing.
-func differs(res result, reason string, ires result, ireason string) string {
+func (m mode) differs(res result, reason string, ires result, ireason string) string {
 	if res == ires && reason == ireason {
 		return ""
 	}
@@ -414,19 +460,23 @@ func differs(res result, reason string, ires result, ireason string) string {
 		}
 		return "fails or is skipped: " + reason
 	}
-	return "with the JIT it " + say(res, reason) + "; in the interpreter it " + say(ires, ireason)
+	return "with " + m.String() + " it " + say(res, reason) + "; in the interpreter it " + say(ires, ireason)
 }
 
-// runOne executes a single test, with the JIT under -conformance.jit, and
-// classifies the outcome. It sets *jitStats to what the JIT did in the test.
+// runOne executes a single test in the mode the flags ask for, and classifies
+// the outcome. It sets *jitStats to what the JIT did in the test.
 func runOne(suite *conformance.Suite, tc *conformance.Test,
 	forcedFeatures map[string]bool, jitStats *vm.JITStats) (result, string) {
-	return runWith(suite, tc, forcedFeatures, jitStats, *jitFlag)
+	how, err := flagMode()
+	if err != nil {
+		return resultFail, err.Error()
+	}
+	return runWith(suite, tc, forcedFeatures, jitStats, how)
 }
 
-// runWith is runOne with the JIT or without it.
+// runWith is runOne in mode how.
 func runWith(suite *conformance.Suite, tc *conformance.Test, forcedFeatures map[string]bool,
-	jitStats *vm.JITStats, withJIT bool) (res result, reason string) {
+	jitStats *vm.JITStats, how mode) (res result, reason string) {
 	for _, f := range tc.Meta.Features {
 		if reason, unsupported := unsupportedFeatures[f]; unsupported &&
 			reason != "" && !forcedFeatures[f] {
@@ -460,7 +510,7 @@ func runWith(suite *conformance.Suite, tc *conformance.Test, forcedFeatures map[
 		if *quirksFlag {
 			opts = append(opts, quickjs.WithNodeQuirks())
 		}
-		if withJIT {
+		if how.jit {
 			opts = append(opts, quickjs.WithJIT())
 			// On the spot unless told otherwise, as before.
 			opts = append(opts, quickjs.WithJITBackground(*jitBgFlag))
@@ -469,11 +519,12 @@ func runWith(suite *conformance.Suite, tc *conformance.Test, forcedFeatures map[
 			}
 		}
 		rt := quickjs.New(opts...)
-		if *blFlag && withJIT {
+		if *blFlag && how.jit {
 			// Every template's code the baseline tier's from its first
 			// run, before the runtime runs any code.
 			hostaccess.VM(rt).SetJITBaselineFirst(true)
 		}
+		hostaccess.SetUncalled(rt, how.uncalled)
 		return rt
 	}
 	rt := newRuntime()

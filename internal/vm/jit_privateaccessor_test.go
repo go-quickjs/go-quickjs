@@ -121,10 +121,11 @@ func TestJITPrivateAccessorCalls(t *testing.T) {
 				}
 				run("fresh()")
 				calls = 0
-				hosts := r.jit.hosts
+				hosts, ran := r.jit.hosts, jitRanForTest(t, r)
 				if got := run("'' + " + c.src); got != c.want {
 					t.Errorf("%s is %s, want %s", c.src, got, c.want)
 				}
+				ran()
 				// A few more are the call's own, whatever n.
 				if calls > c.calls+8 {
 					countErrorf(t, "%d calls of Go, want %d", calls, c.calls)

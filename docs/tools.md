@@ -77,6 +77,17 @@ in which V8 departs from the standard: with `-conformance.jit
 whose two outcomes differ, a failure's message included, fails the run. Few
 of its tests read what the mode alone keeps.
 
+A test262 test calls its functions soon after they are compiled, so an
+ordinary run never sees the first call of a function that has let go of its
+AST, as one first called late in a program has. `-conformance.uncalled=reparse`
+has every function let go of its AST as its compile ends, and its first call
+parse its text again; `=freeze` has it frozen too, but for evaluated code's.
+With `-conformance.compare` each test runs in the interpreter's ordinary way
+as well, and with `-conformance.jit` the first of the two runs has the JIT.
+It finds a fault only in functions that some test calls: none calls what
+`export default async function` makes. It does not go with
+`-conformance.debugger`, whose code keeps its ASTs.
+
 ### The JIT's flags
 
 With `-jit` (a build with `-tags quickjs_jit`):
@@ -903,6 +914,14 @@ tests. Have the test find what it finds in less or, where the time is worth
 it, write its new seconds on its line in the file, a line for a new test, or
 raise the lane's budget in `.github/workflows/ci.yml`, and say why in the
 commit.
+
+With `TESTSLOW_EVENTS` set to a directory it writes there, a file a run,
+which tests ran and which skipped, and what those said. CI's jobs that run
+package vm do so, and its last job gives the files to
+`internal/cmd/skipsall`, which fails for a test that skips in every one of
+them: one that no job runs any more and no job fails for. A test that skips
+everywhere by design is named, with why, in
+`internal/cmd/skipsall/reviewed.txt`.
 
 ### The variables tests read
 

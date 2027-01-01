@@ -131,5 +131,7 @@ func TestSharedFaultFinds(t *testing.T) {
 		if r.sharedFault() == "" {
 			t.Errorf("%s: not found", name)
 		}
+		r.Close()
+		r.ReleaseClosed() // before the look at the test's end finds it too
 	}
 }

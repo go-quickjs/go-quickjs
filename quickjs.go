@@ -76,6 +76,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
@@ -106,6 +107,9 @@ type Runtime struct {
 	// debug is WithDebugger: everything the runtime compiles is compiled for
 	// a debugger.
 	debug bool
+	// uncalled is what the functions the runtime compiles keep until their
+	// first calls (hostaccess.SetUncalled).
+	uncalled regcomp.Uncalled
 	// seqs are the Go sequences script has iterators over that have not
 	// ended, which Close stops; seqDropped carries the stop of one whose
 	// iterator was collected to the runtime's goroutine. See seq.go.
@@ -1046,7 +1050,7 @@ func (r *Runtime) evalInternal(name, src string) (Value, error) {
 		return Value{}, err
 	}
 	return r.guarded(func() (Value, error) {
-		fn, err := compileScript(src, name, compileConfig{}, r.nodeQuirks, false)
+		fn, err := compileScript(src, name, compileConfig{uncalled: r.uncalled}, r.nodeQuirks, false)
 		if err != nil {
 			return Value{}, err
 		}
@@ -1066,6 +1070,7 @@ func init() {
 		return val.v
 	}
 	hostaccess.ValueVM = func(v any) *vm.Runtime { return v.(Value).rt }
+	hostaccess.SetUncalled = func(rt any, u regcomp.Uncalled) { rt.(*Runtime).uncalled = u }
 	hostaccess.EvalInternal = func(rt any, name, src string) (any, error) {
 		return rt.(*Runtime).evalInternal(name, src)
 	}
@@ -1259,7 +1264,7 @@ func (r *Runtime) compile(src, name string) (*bytecodeFunc, error) {
 // compileAt is compile for source placed within a larger file, whose first
 // line is lineOffset lines down and columnOffset columns in.
 func (r *Runtime) compileAt(src, name string, lineOffset, columnOffset int) (*bytecodeFunc, error) {
-	return compileScript(src, name, compileConfig{line: lineOffset, column: columnOffset}, r.nodeQuirks, r.debug)
+	return compileScript(src, name, compileConfig{line: lineOffset, column: columnOffset, uncalled: r.uncalled}, r.nodeQuirks, r.debug)
 }
 
 // compileScript parses and compiles a script as c has it, and as V8 has it
@@ -1276,7 +1281,7 @@ func compileScript(src, name string, c compileConfig, nodeQuirks, debug bool) (*
 	}
 	fn, err := compiler.Compile(prog, compiler.Options{
 		Source: name, Text: src, NodeQuirks: nodeQuirks, Debug: debug,
-		LineOffset: c.line, ColumnOffset: c.column,
+		LineOffset: c.line, ColumnOffset: c.column, Uncalled: c.uncalled,
 	})
 	if err != nil {
 		return nil, newSyntaxError(err, name, c.line, c.column)
@@ -1613,6 +1618,7 @@ func (r *Runtime) compileAndRegisterModule(specifier, source string) (*vm.Module
 	}
 	fn, info, err := compiler.CompileModule(prog, compiler.Options{
 		Source: specifier, Text: source, NodeQuirks: r.nodeQuirks, Debug: r.debug,
+		Uncalled: r.uncalled,
 	})
 	if err != nil {
 		return nil, newSyntaxError(err, specifier, 0, 0)
@@ -1793,6 +1799,7 @@ func (r *Runtime) compileEval(source string, req vm.EvalRequest) (*bytecode.Func
 		// declared it anywhere, so nothing should be able to rely on it.
 		EvalConfigurable: true,
 		EvalOwnVarScope:  true,
+		Uncalled:         r.uncalled,
 	}
 	if req.Direct {
 		// A direct eval is inside its caller: it inherits the strictness,

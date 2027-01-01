@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -47,14 +48,37 @@ func jitRunUnderWay(r *Runtime) *abi.Context {
 // made; the call answers, throws to the callee's handler, reads an operand
 // after script has run, or makes Go run script by every kind of call; the
 // callee is the run's own level, where no view is made and nothing moves,
-// one of several levels or of ten thousand, a generator's among them, or the
-// callee of a level the handlers' bridge entered. Every answer is the
-// interpreter's, in as many calls, and the cell is one place throughout.
+// one of several levels or of ten thousand (TestJITAnswerUnderADeepView), a
+// generator's among them, or the callee of a level the handlers' bridge
+// entered. Every answer is the interpreter's, in as many calls, and the cell
+// is one place throughout.
 func TestJITAnswerUnderAView(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
+	jitAnswersUnderViews(t, func(call, level string) bool { return level != tenThousandLevels })
+}
+
+// TestJITAnswerUnderADeepView is TestJITAnswerUnderAView's callee of ten
+// thousand levels, whose call answers or throws. With a collection forced at
+// every call these few are nearly all the two tests take, so that they are a
+// test of their own, by which CI shares out its jobs.
+func TestJITAnswerUnderADeepView(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitAnswersUnderViews(t, func(call, level string) bool {
+		return level == tenThousandLevels && (call == "value" || call == "throw")
+	})
+}
+
+const tenThousandLevels = "ten thousand's"
+
+// jitAnswersUnderViews runs jitAnswerUnderAView for each call and callee that
+// has says, with views of every kind.
+func jitAnswersUnderViews(t *testing.T, has func(call, level string) bool) {
 	calls := []struct {
 		name, call string
 		// untaken is set for a call that reads its operands alone, which
@@ -88,7 +112,7 @@ func TestJITAnswerUnderAView(t *testing.T) {
 		{"a callee's", "function outer(n) { let t = 7, u = 0.5, s = 'k'; for (let k = 0; k < 3; k++) { t += level(n, k); u += k; s += k } return t + u + s.length }"},
 		{"a deep one's", `function deep(n, d) { let a = d * 3; if (d > 0) return deep(n, d - 1) + a; return level(n, d) + a }
 			function outer(n) { let t = 7, u = 0.5; for (let k = 0; k < 3; k++) { t += deep(n, 4 + k); u += k } return t + u }`},
-		{"ten thousand's", `function deep(n, d) { let a = d * 3; if (d > 0) return deep(n, d - 1) + a; return level(n, d) + a }
+		{tenThousandLevels, `function deep(n, d) { let a = d * 3; if (d > 0) return deep(n, d - 1) + a; return level(n, d) + a }
 			function outer(n) { return deep(n, warm++ < 100 ? 3 : 10000) }
 			let warm = 0`},
 		{"a generator's callee's", `function* gen(n) { let a = 5; for (let i = 0; i < 3; i++) { a += level(n, i); yield a } }
@@ -112,6 +136,9 @@ func TestJITAnswerUnderAView(t *testing.T) {
 		DECL
 		function top(n) { let s = 0; for (let i = 0; i < 4; i++) s = (s * 7 + outer(n) * 4) % 1000003; return s }`
 	for _, call := range calls {
+		if !slices.ContainsFunc(levels, func(l struct{ name, decl string }) bool { return has(call.name, l.name) }) {
+			continue
+		}
 		t.Run(call.name, func(t *testing.T) {
 			t.Parallel()
 			body := "let a = n * 2, b = a + k; const c = " + call.call + "; return a + b * 3 + c * 1000"
@@ -122,7 +149,7 @@ func TestJITAnswerUnderAView(t *testing.T) {
 				body = "return probe(n + k)"
 			}
 			for _, level := range levels {
-				if level.name == "ten thousand's" && call.name != "value" && call.name != "throw" {
+				if !has(call.name, level.name) {
 					continue
 				}
 				src := strings.Replace(setup, "DECL", "function level(n, k) { "+body+" }\n"+level.decl, 1)
@@ -235,7 +262,7 @@ func jitAnswerUnderAView(t *testing.T, src, how string, stress bool, level strin
 	if how != "none" && level != "the run's own" && !untaken && views == 0 {
 		t.Error("no view made of the calling level: the test tests nothing")
 	}
-	if how != "none" && level == "ten thousand's" && far < 50_000 {
+	if how != "none" && level == tenThousandLevels && far < 50_000 {
 		t.Errorf("the calling level's cell %d slots past the run's level's operands: want ten thousand levels between them", far)
 	}
 	if answers[1] != answers[0] {

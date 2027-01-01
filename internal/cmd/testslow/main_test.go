@@ -35,7 +35,7 @@ func TestRelayAndSlowest(t *testing.T) {
 		`{"Action":"pass","Package":"p","Elapsed":10}`,
 	}, "\n")
 	var out strings.Builder
-	results, err := relay(strings.NewReader(in), &out, true, false, nil)
+	results, err := relay(strings.NewReader(in), &out, true, false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestRelayWhole(t *testing.T) {
 		`{"Action":"pass","Package":"p","Test":"TestB/x","Elapsed":2}`,
 		`{"Action":"pass","Package":"p","Test":"TestB","Elapsed":3}`,
 	}, "\n")
-	results, err := relay(strings.NewReader(in), new(strings.Builder), false, false, nil)
+	results, err := relay(strings.NewReader(in), new(strings.Builder), false, false, nil, nil)
 	if err != nil || len(results) != 2 || results[0].whole != 11 || results[0].elapsed != 1 || results[1].whole != 3 {
 		t.Errorf("%+v, %v; want 11 s of TestA and 3 of TestB", results, err)
 	}
@@ -112,7 +112,7 @@ func TestRelayQuiet(t *testing.T) {
 		`{"Action":"fail","Package":"p","Elapsed":0.1}`,
 	}, "\n")
 	var out strings.Builder
-	if _, err := relay(strings.NewReader(in), &out, false, false, nil); err != nil {
+	if _, err := relay(strings.NewReader(in), &out, false, false, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	const want = "=== RUN   TestB\n    b_test.go:3: bad\n--- FAIL: TestB (0.00s)\nFAIL\tp\t0.1s\npanic: boom\n"
@@ -150,7 +150,7 @@ func TestRelayEach(t *testing.T) {
 		n++
 		return copy(b, steps[n-1].in+"\n"), nil
 	})
-	if results, err := relay(r, &out, false, true, nil); err != nil || len(results) != 3 {
+	if results, err := relay(r, &out, false, true, nil, nil); err != nil || len(results) != 3 {
 		t.Errorf("%d results, %v; want 3", len(results), err)
 	}
 }
@@ -169,7 +169,7 @@ func TestTellsWhatRuns(t *testing.T) {
 		`{"Action":"pass","Package":"p","Test":"TestB/x","Elapsed":1}`,
 		`{"Action":"pass","Package":"p","Elapsed":1}`,
 	}, "\n")
-	if _, err := relay(strings.NewReader(in), io.Discard, false, false, on); err != nil {
+	if _, err := relay(strings.NewReader(in), io.Discard, false, false, on, nil); err != nil {
 		t.Fatal(err)
 	}
 	on.mu.Lock()

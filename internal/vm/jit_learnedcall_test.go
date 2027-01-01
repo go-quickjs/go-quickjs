@@ -31,10 +31,11 @@ func TestJITLearnedCalleeCompiledAgain(t *testing.T) {
 		n *= [3]float64{2, 2.5, 2}[i%3]
 	}
 	r := jitDefaultRuns(t, setup, srcs...)
-	calls := r.jit.goCalls
+	calls, ran := r.jit.goCalls, jitRanForTest(t, r)
 	if _, err := r.Run(compileForTest(t, `method(200000)`)); err != nil {
 		t.Fatal(err)
 	}
+	ran()
 	if c := r.jit.goCalls - calls; c > 2000 {
 		t.Errorf("Go made %d of an invocation's 200,000 calls of #get", c)
 	}

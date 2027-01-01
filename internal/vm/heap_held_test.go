@@ -5,6 +5,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -32,6 +33,9 @@ func TestGoCodeHoldsWhatItReads(t *testing.T) {
 						Stress: heap.StressMajor, Poison: true,
 					}}}.withNative(native))
 					r.SetEvaluator(captureEvaluator)
+					if strings.HasPrefix(string(m[1]), "atoms reused") {
+						r.atoms.keepDead = false // as of a heap that is not stressed
+					}
 					if _, err := hostRun(t, r, fmt.Sprintf("const CASE = %d;\n%s", i, src)); err != nil {
 						t.Fatal(err)
 					}

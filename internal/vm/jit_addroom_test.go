@@ -319,6 +319,9 @@ func TestJITAddRoomRefuses(t *testing.T) {
 			key := r.Intern("added")
 			add(a, key)
 			at := &call{r, o, key, r.objShape(a)}
+			hdr := r.heap.Header(heap.Ref(o))
+			kind := hdr.Kind
+			t.Cleanup(func() { hdr.Kind = kind }) // for the look at the test's end
 			c.set(at)
 			was, n, room := r.objShape(o), r.objValn(o), r.objValc(o)
 			vals := slices.Clone(r.objVals(o))

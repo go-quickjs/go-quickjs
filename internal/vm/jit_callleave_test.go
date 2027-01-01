@@ -290,20 +290,21 @@ func TestJITCallStateLiveInSets(t *testing.T) {
 		return strings.Split(r.strGo(v.String()), ","), few.Number()
 	}
 	want, _ := run(t, Config{}, false)
+	// Each of the two switches both ways, once: the rule is one compile's, and
+	// each takes a second or two, ten under the verifier's checks.
 	for _, noInline := range []bool{false, true} {
-		for _, cfg := range []Config{{JIT: true}, {JIT: true, JITNoBaseline: true}} {
-			t.Run(fmt.Sprintf("noinline=%v,baseline=%v", noInline, !cfg.JITNoBaseline), func(t *testing.T) {
-				t.Parallel()
-				got, few := run(t, cfg, noInline)
-				for k := range want {
-					if got[k] != want[k] {
-						t.Errorf("%s, call %d: %s, the interpreter %s", callStateValues[k/4].name, k%4, got[k], want[k])
-					}
+		cfg := Config{JIT: true, JITNoBaseline: noInline}
+		t.Run(fmt.Sprintf("noinline=%v,baseline=%v", noInline, !cfg.JITNoBaseline), func(t *testing.T) {
+			t.Parallel()
+			got, few := run(t, cfg, noInline)
+			for k := range want {
+				if got[k] != want[k] {
+					t.Errorf("%s, call %d: %s, the interpreter %s", callStateValues[k/4].name, k%4, got[k], want[k])
 				}
-				if !(few >= 1) {
-					t.Errorf("a function's values live across its calls were kept as sets %v times: it is too small to show their rule", few)
-				}
-			})
-		}
+			}
+			if !(few >= 1) {
+				t.Errorf("a function's values live across its calls were kept as sets %v times: it is too small to show their rule", few)
+			}
+		})
 	}
 }

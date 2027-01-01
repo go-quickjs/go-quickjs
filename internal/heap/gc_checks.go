@@ -195,6 +195,27 @@ func (h *Heap) Poisoned(ref Ref) bool {
 	return h.poisons() && *(*uint64)(h.cage.ptrAt(ref)) == poisonWord()
 }
 
+// OnStack reports whether a word of the goroutine's stack, as the last
+// collection read it, names the object whose reference's complement not is, in
+// any form that keeps it (scanWord): for a test of what is let go of, which a
+// word that a call has left there may keep for as long as nothing writes over it.
+// The reference itself or a place in the object, handed in or reckoned here,
+// would be such a word: all is reckoned from the complement. It is of a 64-bit
+// heap, and an object that has no more than its header.
+func (h *Heap) OnStack(not Ref) bool {
+	// The complement of the object's place: p less the place is p+comp+1.
+	comp := uint64(not)<<refShift | (1<<refShift - 1) | ^uint64(1<<(32+refShift)-1)
+	in := func(p uint64) bool { return p+comp+1 < ArrayHdrSize }
+	for _, word := range h.goStack.words {
+		w := uint64(word)
+		off := w - uint64(h.cage.baseAddr)
+		if in(w) || in(w<<32>>32<<refShift) || in(w>>32<<refShift) || in(off) || off&7 == 0 && in(off-1) {
+			return true
+		}
+	}
+	return false
+}
+
 // notesSpans reports whether h notes where objects are allocated (spanSet).
 func (h *Heap) notesSpans() bool { return h.goStack.on || h.lists() }
 

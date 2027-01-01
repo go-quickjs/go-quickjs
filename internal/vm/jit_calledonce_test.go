@@ -11,50 +11,7 @@ import (
 
 // The package's tests check every lookup of a run by its window, which goes
 // through the runs in the order they began, against all of them.
-func init() {
-	if regRunWalkCheck == nil {
-		regRunWalkCheck = func(s *jitState) {
-			prev := -1
-			for i := range s.regRuns {
-				if run := &s.regRuns[i]; run.f != nil {
-					if run.wb <= prev {
-						panic(fmt.Sprintf("vm: active regRun %d window %d not after previous %d", i, run.wb, prev))
-					}
-					prev = run.wb
-				}
-			}
-			s.regCalls.runsSorted = true
-		}
-	}
-	if regRunCheck == nil {
-		regRunCheck = func(s *jitState, wb, at int, is bool) {
-			if is {
-				return
-			}
-			if s.regCalls.runsSorted {
-				foundLater := false
-				for k := at + 1; k < len(s.regRuns); k++ {
-					if run := &s.regRuns[k]; run.f != nil {
-						if run.wb > wb {
-							return
-						}
-						foundLater = true
-						break
-					}
-				}
-				if !foundLater {
-					return
-				}
-			}
-			read := s.regCalls.read
-			all := s.isRegRunWindow(wb)
-			s.regCalls.read = read // not the walk's
-			if all != is {
-				panic(fmt.Sprintf("vm: the window at %d is a run's: %v by the runs in order, %v by all of them", wb, is, !is))
-			}
-		}
-	}
-}
+func init() { regRunWalkCheck, regRunCheck = checkRunsInOrder, checkRunFound }
 
 // calledOnceRuntime is a runtime with n functions of optimized code, none
 // used since the cache's last look, and rec, a recursion with optimized
@@ -271,5 +228,46 @@ func TestJITLookEndsInAPanic(t *testing.T) {
 	*on = true
 	if v, err := r.Run(compileForTest(t, "rec(50, false)")); err != nil || v.Number() != 51 || looks != 1 {
 		t.Fatalf("%v, %v after %d looks", v, err, looks)
+	}
+}
+
+// TestRunCheckFindsAMissedRun gives checkRunFound right and wrong answers to
+// the lookups of a walk down a stack, whose runs lie some contexts apart: it
+// fails for each wrong one, whether the runs are known to be in order or not,
+// and also where a lookup before it was of the same gap.
+func TestRunCheckFindsAMissedRun(t *testing.T) {
+	t.Parallel()
+	windows := []int{5, 0, 0, 30, 0, 70, 0, 0} // 0 for no run
+	s := &jitState{}
+	for _, wb := range windows {
+		run := jitRegRun{wb: wb}
+		if wb != 0 {
+			run.f = new(frame)
+		}
+		s.regRuns = append(s.regRuns, run)
+	}
+	fails := func(wb, at int) (failed bool) {
+		defer func() { failed = recover() != nil }()
+		checkRunFound(s, wb, at, false)
+		return false
+	}
+	for _, sorted := range []bool{true, false} {
+		s.regCalls = regCallsLook{}
+		if sorted {
+			checkRunsInOrder(s)
+		}
+		for _, c := range []struct {
+			wb, at int
+			want   bool
+		}{
+			{90, 5, false}, {80, 5, false}, // above the last run
+			{60, 3, false}, {40, 3, false}, {70, 3, true}, {31, 3, false}, // the run at 70 missed
+			{20, 0, false}, {30, 0, true}, {70, 0, true}, {29, 0, false}, // that at 30, and both
+			{4, -1, false}, {5, -1, true}, {30, -1, true},
+		} {
+			if got := fails(c.wb, c.at); got != c.want {
+				t.Errorf("no run at %d, the search come to %d, sorted %v: fails %v, want %v", c.wb, c.at, sorted, got, c.want)
+			}
+		}
 	}
 }

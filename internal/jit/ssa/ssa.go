@@ -1733,6 +1733,7 @@ type Func struct {
 	// whatever it says in a build with the quickjs_verify tag. Off, each
 	// pass costs a test of it.
 	CheckPasses bool
+	passes      uint8 // of checkPass's, for checksPass
 	// KeepLimit, where not 0, is the function's maxKeepCopies: a test's,
 	// which else needs that many values.
 	KeepLimit int

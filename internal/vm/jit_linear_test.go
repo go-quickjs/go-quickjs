@@ -282,6 +282,9 @@ type linearCompile struct {
 
 func linearCompileOf(t *testing.T, src, name string, args func(*Runtime) []Value, feed bool) linearCompile {
 	t.Helper()
+	// The passes' checks of every value at every pass are not what is asked
+	// here, and took half of the test's time.
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.ssaChecked = false })
 	r := linearRuntime(t, src)
 	r.jitMemoryLimit = 1 << 36
 	spillMoreCollect(r)

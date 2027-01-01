@@ -195,7 +195,8 @@ function afterNone(n) { var s = 0; for (var i = 0; i < n; i++) { none(i, 2); s +
 				probed, wrong = 0, 0
 				run(n)
 				if d := made(t) - x; d != 2*n {
-					t.Errorf("%d of %d calls made by the handlers", d, 2*n)
+					// A call that is due a poll is Go's, and each is under stress.
+					countErrorf(t, "%d of %d calls made by the handlers", d, 2*n)
 				}
 				if d := e.life.starts - starts; d != 0 {
 					t.Errorf("%s's code entered %d times", c.f, d)

@@ -46,7 +46,13 @@ func runtimeFindObject(p, refBase, refOff uintptr) (base uintptr, span unsafe.Po
 // the heap or the codes' memory fails the check too, wherever the heap lies:
 // where it lay over the number, Go's runtime would stop the process at it.
 func init() {
-	mir.NumberWord = func(w uint64) { jitNumberWords.LoadOrStore(w, true) }
+	mir.NumberWord = func(w uint64) {
+		// The others are never looked up, and keeping one allocates, which
+		// TestJITCompileWork counts as the compiler's.
+		if addressSized(uintptr(w)) {
+			jitNumberWords.LoadOrStore(w, true)
+		}
+	}
 	jit.CodePlaced = func(s *jit.SSACode, c *mir.Code) {
 		at := weak.Make(s)
 		jitConstants.Store(at, jitConstantsOf(c, runtime.GOARCH))
@@ -80,7 +86,8 @@ func init() {
 	}
 }
 
-// jitNumberWords are the constants the compiler told are numbers.
+// jitNumberWords are the constants the compiler told are numbers that may be
+// an address by their size.
 var jitNumberWords sync.Map
 
 // jitHeldSeen are the codes the check has passed, by their entry's weak

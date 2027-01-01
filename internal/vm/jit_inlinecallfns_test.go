@@ -306,8 +306,15 @@ function down(k, n, o) { return k == 0 ? outer(n, o) : down(k - 1, n, o) + 1 }
 		for range 40 {
 			run(`down(8, 3, {v: 1})`)
 		}
+		// Code that has learned something is let go of and made again at a
+		// later call: about the 40th run outer's, just when by how often Go's
+		// collector ran meanwhile.
 		for _, name := range []string{"down", "outer"} {
-			if re := jitRegEntryNamedForTest(r, name); re == nil || re.code == nil {
+			compiled := func() bool { return jitRegEntryNamedForTest(r, name) != nil }
+			for i := 0; i < 10 && !compiled(); i++ {
+				run(`down(8, 3, {v: 1})`)
+			}
+			if !compiled() {
 				t.Fatalf("%s is not compiled", name)
 			}
 		}

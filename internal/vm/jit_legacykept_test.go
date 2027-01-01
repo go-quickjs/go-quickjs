@@ -1,4 +1,4 @@
-//go:build quickjs_jit
+//go:build quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))
 
 package vm
 
@@ -122,22 +122,38 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 			return t + ' ' + s
 		}
 	`
-	for _, call := range legacyKeptCalls {
-		for _, first := range []struct{ name, src string }{
+	// The whole of it is some 90 s of CPU. A short run has each pair of a call and a
+	// callee in one of the three modes, all three for each call and each callee, and
+	// so has one under the collector's stress, which takes ten times as long. Where
+	// each compile and each call of Go is checked at length (quickjs_verify) a pair
+	// is also in one of the two orders of calls alone, so that each call and each
+	// callee has the six of a mode and an order.
+	some := testing.Short() || !countsJudged() || verifyShapes
+	for i, call := range legacyKeptCalls {
+		for l, first := range []struct{ name, src string }{
 			{"", "function run(a, b) { return f(a, b) }"},
 			{"/longerFirst", "function run(a, b) { g(a, S1, S2, S1, S2); return f(a, b) + (g.call(o, a, S1, S2, S1, S2) ? f(a, b) : '') }"},
 		} {
 			t.Run(call.name+first.name, func(t *testing.T) {
 				t.Parallel()
-				for _, g := range legacyKeptCallees {
+				for j, g := range legacyKeptCallees {
+					if verifyShapes && l != (i+j/3)%2 {
+						continue
+					}
 					t.Run(g.name, func(t *testing.T) {
 						t.Parallel()
-						for _, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+						for k, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
+							if some && k != (i+j)%3 {
+								continue
+							}
 							// Without the threshold's stress the calls' feedback
 							// is of some runs, as by default, but of fewer.
 							n, few := "times(40)", func(*Runtime) {}
 							if !s.threshold {
 								n, few = "times(200)", func(r *Runtime) { r.jitCallThreshold, r.jitICThreshold = 30, 30 }
+							}
+							if !countsJudged() {
+								n = "times(40)"
 							}
 							jitAgreesForTestMade(t, Config{NodeQuirks: true}, s, few, setup+g.src+"\n"+call.src+"\n"+first.src, n, n, n)
 						}
@@ -264,11 +280,12 @@ func jitGoCallsForTest(t *testing.T, quirks bool, src, f string) int {
 		}
 		return n
 	}
-	before := calls()
+	before, ran := calls(), jitRanForTest(t, r)
 	v, err := r.Run(compileForTest(t, "''+loop(1000)"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	ran()
 	if got, want := r.strGo(v.String()), fmt.Sprint(1000*999/2+2000); got != want {
 		t.Fatalf("loop(1000) = %s, want %s", got, want)
 	}

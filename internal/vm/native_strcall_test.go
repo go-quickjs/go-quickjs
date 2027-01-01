@@ -139,10 +139,10 @@ func TestRegNativeStrIntrinsic(t *testing.T) {
 			}
 			// The first call of each site fills its cache in Go.
 			if calls > 2 {
-				t.Fatalf("native: the built-in was called %d times", calls)
+				countErrorf(t, "native: the built-in was called %d times", calls)
 			}
 			if n := nativeExitOps(t)[bytecode.RCallMW] - before[bytecode.RCallMW]; n > 2 {
-				t.Fatalf("native: call_method_w left native code %d times", n)
+				countErrorf(t, "native: call_method_w left native code %d times", n)
 			}
 			got, calls = strIntrinsicRun(t, `
                 function rope(n){let a="abcdefghijklmnopqrstuvwxyz012345",h=0,i;for(let j=0;j<n;j++){let s=a+"6789abcdefghijklmnopqrstuvwxyz0123456789";i=(j&15)-1;h+=s.charCodeAt(++i)}return ''+h}
@@ -254,10 +254,10 @@ func TestRegNativeStringUnitKernels(t *testing.T) {
 				// at's and charAt's first of each of 16 characters makes
 				// its string.
 				if most := 17 * len(row.rows); calls > most {
-					t.Fatalf("%s, native: the built-in was called %d times, more than %d", row.method, calls, most)
+					countErrorf(t, "%s, native: the built-in was called %d times, more than %d", row.method, calls, most)
 				}
 				if n := nativeExitOps(t)[bytecode.RCallMW] - before[bytecode.RCallMW]; n > int64(len(row.rows)) {
-					t.Fatalf("%s, native: call_method_w left native code %d times", row.method, n)
+					countErrorf(t, "%s, native: call_method_w left native code %d times", row.method, n)
 				}
 			}
 			// Code units past Latin-1, and ropes: the built-in's each time.

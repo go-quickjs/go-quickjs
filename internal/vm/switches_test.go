@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"reflect"
 	"runtime"
 	"strings"
@@ -59,11 +60,43 @@ func releaseAtEnd(tb testing.TB, r *Runtime) {
 	w := weak.Make(r)
 	tb.Cleanup(func() {
 		if r := w.Value(); r != nil && !tb.Failed() && !r.heapClosed {
+			if err := lookAtEnd(r); err != nil {
+				tb.Errorf("as the test ends: %v", err)
+				return
+			}
 			r.Close()
 			r.ReleaseClosed()
 		}
 	})
 }
+
+// lookAtEnd has a heap whose marks are held open for a test (heap.StepMode's
+// Every) look at all it has once more: a minor collection, which opens a mark
+// where none is and makes a step, and a major one, which ends the mark and
+// compares it with one at a stroke. What the test did after its last
+// collection nothing else has looked at, nor at what a mark still open has not
+// come to. It leaves alone a runtime that something still runs in.
+func lookAtEnd(r *Runtime) (err error) {
+	steps := heapSteps
+	if r.test != nil && r.test.heapSteps != nil {
+		steps = *r.test.heapSteps
+	}
+	if steps.Every == 0 || r.heap == nil || r.heap.Broken() || r.left || r.frameDepth+r.entryDepth+r.hostCalls != 0 || r.heap.NoGC() != 0 {
+		return nil
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("%v", e)
+		}
+	}()
+	looksAtEnd.Add(1)
+	r.heap.CollectMinor()
+	r.heap.CollectMajor()
+	return nil
+}
+
+// looksAtEnd counts lookAtEnd's looks.
+var looksAtEnd = testCheckRuns("ends")
 
 // testRuntimeMade are told of each runtime a test makes: what a build's
 // tests check of every one, set by inits.

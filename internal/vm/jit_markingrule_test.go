@@ -227,12 +227,27 @@ func jitMarkingSteps() *testConfig {
 	return &testConfig{heapChecks: &checks, heapSteps: &heap.StepMode{On: true, Every: 1, Objects: 20_000, Hold: 1 << 20}}
 }
 
+// jitMarkingClean has r's heap swept, all of it, and where marks are to be held
+// open (jitMarkingSteps) one opened, which the minor collection does: left to the
+// first that a group's tests make for what they allocate, a group that allocates
+// less than a nursery had none. A cycle of Go's that has run since is heard of
+// first: at the group's first test it had the heap collected once more, in one of
+// two runs, and the mark opened anew.
+func jitMarkingClean(r *Runtime) {
+	r.PollGoGC()
+	r.heap.CollectMajor()
+	if jitMarkingSteps() != nil {
+		r.heap.CollectMinor()
+	}
+}
+
 // jitMarkingStepped fails t where r was to have marks held open
-// (jitMarkingSteps) and had none in most groups of names.
+// (jitMarkingSteps) and had none in one of the groups of names.
 func jitMarkingStepped(t *testing.T, r *Runtime, names []string) {
 	t.Helper()
-	if s := r.heap.Steps(); jitMarkingSteps() != nil && s.Opened < uint64(len(names)/jitMarkingGroup/2) {
-		t.Errorf("%d marks in steps were opened over %d groups of tests: %+v", s.Opened, len(names)/jitMarkingGroup+1, s)
+	groups := (len(names) + jitMarkingGroup - 1) / jitMarkingGroup
+	if s := r.heap.Steps(); jitMarkingSteps() != nil && (s.Opened < uint64(groups) || !r.heap.MarkOpen()) {
+		t.Errorf("%d marks in steps were opened over %d groups of tests, the last still open: %v; want one in each: %+v", s.Opened, groups, r.heap.MarkOpen(), s)
 	}
 }
 
@@ -330,7 +345,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 			// timing difference in an earlier group cannot shift a minor-GC
 			// boundary into the middle of a counted run and drain JIT alloc
 			// pools in one run alone.
-			r.heap.CollectMajor()
+			jitMarkingClean(r)
 			for _, name := range group {
 				for range warms {
 					if _, err := r.Run(compileForTest(t, name+warm)); err != nil {
@@ -395,7 +410,7 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 			// timing difference in an earlier group cannot shift a minor-GC
 			// boundary into the middle of a counted run and drain JIT alloc
 			// pools in one run alone.
-			r.heap.CollectMajor()
+			jitMarkingClean(r)
 			for _, name := range group {
 				fn, err := r.GetProp(Obj(r.Global()), r.Intern(name))
 				if err != nil {

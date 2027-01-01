@@ -233,9 +233,11 @@ func ropeKeysAsked(t *testing.T, r *Runtime, want int) int {
 		}
 	}
 	calls = 0
+	ran := jitRanForTest(t, r)
 	if res := r.RegNativeCall(fn, []Value{Float(200)}, false); res.Err != nil {
 		t.Fatal(res.Err)
 	}
+	ran()
 	if got, err := r.GetProp(Obj(r.Global()), r.Intern("global_res")); err != nil || got.Number() != float64(want) {
 		t.Fatalf("global_res %v, %v; want %d", got, err, want)
 	}
@@ -310,7 +312,9 @@ function inSome(ks, n) { var s = 0; for (var j = 0; j < n; j++) if (ks[j % ks.le
 	base := calls
 	calls = 0
 	held = jitPollsHeldForTest(t, r)
+	ran := jitRanForTest(t, r)
 	run("pick4", 400)
+	ran()
 	held()
 	if calls != base {
 		countErrorf(t, "four keys of one set: %d calls of Go in 400 turns, one key %d, want as many", calls, base)

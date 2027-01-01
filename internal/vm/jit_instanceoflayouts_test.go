@@ -283,9 +283,11 @@ function caught(f) { try { f() } catch (e) { return e.constructor.name } }`)
 		run("make(9000)")
 	}
 	calls, hosts, guards := r.jit.goCalls, r.jit.hosts, r.jit.guards
+	ran := jitRanForTest(t, r)
 	if v := run("make(1000)"); v.Number() != 999000 {
 		t.Errorf("make(1000) is %v", v.Number())
 	}
+	ran()
 	// Pools of objects are filled by calls of Go, many objects at a time.
 	if calls, hosts, guards = r.jit.goCalls-calls, r.jit.hosts-hosts, r.jit.guards-guards; calls > 100 || hosts > 100 || guards != 0 {
 		t.Errorf("2000 constructions: %d calls of Go, %d exits, %d deoptimizations", calls, hosts, guards)

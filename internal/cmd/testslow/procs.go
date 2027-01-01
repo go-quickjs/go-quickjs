@@ -696,7 +696,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		pw.Close()
 		done <- err
 	}()
-	results, rerr := relay(pr, stdout, r.verbose, r.each, r.running)
+	results, rerr := r.relay(pr, stdout)
 	io.Copy(io.Discard, pr)
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs

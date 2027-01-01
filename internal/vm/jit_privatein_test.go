@@ -76,8 +76,9 @@ func TestJITPrivateInCalls(t *testing.T) {
 		name, warm, src string
 		want            string
 		calls           int
-		// interpreted has the interpreter run count, entering the
-		// method's code at each call.
+		// interpreted has the interpreter run count, and the method too,
+		// which alone is not worth native code (regHostOnly): its cases
+		// hold the answers, and no call of Go from native code.
 		interpreted bool
 	}{
 		{"field", "", "count(A.f, objects[0], 1000)", "1000", 0, false},
@@ -100,7 +101,7 @@ func TestJITPrivateInCalls(t *testing.T) {
 		{"interpreted caller", "", "count(A.f, objects[0], 1000)", "1000", 0, true},
 		{"interpreted caller, met misses first", "count(A.f, objects[2], 1000)", "count(A.f, objects[0], 1000)", "1000", 0, true},
 		{"interpreted caller, met another layout first", "count(A.f, objects[1], 1000)", "count(A.f, objects[0], 1000)", "1000", 0, true},
-		{"interpreted caller, absent", "count(A.f, objects[0], 1000)", "count(A.f, objects[2], 1000)", "0", n, true},
+		{"interpreted caller, absent", "count(A.f, objects[0], 1000)", "count(A.f, objects[2], 1000)", "0", 0, true},
 	} {
 		for _, marking := range jitMarkingModes() {
 			t.Run(fmt.Sprintf("%s, marking=%v", c.name, marking), func(t *testing.T) {
@@ -132,9 +133,12 @@ func TestJITPrivateInCalls(t *testing.T) {
 					run("'' + " + c.src)
 				}
 				calls = 0
-				hosts := r.jit.hosts
+				hosts, ran := r.jit.hosts, jitRanForTest(t, r)
 				if got := run("'' + " + c.src); got != c.want {
 					t.Errorf("%s is %s, want %s", c.src, got, c.want)
+				}
+				if !c.interpreted {
+					ran()
 				}
 				// A few more are the call's own, whatever n.
 				if calls > c.calls+8 {

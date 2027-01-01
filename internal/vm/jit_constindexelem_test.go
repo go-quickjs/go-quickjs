@@ -93,7 +93,9 @@ func TestJITConstantIndexAppends(t *testing.T) {
 		}
 		calls := 0
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { calls++ } })
+		ran := jitRanForTest(t, r)
 		_, err := r.Run(compileForTest(t, fill))
+		ran()
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = nil })
 		if err != nil {
 			t.Fatal(err)

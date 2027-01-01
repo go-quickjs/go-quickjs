@@ -73,6 +73,12 @@
 // then runs beside other runtimes, and beside a compile's and the collector's
 // workers, as in go test's one process.
 //
+// Where the environment's TESTSLOW_EVENTS names a directory, the run's events
+// are written to a file there, named for the title: a line as each test and
+// subtest begins and ends, and what one that is skipped said. CI's last job
+// reads those of all its jobs for the tests that skip in every one
+// (internal/cmd/skipsall).
+//
 // With -budget S the run fails, too, where the tests have grown: one past
 // three times its seconds in the times' file, one not in the file past half a
 // minute, or all together past S seconds of CPU (budget.go). The message names
@@ -234,7 +240,7 @@ func main() {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	var stopped atomic.Bool
 	args := flag.Args()
-	r := report{n: *n, title: *title, verbose: *verbose, each: *each, path: os.Getenv("GITHUB_STEP_SUMMARY"), running: newRunning()}
+	r := report{n: *n, title: *title, verbose: *verbose, each: *each, path: os.Getenv("GITHUB_STEP_SUMMARY"), running: newRunning(), events: os.Getenv(eventsEnv)}
 	go r.running.tell(os.Stderr, time.Tick(tellEvery), signals, func() { stopped.Store(true) }, func() { os.Exit(128 + int(syscall.SIGTERM)) })
 	if *procs != 0 {
 		if *procs < 0 {
@@ -276,6 +282,8 @@ type report struct {
 	verbose, each bool
 	path          string
 	running       *running // nil where nobody asks
+	// events is the directory the run's events are written to, or "".
+	events string
 
 	// What the run took: its processes at once, 0 where the go command ran
 	// them, its time and the CPU's.
@@ -310,6 +318,16 @@ func (r report) write(results []result, peak int64) error {
 	return err
 }
 
+// relay is relay with r's verbose and each, the events written where r says.
+func (r report) relay(from io.Reader, to io.Writer) ([]result, error) {
+	v, err := newEvents(r.events, r.title)
+	if err != nil {
+		return nil, err
+	}
+	results, err := relay(from, to, r.verbose, r.each, r.running, v)
+	return results, errors.Join(err, v.close())
+}
+
 // run runs cmd, its output relayed to stdout and its summary written as r
 // says. It returns the command's exit code, and an error where that is 0 and
 // a test of want did not run.
@@ -322,7 +340,7 @@ func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) 
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	results, rerr := relay(out, stdout, r.verbose, r.each, r.running)
+	results, rerr := r.relay(out, stdout)
 	if rerr != nil {
 		io.Copy(stdout, out)
 	}
@@ -354,8 +372,9 @@ func run(cmd *exec.Cmd, want []string, r report, stdout io.Writer) (int, error) 
 // apart until then -- and returns how each top-level test ended, of one that
 // did not, unended. With each,
 // a top-level test that passes or is skipped is a line too, as one that fails
-// is, and what is written is not kept back for more. on is told of each test.
-func relay(r io.Reader, w io.Writer, verbose, each bool, on *running) ([]result, error) {
+// is, and what is written is not kept back for more. on is told of
+// each test, and each event goes to v too.
+func relay(r io.Reader, w io.Writer, verbose, each bool, on *running, v *events) ([]result, error) {
 	var results []result
 	held := map[[2]string]*strings.Builder{}
 	// below has each test that has begun and not ended, and the seconds of
@@ -379,6 +398,7 @@ func relay(r io.Reader, w io.Writer, verbose, each bool, on *running) ([]result,
 			bw.WriteByte('\n')
 			continue
 		}
+		v.add(&e, line)
 		k := [2]string{e.Package, e.Test}
 		switch e.Action {
 		case "run":

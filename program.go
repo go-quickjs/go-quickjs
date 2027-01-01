@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"sync"
+
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 )
 
 // Program is a script compiled once, which any number of runtimes may then
@@ -45,6 +47,10 @@ func programForm(quirks bool) int {
 type CompileOption func(*compileConfig)
 
 type compileConfig struct {
+	// Nothing compares two: the equality function the compiler would make
+	// lies before package vm, whose code it moves (its layout lock).
+	_ [0]func()
+
 	strict bool
 	// hidden compiles for a runtime with a debugger as for any other
 	// (WithoutDebugger).
@@ -56,6 +62,8 @@ type compileConfig struct {
 	// its parameters end that came as another (hostaccess.FunctionBody).
 	functionBody bool
 	paramsEnd    int
+	// uncalled is the Runtime's.
+	uncalled regcomp.Uncalled
 }
 
 // WithOffset places the source within a larger file -- a script in an HTML
@@ -141,6 +149,12 @@ func (p *Program) code(r *Runtime) (*bytecodeFunc, error) {
 		// Code compiled for a debugger is the runtime's own, so the
 		// program is compiled for it each time it runs.
 		return compileScript(p.src, p.name, p.compileConfig, r.nodeQuirks, true)
+	}
+	if r.uncalled != regcomp.UncalledAge {
+		// Nor is code whose functions keep less than other runtimes'.
+		c := p.compileConfig
+		c.uncalled = r.uncalled
+		return compileScript(p.src, p.name, c, r.nodeQuirks, false)
 	}
 	c := &p.forms[programForm(r.nodeQuirks)]
 	c.once.Do(func() {

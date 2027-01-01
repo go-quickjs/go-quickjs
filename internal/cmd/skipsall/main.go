@@ -21,7 +21,9 @@
 //
 // A test is known by its name alone, a subtest's whole name: test2json
 // gives no package where the go command's -json does, and a lane's -v
-// output says it nowhere a test's lines can be told by. A test that
+// output says it nowhere a test's lines can be told by. Where some lanes run
+// other packages' tests too, which no other lane given does, -package names
+// the one whose tests the report is of. A test that
 // skipped as its parent did is no test of its own here: it never ran.
 package main
 
@@ -41,9 +43,10 @@ import (
 
 // event is a line of `go test -json`'s output, the fields read of it.
 type event struct {
-	Action string
-	Test   string
-	Output string
+	Action  string
+	Package string
+	Test    string
+	Output  string
 }
 
 // lane is what one lane's output says of its tests: which ran to an end
@@ -61,7 +64,9 @@ type lane struct {
 // then what it says.
 var message = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 
-func readLane(path string, r io.Reader) (*lane, error) {
+// readLane reads a lane's output, passing over the tests of a package
+// other than pkg where the output says one's and pkg is not "".
+func readLane(path, pkg string, r io.Reader) (*lane, error) {
 	l := &lane{
 		name:    strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
 		ran:     map[string]bool{},
@@ -79,6 +84,9 @@ func readLane(path string, r io.Reader) (*lane, error) {
 		}
 		var e event
 		if err := json.Unmarshal(line, &e); err != nil || e.Test == "" {
+			continue
+		}
+		if pkg != "" && e.Package != "" && e.Package != pkg {
 			continue
 		}
 		switch e.Action {
@@ -181,9 +189,10 @@ func compare(lanes []*lane, reviewed map[string]string) report {
 
 func main() {
 	list := flag.String("reviewed", filepath.Join("internal", "cmd", "skipsall", "reviewed.txt"), "the reviewed list: a test that skips everywhere by design, and why, a line each")
+	pkg := flag.String("package", "", "read the tests of this package alone, by its import path; output that names no package is taken for its")
 	flag.Parse()
 	if flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: skipsall [-reviewed FILE] LANE.json...")
+		fmt.Fprintln(os.Stderr, "usage: skipsall [-reviewed FILE] [-package PATH] LANE.json...")
 		os.Exit(2)
 	}
 	reviewed, err := readReviewed(*list)
@@ -198,7 +207,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "skipsall:", err)
 			os.Exit(2)
 		}
-		l, err := readLane(path, f)
+		l, err := readLane(path, *pkg, f)
 		f.Close()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "skipsall: %s: %v\n", path, err)

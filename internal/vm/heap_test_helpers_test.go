@@ -3,6 +3,8 @@ package vm
 import (
 	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // heapWeakObj tracks whether an engine-heap Object or String has been
@@ -10,12 +12,13 @@ import (
 // in engine-heap tests.
 type heapWeakObj struct {
 	collected bool
+	not       heap.Ref // the complement of its reference (Heap.OnStack)
 }
 
 // watchObject registers an engine-heap finalizer on o so tests can observe
 // whether o is reclaimed by CollectMajor.
 func watchObject(r *Runtime, o Object) *heapWeakObj {
-	w := &heapWeakObj{}
+	w := &heapWeakObj{not: ^heap.Ref(o)}
 	r.OnObjectCollected(o, func() { w.collected = true })
 	return w
 }

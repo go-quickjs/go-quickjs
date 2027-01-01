@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/go-quickjs/go-quickjs/internal/compiler/regcomp"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
@@ -35,6 +36,11 @@ var (
 	// it, and runs it as fast as any other runtime would. It returns a
 	// quickjs.Value.
 	EvalInternal func(rt any, name, src string) (any, error)
+	// SetUncalled sets what the functions a *quickjs.Runtime compiles from
+	// then on keep until their first calls: the test262 runner's, whose runs
+	// find what goes wrong in the first call of a function that has let go of
+	// its AST (-conformance.uncalled).
+	SetUncalled func(rt any, u regcomp.Uncalled)
 	// FunctionBody is the quickjs.CompileOption for a source that is one
 	// function expression in parentheses, `(function (`, parameters, `) {`, a
 	// body and `})`, whose body came as a text of its own: one that closes

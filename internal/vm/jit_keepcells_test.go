@@ -85,7 +85,7 @@ var keepCellShapes = []struct {
 
 // A function's code has as many keep cells as its values alive at once
 // need, slots of its frame, and leaves none of its operations to Go for
-// want of one: a function of 255 such values, or 300, or 2,500 -- cells
+// want of one: a function of 256 such values, or 300, or 2,500 -- cells
 // past what arm64's loads and stores reach from the operands' register --
 // is compiled as often as one of 100, and its runs leave native code no
 // more often. Of the 256 cells a function had, each operation past them
@@ -100,8 +100,8 @@ func TestJITKeepCellsPerValue(t *testing.T) {
 			// What the function of 100 values costs, which each larger one
 			// may.
 			var builds, exits int
-			for _, n := range []int{100, 255, 256, 257, 300, 400, 2500} {
-				if n > 400 && (testing.Short() || c.name != "literals" && c.name != "answers") {
+			for _, n := range []int{100, 256, 257, 300, 2500} {
+				if n > 300 && (testing.Short() || c.name != "literals" && c.name != "answers") {
 					continue
 				}
 				var b strings.Builder

@@ -65,11 +65,12 @@ func TestJITForInMarking(t *testing.T) {
 func jitForInChecked(t *testing.T) {
 	t.Helper()
 	r := jitAgreesForTest(t, forInSetup, forInRounds()...)
-	before := r.jit.goCalls
+	before, ran := r.jit.goCalls, jitRanForTest(t, r)
 	v, err := r.Run(compileForTest(t, `''+own(1000)`))
 	if err != nil || r.strGo(v.String()) != "3000" {
 		t.Fatalf("own(1000) = %v, %v", v, err)
 	}
+	ran()
 	// A thousand loops of three keys each: their cursors Go makes without
 	// a frame, their steps native code.
 	if n := r.jit.goCalls - before; n > 10 {

@@ -96,7 +96,7 @@ func CompileModule(prog *ast.Program, opts Options) (fn *bytecode.Function, info
 	rec, group := c.reg, c.astGroup
 	fn = c.done()
 	regTopCode(prog.Body, fn, rec)
-	regcomp.AgeASTs(group)
+	opts.Uncalled.Leave(group)
 	return fn, info, nil
 }
 
@@ -336,7 +336,7 @@ func compileModuleInit(prog *ast.Program, opts Options, info *ModuleInfo, script
 	rec, group := c.reg, c.astGroup
 	fn := c.done()
 	regTopCode(nil, fn, rec)
-	regcomp.AgeASTs(group)
+	opts.Uncalled.Leave(group)
 	return fn
 }
 

@@ -78,6 +78,41 @@ func startAging() {
 	})
 }
 
+// Uncalled is what the functions of a compile keep until their first calls.
+type Uncalled uint8
+
+const (
+	// UncalledAge has them keep their ASTs until the collector has run
+	// ASTAge times (AgeASTs), and freezes them then: the ordinary way.
+	UncalledAge Uncalled = iota
+	// UncalledReparse has them let go of their ASTs as the compile ends, so
+	// that every first call parses its function's text again.
+	UncalledReparse
+	// UncalledFreeze has them let go of their ASTs and be frozen as the
+	// compile ends, but for evaluated code's (ASTGroup's Whole), which let
+	// go of their ASTs alone: every other first call thaws its function too.
+	UncalledFreeze
+)
+
+// Leave has the functions of g, a compile's group, once its compile is done,
+// keep what u says until their first calls.
+func (u Uncalled) Leave(g *ASTGroup) {
+	if u == UncalledAge {
+		AgeASTs(g)
+		return
+	}
+	if g == nil {
+		return
+	}
+	g.dropASTs()
+	if u == UncalledFreeze && !g.Whole {
+		freezes.work.Lock()
+		defer freezes.work.Unlock()
+		for g.freeze(freezeBytes) {
+		}
+	}
+}
+
 // agingSentinel is garbage as soon as it is made: its finalizer runs after
 // the next collection, ages the groups and makes another.
 type agingSentinel struct{ _ *int }

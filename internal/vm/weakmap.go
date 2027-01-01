@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"math/bits"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -61,8 +62,15 @@ func (m *weakMap) TracePayload(v *heap.Visitor) {
 	}
 }
 
-func weakMapHash(k Value) uint32 {
-	return mixHash(uint64(k))
+// weakMapSlot is where in a table of mask+1 pairs the probe for the key k
+// begins: its reference by the golden ratio, the highest bits of the product.
+// Keys made one after another lie a constant way apart, or nearly, and come to
+// slots as far from each other as so many can: most probes end where they
+// begin, and one after another in the order of the keys. A hash that scatters
+// them had one probe in four go on at the next slot, which no processor
+// foresees. Nothing a host is sent becomes a key, so that it needs no salt.
+func weakMapSlot(k Value, mask int) int {
+	return int(uint32(k) * 0x9E3779B9 >> (uint(bits.LeadingZeros32(uint32(mask))) & 31))
 }
 
 func (m *weakMap) capEntries(h *heap.Heap) uint32 {
@@ -104,7 +112,7 @@ func (m *weakMap) rehash(r *Runtime, newCap uint32) bool {
 				continue
 			}
 			val := oldSlots[2*i+1]
-			slot := weakMapHash(Value(k)) & mask
+			slot := uint32(weakMapSlot(Value(k), int(mask)))
 			for newSlots[2*slot] != heap.Undefined {
 				slot = (slot + 1) & mask
 			}
@@ -139,7 +147,7 @@ func (m *weakMap) slots(r *Runtime) (*heap.ValueArrayHeader, []weakPair) {
 // find is where in the pairs s, of some room, the key k is, or -1.
 func (m *weakMap) find(s []weakPair, k Value) int {
 	mask := len(s) - 1
-	i := int(weakMapHash(k)) & mask
+	i := weakMapSlot(k, mask)
 	for range len(s) {
 		if at := s[i].key; at == k {
 			return i
@@ -157,7 +165,7 @@ func (m *weakMap) find(s []weakPair, k Value) int {
 func (m *weakMap) room(s []weakPair, k Value) (at int, had bool) {
 	mask := len(s) - 1
 	at = -1
-	i := int(weakMapHash(k)) & mask
+	i := weakMapSlot(k, mask)
 	for range len(s) {
 		ek := s[i].key
 		if ek == k {

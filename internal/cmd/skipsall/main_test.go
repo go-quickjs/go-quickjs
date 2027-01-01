@@ -15,7 +15,7 @@ func TestCompare(t *testing.T) {
 	t.Parallel()
 	read := func(name, src string) *lane {
 		t.Helper()
-		l, err := readLane(name+".json", strings.NewReader(src))
+		l, err := readLane(name+".json", "", strings.NewReader(src))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ not JSON
 func TestNoTestRan(t *testing.T) {
 	t.Parallel()
 	for _, src := range []string{"", "ok  \tgithub.com/go-quickjs/go-quickjs/internal/vm\t12.3s\n", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\n", `{"Action":"output","Output":"PASS\n"}`} {
-		if _, err := readLane("lane.json", strings.NewReader(src)); err == nil || !strings.Contains(err.Error(), "no test ran") {
+		if _, err := readLane("lane.json", "", strings.NewReader(src)); err == nil || !strings.Contains(err.Error(), "no test ran") {
 			t.Errorf("%q: %v", src, err)
 		}
 	}

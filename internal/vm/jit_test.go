@@ -6954,12 +6954,13 @@ func TestJITSSAMarkingBeginsBeforeWideConstruction(t *testing.T) {
 			t.Fatalf("round %d: sum(300) = %v, %v; interpreter %v", i, v, err, wv)
 		}
 	}
-	exits := r.jit.hosts
+	exits, ran := r.jit.hosts, jitRanForTest(t, r)
 	jitTestSwitch(t, func(jc *jitTestConfig) { jc.goCallWork = func() { *marking = 1 } })
 	v, err := r.Run(compileForTest(t, `sum(300)`))
 	if err != nil || v.Number() != wv.Number() {
 		t.Fatalf("sum(300) = %v, %v; interpreter %v", v, err, wv)
 	}
+	ran()
 	if n := r.jit.hosts - exits; n != 0 {
 		t.Fatalf("%d exits once the collector marked, not 0", n)
 	}

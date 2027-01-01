@@ -354,6 +354,12 @@ func TestMemoryLimitRequestsLetGo(t *testing.T) {
 			}
 			// A WeakRef keeps what it was made of until its turn ends.
 			r.endTurn()
+			if heapSteps.On && i%10 == 9 {
+				// A mark in steps that is long in ending lets no major
+				// collection end while code is made, and the code then holds
+				// the sites' last four classes, as below.
+				r.heap.CollectMajor()
+			}
 		}
 		stressRun(t, r, `for (let i = 0; i < 100; i++) turn(false)`)
 		r.heap.CollectMajor()
