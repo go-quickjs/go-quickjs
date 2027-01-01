@@ -684,7 +684,11 @@ func (r *Runtime) closeHeap() {
 // any other value nothing is kept (TestEndedValues).
 func (r *Runtime) keepThrown() {
 	if r.heap != nil && !r.heapClosed {
-		r.heap.VisitThrown(func(cell *heap.RootCell, val heap.Value) { cell.SetClosed(r.closedThrown(Value(val))) })
+		r.heap.VisitThrown(func(cell *heap.RootCell, val heap.Value) {
+			if !cell.Released() { // one that a scope has still was given them as it was released
+				cell.SetClosed(r.closedThrown(Value(val)))
+			}
+		})
 	}
 }
 

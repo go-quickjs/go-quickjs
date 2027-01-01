@@ -145,6 +145,7 @@ func (h *Heap) prepareAndTraceHandles(v *Visitor, mutateState bool) {
 	if mutateState && v.Sweeps() {
 		h.handlesSeen = len(h.handleVals)
 	}
+	h.scopes.trace(v, mutateState)
 }
 
 // --- HostRoots & RootCell (docs/engine-heap-design.md, "Public values") ---
@@ -171,9 +172,11 @@ type RootCell struct {
 	gen      uint32
 	released atomic.Bool
 	thrown   bool         // NoteThrown
-	holds    bool         // memory is held for the value, whose bytes the host was given (SetHolds)
+	scope    bool         // it is a scope's, which its values share (scopes.go), and has no slot
+	lent     uint8        // how many scopes have the value by this cell (Lend)
+	holds    bool         // memory is held for the value, or values of the scope, whose bytes the host was given (SetHolds)
 	closed   *ClosedError // of one thrown
-	next     *RootCell    // the next of its group, a ring, or nil where it is in none
+	next     *RootCell    // the next of its group, a ring, or nil where it is in none; of a scope's, what it was lent
 }
 
 // Released reports whether Release has already been called on this cell.
@@ -930,9 +933,14 @@ func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 	if cell == nil {
 		return
 	}
-	if !cell.released.CompareAndSwap(false, true) || h.closed {
-		return
+	if !cell.released.CompareAndSwap(false, true) || h.closed || cell.lent != 0 {
+		return // or the last scope that has it does the rest (CloseScope)
 	}
+	h.letGo(cell)
+}
+
+// letGo is the rest of ReleaseHostRoot.
+func (h *Heap) letGo(cell *RootCell) {
 	if s := h.hostRoots.at(cell.slot); s != nil && s.inUse && s.gen == cell.gen && s.grouped && s.first == notFirst {
 		cell.leave()
 	}
@@ -1518,6 +1526,7 @@ func (h *Heap) ForEachHostRoot(fn func(Value)) {
 			}
 		}
 	}
+	h.scopes.each(fn)
 }
 
 // RootState is what the table of the host's values has of one slot, for a test to print of

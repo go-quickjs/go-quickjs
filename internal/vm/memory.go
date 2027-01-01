@@ -884,6 +884,9 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		})
 	}
 	m.drain("a host's root")
+	if r.heap != nil && !r.heapClosed {
+		m.total += r.heap.ScopeBytes()
+	}
 	m.total += int64(cap(r.keyStrings)) * int64(unsafe.Sizeof(String(0)))
 	m.dictKept()
 	return m.total

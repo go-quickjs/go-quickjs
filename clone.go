@@ -202,7 +202,7 @@ func (r *Runtime) vmCodec(c *CloneCodec) *vm.Codec {
 				return vm.Undefined, err
 			}
 			if v.closed() {
-				return vm.Undefined, ErrClosed
+				return vm.Undefined, v.closedErr()
 			}
 			return r.vmValue(v), nil
 		}

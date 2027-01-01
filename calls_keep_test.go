@@ -11,8 +11,16 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
 )
 
+// givesOfScope are the calls of TestCallsKeepWhatTheyWorkOn that give a value of the scope
+// that what they work on is of.
+var givesOfScope = map[string]bool{
+	"Get of a getter": true, "Get of a proxy": true, "Index": true, "Call": true, "CallWithThis": true,
+	"Call of a bound function": true, "CallContext": true, "New": true, "Await of a promise": true, "Await of a thenable": true,
+}
+
 // TestCallsKeepWhatTheyWorkOn goes through the calls into the runtime that may run a
-// script: what a call works on is its own until it ends.
+// script: what a call works on is its own until it ends, and so are values of a scope
+// that ends meanwhile.
 func TestCallsKeepWhatTheyWorkOn(t *testing.T) {
 	t.Parallel()
 	type given = []quickjs.Value
@@ -182,47 +190,62 @@ func TestCallsKeepWhatTheyWorkOn(t *testing.T) {
 			return text(re.Eval(`a`))
 		}},
 	} {
-		rt := quickjs.New()
-		var vals given
-		dropped := false
-		drop := func() {
-			if dropped {
-				return
+		for _, scoped := range []bool{false, true} {
+			rt := quickjs.New()
+			var vals given
+			s := rt.NewScope()
+			dropped := false
+			drop := func() {
+				if dropped {
+					return
+				}
+				dropped = true
+				if scoped {
+					s.Close()
+				}
+				for _, v := range vals {
+					v.Release()
+				}
+				rt.GC()
+				mustEval(t, rt, fmt.Sprintf(`
+					for (let i = 0; i < %d; i++) others.push(Promise.resolve(i));
+					for (let i = 0; i < %d; i++) others.push({ a: i, b: i, c: i }, "s" + i);
+					0`, apitest.Fewer(20000, 500), apitest.Fewer(4000, 200)))
 			}
-			dropped = true
-			for _, v := range vals {
-				v.Release()
-			}
-			rt.GC()
-			mustEval(t, rt, fmt.Sprintf(`
-				for (let i = 0; i < %d; i++) others.push(Promise.resolve(i));
-				for (let i = 0; i < %d; i++) others.push({ a: i, b: i, c: i }, "s" + i);
-				0`, apitest.Fewer(20000, 500), apitest.Fewer(4000, 200)))
-		}
-		if err := rt.Set("drop", drop); err != nil {
-			t.Fatal(err)
-		}
-		list := mustEval(t, rt, fmt.Sprintf(`var out, settle, made, others = [], n = %d;
-			for (let i = 0; i < n; i++) {
-				({ a: i }), new Promise(f => i);
-				if (i === n / 2) made = %s;
-			}
-			made`, apitest.Fewer(4000, 400), c.src))
-		mustEval(t, rt, `made = null; 0`)
-		for i := range list.Len() {
-			v, err := list.Index(i)
-			if err != nil {
+			if err := rt.Set("drop", drop); err != nil {
 				t.Fatal(err)
 			}
-			vals = append(vals, v)
+			list := mustEval(t, rt, fmt.Sprintf(`var out, settle, made, others = [], n = %d;
+				for (let i = 0; i < n; i++) {
+					({ a: i }), new Promise(f => i);
+					if (i === n / 2) made = %s;
+				}
+				made`, apitest.Fewer(4000, 400), c.src))
+			mustEval(t, rt, `made = null; 0`)
+			for i := range list.Len() {
+				v, err := list.Index(i)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scoped {
+					in := s.Value(v)
+					v.Release()
+					v = in
+				}
+				vals = append(vals, v)
+			}
+			list.Release()
+			want := c.want
+			if scoped && givesOfScope[c.name] {
+				want = "quickjs: the scope of the value has ended"
+			}
+			if got := c.call(rt, vals, drop); got != want {
+				t.Errorf("%s, scoped %v: %s, want %s", c.name, scoped, got, want)
+			}
+			if !dropped {
+				t.Errorf("%s: nothing was released", c.name)
+			}
+			rt.Close()
 		}
-		list.Release()
-		if got := c.call(rt, vals, drop); got != c.want {
-			t.Errorf("%s: %s, want %s", c.name, got, c.want)
-		}
-		if !dropped {
-			t.Errorf("%s: nothing was released", c.name)
-		}
-		rt.Close()
 	}
 }

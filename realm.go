@@ -45,7 +45,7 @@ func (r *Runtime) NewRealm(opts ...RealmOption) (_ *Realm, err error) {
 	if c.sandbox != nil {
 		if c.sandbox.closed() {
 			g.Complete()
-			return nil, ErrClosed
+			return nil, c.sandbox.closedErr()
 		}
 		if c.sandbox.rt != r.rt || !c.sandbox.v.IsObject() {
 			g.Complete()

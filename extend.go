@@ -339,7 +339,8 @@ func (r *Runtime) NewBytes(b []byte) Value {
 // runtime is closed; copy what is to last. A Value that is only dropped keeps
 // the memory until the runtime is closed; a runtime that is never closed keeps
 // it for as long as the process runs. So a function that is done with the bytes
-// of its argument calls Release.
+// of its argument calls Release. Asked of a value of a Scope, they last until the
+// scope ends.
 func (v Value) Bytes() ([]byte, bool) {
 	if v.readable() {
 		b, has, read := v.rt.ReadBytes(v.v, v.root)

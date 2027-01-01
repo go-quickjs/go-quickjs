@@ -147,6 +147,7 @@ type Heap struct {
 	handleAtoms     []uint32
 	handleAtomHigh  int
 	hostRoots       hostRootTable
+	scopes          scopeTable
 	hostRootGoGCs   atomic.Uint64
 	bgGoGCDone      atomic.Bool
 	waits           atomic.Bool // something may wait for a safepoint (Waits)

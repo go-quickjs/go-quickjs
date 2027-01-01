@@ -12,7 +12,7 @@ import "github.com/go-quickjs/go-quickjs/internal/heap"
 // nothing, and its caller enters and reads from the start: a getter, a class that
 // answers for itself, a name nobody has used yet, a collection that waits for a
 // safepoint, a runtime that has unwound.
-func (r *Runtime) ReadProp(v Value, name string) (got Value, root *heap.RootCell, ok bool) {
+func (r *Runtime) ReadProp(v Value, of *heap.RootCell, name string) (got Value, root *heap.RootCell, ok bool) {
 	if !v.IsObject() || !r.beginRead() {
 		return Undefined, nil, false
 	}
@@ -20,7 +20,7 @@ func (r *Runtime) ReadProp(v Value, name string) (got Value, root *heap.RootCell
 	defer r.endRead(&read)
 	if key, known := r.atoms.hostAtomKnown(name); known {
 		if got, ok = r.readPlain(v.Object(), key); ok && got.NeedsHostRoot() {
-			root, ok = r.readRoot(got)
+			root, ok = r.readRoot(got, of)
 		}
 	}
 	read = true
@@ -28,17 +28,30 @@ func (r *Runtime) ReadProp(v Value, name string) (got Value, root *heap.RootCell
 }
 
 // ReadIndex is ReadProp of an index.
-func (r *Runtime) ReadIndex(v Value, i uint32) (got Value, root *heap.RootCell, ok bool) {
+func (r *Runtime) ReadIndex(v Value, of *heap.RootCell, i uint32) (got Value, root *heap.RootCell, ok bool) {
 	if i >= atomIndexTag || !v.IsObject() || !r.beginRead() {
 		return Undefined, nil, false
 	}
 	read := false
 	defer r.endRead(&read)
 	if got, ok = r.readPlain(v.Object(), indexAtomOf(i)); ok && got.NeedsHostRoot() {
-		root, ok = r.readRoot(got)
+		root, ok = r.readRoot(got, of)
 	}
 	read = true
 	return got, root, ok // gcroot: as ReadProp's
+}
+
+// ReadRoot makes another root for v, which the host has in a scope, as ReadProp makes one for
+// what it reads, and reports whether it did: else its caller enters and makes it there.
+func (r *Runtime) ReadRoot(v Value) (root *heap.RootCell, ok bool) {
+	if !r.beginRead() {
+		return nil, false
+	}
+	read := false
+	defer r.endRead(&read)
+	root, ok = r.readRoot(v, nil)
+	read = true
+	return root, ok
 }
 
 // readRoot is the root of got, which a read has found and gives to the host.
@@ -47,7 +60,11 @@ func (r *Runtime) ReadIndex(v Value, i uint32) (got Value, root *heap.RootCell, 
 // the cycle of Go's that is to tell which of them it has dropped, comes at the end of an
 // entry. So none is made here while that is late (Behind), and what is asked for from now
 // on has the next read enter (beginRead): it waits for one call and no more.
-func (r *Runtime) readRoot(got Value) (root *heap.RootCell, ok bool) {
+func (r *Runtime) readRoot(got Value, of *heap.RootCell) (root *heap.RootCell, ok bool) {
+	if of != nil && of.IsScope() {
+		r.heap.KeepInScope(of, got.HeapValue())
+		return of, true
+	}
 	if r.entryDepth == 1 && r.heap.Behind() {
 		return nil, false
 	}

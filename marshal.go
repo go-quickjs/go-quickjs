@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -376,8 +377,9 @@ func (e *crossedError) Unwrap() error { return e.cause }
 
 // wrapGoFunc makes a Go function callable from JavaScript.
 //
-// Two shapes get special treatment. A first parameter of type *Runtime receives
-// the runtime so the function can call back into the engine, and a final result
+// Three shapes get special treatment. A first parameter of type *Runtime receives
+// the runtime so the function can call back into the engine, one of type *Scope
+// a scope that has the arguments and ends with the call, and a final result
 // of type error becomes a thrown exception rather than a returned value.
 //
 // Not inlined: its closure is known by its name (vm's holdsNothing).
@@ -387,8 +389,9 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	t := fv.Type()
 
 	wantsRuntime := t.NumIn() > 0 && t.In(0) == reflect.TypeOf((*Runtime)(nil))
+	wantsScope := t.NumIn() > 0 && t.In(0) == reflect.TypeOf((*Scope)(nil))
 	firstArg := 0
-	if wantsRuntime {
+	if wantsRuntime || wantsScope {
 		firstArg = 1
 	}
 	returnsError := t.NumOut() > 0 && t.Out(t.NumOut()-1) == reflect.TypeOf((*error)(nil)).Elem()
@@ -408,14 +411,22 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 
 	native := func(callRT *vm.Runtime, this vm.Value, args []vm.Value, open bool) (vm.Value, error) {
 		in := make([]reflect.Value, 0, max(t.NumIn(), firstArg+len(args)))
-		if wantsRuntime {
+		var of *heap.RootCell
+		if wantsRuntime || wantsScope {
 			// The function is given the Runtime the host made, so that what
 			// it compiles is compiled as that runtime compiles.
 			host, _ := callRT.Host.(*Runtime)
 			if host == nil {
 				host = &Runtime{rt: callRT}
 			}
-			in = append(in, reflect.ValueOf(host))
+			if wantsScope {
+				s := host.NewScope()
+				defer s.closeInCall() // once the result has been converted
+				of = s.s.Cell()
+				in = append(in, reflect.ValueOf(s))
+			} else {
+				in = append(in, reflect.ValueOf(host))
+			}
 		}
 		for i := 0; i < arity; i++ {
 			pt := t.In(firstArg + i)
@@ -426,7 +437,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 				av = vm.Undefined
 			}
 			dst := reflect.New(pt).Elem()
-			if err := decodeInto(callRT, av, dst); err != nil {
+			if err := decodeInto(callRT, of, av, dst); err != nil {
 				return vm.Undefined, callRT.ThrowTypeError(
 					"argument %d: %s", i+1, err.Error())
 			}
@@ -435,7 +446,7 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		if variadic {
 			for i := arity; i < len(args); i++ {
 				dst := reflect.New(restElem).Elem()
-				if err := decodeInto(callRT, args[i], dst); err != nil {
+				if err := decodeInto(callRT, of, args[i], dst); err != nil {
 					return vm.Undefined, callRT.ThrowTypeError(
 						"argument %d: %s", i+1, err.Error())
 				}
@@ -502,34 +513,36 @@ func (v Value) Decode(dst any) (err error) {
 		return fmt.Errorf("quickjs: Decode requires a non-nil pointer, got %T", dst)
 	}
 	if v.closed() {
-		return ErrClosed
+		return v.closedErr()
 	}
 	if v.rt == nil {
-		return decodeInto(nil, v.v, rv.Elem()) // gcroot: with no runtime there is no exception
+		return decodeInto(nil, nil, v.v, rv.Elem()) // gcroot: with no runtime there is no exception
 	}
 	var g vm.EntryGuard
 	_, ok := v.enterHost(true, &g)
 	if !ok {
-		return ErrClosed
+		return v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	// The one way out: what a getter or a conversion threw is held for the host.
-	err = heldThrown(v.rt, decodeInto(v.rt, v.v, rv.Elem()))
+	err = heldThrown(v.rt, decodeInto(v.rt, v.root, v.v, rv.Elem()))
 	g.Complete()
 	return err
 }
 
-// decodeInto converts one value into a settable destination. rt is nil for
+// decodeInto converts one value into a settable destination. What it gives the
+// host is of the scope that has the cell of, if it is a scope's. rt is nil for
 // the zero Value, which is the number zero: decoding a number needs no
 // runtime but to make its string.
-func decodeInto(rt *vm.Runtime, val vm.Value, dst reflect.Value) error {
-	d := decoder{rt: rt}
+func decodeInto(rt *vm.Runtime, of *heap.RootCell, val vm.Value, dst reflect.Value) error {
+	d := decoder{rt: rt, of: of}
 	return d.at(val, dst, 0)
 }
 
 // A decoder converts one value, with what it refers to.
 type decoder struct {
 	rt *vm.Runtime
+	of *heap.RootCell
 }
 
 // toNumber is rt's ToNumber, a number's its own.
@@ -553,7 +566,7 @@ func (d *decoder) at(val vm.Value, dst reflect.Value, depth int) error {
 	// A destination of type Value or any takes the value as-is.
 	switch dst.Type() {
 	case valueType:
-		dst.Set(reflect.ValueOf(wrapValue(rt, val)))
+		dst.Set(reflect.ValueOf(wrapOf(rt, d.of, val)))
 		return nil
 	}
 	if dst.Kind() == reflect.Interface && dst.NumMethod() == 0 {
@@ -775,7 +788,7 @@ func (d *decoder) natural(val vm.Value, depth int) (any, error) {
 	}
 	if rt.IsCallable(val) {
 		// A function has no natural Go form, so it stays a Value.
-		return wrapValue(rt, val), nil
+		return wrapOf(rt, d.of, val), nil
 	}
 	return d.naturalDict(val, depth)
 }

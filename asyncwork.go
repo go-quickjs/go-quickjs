@@ -291,7 +291,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	}
 	host, _ := v.rt.Host.(*Runtime)
 	if host == nil || v.closed() || host.rt == nil {
-		return Value{}, ErrClosed
+		return Value{}, v.closedErr()
 	}
 	if host.rt.Running() {
 		return Value{}, errors.New("quickjs: Await called while a script is running")
@@ -336,7 +336,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 		if host.closed || host.rt == nil {
 			return Value{}, ErrClosed
 		}
-		if out, settled, err := host.settled(p); settled {
+		if out, settled, err := v.settled(host, p); settled {
 			return out, err
 		}
 		if !host.Busy() {
@@ -356,8 +356,8 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	}
 }
 
-// settled is what Await returns for the promise p, once it has settled.
-func (r *Runtime) settled(p Value) (_ Value, settled bool, err error) {
+// settled is what Await of v returns for the promise p, once it has settled.
+func (v Value) settled(r *Runtime, p Value) (_ Value, settled bool, err error) {
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
 	res, settled, rejected, _ := r.rt.PromiseResult(p.v)
@@ -368,5 +368,5 @@ func (r *Runtime) settled(p Value) (_ Value, settled bool, err error) {
 	case rejected:
 		return Value{}, true, r.wrapError(r.rt.ThrowValue(res))
 	}
-	return wrapValue(r.rt, res), true, nil
+	return v.give(res), true, nil
 }

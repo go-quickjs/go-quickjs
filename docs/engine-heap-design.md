@@ -1069,7 +1069,7 @@ structure that can hold one follows exactly one of these rules:
 | **cleared** | Emptied at every collection, minor ones included. |
 | **job** | The references of a [background compile](#background-compiles), listed when it is handed over. |
 | **scoped** | Lives within one Go call: on [the goroutine's stack](#the-goroutines-stack), or [held](#what-gos-memory-holds). |
-| **handle** | A [public value](#public-values): a slot of `hostRoots`. |
+| **handle** | A [public value](#public-values): a slot of `hostRoots`, or a place in a [scope's](#scopes) block. |
 
 **What a minor collection may skip.** A collection makes every survivor old.
 So whatever it visited holds only old references when it ends, until somebody
@@ -1308,7 +1308,8 @@ The roots are:
 - the arguments of calls Go makes (`argStack`);
 - the handles, and what Go's memory [says it holds](#what-gos-memory-holds);
 - the [goroutine's stack](#the-goroutines-stack), word by word;
-- the slots of `hostRoots`, for [public values](#public-values);
+- the slots of `hostRoots` and the blocks of the open [scopes](#scopes), for
+  [public values](#public-values);
 - the runtime's fields whose rule is *root*, the job queue among them;
 - the [records that are roots](#records);
 - the save slots of a RegExp or string routine that is running;
@@ -3313,6 +3314,42 @@ so. The engine's own callbacks and payloads never use a `RootCell`; they are
 [traced](#payloads), and so is what [WebAssembly](#webassembly) holds
 (`TestHeapHostRootCycle`).
 
+### Scopes
+
+A `Scope` has values that the host lets go of together
+([scopes.go](../internal/heap/scopes.go)). Nothing is made for each of them: no cell, no
+slot and no weak pointer, so that Go's collector has nothing to find out.
+
+- **The cell** is one for all the values of a scope, and lies in the `Scope` itself. Its
+  end marks it as released, and by that all the values and their copies have ended: each
+  method asks the cell first, as it does of a value that was released. No place is used
+  again under a cell that is alive, and no value names a place, so there is no
+  generation to compare.
+- **The values** lie in blocks of seven, 64 bytes each, which a scope has in a list
+  and gives back to a free list as it ends. The blocks are in chunks of 128, in memory
+  where Go's collector finds no pointer. They are not on the handle stack, which a
+  call cuts back to where it was as it ends: a value read within a call from a scope
+  that was there before it stays (`TestScopeWithinACall`).
+- **The heap knows blocks and not scopes.** A major collection visits the blocks in use,
+  a minor one those alone that were given something since the last (`grown`): with
+  100,000 scopes open it visits none of theirs (`TestScopesAreSeenOnce`). A chunk of
+  which no block is in use is given back at a major collection, where most blocks are free
+  (`TestScopesTakeLittle`). The memory limit counts the blocks.
+- **What a scope is lent.** An ordinary value that `Scope.Value` is given has a cell of
+  its own already. The scope names that cell, for the first such value, and keeps it by a
+  Go pointer, so that neither its beginning nor its end takes the runtime. A `Release` of
+  the value meanwhile marks the cell, and its slot is let go of as the last scope that it
+  was lent to ends (`lent`, which counts to 255). A second value gets a place in a block, as
+  does one that so many scopes have already (`TestManyScopesOfOneValue`).
+- **A scope that is forgotten,** open and with nothing of the host's naming it, leaves its
+  blocks and what they name, until the runtime is closed: nothing looks for it. Of a
+  value it was lent it leaves nothing, unless the host has called that one's `Release`:
+  then that one's slot stays as well.
+
+`Value.Keep` gives a scope's value a cell and a slot of its own. What is got from a scope's
+value is the scope's, and where the scope has ended during the call nothing is kept for it
+(`TestScopeEndsWithinACall`).
+
 ### Values a host has dropped
 
 A slot is freed when Go finds its cell unreachable, and that takes a Go
@@ -4165,7 +4202,9 @@ that goes back to the system, so the runtime holds the memory from the first `By
 asked and were not released; the root cell of each says that it has. One that is dropped and not
 released leaves the number as it is, and nothing else of its own: its memory stays until the
 runtime is closed, and counts against the memory limit (`TestBytesOfAMemory`,
-`TestBytesAreHeldOnce`, `TestHeldBytesCount`). `Runtime.Bytes` of the engine holds nothing, and
+`TestBytesAreHeldOnce`, `TestHeldBytesCount`). The values of a [scope](#scopes) share their cell,
+so which memories they have asked for is noted by that cell (`scopeHolds`), each once, and the
+scope's end takes them all back (`TestBytesOfAScope`). `Runtime.Bytes` of the engine holds nothing, and
 is for a built-in that is done with the bytes before it returns.
 
 ---

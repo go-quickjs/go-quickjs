@@ -432,3 +432,119 @@ func TestStdlibHoldsNoMemory(t *testing.T) {
 		t.Errorf("stdlib: %d memories are held, %d at the most between, want none", memories, most)
 	}
 }
+
+// TestBytesOfAScope: the memories whose bytes the values of a scope have asked for are held,
+// each once for all of them, until the scope ends, and no longer.
+func TestBytesOfAScope(t *testing.T) {
+	t.Parallel()
+	type host struct {
+		rt      *quickjs.Runtime
+		s       *quickjs.Scope
+		a, b    quickjs.Value
+		expects func(when string, memories, values int)
+	}
+	eval := func(t *testing.T, rt *quickjs.Runtime, src string) quickjs.Value {
+		t.Helper()
+		v, err := rt.Eval(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	bytes := func(t *testing.T, v quickjs.Value, err error) {
+		t.Helper()
+		if b, ok := v.Bytes(); err != nil || !ok || len(b) != 65536 {
+			t.Errorf("%d bytes, %t, %v", len(b), ok, err)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		run  func(t *testing.T, h host)
+	}{
+		{"of the one value it was lent", func(t *testing.T, h host) {
+			bytes(t, h.s.Value(h.a), nil)
+			h.expects("asked", 1, 1)
+			h.s.Close()
+		}},
+		{"which the host released", func(t *testing.T, h host) {
+			in := h.s.Value(h.a)
+			bytes(t, h.a, nil)
+			bytes(t, in, nil)
+			h.expects("asked of both", 1, 2)
+			h.a.Release()
+			h.expects("its own released", 1, 1)
+			bytes(t, in, nil)
+			h.s.Close()
+		}},
+		{"of many values of two memories", func(t *testing.T, h host) {
+			list := h.s.Value(eval(t, h.rt, `[a, new Uint8Array(a), b, new DataView(b), new Uint8Array(4)]`))
+			for range 3 {
+				for i := range 4 {
+					v, err := list.Index(i)
+					bytes(t, v, err)
+				}
+			}
+			own, _ := list.Index(4)
+			if b, ok := own.Bytes(); !ok || len(b) != 4 {
+				t.Errorf("of its own buffer: %d, %t", len(b), ok)
+			}
+			h.expects("asked", 2, 2)
+			bytes(t, h.b, nil)
+			other := h.rt.NewScope()
+			bytes(t, other.Value(h.b), nil)
+			h.expects("asked by a Value and another scope", 2, 4)
+			h.s.Close()
+			h.expects("the first ended", 1, 2)
+			other.Close()
+			h.expects("the other ended", 1, 1)
+			h.b.Release()
+		}},
+		{"of one taken out of it", func(t *testing.T, h host) {
+			in := h.s.Value(h.a)
+			bytes(t, in, nil)
+			kept := in.Keep()
+			bytes(t, kept, nil)
+			h.expects("asked of both", 1, 2)
+			h.s.Close()
+			h.expects("the scope ended", 1, 1)
+			bytes(t, kept, nil)
+			kept.Release()
+		}},
+		{"of a function's", func(t *testing.T, h host) {
+			h.rt.Set("f", func(s *quickjs.Scope, v, w quickjs.Value) {
+				bytes(t, v, nil)
+				bytes(t, w, nil)
+				h.expects("in the function", 2, 2)
+			})
+			eval(t, h.rt, `f(a, b)`)
+			h.s.Close()
+		}},
+		{"of a closed runtime", func(t *testing.T, h host) {
+			bytes(t, h.s.Value(h.a), nil)
+			h.rt.Close()
+			h.expects("closed", 0, 0)
+			h.s.Close()
+		}},
+		{"of a runtime closed by its script", func(t *testing.T, h host) {
+			bytes(t, h.s.Value(h.a), nil)
+			h.rt.Set("close", func() { h.rt.Close(); h.s.Close() })
+			h.rt.Eval(`close()`)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rt := newRuntime(t)
+			inner := hostaccess.VM(rt)
+			h := host{rt: rt, s: rt.NewScope(), expects: func(when string, memories, values int) {
+				t.Helper()
+				if m, n := inner.BytesHeld(); m != memories || n != values {
+					t.Errorf("%s: %d memories are held for %d, want %d for %d", when, m, n, memories, values)
+				}
+			}}
+			h.a = eval(t, rt, `var a = new WebAssembly.Memory({initial: 1, maximum: 4}).buffer; a`)
+			h.b = eval(t, rt, `var b = new WebAssembly.Memory({initial: 1, maximum: 4, shared: true}).buffer; b`)
+			c.run(t, h)
+			h.expects("at the end", 0, 0)
+		})
+	}
+}

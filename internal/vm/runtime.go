@@ -681,6 +681,9 @@ type runtimeTail struct {
 	// bytes of, each held once, by how many values that it has not released
 	// (HeldBytes).
 	holds map[HostHeld]int
+	// scopeHolds is which of these the values of each open scope have asked for,
+	// by the cell that they share.
+	scopeHolds map[*heap.RootCell]map[HostHeld]struct{}
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

@@ -93,6 +93,8 @@ import (
 type Runtime struct {
 	rt     *vm.Runtime
 	closed bool
+	// scopes is how many of its scopes have not ended.
+	scopes int
 	// broken says a panic broke the runtime, which closeBroken closed.
 	broken bool
 	// ctx is the runtime's lifetime, which Close ends.
@@ -885,7 +887,8 @@ func (r *Runtime) Context() context.Context {
 // too, and its other methods return ErrClosed.
 var ErrMemoryLimit = vm.ErrMemoryLimit
 
-// ErrClosed is returned by a Runtime that has been closed.
+// ErrClosed is returned by a Runtime that has been closed, and by a Value that was
+// released or whose Scope has ended, whose error says so and wraps this one.
 var ErrClosed = errors.New("quickjs: runtime is closed")
 
 // ErrModuleExists is why EvalModule refuses a specifier: the runtime has a
@@ -1416,7 +1419,7 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
-	if got, root, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
+	if got, root, ok := r.rt.ReadProp(vmObj(r.rt.Global()), nil, name); ok {
 		return Value{v: got, root: root, rt: r.rt}, nil
 	}
 	var g vm.EntryGuard

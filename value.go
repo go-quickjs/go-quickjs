@@ -94,7 +94,7 @@ func (k Kind) String() string {
 // until Go's collector has found that the host dropped it, or Release is
 // called. One that a Go function given to the script captured is kept for as
 // long as the script has the function: a function that captured its own object
-// keeps it until the Runtime is closed.
+// keeps it until the Runtime is closed. A value of a Scope is kept until that ends.
 //
 // The zero Value is the number zero, wherever it goes: handed to the engine --
 // Set, a call's arguments, a Go function's result, a struct's field -- it is 0,
@@ -136,7 +136,7 @@ func (v Value) checkIncoming(rt *vm.Runtime) error {
 		return ErrForeignValue
 	}
 	if v.closed() {
-		return ErrClosed
+		return v.closedErr()
 	}
 	return nil
 }
@@ -189,8 +189,10 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 // as those of a closed runtime's values do (Value) -- with ErrClosed, or with
 // what cannot be taken for an answer -- and passing one to the runtime is
 // ErrClosed.
+//
+// A value of a Scope ends with that, and Release does nothing with it.
 func (v Value) Release() {
-	if v.root != nil && v.rt != nil {
+	if v.root != nil && v.rt != nil && !v.root.IsScope() {
 		v.rt.BeginUse()
 		defer v.rt.EndUse()
 		v.rt.ReleaseHostValue(v.root, v.v)
@@ -457,8 +459,11 @@ func (v Value) StrictEqual(other Value) bool {
 // Equal reports whether two values are == to each other, applying the coercion
 // rules that the loose equality operator uses.
 func (v Value) Equal(other Value) (_ bool, err error) {
-	if v.closed() || other.closed() {
-		return false, ErrClosed
+	if v.closed() {
+		return false, v.closedErr()
+	}
+	if other.closed() {
+		return false, other.closedErr()
 	}
 	rt := v.rt
 	if rt == nil {
@@ -531,7 +536,7 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 // Get reads a property.
 func (v Value) Get(name string) (_ Value, err error) {
 	if v.readable() {
-		got, root, ok := v.rt.ReadProp(v.v, name)
+		got, root, ok := v.rt.ReadProp(v.v, v.root, name)
 		v.keep()
 		if ok {
 			return Value{v: got, root: root, rt: v.rt}, nil
@@ -540,7 +545,7 @@ func (v Value) Get(name string) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
-		return Value{}, ErrClosed
+		return Value{}, v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	res, err := v.rt.GetProp(v.v, v.rt.Intern(name))
@@ -554,7 +559,7 @@ func (v Value) Get(name string) (_ Value, err error) {
 		return Value{}, wrapThrown(v.rt, err)
 	}
 	g.Complete()
-	return wrapValue(v.rt, res), nil
+	return v.give(res), nil
 }
 
 // Set writes a property, converting the Go value with Encode's rules.
@@ -569,7 +574,7 @@ func (v Value) Set(name string, val any) (err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
-		return ErrClosed
+		return v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	encoded, err := encodeValue(v.rt, val)
@@ -596,7 +601,7 @@ func (v Value) Set(name string, val any) (err error) {
 // Index reads an array element.
 func (v Value) Index(i int) (_ Value, err error) {
 	if v.readable() && uint(i) < 1<<31 {
-		got, root, ok := v.rt.ReadIndex(v.v, uint32(i))
+		got, root, ok := v.rt.ReadIndex(v.v, v.root, uint32(i))
 		v.keep()
 		if ok {
 			return Value{v: got, root: root, rt: v.rt}, nil
@@ -605,7 +610,7 @@ func (v Value) Index(i int) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
-		return Value{}, ErrClosed
+		return Value{}, v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	res, err := v.rt.GetProp(v.v, v.rt.IndexKey(i))
@@ -619,7 +624,7 @@ func (v Value) Index(i int) (_ Value, err error) {
 		return Value{}, wrapThrown(v.rt, err)
 	}
 	g.Complete()
-	return wrapValue(v.rt, res), nil
+	return v.give(res), nil
 }
 
 // Len returns an array's length, or 0 for a value that is not array-like.
@@ -628,7 +633,7 @@ func (v Value) Len() int {
 		return 0
 	}
 	if v.readable() {
-		got, _, ok := v.rt.ReadProp(v.v, "length")
+		got, _, ok := v.rt.ReadProp(v.v, v.root, "length")
 		v.keep()
 		if ok && got.IsNumber() {
 			return lenOf(got.Number())
@@ -694,7 +699,7 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
-		return Value{}, ErrClosed
+		return Value{}, v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	if !v.rt.IsCallable(v.v) {
@@ -707,7 +712,7 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 	}
 	if this.closed() {
 		g.Complete()
-		return Value{}, ErrClosed
+		return Value{}, this.closedErr()
 	}
 	sc := v.rt.Heap().OpenHandleScope()
 	v.rt.Heap().PinValue(v.v.HeapValue())
@@ -737,7 +742,7 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	out := wrapValue(v.rt, res)
+	out := v.give(res)
 	if !v.rt.HeapClosed() {
 		v.rt.Heap().CloseHandleScope(sc)
 	}
@@ -783,7 +788,7 @@ func (v Value) New(args ...any) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
-		return Value{}, ErrClosed
+		return Value{}, v.closedErr()
 	}
 	defer g.ExitTo(&err)
 	sc := v.rt.Heap().OpenHandleScope()
@@ -812,7 +817,7 @@ func (v Value) New(args ...any) (_ Value, err error) {
 		g.Complete()
 		return Value{}, wrapThrown(v.rt, err)
 	}
-	out := wrapValue(v.rt, res)
+	out := v.give(res)
 	if !v.rt.HeapClosed() {
 		v.rt.Heap().CloseHandleScope(sc)
 	}

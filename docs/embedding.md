@@ -52,6 +52,19 @@ rt.Set("applyTwice", func(r *quickjs.Runtime, fn quickjs.Value, v int) (int, err
 rt.Eval(`applyTwice(n => n + 3, 1)`) // 7
 ```
 
+With a `*quickjs.Scope` there instead, the arguments are values of a
+[scope](#what-a-read-costs) that ends with the call, and so is what the function gets
+from them. That is for a function that is called very often and keeps none of its
+arguments; one that it does keep it takes out by `Keep`. What a call from a script costs,
+of a function that is given an object and reads two properties of it:
+
+| it reads | with a `*Scope` | with `Value`s alone |
+| --- | --- | --- |
+| an object and a string | 0.33 µs, 176 bytes | 0.41 µs, 258 bytes |
+| two numbers | 0.28 µs, 176 bytes | 0.28 µs, 138 bytes |
+
+(An AMD Ryzen Threadripper PRO 9985WX under Linux, one CPU. The bytes are on Go's heap.)
+
 ### Sequences
 
 A Go function that returns an `iter.Seq` hands script an iterator, which
@@ -390,8 +403,47 @@ Decoding into `any` produces the natural Go form: `nil`, `bool`, `float64`,
 
 ### What a read costs
 
-A host that wants more than a few values takes what is in them into Go, and does
-not keep the `Value`s:
+A host that reads a lot reads within a scope, whose values it lets go of together:
+
+```go
+func titles(rt *quickjs.Runtime, answer quickjs.Value) ([]string, error) {
+    s := rt.NewScope()
+    defer s.Close()
+    list := s.Value(answer) // and what is got from list is a value of s too
+    out := make([]string, list.Len())
+    for i := range out {
+        item, err := list.Index(i)
+        if err != nil {
+            return nil, err
+        }
+        title, err := item.Get("title")
+        if err != nil {
+            return nil, err
+        }
+        out[i] = title.String()
+    }
+    return out, nil
+}
+```
+
+Nothing is left of `item` and `title` when `Close` has run, and Go's collector has nothing
+to find out about them. So take what you need before you close: a value that is used
+after its scope has ended says that it has, with an error in which `errors.Is` finds
+`ErrClosed`, and its `String` is `<closed>`. `v.Keep()` takes a value
+out of its scope, for the host to keep as long as it likes, and `Scope.Value` hands it to
+another scope. A scope may itself be kept, for the values of one request or one
+document. One that is never closed keeps what it has until the runtime is closed;
+`Runtime.OpenScopes` tells how many there are.
+
+A scope is never needed: a `Value` that is in none is let go of once the host has dropped
+it. A host that reads a few values a call does well without. With one read a scope costs
+what an ordinary `Value` does, and from the second read on it costs less.
+
+Hold many values in few scopes. A host that holds many and lets go of one at a time, as a
+cache does, needs a scope for each, which is 112 bytes beside the `Value` itself; what
+goes together, as all of a request, belongs in one, which is nine bytes a value.
+
+What else helps where there are more than a few:
 
 - Of many objects it takes the fields: `Decode` of the whole array into a slice
   of structs.
@@ -411,9 +463,23 @@ err = list.Decode(&people)
 
 `Get`, `Index` and a call give a `Value`. A number or a boolean is in the `Value`
 itself and costs next to nothing. One that names a string or an object keeps it
-alive in the runtime for as long as the host has the `Value`, which costs some
-memory on Go's heap and, once the host has dropped it, some of the next
-collection's work: several times what the read does by itself.
+alive in the runtime for as long as the host has the `Value`, which outside of a scope
+costs some memory on Go's heap and, once the host has dropped it, some of the next
+collection's work: several times what the read does by itself. An object read costs:
+
+| the host reads | ns a read |
+| --- | --- |
+| without a scope | 61 |
+| one in a scope | 55 |
+| two in a scope | 38 |
+| ten in a scope | 26 |
+| hundreds in a scope | 22 |
+| one in a scope of its own, and holds it while it reads 20,000 more | 33 |
+| the same in each of 40 runtimes, in turn | 69 to 113 |
+| 20,000 in one scope in each of 40 runtimes | 23 |
+
+(An AMD Ryzen Threadripper PRO 9985WX under Linux, one CPU. The 40 runtimes that hold
+each value in a scope of its own come to 325 MB, and to 63 MB with a scope for each.)
 
 Of an array of 100,000 objects with two numbers and a short string each, `Decode`
 takes 0.22 to 0.24 µs an object. To keep every object's `Value` and read the fields
@@ -469,6 +535,7 @@ return `ErrClosed` once the runtime is closed. A runtime that a panic has broken
 Bytes that `Value.Bytes` gave before are yours to keep where the buffer is JavaScript's own.
 Those of a WebAssembly memory are not: they last until the `Value` is released or the runtime
 is closed, so copy what is to last, and `Release` the `Value` once you are done with them.
+Those asked of a value of a [scope](#what-a-read-costs) last until the scope ends.
 
 An error that you got as a Go error is there to read for good, `*quickjs.Error`'s
 `Error`, `Stack` and `Unwrap`, so a program that closes the runtime in a `defer` can
@@ -887,7 +954,8 @@ does when it never waits, and to 600 MB in others. On six CPUs it never waited, 
 
 `WithGCYield(false)` has it never wait, and the memory grows until Go gets there by
 itself. A host that hands out large values
-says at once that it is done with one by `Value.Release`, with a runtime by
+says at once that it is done with one by `Value.Release`, with many by a
+[scope](#what-a-read-costs)'s `Close`, with a runtime by its own
 `Close`, and has what they let go of collected by `Runtime.GC` when it suits it.
 `Release` is called where the runtime is used, as every method of a `Value`: on another
 goroutine, `Post` it, for nothing tells the host of that mistake.

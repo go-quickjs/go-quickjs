@@ -84,7 +84,9 @@ runtimes have come to hold as much, since the last one, as was live in the
 process then (`GOGC` percent of it), as Go does for its own heap; so a host that
 makes a runtime for each request and drops it holds, for a while, about as much
 again as it has live. `Close` gives the memory back at once, and the next
-runtime may take it over, which is faster than a cycle. The addresses that the
+runtime may take it over, which is faster than a cycle. What a request reads of its
+runtime belongs in a [scope](embedding.md#what-a-read-costs): then there is no `Value` for
+Go's collector to find, neither before the `Close` nor after it. The addresses that the
 memory had stay the process's until Go's collector has marked once more, which
 only a limit of the address space (`ulimit -v`) counts, or a system of 32 bits, and
 are used again before that. There a `Close` that has more than 128 MB of them wait

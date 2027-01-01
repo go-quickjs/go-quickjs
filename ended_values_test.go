@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs"
@@ -139,8 +140,8 @@ func breakHeap(rt *quickjs.Runtime) {
 	rt.GC()
 }
 
-// TestEndedValues: a value that was released, by hand or with all else of its runtime, which
-// the host closed or a panic broke, answers with what lies in the Value itself: what kind it
+// TestEndedValues: a value that was released, by hand, with its scope, or with all else of its
+// runtime, which the host closed or a panic broke, answers with what lies in the Value itself: what kind it
 // is, and of an object not even which; and a number, a boolean, undefined, null and a BigInt
 // of few bits whole. A copy of it says the same, on another goroutine too.
 func TestEndedValues(t *testing.T) {
@@ -149,32 +150,43 @@ func TestEndedValues(t *testing.T) {
 		how    string
 		closed bool // the runtime is
 		twins  bool // two Values of one thing are equal yet
+		scoped bool // they are of a scope, which ends after that
 		end    func(rt *quickjs.Runtime, vals []quickjs.Value)
 	}{
-		{"released", false, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { releaseAll(vals) }},
-		{"closed", true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) { rt.Close() }},
-		{"closed by its script", true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) {
+		{"released", false, false, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { releaseAll(vals) }},
+		{"closed", true, true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { rt.Close() }},
+		{"closed by its script", true, true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) {
 			rt.Set("close", func() { rt.Close() })
 			rt.Eval(`close()`)
 		}},
-		{"released, then closed", true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { releaseAll(vals); rt.Close() }},
-		{"closed, then released", true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { rt.Close(); releaseAll(vals) }},
-		{"broken", true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) { breakHeap(rt); rt.Close() }},
-		{"broken, released, then closed", true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { breakHeap(rt); releaseAll(vals); rt.Close() }},
+		{"released, then closed", true, false, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { releaseAll(vals); rt.Close() }},
+		{"closed, then released", true, false, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { rt.Close(); releaseAll(vals) }},
+		{"broken", true, true, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { breakHeap(rt); rt.Close() }},
+		{"broken, released, then closed", true, false, false, func(rt *quickjs.Runtime, vals []quickjs.Value) { breakHeap(rt); releaseAll(vals); rt.Close() }},
+		{"its scope ended", false, true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) { releaseAll(vals) }},
+		{"closed, then its scope ended", true, true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) { rt.Close() }},
+		{"broken, closed, then its scope ended", true, true, true, func(rt *quickjs.Runtime, vals []quickjs.Value) { breakHeap(rt); rt.Close() }},
 	} {
 		t.Run(w.how, func(t *testing.T) {
 			t.Parallel()
 			rt, other := quickjs.New(), quickjs.New()
 			defer other.Close()
 			vals := endedValues(t, rt)
+			s := rt.NewScope()
 			var all []quickjs.Value
 			for i, k := range endedKinds {
+				if w.scoped {
+					for j, v := range vals[i] {
+						vals[i][j] = s.Value(v)
+					}
+				}
 				if got := endedAnswer(vals[i][0]); got != k.open {
 					t.Errorf("%s, open: %s, want %s", k.src, got, k.open)
 				}
 				all = append(all, vals[i][:]...)
 			}
 			w.end(rt, all)
+			s.Close()
 			aside := make(chan []string)
 			go func() {
 				var got []string
@@ -296,12 +308,14 @@ func TestErrorsStayReadable(t *testing.T) {
 		{`throw Symbol("s")`, "<symbol>", "<symbol>\n    at <main> (main.js:1:1)", "<closed>"},
 		{`fail()`, "Error: the host's own", "Error: the host's own\n    at main.js:1:1", "<closed>"},
 	}
-	for _, end := range []string{"closed", "closed by its script", "released", "released and closed"} {
+	for _, end := range []string{"closed", "closed by its script", "released", "released and closed",
+		"released with a scope", "released within a scope, closed", "released within a scope, ended, closed"} {
 		for _, asked := range []bool{false, true} {
 			rt := quickjs.New()
 			rt.Set("fail", func() error { return mine })
 			var errs []error
 			var js []*quickjs.Error
+			var scopes []*quickjs.Scope
 			for i, e := range throws {
 				_, err := rt.EvalFile("main.js", e.src)
 				var own *quickjs.Error
@@ -316,7 +330,17 @@ func TestErrorsStayReadable(t *testing.T) {
 				} else {
 					err = errors.Join(errors.New("another"), err)
 				}
-				if errs, js = append(errs, err), append(js, own); end == "released" || end == "released and closed" {
+				if errs, js = append(errs, err), append(js, own); strings.HasPrefix(end, "released") {
+					if s := rt.NewScope(); strings.Contains(end, "scope") {
+						// What the scope has of it goes on, and is another error from then on.
+						in := s.Value(own.Value())
+						own.Value().Release()
+						if in.IsObject() {
+							in.Set("message", "changed")
+							in.Set("stack", "changed")
+						}
+						scopes = append(scopes, s)
+					}
 					own.Value().Release()
 				}
 			}
@@ -337,10 +361,19 @@ func TestErrorsStayReadable(t *testing.T) {
 				}
 			}
 			switch end {
+			case "released with a scope", "released within a scope, ended, closed":
+				check(", before it ends")
+				for _, s := range scopes {
+					s.Close()
+				}
+				rt.GC()
+				check(", once it has ended")
+			}
+			switch end {
 			case "closed by its script": // whose heap is there until it has returned
 				rt.Set("close", func() { rt.Close(); check(", which runs yet") })
 				rt.Eval(`close()`)
-			case "closed", "released and closed":
+			case "closed", "released and closed", "released within a scope, closed", "released within a scope, ended, closed":
 				rt.Close()
 			}
 			check("")

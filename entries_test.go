@@ -172,6 +172,9 @@ func (h *entryHost) receivers(t *testing.T) map[string]reflect.Value {
 	if !errors.As(err, &thrown) {
 		t.Fatalf("a thrown value is %v", err)
 	}
+	scope := h.rt.NewScope()
+	scope.Value(h.v)            // by its own root
+	scope.Value(thrown.Value()) // and one in a place of the scope's
 	return map[string]reflect.Value{
 		"AsyncWork":      reflect.ValueOf(h.rt.StartAsyncWork()),
 		"DataCloneError": reflect.ValueOf(&quickjs.DataCloneError{}),
@@ -180,6 +183,7 @@ func (h *entryHost) receivers(t *testing.T) map[string]reflect.Value {
 		"Promise":        reflect.ValueOf(h.rt.NewPromise()),
 		"Realm":          reflect.ValueOf(h.re),
 		"Runtime":        reflect.ValueOf(h.rt),
+		"Scope":          reflect.ValueOf(scope),
 		"Serialized":     reflect.ValueOf(h.arg(t, reflect.TypeFor[*quickjs.Serialized]()).Interface()),
 		"SyntaxError":    reflect.ValueOf(&quickjs.SyntaxError{}),
 		"Value":          reflect.ValueOf(h.v),
