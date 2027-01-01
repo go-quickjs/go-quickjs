@@ -177,6 +177,9 @@ func blDiffCompare(t *testing.T, src, want, what string, sw func(*testConfig), s
 	})
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
+	if raceDetector && r.JITBackground() {
+		t.Fatalf("%s: workers compile, and the race detector has not every pair", what)
+	}
 	v, err := r.Run(compileForTest(t, src))
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
@@ -245,8 +248,12 @@ func TestBaselineDifferential(t *testing.T) {
 	for _, mode := range []string{"first", "budget"} {
 		for _, stress := range []int32{0, 1, 3} {
 			for _, marking := range []bool{false, true} {
-				if builtWithCheckptr() && marking != (stress == 0) {
-					continue // Under checkptr as jitMarkingModes says.
+				if marking != (stress == 0) && (builtWithCheckptr() || raceDetector && marking) {
+					// Under checkptr as jitMarkingModes says. The race
+					// detector looks for two goroutines at one word, and
+					// a case compiles and runs on one, with no worker:
+					// a miss under a mark gives it nothing more to see.
+					continue
 				}
 				what := fmt.Sprintf("%s/stress=%d/marking=%v", mode, stress, marking)
 				t.Run(what, func(t *testing.T) {
