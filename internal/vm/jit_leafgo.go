@@ -60,10 +60,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		if form.plain {
 			// Apart from the rest, which keeps more over its calls.
 			if r.meter == nil && form.check(r, this, args) {
-				// What it holds goes as it returns (callNative).
-				sc := r.openHeld()
 				v, err := form.native(r, this, args)
-				r.closeHeld(sc)
 				if err == nil {
 					*jitKeepWord(ctx, form.keep) = v
 					ctx.GoStatus = 0
@@ -79,10 +76,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 				if form.wantsCtx {
 					form.curCtx = ctx
 				}
-				// What it holds goes as it returns (callNative).
-				sc := r.openHeld()
 				v, err = form.native(r, this, args)
-				r.closeHeld(sc)
 				if form.wantsCtx {
 					form.curCtx = nil
 				}
@@ -158,6 +152,15 @@ type jitLeafForm struct {
 // in st for the calls after, or nil for a call it cannot make: no leaf, a
 // function that is none, a keep cell past the context's.
 func (r *Runtime) jitLeafFormOf(st *abi.GoCallState) *jitLeafForm {
+	form := r.jitLeafFormMade(st)
+	if form != nil && form.native != nil {
+		form.native = r.watchHeld("a leaf", form.native)
+	}
+	return form
+}
+
+// jitLeafFormMade is jitLeafFormOf's work.
+func (r *Runtime) jitLeafFormMade(st *abi.GoCallState) *jitLeafForm {
 	op := st.Op
 	argc := int(op>>abi.GoOpArgcShift) & 0xff
 	method := op>>abi.GoOpKindShift&0xff == abi.GoCallMethod

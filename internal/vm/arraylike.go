@@ -174,7 +174,7 @@ func (r *Runtime) onPrimitive(this Value, args []Value, err error) (Value, error
 func checkUnderWay(fd *funcData) {
 	want, ran := "no built-in's", ""
 	if fd != nil && fd.native != nil {
-		want = goFuncName(fd.native)
+		want = goFuncName(unwatched(fd.native))
 	}
 	var pcs [32]uintptr
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])

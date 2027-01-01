@@ -581,7 +581,7 @@ finds a breach of it for certain.
 |---|---|
 | Go's memory with references is held (2) | `rootcheck`; `QJS_GC_STRESS=major` with poison |
 | a scope is closed on every way out (2) | a panic as an entry ends, in every test |
-| a built-in leaves nothing held (2) | `rootcheck -scopes` |
+| a built-in leaves nothing held (2) | `rootcheck -scopes`; `watchHeld`, in a heap that is checked |
 | a built-in is called through `callNative` (2) | `TestBuiltinsRunInOnePlace` |
 | a barrier for a write into a payload or a record, and nothing that may collect in between (3) | `rootcheck -barriers`, for Go's code |
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |

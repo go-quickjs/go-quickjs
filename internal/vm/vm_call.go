@@ -121,15 +121,12 @@ func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value
 // made until the built-in is back (mayCollect). this and args are its frame's,
 // which the collector reads (nativeFrame), or it is a leaf that runs no script.
 // What a built-in has the collector keep (heldrefs.go) is in a scope of its
-// own: none counts on the one here.
+// own: there is none here.
 func (r *Runtime) callNative(fd *funcData, this Value, args []Value) (Value, error) { // gcroot: args are its frame's (nativeFrame), or a leaf's, which does not collect (watchLeaf)
 	if verifyWindows && r.below > belowOpen && (r.below >= belowCode || !fd.planned) {
 		panic("vm: a built-in is entered under what was said of the host's code: " + fd.name.text())
 	}
-	sc := r.openHeld()
-	v, err := fd.native(r, this, args)
-	r.closeHeld(sc)
-	return v, err
+	return fd.native(r, this, args)
 }
 
 // nativeFrame pushes the frame a built-in runs in, so that stack traces

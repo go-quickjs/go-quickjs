@@ -815,9 +815,9 @@ func (r *Runtime) installEval() {
 		name:     nameOf("Function"),
 		length:   1,
 		ctorKind: ctorBase,
-		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
+		native: r.watchHeld("Function", func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return rt.evalDynamicFunction("function anonymous(", args)
-		},
+		}),
 	})
 
 	// The three function kinds that are not ordinary each have a constructor of
@@ -839,9 +839,9 @@ func (r *Runtime) defDerivedFunctionCtor(name string, proto Object, base Object,
 	c := r.newObj(base, ClassFunction)
 	r.objSetData(c, &funcData{
 		name: nameOf(name), length: 1, ctorKind: ctorBase, realm: r.Realm,
-		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
+		native: r.watchHeld(name, func(rt *Runtime, this Value, args []Value) (Value, error) {
 			return rt.evalDynamicFunction(head, args)
-		},
+		}),
 	})
 	r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 	r.objSetOwnRaw(proto, atomConstructor, Obj(c), propConfigurable)

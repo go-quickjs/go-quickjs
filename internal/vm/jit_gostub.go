@@ -1456,7 +1456,14 @@ func (r *Runtime) isNativeFunc(v Value, f NativeFunc) bool {
 		return false
 	}
 	fd := r.objFn(v.Object())
-	return fd != nil && fd.closure == nil && !fd.bound && sameNative(fd.native, f)
+	if fd == nil || fd.closure != nil || fd.bound {
+		return false
+	}
+	native := fd.native
+	if r.heap.Checked() {
+		native = unwatched(native)
+	}
+	return sameNative(native, f)
 }
 
 // sameNative reports whether f and g are the same top-level Go function.

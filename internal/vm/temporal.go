@@ -75,7 +75,7 @@ func (k temporalKind[T]) ctor(ns Object, length int, make func(rt *Runtime, args
 		length:   int32(length),
 		ctorKind: ctorBase,
 		realm:    k.r.Realm,
-		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
+		native: k.r.watchHeld(name, func(rt *Runtime, this Value, args []Value) (Value, error) {
 			if !rt.Constructing() {
 				return Undefined, rt.throwTypeError("Method invoked on an object that is not Temporal.%s.", name)
 			}
@@ -88,7 +88,7 @@ func (k temporalKind[T]) ctor(ns Object, length int, make func(rt *Runtime, args
 				return Undefined, err
 			}
 			return rt.temporalObject(p, v), nil
-		},
+		}),
 	}
 	k.r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 	// The keys of both in V8's order (keyorder.go).

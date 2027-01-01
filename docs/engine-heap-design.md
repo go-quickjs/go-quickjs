@@ -2030,7 +2030,9 @@ something opens a scope and closes it on every way out (`openHeld`,
 host package does so by `OpenHeld` and `CloseHeld`. `rootcheck -scopes`
 lists each built-in, each function that native code calls and each that a
 host does that may come back with something held; a job has a scope, and so
-has a function of the host's that a script calls (`hostFunc`).
+has a function of the host's that a script calls (`hostFunc`). In a heap that
+is checked every built-in's function is asked as it comes back, and one that
+leaves something is named there (`watchHeld`).
 
 A method of `Array.prototype` works on a primitive as on an object that is
 made of it, which is in no frame. So that no array's call has a scope for

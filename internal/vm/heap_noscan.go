@@ -248,6 +248,7 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).regNative":             true,
 	"/internal/vm.nativeBuiltin":                    true,
 	"/internal/vm.(*Runtime).callNative":            true,
+	"/internal/vm.heldWatched.func1":                true,
 	"/internal/vm.hostFunc[...].func1":              true,
 	"/internal/vm.(*Runtime).NewHostFunction.func1": true,
 	".wrapGoFunc.func1":                             true,

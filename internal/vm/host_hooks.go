@@ -217,7 +217,7 @@ func init() {
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
 	HostConstructor = func(r *Runtime, name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
 		c, fd := r.newGoFuncObject(captures...)
-		*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
+		*fd = funcData{native: r.watchHeld(name, fn), name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 		r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 		r.objSetOwnRaw(proto, atomConstructor, Obj(c), propWritable|propConfigurable)
 		return c

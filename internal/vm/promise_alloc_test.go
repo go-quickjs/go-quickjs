@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestPromiseReactionAllocations pins what queueing a settled promise's
@@ -73,7 +75,8 @@ func TestPromiseCombinatorElements(t *testing.T) {
 	// Serial: counts allocations.
 	skipUnlessAllocsOrdinary(t)
 	holdCollector(t)
-	r := newTestRuntime(t, Config{})
+	// Without checks: a heap with some makes one more function of each (watchHeld).
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}})
 	defer r.Close()
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)

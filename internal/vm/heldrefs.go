@@ -52,6 +52,12 @@ func (r *Runtime) openHeld() heldScope {
 	return heldScope{handles: r.heap.OpenHandleScope(), n: len(r.held)}
 }
 
+// heldNow is how many values, atoms and lists are held: to look at, and no scope.
+func (r *Runtime) heldNow() [3]int {
+	vals, atoms := r.heap.HandleMarks()
+	return [3]int{vals, atoms, len(r.held)}
+}
+
 // closeHeld lets go of what has been held since s was opened.
 func (r *Runtime) closeHeld(s heldScope) {
 	r.heap.CloseHandleScope(s.handles)

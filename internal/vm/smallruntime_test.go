@@ -44,13 +44,15 @@ func TestRealmRoom(t *testing.T) {
 func TestNewRuntimeAllocates(t *testing.T) {
 	// Serial: counts allocations.
 	defer holdCollectorNow(t)()
-	newTestRuntime(t, Config{}).ReleaseClosed()
+	// As a host's: a heap with checks has a function more of each built-in (watchHeld).
+	cfg := Config{test: &testConfig{heapChecks: &heap.Checks{}}}
+	newTestRuntime(t, cfg).ReleaseClosed()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	const n = 20
 	engine, taken := uint64(0), uint64(0) // taken: what Go's figures have of the heap's memory
 	for range n {
-		r := newTestRuntime(t, Config{})
+		r := newTestRuntime(t, cfg)
 		engine += r.heap.TotalAllocatedBytes() / n
 		taken += r.heap.OfGos() / n
 		r.ReleaseClosed()

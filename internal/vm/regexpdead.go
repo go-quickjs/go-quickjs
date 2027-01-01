@@ -217,7 +217,7 @@ func replaceDeadOf[_ any](r *Runtime) {
 	}
 	if fd := r.objFn(r.strReplaceFn); fd != nil && fd.native != nil {
 		l := &replaceDead[struct{}]{slow: fd.native}
-		fd.native = l.call
+		fd.native = r.watchHeld("replace", l.call)
 		r.strReplaceDead = &l.dead
 		r.strReplaceFD = fd
 	}

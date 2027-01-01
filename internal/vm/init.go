@@ -496,9 +496,9 @@ func (r *Runtime) initIntrinsics() {
 	r.proto.function = r.newObj(r.proto.object, ClassFunction)
 	r.objSetData(r.proto.function, &funcData{
 		realm: r.Realm,
-		native: func(*Runtime, Value, []Value) (Value, error) {
+		native: r.watchHeld("", func(*Runtime, Value, []Value) (Value, error) {
 			return Undefined, nil
-		},
+		}),
 	})
 
 	// %ThrowTypeError% is the one function both reading and writing a
@@ -555,7 +555,7 @@ func (r *Runtime) initIntrinsics() {
 // newNativeFunc creates a callable object wrapping a Go function.
 func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) Object {
 	o, fd := r.newGoFuncObject()
-	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
+	*fd = funcData{native: r.watchHeld(name, fn), name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
@@ -564,7 +564,7 @@ func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) Object {
 // (docs/engine-heap-design.md, "Func values"). fn reads them by rt.capture(i).
 func (r *Runtime) newNativeFuncWith(name string, length int, fn NativeFunc, captures ...Value) Object {
 	o, fd := r.newGoFuncObject(captures...)
-	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
+	*fd = funcData{native: r.watchHeld(name, fn), name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
@@ -578,9 +578,9 @@ func (r *Runtime) currentCallee() Object {
 // captures, with non-capturing package functions.
 func (r *Runtime) newNativeFuncPairWith(len1, len2 int, fn1, fn2 NativeFunc, captures ...Value) (Object, Object) {
 	a, fda := r.newGoFuncObject(captures...)
-	*fda = funcData{native: fn1, length: int32(len1), ctorKind: ctorNone, realm: r.Realm}
+	*fda = funcData{native: r.watchHeld("", fn1), length: int32(len1), ctorKind: ctorNone, realm: r.Realm}
 	b, fdb := r.newGoFuncObject(captures...)
-	*fdb = funcData{native: fn2, length: int32(len2), ctorKind: ctorNone, realm: r.Realm}
+	*fdb = funcData{native: r.watchHeld("", fn2), length: int32(len2), ctorKind: ctorNone, realm: r.Realm}
 	return a, b
 }
 
@@ -667,7 +667,7 @@ func (r *Runtime) newCtorWith(name string, length int, proto Object, fn NativeFu
 // member of a namespace, as Intl's are, which the caller puts there.
 func (r *Runtime) newMemberCtor(name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
 	c, fd := r.newGoFuncObject(captures...)
-	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
+	*fd = funcData{native: r.watchHeld(name, fn), name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 	// Both are about to be given their methods.
 	r.objReserveProps(c, 8)
 	r.objReserveProps(proto, 8)

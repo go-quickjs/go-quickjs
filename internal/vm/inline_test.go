@@ -26,6 +26,8 @@ import (
 // protoValue and ctorRoot, which call it, went over -- and were found only
 // by diffing -gcflags=-m's "can inline" lines between builds.
 var intendedInlining = []string{
+	// Every call of a built-in: some 13 instructions of it where it is a call.
+	"(*Runtime).callNative",
 	// Inlined, it leaves a typed array's first values on its caller's stack.
 	"(*Runtime).newTypedSource",
 	// Inlined, they leave the view of an array on the method's stack.
