@@ -677,6 +677,10 @@ type runtimeTail struct {
 	// sortList is an empty list that toSorted sorts a few values in, lent to
 	// one sort at a time, nil while it is: nothing is in it between two.
 	sortList []Value
+	// holds is the memory of host packages' own that the host was given the
+	// bytes of, each held once, by how many values that it has not released
+	// (HeldBytes).
+	holds map[HostHeld]int
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1923,6 +1927,7 @@ func (r *Runtime) releaseClosed() {
 	}
 	r.atEnd = 0
 	r.keepThrown()
+	r.dropHolds()
 	if r.left {
 		r.releaseLeft()
 	}

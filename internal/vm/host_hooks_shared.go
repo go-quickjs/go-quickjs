@@ -29,7 +29,8 @@ type HostCloneToken interface {
 type sharedHost struct {
 	// owner keeps the memory alive, and is what Atomics.wait and notify
 	// wait and notify on, so that waiters on any view of the memory -- the
-	// host's own included -- are one list.
+	// host's own included -- are one list. It never changes, as a
+	// hostBuffer's does not.
 	owner any
 	// grow grows the memory to n bytes for SharedArrayBuffer.prototype.grow
 	// in r, returning the error to throw if it cannot; HostSharedMemoryGrown

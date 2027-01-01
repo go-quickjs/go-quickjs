@@ -19,7 +19,9 @@ import (
 // hostBuffer is the state of an ArrayBuffer over memory a host package owns:
 // script cannot detach or transfer it, and the host resizes it.
 type hostBuffer struct {
-	// owner keeps the memory the buffer's bytes are in alive.
+	// owner keeps the memory the buffer's bytes are in alive. It is the
+	// buffer's for good, also once that is detached or has other bytes:
+	// what is held for these is given back to it (dropHold).
 	owner any
 	// resize, for a resizable buffer, grows the memory to n bytes, calling
 	// HostSetArrayBufferBytes; it returns the error to throw if it cannot.

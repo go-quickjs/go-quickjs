@@ -765,6 +765,9 @@ func (r *Runtime) ReleaseHostValue(cell *heap.RootCell, v Value) {
 	if c := r.ClosedThrown(cell, v); c != nil {
 		cell.SetClosed(c)
 	}
+	if !cell.Released() {
+		r.dropHold(v, cell)
+	}
 	r.heap.ReleaseHostRoot(cell)
 }
 

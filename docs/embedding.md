@@ -466,6 +466,10 @@ of these the methods in the table answer as before, and only those that return a
 return `ErrClosed` once the runtime is closed. A runtime that a panic has broken
 ([Hosting](hosting.md)) is closed too.
 
+Bytes that `Value.Bytes` gave before are yours to keep where the buffer is JavaScript's own.
+Those of a WebAssembly memory are not: they last until the `Value` is released or the runtime
+is closed, so copy what is to last, and `Release` the `Value` once you are done with them.
+
 An error that you got as a Go error is there to read for good, `*quickjs.Error`'s
 `Error`, `Stack` and `Unwrap`, so a program that closes the runtime in a `defer` can
 return it. What it has thrown, its `Value()`, is a `Value` like any other.

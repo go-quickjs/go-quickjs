@@ -174,10 +174,13 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 
 // Release says that the host is done with v, so that the runtime's next
 // collection can free what v alone kept, without waiting for Go's collector to
-// find v dropped. It is never needed: a Value the host just drops is let go of
-// too, only later. A second Release, of v or a copy of it, does nothing, nor does
-// that of a number, a boolean, undefined or null, of the zero Value, or of a
+// find v dropped. It is not needed for that: a Value the host just drops is let go
+// of too, only later. A second Release, of v or a copy of it, does nothing, nor
+// does that of a number, a boolean, undefined or null, of the zero Value, or of a
 // closed runtime's value.
+//
+// The bytes of a WebAssembly memory that Bytes gave of v last until then, and the
+// memory with them until the runtime is closed if v is not released.
 //
 // Like every method of a Value it is called where the runtime is used: on another
 // goroutine, Post it. Nothing tells the host of that mistake.

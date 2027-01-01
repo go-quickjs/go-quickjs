@@ -1150,6 +1150,7 @@ var placed = map[string]string{
 	// Payloads of the WebAssembly packages', which have no runtime to enter there.
 	"vm.HostSized":  "it counts bytes",
 	"vm.HostFramer": "it gives the frames that were noted",
+	"vm.HostHeld":   "it counts who holds memory, and has Go keep it or free it",
 	// The heap's and the collector's, which look at what they are given.
 	"func(unsafe.Pointer, uintptr)":       "it notes where memory of Go's lies",
 	"func(heap.Ref) bool":                 "the collector's answer",

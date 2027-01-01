@@ -1572,6 +1572,8 @@ other test has placed code; that test sets it.
 first runtime is made in a synctest bubble; that test sets it.
 `QUICKJS_TEST_LOST_STORE=1` makes the child of
 `TestLostStoreCannotBeHidden`, which loses one; that test sets it.
+`QUICKJS_TEST_BYTES` makes the children of wasm/wasmjs's `TestBytesOfAMemory`, and says which
+kind of buffer or view each reads; that test sets it.
 `QJS_TEST_SEED=N` gives internal/heap's `TestStackScanRandom` the seed that a
 failure named; without it each run takes one of the clock. It is set by hand.
 

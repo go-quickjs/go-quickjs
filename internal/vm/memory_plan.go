@@ -126,7 +126,7 @@ func meterPlansFor(all bool) *meterPlans {
 // evalTrees are lists of templates that a collection has something to do for,
 // which hold none of them: walked, they had a script that makes functions and
 // drops them counted as holding all it made since the last. idle other goroutines
-// write (lookAtRest, lookIdle).
+// write (lookAtRest, lookIdle). What holds has the walk asks by itself.
 var meterRootsSkipped = map[string]bool{
 	"stack": true, "frames": true, "cur": true, "meter": true, "hostJobs": true, "weakMaps": true,
 	"regFree": true, "regFreeTyped": true, "cbFree": true, "nativeCtxs": true, "regStates": true,
@@ -135,7 +135,7 @@ var meterRootsSkipped = map[string]bool{
 	"mainRealm": true, "realmStack": true, "strConsts": true, "weakRefs": true, "finalizers": true,
 	"pendingCleanups": true, "objFinalizers": true, "young": true,
 	"hostHeld": true, "runtimeTail": true, "filled": true, "cachedShapes": true, "unboundThis": true, "idle": true,
-	"someFns": true, "evalTrees": true,
+	"someFns": true, "evalTrees": true, "holds": true,
 }
 
 func newMeterPlans(all bool) *meterPlans {

@@ -334,9 +334,15 @@ func (r *Runtime) NewBytes(b []byte) Value {
 // or the runtime closed. The bytes of an immutable ArrayBuffer, which a script
 // is promised never change, must not be written, and those of a resizable one
 // are only its bytes until the script next resizes it.
+//
+// The bytes of a WebAssembly memory last until the Value is released or the
+// runtime is closed; copy what is to last. A Value that is only dropped keeps
+// the memory until the runtime is closed; a runtime that is never closed keeps
+// it for as long as the process runs. So a function that is done with the bytes
+// of its argument calls Release.
 func (v Value) Bytes() ([]byte, bool) {
 	if v.readable() {
-		b, has, read := v.rt.ReadBytes(v.v)
+		b, has, read := v.rt.ReadBytes(v.v, v.root)
 		v.keep()
 		if read {
 			return b, has
@@ -348,7 +354,8 @@ func (v Value) Bytes() ([]byte, bool) {
 		return nil, false
 	}
 	defer g.Exit()
-	b, has := v.rt.Bytes(v.v)
+	b, has := v.rt.HeldBytes(v.v, v.root)
+	v.keep()
 	g.Complete()
 	return b, has
 }

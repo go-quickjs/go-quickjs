@@ -870,6 +870,10 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		m.value(Sym(sym)) // its key, on Go's heap, is a text of its own
 	}
 	m.drain("a registered symbol")
+	for mem := range r.holds {
+		meterData(m, mem) // though no object of it is left
+	}
+	m.drain("memory the host was given the bytes of")
 	// What the host still holds through public Values (HostRoots) counts
 	// against WithMemoryLimit (TestHeapDroppedHostValues).
 	if r.heap != nil && !r.heapClosed {

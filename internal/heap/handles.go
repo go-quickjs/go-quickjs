@@ -166,10 +166,12 @@ type ClosedError struct {
 // It names one slot of HostRoots by (slot, gen), and is found dead by the weak pointer of
 // its group, or its own (groups.go).
 type RootCell struct {
+	_        [0]func() // no equality function: nobody compares two
 	slot     uint32
 	gen      uint32
 	released atomic.Bool
 	thrown   bool         // NoteThrown
+	holds    bool         // memory is held for the value, whose bytes the host was given (SetHolds)
 	closed   *ClosedError // of one thrown
 	next     *RootCell    // the next of its group, a ring, or nil where it is in none
 }
@@ -179,6 +181,11 @@ func (c *RootCell) Released() bool { return c.released.Load() }
 
 // Thrown reports whether c is that of an error of Go's (NoteThrown).
 func (c *RootCell) Thrown() bool { return c.thrown }
+
+// Holds reports whether memory is held for the value, whose bytes the host was given, and
+// SetHolds that it is, or not any more.
+func (c *RootCell) Holds() bool         { return c.holds }
+func (c *RootCell) SetHolds(holds bool) { c.holds = holds }
 
 // SetClosed records on c, which is Thrown, what is known of its value from here on.
 func (c *RootCell) SetClosed(e *ClosedError) { c.closed = e }

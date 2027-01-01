@@ -54,13 +54,13 @@ func (r *Runtime) readRoot(got Value) (root *heap.RootCell, ok bool) {
 	return r.newHostRoot(got.HeapValue()), true
 }
 
-// ReadBytes is Bytes, as ReadProp is GetProp, and reports in read whether it was made.
-func (r *Runtime) ReadBytes(v Value) (b []byte, has, read bool) {
+// ReadBytes is HeldBytes, as ReadProp is GetProp, and reports in read whether it was made.
+func (r *Runtime) ReadBytes(v Value, root *heap.RootCell) (b []byte, has, read bool) {
 	if !v.IsObject() || !r.beginRead() {
 		return nil, false, false
 	}
 	defer r.endRead(&read)
-	b, has = r.Bytes(v)
+	b, has = r.HeldBytes(v, root)
 	read = true
 	return b, has, read
 }

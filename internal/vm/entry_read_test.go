@@ -662,7 +662,7 @@ func TestReadThatPanics(t *testing.T) {
 	}{
 		{"ReadProp", func(r *Runtime, o Value) { r.ReadProp(o, "a") }},
 		{"ReadIndex", func(r *Runtime, o Value) { r.ReadIndex(o, 3) }},
-		{"ReadBytes", func(r *Runtime, o Value) { r.ReadBytes(o) }},
+		{"ReadBytes", func(r *Runtime, o Value) { r.ReadBytes(o, nil) }},
 		{"WriteProp", func(r *Runtime, o Value) { r.WriteProp(o, "a", Null, false) }},
 		{"MakeObject", func(r *Runtime, o Value) {
 			was := r.proto.object

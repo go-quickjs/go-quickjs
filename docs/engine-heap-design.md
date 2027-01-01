@@ -4158,7 +4158,15 @@ done. Of a heap that a panic has broken nothing is read.
 `TestCloseVisitsErrorsAlone`)
 
 A `[]byte` that `Value.Bytes` gave of one of JavaScript's own buffers is Go's memory and the
-host's to keep (`TestBytesAreTheHosts`).
+host's to keep (`TestBytesAreTheHosts`). Those of a WebAssembly memory lie in address space
+that goes back to the system, so the runtime holds the memory from the first `Bytes` of a
+`Value` until that `Value` is released or the runtime is closed (`HeldBytes`,
+`internal/vm/host_holds.go`). It holds each memory once, with the number of `Value`s that have
+asked and were not released; the root cell of each says that it has. One that is dropped and not
+released leaves the number as it is, and nothing else of its own: its memory stays until the
+runtime is closed, and counts against the memory limit (`TestBytesOfAMemory`,
+`TestBytesAreHeldOnce`, `TestHeldBytesCount`). `Runtime.Bytes` of the engine holds nothing, and
+is for a built-in that is done with the bytes before it returns.
 
 ---
 
