@@ -249,6 +249,12 @@ The errors that are not exceptions are:
 | `quickjs.ErrInternal` | a bug in the engine; please report it (with the JIT on, some end the process instead: see [Sandboxing](sandboxing.md)) |
 | `quickjs: … is not a function` | the value called isn't a function |
 
+On Windows the first runtime with the JIT that runs adds a vectored exception
+handler to the process, first in line, by which some such bugs come back as
+`ErrInternal`; so does the WebAssembly engine's compiler. It leaves every exception
+but a fault in the engine's own compiled code to the other handlers, and it stays:
+neither `Runtime.Close` nor the end of the last runtime removes it.
+
 The script can't catch any of these. A Go function's own deadline error is
 different: it is thrown as an ordinary exception, so if you need to tell "my
 call ran out of time" apart from "a Go function reported a timeout", check for

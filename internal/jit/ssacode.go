@@ -95,11 +95,14 @@ func NewSSACode(a *Arena, c *mir.Code) (*SSACode, error) {
 	if a == nil {
 		a = NewArena()
 	}
-	code, err := a.place(c.Bytes)
+	placed, err := a.place(c.Bytes)
+	if err == nil {
+		err = a.synchronize(placed.at, placed.code)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return newSSACode(a, code, c), nil
+	return newSSACode(a, placed.run(), c), nil
 }
 
 // NewSSACodeApart publishes compiled code in a as NewSSACode does, but apart
@@ -108,10 +111,13 @@ func NewSSACode(a *Arena, c *mir.Code) (*SSACode, error) {
 // placed so by its worker, while the runtime's goroutine runs on.
 func NewSSACodeApart(a *Arena, c *mir.Code) (*SSACode, error) {
 	placed, err := a.placeApart([][]byte{c.Bytes})
+	if err == nil {
+		err = a.synchronize(placed.at, placed.code...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return newSSACode(a, placed[0], c), nil
+	return newSSACode(a, placed.run()[0], c), nil
 }
 
 // newSSACode is the SSACode of c, placed in a as code.

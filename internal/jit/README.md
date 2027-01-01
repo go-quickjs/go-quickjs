@@ -102,7 +102,9 @@ it ([Native code in the VM's loop](#native-code-in-the-vms-loop)).
 | `verify` | A module of its own that checks the code `mir` makes for both targets against `golang.org/x/arch`'s disassemblers, and `jitprof`, which joins a CPU profile with the code. |
 | `entry_amd64.s`, `entry_arm64.s` | Entry from Go (`enterSSA`, `enterRaw`), the calls of Go native code makes (`callGo`), and the store of a Go pointer through Go's barrier (`storeRef`). |
 | `memory_unix.go`, `memory_windows.go`, `memory_windows_amd64.s` | Executable memory: `mmap` and `mprotect`, `VirtualAlloc` and `VirtualProtect`. |
+| `fault_windows_amd64.go`, `fault_windows_amd64.s` | Windows' handler that gives Go a fault near address zero in native code as the program's own (see [The execution boundary](#the-execution-boundary)). |
 | `cache_amd64.go`, `cache_arm64.go`, `flush_darwin_arm64.s`, `flush_linux_arm64.s` | The instruction cache's maintenance (darwin's by `sys_icache_invalidate`, `memory_darwin.go`). |
+| `fetchsync.go`, `fetchsync_linux.go`, `fetchsync_darwin_arm64.go`, `fetchsync_windows.go`, `fetchcheck_on.go` | What placed code waits for before any thread may fetch it: the pages that never ran, the process's threads synchronized (`membarrier`, `thread_get_state`), and the record the `quickjs_verify` tag checks it against ([docs/instruction-sync.md](../../docs/instruction-sync.md)). |
 | `coderange.go` | An arena's code ranges: reserved for its budget, committed and decommitted a chunk at a time, the chunks' liveness words the walk reads (`CodeWord`), the spare chunks. |
 | `memory_darwin.go`, `libsystem_darwin_arm64.s` | darwin's code in MAP_JIT memory, written in a thread's window (`pthread_jit_write_protect_np`), reached without cgo; a megabyte a chunk. An ad-hoc-signed binary needs no entitlement; a hardened-runtime process is refused, entitled or not (`policy_darwin.go`). |
 | `policy_darwin.go`, `policy_linux_arm64.go` | Each OS's policy for executable memory. |
@@ -8484,12 +8486,37 @@ its callbacks callees that left at every call, each called by Go.
 The back-edge budget, and the calls of Go, bound how long the goroutine can
 delay a stop-the-world pause.
 
-**Faults kill the process.** Go cannot recover a fault at a PC outside its
-text:
+**Most faults kill the process.** Go makes a panic only of a memory fault at an
+address below 4096, which `Runtime`'s recover turns into an error; any other
+ends the process.
 
-- on Windows the exception goes unhandled;
-- on Unix it is fatal, except a nil-page access, which `Runtime`'s recover
-  turns into an error.
+- On Unix that is so wherever the instruction is.
+- On Windows Go asks that it be in the program's text, and the exception of one
+  in native code went unhandled. A handler of ours is asked first
+  (`fault_windows_amd64.s`): where an access violation below 4096 was at an
+  instruction in a code range, it writes the address of a function of the
+  program's in the instruction's place, and Go's handler makes the panic. Native
+  code never moves SP, so that the panic is of the function that entered it. The
+  ranges are a list that the handler reads without a lock (`codeSpans`).
+- The ranges are those of every arena: the JIT's and, as its compiler places
+  code in arenas of the same kind, the WebAssembly engine's. The interpreter's
+  native handlers and the linked routines are the program's text, where Go sees
+  to a fault by itself. So the handler is added with the first range, and a
+  process has none that runs neither, whatever it was built with. It stays then:
+  neither a runtime's `Close` nor the last range's end removes it.
+- The system writes the processor's state on the goroutine's stack for it. Go
+  leaves some 5 KB of the stack free, enough for the 4 KB of a CPU with AVX-512.
+  On one with AMX it is some 11.6 KB, for which a stack that has not grown yet
+  has no room, and the process ends then, as at any other address. That is so of
+  a nil dereference in Go's own code too (golang/go#81238). A check for more room
+  at each entry would be three to five instructions there, for a bug that no
+  program should meet, and would do nothing for Go's code; a Go that sizes what
+  it leaves by the CPU mends both.
+- `TestFaultInNativeCode` asks the system how large the state is and has native
+  code fault only where the stack has that much: at the depths of a new
+  goroutine's stack that do, and on one grown first, everywhere. It does so for
+  AMX's size too, whatever the CPU, and holds that the process ends where there
+  is no room.
 
 So a backend bug can take down the host. The defences are verification and
 differential testing (see [Validation](#validation)).
@@ -8644,8 +8671,8 @@ executable memory, the runtime marks the JIT unavailable for good.
   (see [Branch reach](#the-backend)); its footprint, its length among it, is
   counted against the budget as any code's, and code the budget has no room
   for is deferred as any compile is (`TestLongCodePlaced`, `TestJITLongCode`).
-- Placing a function makes the pages it touches writable, copies it, and
-  seals them read/execute again. Pages are never writable and executable at
+- Placing a function makes the pages it touches writable, copies it,
+  flushes it and seals them read/execute again. Pages are never writable and executable at
   once, and published code is never patched. Other code in those pages does
   not run meanwhile: an arena is one runtime's, and its native code always
   returns to Go before Go compiles anything.
@@ -8683,9 +8710,32 @@ executable memory, the runtime marks the JIT unavailable for good.
 - On arm64 either flush makes every core's caches right, and drops what the
   core that placed the code had fetched ahead. It does not reach the
   instructions another core has fetched already from that memory, which it
-  drops at a context synchronization event of its own (an `isb`). Nothing
-  gives the other cores one before they enter the code: a known gap,
-  wherever the memory was executable before.
+  drops at a context synchronization event of its own. So code in pages that
+  ran before is given out only once every thread of the process has had one
+  since the flush (`Arena.synchronize`): on Linux by `membarrier`, on darwin
+  by `thread_get_state` of each, the host's own threads included, one call
+  for all that wait. Where Linux refuses `membarrier`, no native code is
+  placed (`policy_linux_arm64.go`). Code in pages that never ran, at
+  addresses that never did, waits for nothing, being flushed before it is
+  sealed; darwin's pages are executable from their making, and its code
+  always waits. On a CPU whose exception return is no context
+  synchronization event, for which XNU can be built, the argument for
+  darwin has a hole. [docs/instruction-sync.md](../../docs/instruction-sync.md)
+  gives the rule, its grounds, what remains and what it costs.
+
+  What would come next is for darwin, where every placing waits: a runtime's
+  own code need not, if the reader synchronizes. Each way into native code,
+  a return from a call of Go as much as an entry, would compare the thread
+  it is on (`TPIDRRO_EL0`) with the one the runtime last synchronized on, and
+  pass an `isb` where they differ; installing code would forget that thread.
+  An entry is no such event by itself: Go may go on with a goroutine on
+  another thread without entering the kernel. V8 has the thread that runs an
+  isolate's JavaScript flush its code, and JavaScriptCore has the thread that
+  installs a worker's code pass an `isb`: each has one thread run a runtime,
+  so neither has its writer wait. For WebAssembly's code, which other threads
+  reach from code already running, V8 lets them run the old code meanwhile,
+  and JavaScriptCore synchronizes them once, for gates whose direct branch a
+  new tier rewrites; here the writer would go on waiting.
 - Linux on arm64 does what libgcc's `__clear_cache` does
   (`flush_linux_arm64.s`): `CTR_EL0`, which Linux lets user space read,
   gives the smallest data and instruction lines and whether either step is

@@ -12,6 +12,7 @@ import (
 // assemblyVariables are the package variables the module's assembly names,
 // each with what it does with it.
 var assemblyVariables = map[string]string{
+	"codeSpans":     "reads it, where a memory fault has come on Windows: the ranges that native code lies in, written as one is reserved or given back",
 	"jitCallGoAddr": "reads it: a function's address, written once at start",
 	"storeRefCalls": "counts in it, in storeRefCounting, the barrier routine tests give a runtime in place of its own: the linker leaves both out of a program",
 }

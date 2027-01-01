@@ -22,6 +22,13 @@ func flushCode([]byte) error { return ErrUnavailable }
 
 func releaseCode([]byte) error { return nil }
 
+// syncsFetch is false: no code is placed in this build.
+const syncsFetch = false
+
+func fetchSyncReady() bool { return true }
+
+func syncThreads() error { return ErrUnavailable }
+
 // writeWindows is false: no code is written in this build.
 const writeWindows = false
 

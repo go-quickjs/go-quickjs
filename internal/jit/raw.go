@@ -56,8 +56,9 @@ func releaseBatch(l *rawLeft) {
 
 // newRawCode is the RawCode of code placed in a, released by a cleanup if
 // it is abandoned.
-func newRawCode(a *Arena, code []byte) *RawCode {
+func newRawCode(a *Arena, placed flushed[[]byte]) *RawCode {
 	codesPlaced.Add(1)
+	code := placed.run()
 	c := &RawCode{code: code, arena: a}
 	c.cleanup = runtime.AddCleanup(c, releaseAbandoned, placedCode{a, code})
 	return c
@@ -66,6 +67,9 @@ func newRawCode(a *Arena, code []byte) *RawCode {
 // PlaceRaw publishes code in a, written then sealed executable.
 func PlaceRaw(a *Arena, code []byte) (*RawCode, error) {
 	placed, err := a.place(code)
+	if err == nil {
+		err = a.synchronize(placed.at, placed.code)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -76,11 +80,13 @@ func PlaceRaw(a *Arena, code []byte) (*RawCode, error) {
 // code placed before them shares, so that the arena's other code may run on
 // other threads while they are placed; where code is written in a thread's
 // window (darwin's MAP_JIT), which leaves every page executable for the
-// other threads, right after the code before them. The pages may have been
-// executable before (placeApart).
+// other threads, right after the code before them.
 // The codes are placed together, one after another; on an error none is.
 func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 	placed, err := a.placeApart(codes)
+	if err == nil {
+		err = a.synchronize(placed.at, placed.code...)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -89,12 +95,13 @@ func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 
 // rawCodes is a batch's placed code as RawCodes, released as one
 // (rawBatch).
-func rawCodes(a *Arena, placed [][]byte) []*RawCode {
-	codesPlaced.Add(int64(len(placed)))
-	left := &rawLeft{arena: a, codes: placed}
+func rawCodes(a *Arena, placed flushed[[][]byte]) []*RawCode {
+	codes := placed.run()
+	codesPlaced.Add(int64(len(codes)))
+	left := &rawLeft{arena: a, codes: codes}
 	b := &rawBatch{left: left}
-	raws := make([]*RawCode, len(placed))
-	for i, p := range placed {
+	raws := make([]*RawCode, len(codes))
+	for i, p := range codes {
 		raws[i] = &RawCode{code: p, arena: a, batch: b, i: i}
 	}
 	runtime.AddCleanup(b, releaseBatch, left)

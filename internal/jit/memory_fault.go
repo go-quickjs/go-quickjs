@@ -15,6 +15,8 @@ const (
 	sysNoAccess                   // decommitCode's making the pages inaccessible, where that is a call of its own
 	sysDiscard                    // decommitCode's giving the pages back
 	sysPageDiscard                // discardCode: released pages of a chunk in use given back
+	sysFlush                      // flushCode
+	sysSyncFetch                  // syncThreads, with no pages
 )
 
 // sysFault fails an arena's calls of the system, a test's (arenaMem's
@@ -22,8 +24,7 @@ const (
 // the call fail with its error, unmade, where it gives one -- but for a
 // seal, protectCode's making pages executable, which is made all the same,
 // so that a thread's window onto the code (writeWindows) closes: its
-// pages are then sealed, as after a seal that took and a flush of the
-// instruction cache that failed. A nil sysFault fails none.
+// pages are then sealed. A nil sysFault fails none.
 type sysFault func(call sysCall, mem []byte) error
 
 // at is f's error for call on mem.
@@ -59,12 +60,32 @@ func (m *arenaMem) discard(pages []byte) error {
 	return discardCode(pages)
 }
 
-// protect is protectCode of pages, as m's fault has it.
+// flush is flushCode of code, as m's fault has it.
+//
+//go:noinline
+func (m *arenaMem) flush(code []byte) error {
+	if err := m.fault.at(sysFlush, code); err != nil {
+		return err
+	}
+	if checksFetch {
+		noteFlushed(code)
+	}
+	return flushCode(code)
+}
+
+// protect is protectCode of pages, as m's fault has it. It alone makes
+// pages executable, and marks them (ranPages).
 //
 //go:noinline
 func (m *arenaMem) protect(pages []byte, executable bool) error {
 	err := m.fault.at(sysProtect, pages)
 	if err == nil || executable {
+		if syncsFetch && !writeWindows && executable {
+			m.rangeOf(pages).mark(pages)
+			if checksFetch {
+				noteRan(pages)
+			}
+		}
 		if perr := protectCode(pages, executable); err == nil {
 			err = perr
 		}

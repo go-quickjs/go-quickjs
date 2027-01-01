@@ -50,11 +50,10 @@
 //
 // A bug in the engine itself is none of these: it panics. A memory fault
 // inside the native code the compiler makes (NewRuntimeConfigCompiler) is a
-// panic only where the address is near zero, and on Windows not even there:
-// any other ends the process, and no recover sees it. A host that runs
-// untrusted modules should run them in a process of its own, or with
-// NewRuntimeConfigInterpreter, where such a bug is less likely, not
-// impossible.
+// panic only where the address is near zero: any other ends the process, and
+// no recover sees it. A host that runs untrusted modules should run them in a
+// process of its own, or with NewRuntimeConfigInterpreter, where such a bug is
+// less likely, not impossible.
 //
 // # Memory
 //

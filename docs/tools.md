@@ -1146,6 +1146,11 @@ internal/gopace's `TestIdleProcessGivesBack`, and `QUICKJS_TEST_MAJORS_FOR_GO` t
 `TestMajorsForGo`, and says how many runtimes each has and how long they work.
 `QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
 `TestEvaluatedTreesAreCounted`, in which Go's collector does not run.
+`QJS_TEST_NATIVEFAULT` makes those of internal/jit's `TestFaultInNativeCode`, and says
+at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_STATE=N`
+has them take the processor's state for N bytes, as a CPU with AMX has it.
+`QUICKJS_FRESH_PAGES=1` makes the child of its `TestFreshPages`, a process in which no
+other test has placed code; that test sets it.
 `QUICKJS_TEST_LOST_STORE=1` makes the child of
 `TestLostStoreCannotBeHidden`, which loses one; that test sets it.
 `QJS_TEST_SEED=N` gives internal/heap's `TestStackScanRandom` the seed that a

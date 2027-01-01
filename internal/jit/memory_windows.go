@@ -19,6 +19,7 @@ func reserveCode(size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	addCodeSpan(address, size)
 	return foreignBytes(address, size), nil
 }
 
@@ -83,6 +84,7 @@ func flushCode(code []byte) error {
 
 // releaseCode gives a code range back.
 func releaseCode(mem []byte) error {
+	dropCodeSpan(uintptr(unsafe.Pointer(&mem[0])))
 	return windows.VirtualFree(uintptr(unsafe.Pointer(&mem[0])), 0, windows.MEM_RELEASE)
 }
 

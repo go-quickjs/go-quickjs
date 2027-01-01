@@ -175,10 +175,9 @@ type config struct {
 // This is independent of WithoutCodeGeneration.
 //
 // A memory fault inside native code, which only a bug in the engine causes,
-// is returned as ErrInternal only where the address is near zero, and on
-// Windows not even there: any other ends the process. Run untrusted code in
-// a process of its own, or without the JIT, where such a bug is less likely,
-// not impossible.
+// is returned as ErrInternal only where the address is near zero: any other
+// ends the process. Run untrusted code in a process of its own, or without
+// the JIT, where such a bug is less likely, not impossible.
 //
 // The JIT compiles in the background by default, where GOMAXPROCS is more
 // than 1, the Runtime running on meanwhile, so which code runs, and how
@@ -880,8 +879,7 @@ var ErrForeignValue = errors.New("quickjs: a value of another runtime cannot be 
 //
 // This does not hold for every memory fault inside the code the JIT makes
 // (WithJIT). Go makes a panic, which can be returned as an error, only of a
-// fault at an address near zero, and on Windows only in the program's own
-// code, which the JIT's is not: any other fault ends the process. A host that
+// fault at an address near zero: any other ends the process. A host that
 // runs untrusted code should run it in a process of its own, or without the
 // JIT, where such a bug is less likely, not impossible.
 //

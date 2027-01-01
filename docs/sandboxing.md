@@ -193,9 +193,10 @@ returns it as `ErrInternal` too.
 
 This does not hold for every memory fault inside the JIT's code, which only a bug
 in the engine causes. Such a fault is returned as `ErrInternal` only where the
-address is near zero, since Go makes a panic of no other, and on Windows not at
-all: Go recovers a fault there only in the program's own code. Any other ends the
-process. Run untrusted code in a process of its own, or without the JIT, which is
+address is near zero, since Go makes a panic of no other: any other ends the
+process. On Windows with a CPU that has AMX (Intel's Xeons since Sapphire Rapids)
+one near zero may end it too: the system writes 11 KB of the processor's state on
+the goroutine's stack, which has room for them only once it has grown. Run untrusted code in a process of its own, or without the JIT, which is
 off unless the runtime is made `WithJIT`. Without the JIT such a bug is less
 likely, not impossible: only a process of its own keeps it from the host.
 

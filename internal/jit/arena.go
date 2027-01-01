@@ -234,13 +234,15 @@ func alignUp(n, to int) int { return (n + to - 1) / to * to }
 // place copies instructions into the arena and seals them executable. The
 // slice it returns is the code's whole allocation, codeAlign-rounded, which
 // release takes back; with a LineOffset, as long, from that offset into
-// an allocation a line longer.
-func (a *Arena) place(instructions []byte) ([]byte, error) {
+// an allocation a line longer. The code may not be fetched yet
+// (synchronize).
+func (a *Arena) place(instructions []byte) (flushed[[]byte], error) {
+	var none flushed[[]byte]
 	if len(instructions) == 0 {
-		return nil, fmt.Errorf("invalid native kernel size: %d", len(instructions))
+		return none, fmt.Errorf("invalid native kernel size: %d", len(instructions))
 	}
 	if err := executablePolicy(); err != nil {
-		return nil, err
+		return none, err
 	}
 	a.mem.mu.Lock()
 	defer a.mem.mu.Unlock()
@@ -264,15 +266,18 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 		gap = int(a.layoutDraw(1, a.placed)%layoutGapLines) * codeAlign
 	}
 	var c *chunk
-	if o := a.open; o != nil && o.used+gap+n <= len(o.mem) {
+	start := 0
+	if o := a.open; o != nil {
+		start = a.placeFrom(o, o.used) + gap
+	}
+	if o := a.open; o != nil && start+n <= len(o.mem) {
 		c = o
 	} else {
 		mem, err := a.takeChunks(alignUp(n, chunkBytes))
 		if err != nil {
-			return nil, fmt.Errorf("allocate code: %w", err)
+			return none, fmt.Errorf("allocate code: %w", err)
 		}
 		c = &chunk{mem: mem, own: len(mem) > chunkBytes}
-		gap = 0
 		if pad := alignUp(FirstOffset, codeAlign); len(a.chunks) == 0 && pad > 0 && pad+n <= len(mem) {
 			c.used = pad
 		} else if a.seed != 0 && len(a.chunks) > 0 {
@@ -285,23 +290,24 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 		if !c.own {
 			a.open = c
 		}
+		start = c.used
 	}
-	start := c.used + gap
 	page := os.Getpagesize()
 	pages := c.mem[start/page*page : min(alignUp(start+n, page), len(c.mem))]
 	code := c.mem[start+shift : start+shift+size : start+shift+size]
-	if err := a.write(c, pages, code, instructions); err != nil {
+	at, err := a.write(pages, code, instructions)
+	if err != nil {
 		if c.live == 0 && c.reserved == 0 {
 			// A chunk mapped for this code, or emptied before it, holds
 			// nothing: give it back.
 			err = errors.Join(err, a.unmap(c))
 		}
-		return nil, err
+		return none, err
 	}
 	c.used = start + n
 	c.live += len(code)
 	a.ownPages(c, start+shift, len(code), 1)
-	return code, nil
+	return flushed[[]byte]{code, at}, nil
 }
 
 // placeApart copies each of list into the arena, as place does, on pages
@@ -318,21 +324,20 @@ func (a *Arena) place(instructions []byte) ([]byte, error) {
 // batch's last page, under its own rule.
 //
 // The pages may have been executable before: a chunk may have held code
-// since released, and MAP_JIT memory is executable from its making. On
-// arm64 another core may then hold instructions it fetched from them before
-// the flush, until it has a context synchronization event of its own.
-// Nothing here gives it one (flushCode). The slices it returns
-// are as place's; on an error none is placed. A reusing arena keeps the
+// since released, and MAP_JIT memory is executable from its making. Then
+// the codes may not be fetched yet, nor any of them where one may not
+// (synchronize). The slices it returns are as place's; on an error none is placed. A reusing arena keeps the
 // space between its chunk's code and the batch's first page for later
 // code, and ignores FirstOffset and LineOffset, as its place does.
-func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
+func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
+	var none flushed[[][]byte]
 	for _, instructions := range list {
 		if len(instructions) == 0 {
-			return nil, fmt.Errorf("invalid native kernel size: %d", len(instructions))
+			return none, fmt.Errorf("invalid native kernel size: %d", len(instructions))
 		}
 	}
 	if err := executablePolicy(); err != nil {
-		return nil, err
+		return none, err
 	}
 	a.mem.mu.Lock()
 	defer a.mem.mu.Unlock()
@@ -417,7 +422,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		} else {
 			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {
-				return nil, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
+				return none, errors.Join(fmt.Errorf("allocate code: %w", err), undo())
 			}
 			c = &chunk{mem: mem, own: len(mem) > chunkBytes}
 			if pad := alignUp(FirstOffset, codeAlign); len(a.chunks) == 0 && pad > 0 && pad+n <= len(mem) && !a.reuse {
@@ -438,6 +443,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 		a.ownPages(c, start+shift, size, 1)
 		segs[len(segs)-1].to = c.used
 	}
+	var at uint64
 	for k, s := range segs {
 		last := len(list)
 		if k+1 < len(segs) {
@@ -452,21 +458,20 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			// written by a thread's window (writeWindows), the window is
 			// opened.
 			if err := a.mem.protect(pages, false); err != nil {
-				return nil, errors.Join(fmt.Errorf("open code: %w", err), undo())
+				return none, errors.Join(fmt.Errorf("open code: %w", err), undo())
 			}
 		}
 		for i := s.first; i < last; i++ {
 			copy(out[i], list[i])
 		}
 		segs[k].sealed = true
-		if err := a.mem.protect(pages, true); err != nil {
-			return nil, errors.Join(fmt.Errorf("seal code: %w", err), undo())
+		// The segment's codes lie one after another, and are flushed at
+		// once.
+		sealed, err := a.mem.seal(pages, s.c.mem[s.from:s.to])
+		if err != nil {
+			return none, errors.Join(fmt.Errorf("seal code: %w", err), undo())
 		}
-		// The segment's codes lie one after another: published to
-		// instruction fetch at once.
-		if err := flushCode(s.c.mem[s.from:s.to]); err != nil {
-			return nil, errors.Join(fmt.Errorf("flush instruction cache: %w", err), undo())
-		}
+		at = max(at, sealed)
 	}
 	if a.reuse {
 		for _, s := range segs {
@@ -476,7 +481,7 @@ func (a *Arena) placeApart(list [][]byte) ([][]byte, error) {
 			}
 		}
 	}
-	return out, nil
+	return flushed[[][]byte]{out, at}, nil
 }
 
 // apartStagger is how many cache lines further into its page a batch placed
@@ -534,7 +539,8 @@ func (a *Arena) chunkOf(code []byte) *chunk {
 // first space released code left that is large enough, else past the code
 // of the first chunk with room for it there that is not a function's own,
 // else in a new chunk. a.mem.mu is held.
-func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
+func (a *Arena) placeReusing(instructions []byte) (flushed[[]byte], error) {
+	var none flushed[[]byte]
 	n := alignUp(len(instructions), codeAlign)
 	var c *chunk
 	start := -1
@@ -557,7 +563,15 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 	}
 	if c == nil {
 		for _, ch := range a.chunks {
-			if !ch.own && ch.used+n <= len(ch.mem) {
+			if ch.own {
+				continue
+			}
+			if from := a.placeFrom(ch, ch.used); from+n <= len(ch.mem) {
+				if from > ch.used {
+					// The rest of the page before, for code placed later.
+					ch.release(ch.used, from-ch.used)
+					ch.used = from
+				}
 				c = ch
 				break
 			}
@@ -565,7 +579,7 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 		if c == nil {
 			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {
-				return nil, fmt.Errorf("allocate code: %w", err)
+				return none, fmt.Errorf("allocate code: %w", err)
 			}
 			c = &chunk{mem: mem, own: len(mem) > chunkBytes}
 			a.chunks = append(a.chunks, c)
@@ -579,16 +593,17 @@ func (a *Arena) placeReusing(instructions []byte) ([]byte, error) {
 	page := os.Getpagesize()
 	pages := c.mem[start/page*page : min(alignUp(start+n, page), len(c.mem))]
 	code := c.mem[start : start+n : start+n]
-	if err := a.write(c, pages, code, instructions); err != nil {
+	at, err := a.write(pages, code, instructions)
+	if err != nil {
 		if c.live == 0 {
 			err = errors.Join(err, a.unmap(c))
 		} else {
 			c.release(start, n)
 		}
-		return nil, err
+		return none, err
 	}
 	c.live += n
-	return code, nil
+	return flushed[[]byte]{code, at}, nil
 }
 
 // release makes the n bytes from off space to reuse, joined to the space
@@ -613,19 +628,18 @@ func (c *chunk) release(off, n int) {
 }
 
 // write copies instructions into code, through its pages made writable for
-// the copy, then seals the pages and publishes them to instruction fetch.
-func (a *Arena) write(c *chunk, pages, code, instructions []byte) error {
+// the copy, then flushes it and seals the pages. It returns the
+// synchronization the code waits for (flushed's at).
+func (a *Arena) write(pages, code, instructions []byte) (uint64, error) {
 	if err := a.mem.protect(pages, false); err != nil {
-		return fmt.Errorf("open code: %w", err)
+		return 0, fmt.Errorf("open code: %w", err)
 	}
 	copy(code, instructions)
-	if err := a.mem.protect(pages, true); err != nil {
-		return fmt.Errorf("seal code: %w", err)
+	at, err := a.mem.seal(pages, code)
+	if err != nil {
+		return 0, fmt.Errorf("seal code: %w", err)
 	}
-	if err := flushCode(code); err != nil {
-		return fmt.Errorf("flush instruction cache: %w", err)
-	}
-	return nil
+	return at, nil
 }
 
 // unmap gives c back to the arena's range and drops it.

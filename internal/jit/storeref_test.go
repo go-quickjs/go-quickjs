@@ -54,7 +54,7 @@ func storeRefMoves(t *testing.T, raw bool) {
 		t.Fatal(err)
 	}
 	a := NewArena()
-	placed, err := a.place(code)
+	placed, err := placeRun(a, code)
 	if err != nil {
 		t.Skip(err)
 	}

@@ -21,3 +21,8 @@ instruction:
 	ISB $15
 done:
 	RET
+
+// instructionBarrier drops what this core has fetched ahead.
+TEXT ·instructionBarrier(SB), NOSPLIT|NOFRAME, $0-0
+	ISB $15
+	RET

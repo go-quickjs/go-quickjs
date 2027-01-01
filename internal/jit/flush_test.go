@@ -41,11 +41,11 @@ func TestRewrittenCodeRuns(t *testing.T) {
 	for i := range pad {
 		pad[i] = 0xCC
 	}
-	if _, err := a.place(pad); err != nil {
+	if _, err := placeRun(a, pad); err != nil {
 		t.Fatal(err)
 	}
 	body := append(storeConst(0), make([]byte, 3*codeAlign)...)
-	code, err := a.place(body)
+	code, err := placeRun(a, body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,11 @@ func TestRewrittenCodeRuns(t *testing.T) {
 				binary.LittleEndian.PutUint32(instr[1:], uint32(at-5))
 			}
 		}
-		if err := a.write(c, pages, code, instr); err != nil {
+		sync, err := a.write(pages, code, instr)
+		if err == nil {
+			err = a.mem.syncFetch(sync)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		enterRaw(&code[0], unsafe.Pointer(&out))

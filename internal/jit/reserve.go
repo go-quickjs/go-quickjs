@@ -169,18 +169,19 @@ func (r *Reservation) Place(codes [][]byte) ([]*RawCode, error) {
 		a.ownPages(c, off, size, 1)
 	}
 	pages := c.mem[r.from/page*page : min(alignUp(end, page), len(c.mem))]
-	err := a.mem.protect(pages, true)
-	if err == nil {
-		err = flushCode(c.mem[r.from:end])
-	}
+	at, err := a.mem.seal(pages, c.mem[r.from:end])
 	a.mem.mu.Unlock()
 	if err != nil {
 		for _, p := range placed {
 			a.release(p)
 		}
+	} else {
+		err = a.synchronize(at, placed...)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%w: seal code: %w", ErrUnavailable, err)
 	}
-	return rawCodes(a, placed), nil
+	return rawCodes(a, flushed[[][]byte]{placed, at}), nil
 }
 
 // Cancel ends r with nothing placed: its room is the arena's again, and

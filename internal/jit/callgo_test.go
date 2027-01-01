@@ -51,7 +51,7 @@ func TestNativeCallsGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewArena()
-	placed, err := a.place(code)
+	placed, err := placeRun(a, code)
 	if err != nil {
 		t.Skip(err)
 	}
@@ -137,7 +137,7 @@ func TestNativeCallsGoKeepsFramePointer(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := NewArena()
-	placed, err := a.place(code)
+	placed, err := placeRun(a, code)
 	if err != nil {
 		t.Skip(err)
 	}

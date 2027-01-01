@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -61,6 +62,9 @@ type codeRange struct {
 	// live is 1 for each chunk in use (chunkUsed): set before code is
 	// placed in it, cleared before it is decommitted or made a spare.
 	live []atomic.Uint32
+	// ran marks the pages that may have been executable (fetchsync.go),
+	// under the arena's lock.
+	ran ranPages
 }
 
 // arenaMem is an arena's ranges and spares, and the lock of all the
@@ -90,6 +94,11 @@ type arenaMem struct {
 	// fault, a test's, fails the arena's calls of the system at will. It
 	// is set before the arena places anything, and read without the lock.
 	fault sysFault
+	// unready and wrong are a test's: code is placed as while the system
+	// cannot synchronize threads yet (placeFrom), and seal makes a mistake
+	// (wrongFresh).
+	unready bool
+	wrong   uint8
 	// taken counts the spares taken, and looked is what it was at the
 	// last DropIdleSpares.
 	taken, looked uint64
@@ -169,6 +178,13 @@ func (a *Arena) grow(need int) (*codeRange, error) {
 	}
 	n := len(mem) / chunkBytes
 	r := &codeRange{mem: mem, base: uintptr(unsafe.Pointer(unsafe.SliceData(mem))), state: make([]uint8, n), live: make([]atomic.Uint32, n)}
+	// Read once the range is reserved: giveBack sets it before a range
+	// whose addresses this one could have is given back.
+	r.ran.all = syncsFetch && rangesRan.Load()
+	if r.ran.all {
+		// All its code waits for the threads.
+		fetchSyncReady()
+	}
 	m := a.mem
 	rs := append(append([]*codeRange(nil), m.rangesOf()...), r)
 	m.ranges.Store(&rs)
@@ -224,6 +240,9 @@ func (m *arenaMem) giveBack() {
 	sparesHeld.Add(-int64(len(m.spares)))
 	m.committed, m.spares = 0, nil
 	for _, r := range m.rangesOf() {
+		if syncsFetch && (r.ran.all || r.ran.bits != nil) {
+			rangesRan.Store(true)
+		}
 		_ = releaseCode(r.mem)
 	}
 	m.ranges.Store(nil)
@@ -236,13 +255,28 @@ func (m *arenaMem) giveBack() {
 // takeChunks is n bytes of chunks, a whole number of them, committed and
 // writable, in one of the arena's ranges: a spare where n is a chunk's
 // and the arena has one, else the first run of free chunks long enough,
-// in a range reserved for it where none has one. a.mem.mu is held.
+// in a range reserved for it where none has one; but not chunks that ran
+// code while others are free and the system is not ready to synchronize the
+// threads (avoids). a.mem.mu is held.
 func (a *Arena) takeChunks(n int) ([]byte, error) {
 	a.mem.drain = false
 	k := n / chunkBytes
+	var r *codeRange
+	at, spare := -1, -1
 	if m := a.mem; k == 1 && len(m.spares) > 0 {
-		c := m.spares[len(m.spares)-1]
-		m.spares = m.spares[:len(m.spares)-1]
+		spare = len(m.spares) - 1
+		if s := m.spares[spare]; m.avoids(s.r, s.r.chunk(s.i, 1)) {
+			// One that never ran, or a free chunk that never did.
+			if spare = slices.IndexFunc(m.spares, func(s chunkRef) bool { return s.r.neverRan(s.r.chunk(s.i, 1)) }); spare < 0 {
+				if r, at = m.freshRun(k); r == nil {
+					spare = len(m.spares) - 1
+				}
+			}
+		}
+	}
+	if m := a.mem; spare >= 0 {
+		c := m.spares[spare]
+		m.spares = slices.Delete(m.spares, spare, spare+1)
 		sparesHeld.Add(-1)
 		m.taken++
 		c.r.state[c.i] = chunkUsed
@@ -250,12 +284,17 @@ func (a *Arena) takeChunks(n int) ([]byte, error) {
 		a.mem.refill()
 		return c.r.chunk(c.i, 1), nil
 	}
-	var r *codeRange
-	at := -1
-	for _, x := range a.mem.rangesOf() {
-		if at = x.freeRun(k); at >= 0 {
-			r = x
-			break
+	if r == nil {
+		for _, x := range a.mem.rangesOf() {
+			if at = x.freeRun(k); at >= 0 {
+				r = x
+				break
+			}
+		}
+		if r != nil && a.mem.avoids(r, r.chunk(at, k)) {
+			if fr, i := a.mem.freshRun(k); fr != nil {
+				r, at = fr, i
+			}
 		}
 	}
 	if r == nil {
