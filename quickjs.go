@@ -421,8 +421,9 @@ var gcYieldModes = [3]vm.GCYieldMode{vm.GCYieldOff, vm.GCYieldAuto, vm.GCYieldOn
 // counted, though the runtime has not yet collected it, and the runtime lets
 // its heap grow past what is live before it collects. So a process running a
 // script near its limit uses more than the limit: one and a half to three
-// times it for most scripts, and up to five for one that replaces arrays of
-// some kilobytes at random. Size a host for that. GOMEMLIMIT
+// times it for most scripts, up to four where the host makes many small
+// arrays and keeps some, and up to five for one that replaces arrays of some
+// kilobytes at random. Size a host for that. GOMEMLIMIT
 // (runtime/debug.SetMemoryLimit) is no such limit: near it the process's
 // garbage is collected sooner, the runtimes' included, but what is alive may
 // pass it.
