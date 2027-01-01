@@ -29,9 +29,10 @@ import (
 // where N is 1 VerifyMinor's walk after each as well.
 var heapChecksDefault = heapChecksOf(os.Getenv)
 
-// heapSteps has major collections mark in steps (heap.Config's Steps):
-// QJS_GC_STEPS is 1 for that, or, for a test, "small", which has small heaps do
-// so too, or "every=N,objects=K,hold=M", with ",nursery=KB" after it or not
+// heapSteps has major collections mark in steps (heap.Config's Steps), unless
+// QJS_GC_STEPS is 0: then each marks at a stroke, to compare the two and to tell
+// whose a fault is. For a test it is "small", which has small heaps mark in steps
+// too, or "every=N,objects=K,hold=M", with ",nursery=KB" after it or not
 // (heap.StepMode). It is to stay at 32 bytes: the linker puts it between two of
 // the runtime's variables that the layout lock holds, runtime.writeBarrier and
 // runtime.gcController, and no lever moves these apart by what it grows.
@@ -39,10 +40,10 @@ var heapSteps = heapStepsOf(os.Getenv("QJS_GC_STEPS"))
 
 func heapStepsOf(s string) (m heap.StepMode) {
 	switch s {
-	case "", "0":
-		return m
-	case "1":
+	case "", "1":
 		return heap.StepMode{On: true}
+	case "0":
+		return m
 	case "small":
 		return heap.StepMode{On: true, Small: true}
 	}
@@ -53,12 +54,12 @@ func heapStepsOf(s string) (m heap.StepMode) {
 		k, err := strconv.Atoi(n)
 		to := map[string]*int{"every": &m.Every, "objects": &m.Objects, "hold": &m.Hold, "nursery": &nursery}[name]
 		if err != nil || k < 1 || to == nil {
-			panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
+			panic("QJS_GC_STEPS=" + s + ": not 0, 1, small or every=N,objects=K,hold=M,nursery=KB")
 		}
 		*to = k
 	}
 	if nursery > math.MaxInt32 {
-		panic("QJS_GC_STEPS=" + s + ": not 1, small or every=N,objects=K,hold=M,nursery=KB")
+		panic("QJS_GC_STEPS=" + s + ": not 0, 1, small or every=N,objects=K,hold=M,nursery=KB")
 	}
 	m.Nursery = int32(nursery)
 	return m

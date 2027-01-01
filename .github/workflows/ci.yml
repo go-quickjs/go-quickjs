@@ -284,7 +284,16 @@ jobs:
           go-version: "1.27"
           cache: true
 
+      # With major collections marked at a stroke (QJS_GC_STEPS=0), in large
+      # heaps too, which mark in steps otherwise: a heap near its limit, one
+      # that the host has collected and every small one do so everywhere, and
+      # a fault of a large one's would show here alone. This job and the CPU
+      # variant without AVX were taken since each runs a whole suite that
+      # another job runs in steps on the same system: this one the
+      # interpreter's, as "Test (ubuntu-latest)", that one the JIT's.
       - name: Run tests
+        env:
+          QJS_GC_STEPS: "0"
         run: go test -count=1 ./...
 
       - name: The stack's scan, without optimizations and on 386
@@ -449,6 +458,15 @@ jobs:
         run: |
           GOARCH=386 go test -count=1 ./internal/heap
           GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+
+      # The heap's tests with what it frees unreadable, so that a reference
+      # used after its object's memory was freed stops the process there
+      # (docs/tools.md, QJS_HEAP_FENCES). Tests of how much memory a heap
+      # keeps or gives back skip here.
+      - name: The heap with what it frees unreadable
+        env:
+          QJS_HEAP_FENCES: "1"
+        run: go test -count=1 ./internal/heap
 
       # Runtimes that share go-intl's data, and that share one Program.
       - name: Test runtimes sharing go-intl's data and a program
@@ -1017,7 +1035,7 @@ jobs:
         shell: bash
         env:
           QJS_GC_IDLE: eager
-          QJS_GC_STEPS: "1"
+          QJS_GC_STEPS: ""
           QJS_GC_STRESS: ""
         run: |
           go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
@@ -1029,6 +1047,73 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-events-steps-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/test-events
+          retention-days: 7
+
+  # The VM's short tests with a minor collection at every safepoint, and in a
+  # long run at ever fewer, where what died is left as it was (QJS_HEAP_POISON=0)
+  # and each reference that a collection visits is looked up: one to where no
+  # object begins stops it. The other jobs overwrite what died, and a tracer that
+  # asks an object's kind first passes over it then. So this is the one that sees
+  # a reference to the dead which the collector alone follows: with the word that a
+  # native call keeps of a function that has died planted again, a program written
+  # for it stops here in 40 processes of 40, and in none of 40 where the dead are
+  # overwritten, marks held open or not. One that a program uses, the others see
+  # (docs/engine-heap-design.md, "Checking the collector").
+  # TestProcessLeavesTheDead fails where the runtimes overwrite after all.
+  # The JIT's tests are shared out between two jobs by what each takes there
+  # (vm-left-times.txt). The budgets are in that file's seconds, about a fifth
+  # more than a run took: 708 with the interpreter, 3,283 and 3,129 with the JIT.
+  dead-left:
+    name: What died left as it was (${{ matrix.build }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
+    needs: format # after the long jobs (above)
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: interpreter
+            tags: ""
+            budget: 850
+          - build: JIT
+            shard: 1/2
+            tags: quickjs_jit
+            budget: 3900
+          - build: JIT
+            shard: 2/2
+            tags: quickjs_jit
+            budget: 3900
+    env:
+      CGO_ENABLED: "0"
+      QJS_GC_STRESS: minor
+      QJS_HEAP_POISON: "0"
+    steps:
+      # Where testslow writes which of the VM's tests ran and skipped, for the
+      # last job (skipped-tests).
+      - name: Keep the tests' events
+        shell: bash
+        run: echo "TESTSLOW_EVENTS=$RUNNER_TEMP/test-events" >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Test the VM's short tests
+        shell: bash
+        run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt,.github/vm-left-times.txt -budget ${{ matrix.budget }} -title "what died left as it was, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
+
+      - name: Upload the tests' events
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-events-left-${{ strategy.job-index }}
           path: ${{ runner.temp }}/test-events
           retention-days: 7
 
@@ -1071,11 +1156,13 @@ jobs:
             others: ./internal/jit/...
           - os: ubuntu-latest
             variant: no AVX, BMI2, SSE4.1 or SSE4.2
+            steps: "0"
             shard: 1/2
             padjcc: ""
             godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
           - os: ubuntu-latest
             variant: no AVX, BMI2, SSE4.1 or SSE4.2
+            steps: "0"
             shard: 2/2
             padjcc: ""
             godebug: cpu.avx=off,cpu.avx2=off,cpu.sse41=off,cpu.sse42=off,cpu.popcnt=off,cpu.fma=off,cpu.bmi2=off
@@ -1089,6 +1176,9 @@ jobs:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
       QJS_JIT_PADJCC: ${{ matrix.padjcc }}
+      # "0" has every major collection mark at a stroke (the job with the newest
+      # Go says why).
+      QJS_GC_STEPS: ${{ matrix.steps }}
     steps:
       # Where testslow writes which of the VM's tests ran and skipped, for the
       # last job (skipped-tests).
@@ -1143,7 +1233,7 @@ jobs:
   # the main branch names none.
   skipped-tests:
     name: Tests that skip in every job
-    needs: [test, native-boundary, jit-conformance, vm-stress, gc-steps, cpu-variants]
+    needs: [test, native-boundary, jit-conformance, vm-stress, gc-steps, dead-left, cpu-variants]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

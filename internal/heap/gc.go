@@ -15,6 +15,7 @@ type Visitor struct {
 	isMajor    bool
 	liveBytes  uint64
 	liveCount  uint64
+	promoted   uint64      // of liveBytes, what counts as reached by an open mark (drainPromoted)
 	onVisitRef func(Ref)   // optional override used by VerifyMinor
 	probe      bool        // Probe's
 	skipsOld   bool        // a minor collection's, which passes over what inOldBlock says is old
@@ -593,6 +594,10 @@ func (h *Heap) drainWorklist(v *Visitor) {
 }
 
 func (h *Heap) drainMarks(v *Visitor) {
+	if h.steps.on && !v.isMajor {
+		h.drainPromoted(v)
+		return
+	}
 	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
 		h.drainSome(v)
 		if len(h.recordWorklist) > 0 {
@@ -960,6 +965,52 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 
 		case KindConsString, KindThinString:
 			cs := (*ConsStringObj)(ptr)
+			if fastMark {
+				// A rope built a piece at a time is a chain of nodes, each with a
+				// piece: they are marked here, one after another, not by visit and
+				// the worklist.
+				for {
+					next := RefNull
+					for _, r := range [2]Ref{cs.Left, cs.Right} {
+						if r == RefNull {
+							continue
+						}
+						cp := unsafe.Add(basePtr, uintptr(r)<<refShift)
+						ch := (*Header)(cp)
+						if marked&(1<<(ch.Flags&ColorMask)) != 0 {
+							continue
+						}
+						if ch.Kind != KindConsString {
+							markSlow(r)
+							continue
+						}
+						ch.Flags = (ch.Flags &^ (ColorMask | FlagLogged)) | liveColor
+						if scanning {
+							h.noteStart(r)
+						}
+						off := (uintptr(r) << refShift) & BlockMask
+						bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
+						bh.lineMarks[off>>LineShift] |= lineMark
+						bh.lineMarks[(off+ConsStringSize-1)>>LineShift] |= lineMark
+						addLiveBytes += ConsStringSize
+						addLiveCount++
+						if next != RefNull {
+							h.worklist = append(h.worklist, next)
+						}
+						next = r
+					}
+					if next == RefNull {
+						break
+					}
+					if left == 0 {
+						h.worklist = append(h.worklist, next)
+						break
+					}
+					left--
+					cs = (*ConsStringObj)(unsafe.Add(basePtr, uintptr(next)<<refShift))
+				}
+				continue
+			}
 			if cs.Left != RefNull {
 				col := h.Header(cs.Left).Flags & ColorMask
 				if marked&(1<<col) == 0 {
@@ -1455,6 +1506,7 @@ func (h *Heap) collectMinor() {
 		}
 	}
 
+	h.checkNew()
 	if h.rememberedDue() {
 		Ran.Remembered.Add(1)
 		start := h.spanNow()
@@ -1649,7 +1701,7 @@ func (h *Heap) collectMinor() {
 		if h.steps.on {
 			// What a step's minor collection keeps says little of the program.
 			h.steps.alloc += allocThisMinor
-			h.steps.kept += v.liveBytes
+			h.steps.kept += v.liveBytes - v.promoted
 		} else if v.liveBytes*2 >= allocThisMinor {
 			// High survival (>=50%, e.g. anti-generational Splay): grow minor
 			// trigger up to the live working set (and maxAdaptiveMinor) so we
@@ -2006,6 +2058,7 @@ func (h *Heap) collectMajor() {
 		panic("heap: recursive collection")
 	}
 	h.reconcileConsumed()
+	h.checkNew()
 	wasInUse := h.inUse() + h.smallAllocSinceGC
 	h.busy = true
 	startTime, began := h.spanNow(), h.stepNow()
@@ -2039,6 +2092,7 @@ func (h *Heap) collectMajor() {
 		if h.lists() {
 			start := h.spanNow()
 			h.checkSteps()
+			h.checkReached(true)
 			h.notCounted(start)
 		}
 		h.endMark()

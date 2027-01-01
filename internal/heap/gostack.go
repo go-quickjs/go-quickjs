@@ -527,6 +527,16 @@ func (h *Heap) endGoStack() {
 	}
 }
 
+// startNoted reports whether a collection has noted where ref begins.
+func (h *Heap) startNoted(ref Ref) bool {
+	s, i := h.goStack.starts, uint64(ref-h.cage.firstRef)
+	if is64Bit == 0 {
+		place := placeOf(ref)
+		i = uint64(h.cage.blockOf(place)*blockStarts)<<6 + uint64(place&BlockMask>>3)
+	}
+	return i>>6 < uint64(len(s)) && s[i>>6]&(1<<(i&63)) != 0
+}
+
 // trigger is the bytes allocated that make a minor collection due, 0 for
 // none.
 func (h *Heap) trigger() uint64 { return max(h.minorTrigger, h.goStack.floor) }

@@ -157,6 +157,7 @@ func (h *Heap) describe(ref Ref, from map[Ref]referrer) string {
 // VerifyHeap checks post-GC heap invariants across all strongly reachable objects:
 //   - Every reachable object lies within valid mapped storage (mappingDir on 32-bit).
 //   - Every non-LOS live object has all of its covered lines marked.
+//   - A scan of Go's stack finds where every one of those begins (noteStart).
 //   - Every one of them has the color of the live: what a collection leaves is
 //     old, so that a young one is one it freed. Whether a store since was
 //     remembered is what VerifyMinor finds, at the next minor collection.
@@ -165,12 +166,20 @@ func (h *Heap) describe(ref Ref, from map[Ref]referrer) string {
 //     (Value.isMade): above all no number but a float64.
 //   - An object that counts elements has a store with as many (verifyElems).
 func (h *Heap) VerifyHeap() {
-	seen := make(map[Ref]bool, 256)
-	var work []Ref
+	// What it notes is kept from one look to the next: a limit on a script's memory
+	// goes by all that Go's heap allocates, and would be measured for these alone.
+	kept := &h.verified
+	seen, count := &kept.refs, 0
+	for _, t := range seen.tables {
+		if t != nil {
+			clear(t[:])
+		}
+	}
+	work := kept.work[:0]
 	var ephs []Ref
 
 	mark := func(ref Ref) {
-		if ref == RefNull || seen[ref] {
+		if ref == RefNull || seen.has(ref) {
 			return
 		}
 		if !h.cage.validateRange(ref, HeaderSize) {
@@ -195,6 +204,9 @@ func (h *Heap) VerifyHeap() {
 					panic(fmt.Sprintf("heap: VerifyHeap live ref %#x line %d unmarked (range %d..%d)", ref, l, first, last))
 				}
 			}
+			if h.goStack.on && !h.startNoted(ref) {
+				panic(fmt.Sprintf("heap: VerifyHeap live ref %#x (kind=%d) is not among those a scan of the stack finds", ref, hdr.Kind))
+			}
 		}
 		if hdr.HasExtern() {
 			// Its slot is one of the table's, in use and its own.
@@ -216,7 +228,8 @@ func (h *Heap) VerifyHeap() {
 		}
 		h.verifyWords(ref, hdr)
 		h.verifyElems(ref, hdr)
-		seen[ref] = true
+		seen.add(ref)
+		count++
 		if hdr.Kind == KindEphemeronTable {
 			ephs = append(ephs, ref)
 			return
@@ -229,10 +242,15 @@ func (h *Heap) VerifyHeap() {
 		isMajor:    true,
 		onVisitRef: mark,
 	}
-	h.verifyRecordSeen = make(map[recordRef]bool, 32)
+	if kept.records == nil {
+		kept.records = make(map[recordRef]bool, 32)
+	}
+	clear(kept.records)
+	h.verifyRecordSeen = kept.records
 	h.verifyRecordWork = h.verifyRecordWork[:0]
 	defer func() {
 		h.verifyRecordSeen = nil
+		kept.work = work[:0]
 		h.verifyRecordWork = h.verifyRecordWork[:0]
 	}()
 	for _, st := range h.stacks {
@@ -266,14 +284,14 @@ func (h *Heap) VerifyHeap() {
 	drain()
 
 	for len(ephs) > 0 {
-		before := len(seen)
+		before := count
 		for _, tbl := range ephs {
 			va := h.ValueArrayHeader(tbl)
 			pairs := va.InitLen / 2
 			base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
 			for i := uint32(0); i < pairs; i++ {
 				k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
-				if k.IsHeapRef() && seen[k.Ref()] {
+				if k.IsHeapRef() && seen.has(k.Ref()) {
 					val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
 					if val.IsHeapRef() {
 						mark(val.Ref())
@@ -282,10 +300,17 @@ func (h *Heap) VerifyHeap() {
 			}
 		}
 		drain()
-		if len(seen) == before {
+		if count == before {
 			break
 		}
 	}
+}
+
+// verified is what VerifyHeap keeps for its next look.
+type verified struct {
+	refs    refSet
+	work    []Ref
+	records map[recordRef]bool
 }
 
 // verifyWords panics for a word in an array, a property store or a closed cell

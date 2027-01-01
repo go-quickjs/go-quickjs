@@ -476,10 +476,14 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   Of the cursors that a loop or a pattern has released for the next to take, every
   other is overwritten too, and a later read of one panics (`cursorGone`).
 - **`QJS_HEAP_VERIFY=1`**: walks every root and live object after every GC to
-  verify every `Ref` points to a valid, live, marked object on a marked line.
+  verify every `Ref` points to a valid, live, marked object on a marked line,
+  whose beginning a scan of the stack finds. The heap keeps no list of its
+  objects for it, as for poison and stress, and collects as it does unchecked.
 - **`QJS_GC_STEPS=small`**: marks in steps at their own pace, in small heaps too
-  (from 2 MiB in use where Go's collector asks), which with `1` collect at a
-  stroke.
+  (from 2 MiB in use where Go's collector asks), which collect at a stroke
+  otherwise.
+- **`QJS_GC_STEPS=0`**: marks at a stroke in large heaps too: whether a fault
+  is the steps'.
 - **`QJS_GC_STEPS=every=N,objects=K,hold=M`**, with stress or poison: marks
   in steps ([the design](engine-heap-design.md#marking-in-steps)), a mark opened
   at each Nth minor collection, K objects a step, over M of them at least. It

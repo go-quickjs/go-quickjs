@@ -680,7 +680,13 @@ functions made of a text, say -- also collects everything as Go's next cycle
 comes near, and asks for that cycle: Go would else take what they keep for
 alive, and let its heap grow to twice of it. A runtime collects as its script
 runs and as a call into it ends, and everything once two minutes have passed
-since it last did, in a loop that never ends too. One that nobody calls, or whose
+since it last did, in a loop that never ends too. A script waits while it is
+collected, but not for the whole of a large heap at once: that is marked in steps
+between the small collections, 3 ms at a time, up to 6 ms where 100 MB and more are in
+use, with one step at the end that cannot be cut short. The longest wait of a small
+request's work beside 200 MB of live records was 5.6 ms, on a Ryzen 9 9950X3D2, and
+2.5 ms beside 50 MB. A heap that is collected within 3 ms is not marked in steps, and
+one near its memory limit, or that `Runtime.GC` collects, is collected at once. One that nobody calls, or whose
 calls do next to nothing, is collected eight to sixteen seconds later, on a goroutine
 of the engine's, and gives back the memory it has no use for; a call that comes
 meanwhile waits a few milliseconds

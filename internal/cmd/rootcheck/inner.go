@@ -6,7 +6,12 @@ package main
 // goroutine's stack take half a word for a reference to a large object's
 // first few kilobytes alone (heap's largeHead).
 var innerFar = map[string]far{
+	"heap.drainPromoted: h.cage.refOf(at - ValueArrayHdrSize)":                                   start,
+	"heap.drainPromoted: h.cage.refOf(h.cage.addrOf(elems) - ValueArrayHdrSize)":                 start,
+	"heap.drainPromoted: ref - firstRef":                                                         step,
 	"heap.padCursor: h.cage.refOf(h.cursor)":                                                     walk,
+	"heap.reachPromoted: ref - h.cage.firstRef":                                                  step,
+	"heap.startNoted: ref - h.cage.firstRef":                                                     step,
 	"heap.StoresOf: h.cage.refOf(h.cage.addrOf(o.Vals) - ValueArrayHdrSize)":                     start,
 	"heap.RefAt: Ref((uint64(index) << 4 | uint64(half) << 3) >> refShift)":                      start,
 	"heap.AllocArrayBatch: ref":                                                                  next,

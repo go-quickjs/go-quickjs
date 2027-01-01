@@ -147,3 +147,217 @@ func TestCatchUp(t *testing.T) {
 	}
 	runtime.KeepAlive(kept)
 }
+
+// droppingHost is a host of h that is given strings of 4 MB, and that has cycles of Go's
+// run when it says.
+type droppingHost struct {
+	t    *testing.T
+	h    *Heap
+	gate sync.Mutex
+	text string
+}
+
+const droppedSize = 4 << 20
+
+func newDroppingHost(t *testing.T, steps StepMode) *droppingHost {
+	t.Helper()
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	if gopace.Goal(0, 0) > 1<<40 {
+		t.Skip("Go's collector is off")
+	}
+	d := &droppingHost{t: t, text: strings.Repeat("x", droppedSize)}
+	h, err := New(Config{Steps: steps, GoGC: func() { d.gate.Lock(); d.gate.Unlock(); runtime.GC() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	d.h = h
+	return d
+}
+
+// give is n strings that the host is given and holds.
+func (d *droppingHost) give(n int) (cells []*RootCell) {
+	d.t.Helper()
+	for range n {
+		s, err := d.h.AllocFlatASCIIString(d.text)
+		if err != nil {
+			d.t.Fatal(err)
+		}
+		cells = append(cells, d.h.NewHostRoot(StringValue(s)))
+	}
+	return cells
+}
+
+// cycle has a cycle of Go's run that begins now, while during is called.
+func (d *droppingHost) cycle(during func()) {
+	d.t.Helper()
+	over := func() {
+		for !gopace.Await(waitMost) {
+		}
+	}
+	runtime.GC() // what the pace has asked for, or Go by itself, is over
+	over()
+	d.gate.Lock()
+	was := gopace.Begun()
+	if !gopace.Collect(d.h.goGC, nil) {
+		d.t.Fatal("a cycle is under way")
+	}
+	for gopace.Begun() == was {
+		runtime.Gosched()
+	}
+	during()
+	d.gate.Unlock()
+	over()
+}
+
+// TestDroppedInACycleIsNotKept: what a host was given while a cycle of Go's ran is alive
+// after it whether the host still has it or not. The collection for that cycle does not
+// take it for what is kept, by which the next cycle would be due later: one that began
+// after says what is.
+func TestDroppedInACycleIsNotKept(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for name, next := range map[string]bool{"over": false, "over, and the next has begun": true} {
+		t.Run(name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			d := newDroppingHost(t, StepMode{})
+			h := d.h
+			dropped := d.give(20)
+			h.CollectMajor()
+			runtime.KeepAlive(dropped)
+			dropped = nil
+			var later []*RootCell
+			d.cycle(func() { later = d.give(10) })
+			told := func() { h.collectDropped() }
+			if next {
+				d.cycle(told)
+			} else {
+				told()
+			}
+			if n := h.MemoryStats().LargeObjectBytes; n >= 20*droppedSize {
+				t.Errorf("%d MB in use, want the 40 given while the cycle ran", n>>20)
+			}
+			if n := h.hostRoots.own; n >= droppedSize {
+				t.Errorf("%d MB are taken for kept that the cycle said nothing of", n>>20)
+			}
+			d.cycle(func() {})
+			told()
+			if n := h.hostRoots.own; n < 10*droppedSize {
+				t.Errorf("%d MB are known to be kept, want 40", n>>20)
+			}
+			runtime.KeepAlive(later)
+		})
+	}
+}
+
+// TestDroppedWhileAMarkIsOpenIsNotKept is TestDroppedInACycleIsNotKept where the mark for
+// the cycle is made in steps, and another cycle runs before it ends. What the mark has
+// reached is alive at its end, whatever the second cycle found: that is not taken for
+// what is kept either, whether the heap is told of that cycle or not.
+func TestDroppedWhileAMarkIsOpenIsNotKept(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, c := range []struct {
+		name string
+		// drop says which are dropped before the second cycle: those given in the first,
+		// or those from before it, which it found alive.
+		drop string
+		told bool
+	}{
+		{"none, not told", "", false},
+		{"none", "", true},
+		{"given in the first, not told", "later", false},
+		{"given in the first", "later", true},
+		{"alive in the first", "first", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			d := newDroppingHost(t, StepMode{On: true, Small: true})
+			h := d.h
+			held := map[string][]*RootCell{}
+			if c.drop == "first" {
+				held["first"] = d.give(10)
+			}
+			h.CollectMajor()
+			d.cycle(func() { held["later"] = d.give(10) })
+			if h.collectDropped(); !h.steps.on {
+				t.Fatal("no mark is open")
+			}
+			for h.steps.marksLeft() {
+				h.step(stepLeast)
+			}
+			delete(held, c.drop)
+			d.cycle(func() { held["more"] = d.give(1) })
+			if c.told {
+				h.collectDropped()
+			}
+			for n := 0; h.steps.on; n++ {
+				if n == 100 {
+					t.Fatal("the mark does not end")
+				}
+				h.CollectMinor()
+			}
+			if n := h.hostRoots.own; n >= droppedSize {
+				t.Errorf("%d MB of %d are taken for kept", n>>20, h.hostRoots.alive>>20)
+			}
+			d.cycle(func() {})
+			h.SweepDroppedSinceCycle()
+			h.CollectMajor() // of what died behind the mark
+			h.noteLook()
+			h.CollectMajor()
+			want := uint64(len(held["first"])+len(held["later"])+len(held["more"])) * droppedSize
+			if n := h.hostRoots.own; n < want || n >= want+droppedSize {
+				t.Errorf("%d MB are known to be kept, want %d", n>>20, want>>20)
+			}
+			runtime.KeepAlive(held)
+		})
+	}
+}
+
+// TestLookDueByAllThatHasGrown: a major collection that comes meanwhile, by the heap's own
+// goal, does not put off the one that tells the pace: that goes by all that may have been
+// dropped, and not by what has come since.
+func TestLookDueByAllThatHasGrown(t *testing.T) {
+	// Serial: asks for collections, which the process's pace answers one at a time.
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	const size = 4 << 20
+	text := strings.Repeat("x", size)
+	var cells []*RootCell
+	give := func(n int) {
+		for range n {
+			s, err := h.AllocFlatASCIIString(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cells = append(cells, h.NewHostRoot(StringValue(s)))
+		}
+	}
+	set := func() { h.hostRoots.goal, h.hostRoots.behind = 128<<20, false }
+	give(15)
+	h.CollectMajor()
+	set()
+	for !gopace.Await(waitMost) {
+	}
+	if h.lookDue() {
+		t.Error("due with nothing allocated since the last")
+	}
+	n := 0
+	for ; !h.lookDue(); n++ {
+		if n == 40 {
+			t.Fatal("not due with 160 MB more")
+		}
+		give(1)
+		set()
+	}
+	if n != 9 {
+		t.Errorf("due once %d MB may have been dropped, want 96 of a goal of 128", 60+4*n)
+	}
+	runtime.KeepAlive(cells)
+}

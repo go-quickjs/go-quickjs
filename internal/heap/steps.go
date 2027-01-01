@@ -15,8 +15,8 @@ import (
 //
 // While a mark is open the old objects are of two colors: those it has reached,
 // and the others, which keep the color they had. A minor collection takes both
-// for alive (alsoLive) and gives what it keeps the second: the mark comes to it
-// by its owner. Each has line marks of its own, two bits of a line's byte: a
+// for alive (alsoLive). Most of what it keeps counts as reached (promoted.go); the
+// rest it gives the second color, and the mark comes to it by its owner. Each has line marks of its own, two bits of a line's byte: a
 // minor collection sweeps by the first, and the last step by the second.
 //
 // A step runs right after a minor collection, so that nothing is young then, and
@@ -48,8 +48,8 @@ type stepMark struct {
 	// the payloads' owners that the mark had not reached.
 	lookExtern int
 	externs    []int32
-	// kept is what minor collections have kept since the roots were read last, and
-	// anew how many times they were read again for that once the look was done.
+	// kept is what minor collections have kept since the roots were read last that
+	// does not count as reached, and anew how many times they were read again for that once the look was done.
 	kept       uint64
 	anew       int
 	late       int  // how many times the stack was read for the last step's sake (stepStack)
@@ -63,17 +63,27 @@ type stepMark struct {
 	tables     []arrayScan      // the tables of weak keys that the round under way has not read
 	settled    map[Ref][]uint64 // by card, the pairs of a table that need no other look (scanPairs)
 	walks      []Payload        // where walks began that the last step makes again (WalksFrom)
-	noted      []Ref            // what the minor collection under way found by lists that are read as roots
-	starts     []uint64         // where the objects reached begin (goStack.starts)
+	// promoted are the bytes the minor collection under way kept that count as
+	// reached (promoted.go), and grown those before it since the mark was opened.
+	promoted, grown uint64
+	// told is what was noted last, by the low bits of the reference: much of what a
+	// program makes refers to the same few old objects, its constants, and what the
+	// mark was given once is reached until its end.
+	told   [toldRefs]Ref
+	noted  []Ref    // what the minor collection under way found by lists that are read as roots, or in what counts as reached
+	starts []uint64 // where the objects reached begin (goStack.starts)
 
 	liveBytes, liveCount uint64
 	from, onGo           uint64        // inUse and onGo as it was opened
+	freed                uint64        // and how many of the host's values had been let go of
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
 	goNear               bool          // or for one that is near (goCycleNear)
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
 	goLive               uint64        // what Go's last cycle before it was opened had found alive
 	began, ended         time.Duration // the last minor collection with a step after it, by stepNow
 	took                 time.Duration // and how long the two took
+	noOf                 time.Duration // ended, as stepDue last said no by the clock
+	noTurn               uint32        // and the turn that was in (Heap.turns)
 	spent                time.Duration // in steps, which marked
 	again                time.Duration // of spent, in reading roots and the stack once more, which a mark at a stroke does not
 	before, round        time.Duration // spent once the roots were last read, and what marking took in the round before that
@@ -151,6 +161,9 @@ const (
 	// stepsHeld is how many times as long as Hold a test's mark is open at most.
 	stepsHeld = 20
 )
+
+// toldRefs is how many of the last noted are known (stepMark.told).
+const toldRefs = 256
 
 // lineReached is the bit of a line's mark that says that the open mark came to
 // an object on it.
@@ -235,14 +248,7 @@ func (h *Heap) beginStep() {
 	h.recordMajorActive = true
 	h.stepLists()
 	if s.on {
-		if n := h.cage.numBlocks() * blockStarts; n > len(m.starts) {
-			if look := &h.spans.look; len(m.starts) == 0 && n <= len(look.spare) {
-				m.starts, look.spare = look.spare, nil
-				clear(m.starts)
-			} else {
-				m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
-			}
-		}
+		h.roomForStarts()
 		s.before, s.starts, s.ready = s.starts, m.starts, false
 	}
 }
@@ -282,10 +288,11 @@ func (h *Heap) openMark() {
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.again, m.alloc = 0, 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart, m.lookExtern, m.externs = 0, 0, false, 0, m.externs[:0]
-	m.kept, m.anew, m.late = 0, 0, 0
+	m.kept, m.anew, m.late, m.promoted, m.grown = 0, 0, 0, 0, 0
 	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle, m.taken = false, false, false, false, m.idle, false
-	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
+	m.took, m.noOf, m.goLive = 0, -1, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
+	m.freed = h.hostRoots.freed
 	// Of what the heap has grown by since the last major collection half is
 	// thought to be alive.
 	last := h.lastInUse()
@@ -301,6 +308,7 @@ func (h *Heap) openMark() {
 	clear(m.walks)
 	m.walks = m.walks[:0]
 	clear(m.starts)
+	clear(m.told[:])
 	h.nextRecordMark()
 	h.beginTracedRefsMajor()
 	if h.OnMajorStart != nil {
@@ -403,10 +411,10 @@ func (h *Heap) handOn() {
 			h.recordWorklist = append(h.recordWorklist, rr)
 		}
 	}
-	for _, ref := range m.noted {
-		h.visit(ref, v)
-	}
-	m.noted = m.noted[:0]
+	h.takeNoted(v)
+	m.liveBytes += m.promoted
+	m.grown += m.promoted
+	m.promoted = 0
 	h.stepLoose(v)
 	h.endStep(v)
 }
@@ -630,7 +638,7 @@ func (h *Heap) afterMinor() {
 		h.reconcileLimit()
 	}
 	minor := h.stepNow() - m.began
-	most := m.pace.step(m.alloc, m.liveBytes, m.spent, minor)
+	most := m.pace.step(m.alloc, m.liveBytes-m.grown, m.spent, minor)
 	if m.cycled {
 		m.cycled, most = false, max(most, m.pace.afterCycle(minor))
 	}
@@ -797,9 +805,25 @@ func (h *Heap) notCounted(start time.Duration) { h.steps.checking += h.spanNow()
 // or a cycle of Go's has run that found much more alive (AfterGoCycle). A mark that
 // CollectIdle opened goes on by that: a host that calls often and allocates little is
 // not to make its steps, nor its end.
+//
+// It is asked several times a turn, some of which are hardly longer than a look at the
+// clock: the first no holds for the turn, unless a step is made in it.
 func (h *Heap) stepDue() bool {
 	m := &h.steps
-	return m.on && !m.byIdle && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow()-m.ended >= 4*m.took)
+	if !m.on || m.byIdle || h.cfg.Steps.Every != 0 {
+		return false
+	}
+	if m.cycled {
+		return true
+	}
+	if m.noTurn == h.turns && m.noOf == m.ended {
+		return false
+	}
+	if h.stepNow()-m.ended >= 4*m.took {
+		return true
+	}
+	m.noTurn, m.noOf = h.turns, m.ended
+	return false
 }
 
 // openedFor has a major collection that is due, but which nobody waits for, be
@@ -954,10 +978,28 @@ func (h *Heap) oldObjects(f func(Ref)) {
 	}
 }
 
+// What counts as reached refers only to what does. That holds between two steps, and
+// at the end of the mark, of every object, table of properties and record that has
+// the mark's color or number, alive or not, however it came by that: a step scanned it
+// (visit, drainWorklistFast, drainAhead), or a minor collection kept it (drainPromoted).
+// Only while a minor collection runs is there an exception, what it has noted and what
+// it was told was written, until handOn gives it to the mark; and what is on the mark's
+// lists has yet to be looked at. Weak edges are none: the keys of a weak table, and
+// what caches took, which the last step asks for (TraceFilled).
+//
+// What is dead is held to it as well. It stays until the next major collection, and a
+// stale word of the stack may have that one, or a minor collection, scan it: a
+// reference of it to what this mark has the sweep free would then be followed.
+
 // checkStep, in a heap that knows its objects one by one, looks after a step at
 // every object and record that the open mark has been through, and fails where
 // one refers to an object that is not reached: a store that no barrier told of.
-func (h *Heap) checkStep() {
+func (h *Heap) checkStep() { h.checkReached(false) }
+
+// checkReached is that, and with ends set the look before the sweep, when no list has
+// anything. checkSteps has found by then what lives and was missed; what is left to
+// find is what is dead, is kept, and refers to what is not.
+func (h *Heap) checkReached(ends bool) {
 	m := &h.steps
 	reached := h.alsoLive
 	look := &h.spans.look
@@ -1003,7 +1045,7 @@ func (h *Heap) checkStep() {
 	}
 	h.oldObjects(func(ref Ref) {
 		hdr := h.Header(ref)
-		if hdr.Kind == KindPropStore {
+		if hdr.Kind == KindPropStore && !ends {
 			// Looked at with its object, whose barrier tells of it. One that the
 			// stack alone holds has an object the mark has not come to.
 			return

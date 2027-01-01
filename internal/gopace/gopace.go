@@ -193,9 +193,9 @@ func (h *Heap) Holds(n uint64) {
 // be alive by those alone, which the host may have dropped, and is garbage only once
 // Go has found that. So it counts as grown, whether the host's call is over or not.
 // What h holds would say less: it has the garbage in it that h frees by itself.
-func (h *Heap) Found(alive, given uint64) {
+func (h *Heap) Found(alive, kept, given uint64) {
 	pace.mu.Lock()
-	h.alive, h.least, h.given = alive, min(h.least, alive), given
+	h.alive, h.least, h.given = alive, min(h.least, kept), given
 	h.settle()
 }
 
@@ -506,6 +506,18 @@ func (p *pacer) look(g figures) (whole, due bool) {
 // first has marked, and is still sweeping, as another is due.
 var collecting atomic.Int32
 
+// begun is how many cycles asked for have begun.
+var begun atomic.Uint64
+
+// Begun is how many cycles that were asked for have begun.
+func Begun() uint64 { return begun.Load() }
+
+// over is how many of them have ended.
+var over atomic.Uint64
+
+// Ended is how many cycles that were asked for have ended, their sweeps with them.
+func Ended() uint64 { return over.Load() }
+
 // asked is how many cycles Go's collector had run as the last was asked for.
 var asked atomic.Uint64
 
@@ -540,7 +552,9 @@ func start(gc, done func()) bool {
 	go func() {
 		defer ended()
 		start := spanclock.Now()
+		begun.Add(1)
 		gc()
+		over.Add(1)
 		end := spanclock.Now()
 		rested.Store(int64(end + (end - start)))
 		if done != nil {

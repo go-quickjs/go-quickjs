@@ -2195,15 +2195,40 @@ Callbacks of a host or of script never run while marking or sweeping.
 
 ### Marking in steps
 
-A major collection's marking may be made in steps
+A major collection's marking is made in steps
 ([steps.go](../internal/heap/steps.go)), each right after a minor collection, so
-that the pause is that of the two together and not of the whole heap. It is off
-unless `heap.Config`'s `Steps` says so (`QJS_GC_STEPS=1`); everything else of a
-major collection, the sweep among it, is made at once at the end.
+that the pause is that of the two together and not of the whole heap. Everything
+else of a major collection, the sweep among it, is made at once at the end. A small
+heap is marked at a stroke all the same (below), and so is every one where
+`heap.Config`'s `Steps` is not on: `QJS_GC_STEPS=0` has a process's runtimes do so,
+to compare the two, and to tell whether a fault is the steps'. Where a test names a
+case to run before a default like this one changes, it is run then.
+
+What it is for is the longest time a script stands still. `internal/cmd/v8bench/pauses`
+times each turn of a small request's work beside records that live; on a Ryzen 9
+9950X3D2 under Windows, medians of three processes of 200,000 turns or more:
+
+| Records alive | A turn, middle | Longest, at a stroke | Longest, in steps | Longest, objects on Go's heap |
+|---|---:|---:|---:|---:|
+| 10 MB | 5 us | 3.7 ms | 3.1 ms | 2.2 ms |
+| 50 MB | 5 us | 28.1 ms | 2.5 ms | 0.9 ms |
+| 200 MB | 5 us | 147.9 ms | 5.6 ms | 0.5 ms |
+| 10 MB, with the JIT | 3 us | 3.9 ms | 3.0 ms | 2.7 ms |
+| 50 MB, with the JIT | 3 us | 23.9 ms | 1.8 ms | 0.9 ms |
+| 200 MB, with the JIT | 3 us | 121.5 ms | 5.2 ms | 0.6 ms |
+
+The last column is of the engine at `6bca8126b`, whose objects were Go's: its collector
+marks on other CPUs, which were free here, and took about three times as much of their
+time as the script ran (four with the JIT), whose middle turn was 9 to 11 us (7 to 8).
+
+Of the turns 99.9% take under 0.3 ms either way. It costs some of the time that all
+takes: V8's Splay without the JIT, which keeps nearly all it makes, scores 2.7% less in
+steps than at a stroke on a Ryzen 5 3600 (6,556 and 6,736), 2.3% less than when objects
+were Go's.
 
 **Two colors while a mark is open.** `openMark` leaves the live color as it is:
-minor collections go on giving it to what survives, and it now means *old, and
-not reached yet*. The other color, `alsoLive`, is the mark's. A step swaps the
+it now means *old, and not reached yet*. The other color, `alsoLive`, is the
+mark's. A step swaps the
 two for its duration (`beginStep`), and its lists of work for the collector's
 own, so that `visit` and `scan` are the same code in both; `isLive` takes either.
 The last step swaps the colors for good. Until then nothing is dead that was
@@ -2239,8 +2264,32 @@ Nothing is needed for a reference that is taken away or overwritten. The mark
 keeps what it has reached, so that an object that dies meanwhile stays until the
 next major collection.
 
-**What is made while a mark is open** is born young, and is found by its holder's
-barrier or by the last step; so is a record, by whatever is given its number: the
+**What survives a minor collection while a mark is open** counts as reached
+([promoted.go](../internal/heap/promoted.go)): it gets the mark's color and both
+bits of its lines. The minor collection scans it, and looks at all that it
+refers to. What is young survives with it, and what is old and not reached yet, by a
+reference or by a number (a layout, a realm, a template), is noted and given to the
+mark by `handOn`, once, if it is one of the few that much of what is made names
+(`stepMark.told`). So everything that counts as reached refers only to what is
+reached, or is on the mark's lists, as after a step, and no object is scanned by the
+minor collection and by the mark again. In V8's Splay that was a third of all the
+mark scanned.
+
+It is so of the kinds whose references `drainPromoted` knows: objects, arrays,
+functions, their tables, captured variables, strings and numbers. An object with a
+payload, an exotic one, a symbol, an accessor and a table of weak keys name what only
+a major collection asks for, atoms for one. They get the color of what is not
+reached, and the mark comes to them by their owner, or is given them with what an
+owner that counts refers to (`TestPromotedCountsAsReached`). So does a table of
+properties whose object is old: it is read with its object.
+
+What survives so and dies before the mark is at its end is kept by it, until the next
+major collection. That is next to nothing more than without: the mark kept 22.6%
+more than one at a stroke would in Splay, for 22.2, and 12.3% for 12.4 in Web
+Tooling's tools.
+
+**What is made while a mark is open** is born young, and is found by the minor
+collection, by its holder's barrier or by the last step; so is a record, by whatever is given its number: the
 records of code that is evaluated keep its syntax tree, on Go's heap, and die
 soon. A traced reference is born marked, and what it names visited, and so is an
 atom as its number is given out, past the end of the marks too. An atom that is *found*
@@ -2276,8 +2325,8 @@ is given out again.
 What the program has made since the last round, and keeps, only the roots lead to: a
 tool that was parsing left the last step a tree of 190,000 objects, which it took 8
 ms to mark. So the roots are read again, and followed in steps, where the minor
-collections since the round before have kept more than a megabyte
-(`TestLastStepFindsLittleNew`).
+collections since the round before have kept more than a megabyte that does not count
+as reached (`TestLastStepFindsLittleNew`).
 
 A few words of the goroutine's stack may lead to much that nothing else has led to:
 in Web Tooling's tools to 120,000 objects, 2.6 ms of the last step. So the stack is
@@ -2691,10 +2740,21 @@ longer drives. Four things go by its cycles all the same, and package
   dropped, turn by turn, none. By the heap's own goal alone each collection
   found the values alive that Go had not found dead, and went by them for the
   next: a host that dropped arrays of 8 MB came to gigabytes
-  (`TestDroppedValuesDoNotPileUp`). So that Go is told in time, a
-  major collection is due as well once the large objects have grown by three
-  quarters of what a cycle is due at, `GOGC` percent of what is alive here and
-  on Go's heap (`noteGoal`, `lookDue`). A cycle runs on a goroutine of its own,
+  (`TestDroppedValuesDoNotPileUp`). What the large
+  objects allocated since that cycle began come to is not known to be kept: the
+  cycle found them alive whether the host has them or not (`largeSince`,
+  `TestDroppedInACycleIsNotKept`). Where the collection
+  [marks in steps](#marking-in-steps) the host goes on until the mark ends, and
+  another cycle may run meanwhile. What the mark had reached before is alive at
+  its end, though that cycle found it dropped, and so is what came since. So
+  what is known goes by the cycle that the mark was opened for, and where the
+  host was found to have dropped more while it was open, no large object is known
+  to be kept (`noteLook`, `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
+  told in time, a
+  major collection is due as well once what the host may have dropped has come
+  to three quarters of what a cycle is due at, `GOGC` percent of what is alive
+  here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large
+  object. A cycle runs on a goroutine of its own,
   comes late where other work has the CPUs, and takes long where much is alive
   on Go's heap. A host that has come to the goal by then, and to 64 MB, waits
   for it: 10 ms at a time, as it calls in or at a large allocation, and again
@@ -3169,13 +3229,29 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    from a pool may have been made before the last collection. In the code of a
    heap under any check the value is asked once more after such a store, which
    traps if it is a reference (`checkPlain`).
-5. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
+5. **What is new** (no switch: every heap that lists its objects, so all that a test
+   of package vm makes; `Heap.checkNew`): as a collection begins, look at each object
+   made since the last one, dead or alive. One that counts a slot which refers to
+   where no object begins, or which has what overwrites the dead, was given its count
+   before its slots. A root leads to an object only once a script has it, but a word on
+   the goroutine's stack leads to any, and the slots are followed then: the rests that
+   wait in a pool of the JIT's had slots so, and a collection came to them only with
+   one at each safepoint, marks held open and nothing overwritten
+   (`TestNewObjectsAreWhole`).
+6. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
-   whose header has its address; S1 holds for the value stack.
-6. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
+   whose header has its address; a scan of Go's stack finds where each live
+   object of the blocks begins; S1 holds for the value stack. It lists no
+   objects as the heap goes, so that a collection does with it what it does with
+   no check, as with none of those before: with marks held open (7) it is what
+   sees the loop that goes through what a minor collection keeps meanwhile
+   (`drainPromoted`). `TestMarkInSteps` runs scripts made for that so. The switch
+   is for hunting a fault, and in no job of CI: the short tests under it take
+   several times as long, and their scripts meet less of that loop.
+7. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
    objects](#allocation) from the first collection on.
-7. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
+8. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
    `heapSteps`): a mark in steps is opened at each Nth minor collection, a step
    scans about K objects, and M minor collections at least pass before the last.
    A test that allocates little has a mark opened by its own collections with
@@ -3185,12 +3261,15 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    With [poison](#checking-the-collector) two checks go with it. After each step
    every object, table and record that the mark has been at and that is not on
    its list may refer only to what is reached (`checkStep`): a store that no
-   barrier told of. At the end the heap is marked a second time, at a stroke, and
+   barrier told of. The same look is made before the sweep, of what is dead and
+   kept too (`checkReached`), and the heap is marked a second time, at a stroke:
    what that reaches the steps must have reached (`checkSteps`); how much more
    they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
    the [table](#marking-in-steps), CI jobs all the VM's short tests, and those
-   of the packages around the engine.
-8. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
+   of the packages around the engine. Two jobs have marks made at a stroke
+   (`QJS_GC_STEPS=0`), one for the interpreter and one for the JIT, as every small
+   heap's are, and large ones' too where memory is short.
+9. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
    entry that ends with more held than it began with, in every test.
 
 What no run finds, a check of the code may:

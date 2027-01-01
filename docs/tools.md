@@ -970,8 +970,9 @@ and `big`, for one of gigabytes: it has half of `-memory`, where another's
 smaller share would start the collector though the test holds it off. A
 process that fails is followed by the command that repeats it. The jobs with
 a mark in steps held open have a second file after a comma,
-`.github/vm-held-times.txt`, of the CPU seconds the tests take there, and the
-root package's tests, which the first of those jobs runs too, one of their own,
+`.github/vm-held-times.txt`, of the CPU seconds the tests take there, and those
+where what died is left as it was have `.github/vm-left-times.txt`; the root
+package's tests, which the first of the held jobs runs too, have one of their own,
 `.github/root-held-times.txt`. The package comment has the rest.
 
 `-together` has the tests that call `t.Parallel` in one process, as many at
@@ -1092,26 +1093,32 @@ a script allocates. The first runs the packages around the engine so as well,
 with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
 `qjs`, whose Go code holds references in variables where it calls into the
 engine. It runs them once more with every runtime collected each few
-milliseconds that its host is away (docs/writing-vm-code.md). 1 has them mark so
-at their own pace (docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
+milliseconds that its host is away (docs/writing-vm-code.md). Without the variable
+large heaps mark so at their own pace, and with 0 every heap marks at a stroke
+(docs/engine-heap-design.md, "Marking in steps"). The "What died left as it was" jobs
+set `minor` with `QJS_HEAP_POISON=0`: the heap overwrites nothing that died, as
+internal/vm's tests have it do otherwise, and looks up each reference it visits. With
+`QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
-`QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large
-objects' memory -- unreadable, and keep it out of use until 64 MB of it wait, so
-that a reference used after its object died stops the process there, on 64 bits
-too, where memory given back reads as zeros. It goes with the poison and
-without; without, nothing is overwritten, under stress either, and the collector
-runs the ways it has in production. A test that names its heap's checks has
-fences too, and `TestFencesStopADeadReference` fails in a run that would not stop
-a read of what died. A fault in a
-collection says when and by whom the memory was freed. For one elsewhere, native
-code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests write each
-part's history to FILE.PID, a line of 512 bytes with its addresses. The tests of
-internal/heap take `QJS_HEAP_FENCES` too; those of how much memory a heap keeps
-or gives back skip then, each with its reason. No more than 16,384 parts wait in
-a process, by the number of mappings a system allows; a run that left more than a
-tenth of what it freed readable ends with an error that says so, whatever its
-tests found.
+`QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large objects'
+memory -- unreadable, and keep it out of use until 64 MB of it wait, so that a
+reference used after its object died stops the process there, on 64 bits too, where
+memory given back reads as zeros. The process stops at the instruction that reads,
+not where the reference should have been dropped or kept. What died beside something
+alive stays readable: the fences miss a use of it, which the poison or
+`QJS_HEAP_POISON=0`'s lookups may find. It goes with the poison and without;
+without, nothing is overwritten, under stress either, and the collector runs the
+ways it has in production. A test that names its heap's checks has fences too, and
+`TestFencesStopADeadReference` fails in a run that would not stop a read of what
+died. A fault in a collection says when and by whom the memory was freed. For one
+elsewhere, native code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests
+write each part's history to FILE.PID, a line of 512 bytes with its addresses. The
+tests of internal/heap take `QJS_HEAP_FENCES` too, and CI's portability job runs
+them so; those of how much memory a heap keeps or gives back skip then, each with
+its reason. No more than 16,384 parts wait in a process, by the number of mappings a
+system allows; a run that left more than a tenth of what it freed readable ends with
+an error that says so, whatever its tests found.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check
 it: two of internal/vm's tests, which count what a collection looks at, stand
 aside then.

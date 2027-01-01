@@ -303,7 +303,7 @@ func TestFoundAsksForACycle(t *testing.T) {
 	defer h.Close()
 	h.Entered()
 	h.Holds(enough)
-	h.Found(0, 0)
+	h.Found(0, 0, 0)
 	for _, c := range []struct {
 		what         string
 		alive, given uint64
@@ -316,7 +316,7 @@ func TestFoundAsksForACycle(t *testing.T) {
 		{"grown by as much again", 3 * enough, 70, 2},
 	} {
 		h.Holds(c.alive)
-		h.Found(c.alive, c.given)
+		h.Found(c.alive, c.alive, c.given)
 		if n := cycles() - start; n != c.want {
 			t.Errorf("%s: %d cycles by now, want %d", c.what, n, c.want)
 		}

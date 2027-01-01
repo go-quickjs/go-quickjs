@@ -63,12 +63,38 @@ function make(i) { return i % 2 ? function (a) { const o = {['q' + i]: [a, 'x' +
 function run(n) { let s = 0;
   for (let i = 0; i < n; i++) { fns[i % 90] = make(i)(i); for (let j = 0; j < 3 && j < fns.length; j++) { const f = fns[j](); s += typeof f === 'number' ? f : f.n + new f().m() } }
   return s }`,
+	// What is old and not marked yet, and goes to a new object that alone has it
+	// then, more of it than one collection's table tells apart (stepMark.told).
+	"moved": `const tree = Array.from({length: 4000}, (_, i) => ({v: {n: i, next: {n: i}}})), has = [];
+function run(n) { let s = 0;
+  for (let i = 0; i < n; i++) {
+    const from = tree[(i * 1567) % 4000], c = from.v, k = i % 1500, was = has[k];
+    from.v = null;
+    has[k] = {from, one: {c}, two: c && [c.next]};
+    if (c) c.next = {n: i};
+    if (was) was.from.v = was.one.c || {n: i, next: was.two};
+  }
+  for (const h of has) s += (h.one.c ? h.one.c.n + (h.one.c.next || {n: 1}).n : 1) + (h.two && h.two[0] ? h.two[0].n : 3);
+  for (const t of tree) if (t.v) s += t.v.n + (t.v.next && t.v.next[0] || {n: 2}).n;
+  return s }`,
+	// What a built-in function has on Go's stack alone while it calls the script,
+	// for longer than a mark lasts.
+	"held by Go": `function run(n) {
+  const make = i => { let o = {i}; for (let j = 0; j < 6; j++) o = {i, o: j % 3 ? o : null, a: [j]}; return o };
+  const all = Array.from({length: n}, (_, i) => make(i)).map((o, i) => [o, make(i)]).filter(e => make(e[0].i).i % 3);
+  return JSON.stringify(all.reduce((a, e) => a.concat([e[0].i + e[1].o.a[0]]).slice(-9), []), (k, v) => (make(1), v)) }`,
 }
 
 // TestMarkInSteps runs each script with a mark in steps held open over most of
 // it, a few objects a step, beside a runtime whose major collections mark at a
 // stroke: the results agree, and the heap finds nothing the steps have lost
-// (heap's checkStep and checkSteps).
+// (heap's checkStep and checkSteps, and VerifyHeap).
+//
+// Of package vm's tests it alone sees a fault in how a heap that lists no objects
+// goes through what a minor collection keeps meanwhile (drainPromoted): none of the
+// others found any of five put there, in whatever way CI runs them. So its scripts
+// are not to do less: "moved" has more than stepMark.told tells apart go from old
+// to new between two collections.
 func TestMarkInSteps(t *testing.T) {
 	t.Parallel()
 	for name, src := range markInStepsSrcs {
@@ -78,6 +104,9 @@ func TestMarkInSteps(t *testing.T) {
 			made := func(steps heap.StepMode) (*Runtime, func() string) {
 				checks := heapChecksDefault
 				checks.Poison, checks.Stress, checks.Every = true, heap.StressMinor, 25
+				if steps.Nursery != 0 {
+					checks = heap.Checks{VerifyHeap: true}
+				}
 				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &checks, heapSteps: &steps}})
 				noGoCycles(t, r)
 				if _, err := r.Run(compileForTest(t, src)); err != nil {
@@ -99,13 +128,18 @@ func TestMarkInSteps(t *testing.T) {
 			}{
 				{"few", heap.StepMode{On: true, Every: 1, Objects: 300, Hold: 5}},
 				{"many", heap.StepMode{On: true, Every: 2, Objects: 3000, Hold: 3}},
+				// A heap that knows its objects one by one goes through what a minor
+				// collection keeps in a way of its own (drainPromoted). This one
+				// does not, and is looked through after each collection instead.
+				{"unlisted", heap.StepMode{On: true, Every: 1, Objects: 300, Hold: 4, Nursery: 64}},
 			} {
 				r, run := made(c.steps)
 				// How many marks end in a run goes by the calls and jumps the
 				// CPU's handlers leave to Go, whose polls collect.
 				enough := func() bool { s := r.heap.Steps(); return s.Finished >= 5 && s.Steps >= 2*s.Opened }
 				for i := 0; i < 4 || !enough(); i++ {
-					if i == 40 {
+					// One with nothing forced collects by what a run allocates.
+					if i == 40 && c.steps.Nursery == 0 || i == 200 {
 						t.Fatalf("%s: %+v: too few steps to say anything", c.name, r.heap.Steps())
 					}
 					if i == len(want) {

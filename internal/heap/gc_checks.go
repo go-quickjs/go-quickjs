@@ -60,12 +60,13 @@ type CheckRuns struct {
 	FencesRefused            atomic.Uint64 // and those that were not, for too many waiting or the system's refusal
 	VerifyMinor, VerifyHeap  atomic.Uint64
 	Remembered               atomic.Uint64 // minor collections that began with a look at every old object
+	New                      atomic.Uint64 // collections that began with a look at every new object
 	Steps, StepLooks         atomic.Uint64 // marks in steps that were compared with one at a stroke, and steps after which all that was reached was looked at
 	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
 
-	// With the fences' two counts 64 bytes, so that the variables of Go's runtime that
-	// the linker lays out after these stay where the layout lock has them.
-	_ [6]uint64
+	// With the fences' two counts and New 64 bytes, so that the variables of Go's runtime
+	// that the linker lays out after these stay where the layout lock has them.
+	_ [5]uint64
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -85,8 +86,8 @@ func (c *CheckRuns) FencesQuiet() string {
 
 // String is the counts in one line, each after its check's name.
 func (c *CheckRuns) String() string {
-	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, fences %d, fences-refused %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d",
-		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.Fences.Load(), c.FencesRefused.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load())
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, fences %d, fences-refused %d, verify-minor %d, verify-heap %d, remembered %d, steps %d, step-looks %d, steps-kept %d, steps-kept-dead %d, new %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.Fences.Load(), c.FencesRefused.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load(), c.Steps.Load(), c.StepLooks.Load(), c.StepsKept.Load(), c.StepsMore.Load(), c.New.Load())
 }
 
 // Stress is the kind of collection a heap makes at every safepoint.
@@ -158,6 +159,7 @@ func (h *Heap) OfGos() uint64 {
 	if s := &h.spans; h.lists() {
 		n = uint64(cap(s.objs))*uint64(unsafe.Sizeof(objSpan{})) + uint64(cap(s.fresh))*16 + s.starts.bytes() + s.look.bytes()
 	}
+	n += h.verified.refs.bytes()
 	if !goMemory {
 		return n
 	}
@@ -399,6 +401,94 @@ func (h *Heap) listed(ref Ref) bool {
 type objSpan struct {
 	ref  Ref
 	size uint32
+}
+
+// checkNew panics, as a collection of a heap that lists its objects begins, where an
+// object made since the last one, dead or alive, counts a slot that nobody has
+// written: one that refers to where no object begins, or that has what overwrote the
+// memory's last object. What was made since then was given only what was alive, and
+// none of that has died yet. A root leads to such an object only once it is the
+// program's, with its slots written; a word that a call has left on the goroutine's
+// stack leads to any, one that waits in a pool of the JIT's too, and the collection
+// follows what its slots hold.
+//
+// It looks at the slots in the heap's own memory. What an object has on Go's was
+// zero before it was written.
+func (h *Heap) checkNew() {
+	if !h.lists() || !h.spans.whole {
+		return
+	}
+	start := h.spanNow()
+	h.settleSpans()
+	for _, o := range h.spans.objs[h.spans.old:] {
+		h.checkSlots(o.ref)
+	}
+	for _, e := range h.youngLOS {
+		h.checkSlots(e.ref)
+	}
+	Ran.New.Add(1)
+	h.notCounted(start)
+}
+
+// checkSlots is checkNew of the object ref.
+func (h *Heap) checkSlots(ref Ref) {
+	hdr, p := h.Header(ref), h.cage.ptrAt(ref)
+	var vals []Value // a table's or a store's are its own (KindPropStore, KindValueArray)
+	var refs []Ref
+	switch {
+	case hasLayout(hdr.Kind):
+		if oh := h.ObjectHeader(ref); oh.Vals != RefNull && oh.Valn != 255 {
+			vals = unsafe.Slice((*Value)(h.cage.ptrAt(oh.Vals)), int(oh.Valn))
+		}
+		if hdr.Kind == KindFunction {
+			fn := h.FunctionHeader(ref)
+			refs = unsafe.Slice((*Ref)(unsafe.Add(p, FunctionHdrSize)), FunctionCaptures(fn.FuncFlags, fn.Extra16))
+			if fn.FuncFlags&FuncFlagArrow != 0 {
+				h.checkSlot(ref, *h.FuncArrowThis(ref))
+			}
+		}
+	case hdr.Kind == KindValueArray || hdr.Kind == KindPropStore:
+		vals = unsafe.Slice((*Value)(unsafe.Add(p, ValueArrayHdrSize)), int(h.ValueArrayHeader(ref).InitLen))
+	case hdr.Kind == KindRecordWord:
+		vals = unsafe.Slice((*Value)(unsafe.Add(p, RecordWordHdrSize)), int(hdr.Aux16))
+	case hdr.Kind == KindCell:
+		if c := h.CellHeader(ref); c.Aux16&CellOpen == 0 {
+			h.checkSlot(ref, c.Value)
+		}
+	case hdr.Kind == KindConsString || hdr.Kind == KindThinString:
+		c := (*ConsStringObj)(p)
+		h.checkSlotRef(ref, c.Left)
+		h.checkSlotRef(ref, c.Right)
+	case hdr.Kind == KindSliceString:
+		h.checkSlotRef(ref, (*SliceStringObj)(p).Parent)
+	}
+	for _, val := range vals {
+		h.checkSlot(ref, val)
+	}
+	for _, r := range refs {
+		h.checkSlotRef(ref, r)
+	}
+}
+
+func (h *Heap) checkSlot(owner Ref, val Value) {
+	if val.IsHeapRef() {
+		h.checkSlotRef(owner, val.Ref())
+	} else if uint64(val) == poisonWord() && h.poisons() {
+		h.unwritten(owner, "it has what overwrites the dead")
+	}
+}
+
+func (h *Heap) checkSlotRef(owner, ref Ref) {
+	if ref == RefNull || h.spans.starts.has(ref) {
+		return
+	}
+	if err := h.CheckRef(ref); err != nil {
+		h.unwritten(owner, err)
+	}
+}
+
+func (h *Heap) unwritten(owner Ref, what any) {
+	panic(fmt.Sprintf("heap: the new object %#x (kind %d, %d bytes) counts a slot that nobody has written: %v", owner, h.Header(owner).Kind, h.AllocSize(owner), what))
 }
 
 // noteSpan notes the objects allocated one after another from from up to to.

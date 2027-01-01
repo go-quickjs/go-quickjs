@@ -490,6 +490,20 @@ func TestHostRealmIsOld(t *testing.T) {
 	}
 }
 
+// Major collections mark in steps unless a process is asked to have them mark at a
+// stroke, and small heaps do so only where that is asked for.
+func TestHeapStepsByDefault(t *testing.T) {
+	t.Parallel()
+	for s, want := range map[string]heap.StepMode{
+		"": {On: true}, "1": {On: true}, "0": {}, "small": {On: true, Small: true},
+		"every=2,objects=3,hold=4": {On: true, Every: 2, Objects: 3, Hold: 4},
+	} {
+		if got := heapStepsOf(s); got != want {
+			t.Errorf("QJS_GC_STEPS=%q: %+v, want %+v", s, got, want)
+		}
+	}
+}
+
 // TestHeapStepsOfNurseryBounds verifies that heapStepsOf accepts valid
 // nursery sizes and panics cleanly instead of narrowing past math.MaxInt32.
 func TestHeapStepsOfNurseryBounds(t *testing.T) {

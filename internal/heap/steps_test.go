@@ -14,8 +14,13 @@ import (
 // with an array of 100 slots held by a handle.
 func stepsHeap(t *testing.T, mode StepMode) (*Heap, Ref) {
 	t.Helper()
+	return stepsHeapWith(t, mode, Checks{Poison: true})
+}
+
+func stepsHeapWith(t *testing.T, mode StepMode, checks Checks) (*Heap, Ref) {
+	t.Helper()
 	mode.On, mode.Small = true, true
-	h, err := New(Config{Checks: Checks{Poison: true}, Steps: mode})
+	h, err := New(Config{Checks: checks, Steps: mode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +62,21 @@ func (h *Heap) markOpened() {
 	for h.steps.marksLeft() {
 		h.step(stepLeast)
 	}
+}
+
+// letGo has made make an object, has it become old and lets go of it: a mark that
+// is opened then does not come to it.
+func letGo(t *testing.T, h *Heap, make func() (Ref, error)) Ref {
+	t.Helper()
+	scope := h.OpenHandleScope()
+	defer h.CloseHandleScope(scope)
+	ref, err := make()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.PinValue(ObjectValue(ref))
+	h.minorOnly()
+	return ref
 }
 
 // The mark that one in steps is compared with goes by the words of the
@@ -185,14 +205,8 @@ func TestStepsHearOfStores(t *testing.T) {
 				e.fn = held(h.AllocFunction(0, 0, 1))
 				e.ext = held(h.AllocExotic(KindObject, 0, 0, ObjFlagHasExt))
 				h.AttachExtern(e.ext, e.payload, 64)
+				v := letGo(t, h, func() (Ref, error) { return h.AllocObject(0, 0) })
 				h.markOpened()
-
-				v, err := h.AllocObject(0, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				h.PinValue(ObjectValue(v)) // which the last step alone reads
-				h.minorOnly()
 				if c := h.Header(v).Color(); c == h.alsoLive {
 					t.Fatal("the mark has reached an object that nothing it knows refers to")
 				}
@@ -230,15 +244,8 @@ func TestStepsAreCompared(t *testing.T) {
 	t.Parallel()
 	for _, told := range []bool{false, true} {
 		h, root := stepsHeap(t, StepMode{})
+		o := letGo(t, h, func() (Ref, error) { return h.AllocObject(0, 0) })
 		h.markOpened()
-		scope := h.OpenHandleScope()
-		o, err := h.AllocObject(0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.PinValue(ObjectValue(o))
-		h.minorOnly()
-		h.CloseHandleScope(scope)
 		*h.ValueArraySlotPtr(root, 7) = ObjectValue(o)
 		if told {
 			h.ElementBarrierRef(root, 7)
@@ -308,15 +315,18 @@ func TestStepsKeepWhatIsMade(t *testing.T) {
 func TestStepsReadATableAgain(t *testing.T) {
 	t.Parallel()
 	h, _ := stepsHeap(t, StepMode{})
-	h.markOpened()
-	o, _ := h.AllocObject(0, 0)
-	h.PinValue(ObjectValue(o))
-	for range 20 {
-		if _, err := h.ObjAppendProp(o, Undefined); err != nil {
-			t.Fatal(err)
+	o := letGo(t, h, func() (Ref, error) {
+		o, err := h.AllocObject(0, 0)
+		h.PinValue(ObjectValue(o))
+		for range 20 {
+			if _, err := h.ObjAppendProp(o, Undefined); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	h.minorOnly()
+		return o, err
+	})
+	h.markOpened()
+	h.PinValue(ObjectValue(o)) // which the last step alone reads
 	store := h.ObjPropStoreRef(o)
 	h.beginStep()
 	h.visit(store, &Visitor{h: h, isMajor: true, stepping: true})
@@ -341,14 +351,20 @@ func TestStepsReadATableAgain(t *testing.T) {
 
 // Objects are made, linked, moved about and dropped at random while marks are
 // open, and each step, and each end of a mark, is looked at by the heap's own
-// checks; what a list of the test's own says is alive is.
+// checks; what a list of the test's own says is alive is. Half of the heaps list no
+// objects, as a script's do, which has the collector take its ordinary ways, and are
+// looked through after each collection instead.
 func TestStepsRandom(t *testing.T) {
 	t.Parallel()
 	for seed := range int64(24) {
 		t.Run("", func(t *testing.T) {
 			t.Parallel()
 			rng := rand.New(rand.NewSource(seed))
-			h, root := stepsHeap(t, StepMode{Every: 1 + rng.Intn(3), Objects: 20 + rng.Intn(200), Hold: 1 + rng.Intn(6)})
+			checks := Checks{Poison: true}
+			if seed%2 == 1 {
+				checks = Checks{VerifyHeap: true}
+			}
+			h, root := stepsHeapWith(t, StepMode{Every: 1 + rng.Intn(3), Objects: 20 + rng.Intn(200), Hold: 1 + rng.Intn(6)}, checks)
 			big := stepsArray(t, h, KindValueArray, 2*stepLargeArray+100)
 			h.StoreElem(root, 0, ObjectValue(big))
 			at := func(store Ref) (Ref, uint32) {
@@ -373,7 +389,34 @@ func TestStepsRandom(t *testing.T) {
 					if rng.Intn(40) == 0 {
 						n = 900
 					}
-					h.StoreElem(store, i, ObjectValue(stepsArray(t, h, KindValueArray, n)))
+					var ref Ref
+					var err error
+					switch rng.Intn(6) {
+					case 0: // an object of two values that others have
+						if ref, err = h.AllocObject(0, 2); err == nil {
+							for j := range uint8(2) {
+								from, k := at(root)
+								h.SetInlineProp(ref, j, *h.ValueArraySlotPtr(from, k))
+							}
+						}
+					case 1:
+						ref, err = h.AllocFlatASCIIString("0123456789"[:1+rng.Intn(9)])
+					case 2: // an array with such a store
+						var elems Ref
+						if elems = stepsArray(t, h, KindValueArray, n); n > 1 {
+							from, k := at(root)
+							h.StoreElem(elems, 1, *h.ValueArraySlotPtr(from, k))
+						}
+						if ref, err = h.AllocArrayWithFlags(0, 0, 0); err == nil {
+							h.ObjSetElems(ref, elems)
+						}
+					default:
+						ref = stepsArray(t, h, KindValueArray, n)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.StoreElem(store, i, ObjectValue(ref))
 				case 3, 4: // from one place to another, and gone from the first
 					from, j := at(root)
 					if from == root && j == 0 {
@@ -858,15 +901,20 @@ func TestLastStepFindsLittleNew(t *testing.T) {
 		for !h.stepOn(time.Hour) {
 		}
 		h.steps.ready = false // as in a pause that has time left
-		// A chain that a handle alone has.
+		// A chain that a handle alone has, of objects that a minor collection leaves
+		// to the mark (promotable).
 		n, next := 10, Ref(0)
 		if much {
 			n = stepFresh/(100*ValueSize) + 100
 		}
 		for range n {
-			a := stepsArray(t, h, KindValueArray, 100)
+			a, err := h.AllocExotic(KindExotic, 0, 100, ObjFlagHasExt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.SetInlineProp(a, 0, Undefined)
 			if next != 0 {
-				h.StoreElem(a, 0, ObjectValue(next))
+				h.SetInlineProp(a, 0, ObjectValue(next))
 			}
 			next = a
 			h.PinValue(ObjectValue(a))
@@ -1121,7 +1169,7 @@ func TestOutrunMarkIsBounded(t *testing.T) {
 	t.Parallel()
 	const mb = 1 << 20
 	for _, alive := range []int{40, 100} {
-		const look = 3 * time.Millisecond // between two looks of a step at the clock
+		const look = 5 * time.Millisecond // between two looks of a step at the clock
 		var h *Heap
 		now := time.Duration(0)
 		h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Clock: func() time.Duration {
@@ -1219,32 +1267,43 @@ func TestOutrunMarksAreBoundedTogether(t *testing.T) {
 			v.VisitRef(r)
 		}
 	}
-	add := func() Ref {
-		ref, err := h.AllocValueArray(KindValueArray, 126)
+	add := func(slots uint32) Ref {
+		ref, err := h.AllocValueArray(KindValueArray, slots)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := range uint32(126) {
+		for i := range slots {
 			*h.ValueArraySlotPtr(ref, i) = Undefined
 		}
-		h.ValueArrayHeader(ref).InitLen = 126
+		h.ValueArrayHeader(ref).InitLen = slots
 		return ref
 	}
-	for range (kept + aging) << 10 {
-		roots = append(roots, add())
+	// What lives for good is small, so that a step, which looks at the clock after so
+	// many objects, marks less of it than is allocated until the next: what lives for
+	// some time the minor collections mark.
+	for range kept {
+		all := add(mb / 128)
+		roots = append(roots, all)
+		for i := range uint32(mb / 128) {
+			h.StoreElem(all, i, ObjectValue(add(14)))
+			h.Safepoint()
+		}
+	}
+	for range aging << 10 {
+		roots = append(roots, add(126))
 		h.Safepoint()
 	}
 	h.CollectMajor()
 	alive, was := h.inUse(), h.steps.stats
 	most, behind, marks := uint64(0), uint64(0), 0
-	next, open, bound := kept<<10, h.steps.on, uint64(0)
+	next, open, bound := kept, h.steps.on, uint64(0)
 	for i := 0; marks < 12; i++ {
 		if i == 4<<20 {
 			t.Fatalf("%d marks have ended after %d objects", marks, i)
 		}
-		roots[next] = add() // in place of the oldest
+		roots[next] = add(126) // in place of the oldest
 		if next++; next == len(roots) {
-			next = kept << 10
+			next = kept
 		}
 		h.Safepoint()
 		n := h.inUse() + h.smallAllocSinceGC
@@ -1333,5 +1392,42 @@ func TestAskNamesItsOwn(t *testing.T) {
 		if got := h.Ask(c.ask); got != c.want {
 			t.Errorf("question %d: %q, want %q", i, got, c.want)
 		}
+	}
+}
+
+// Between two turns a step is due once four times as long has passed as the last took.
+// That is asked several times a turn, and of the clock once.
+func TestStepDueLooksOnceATurnAtTheClock(t *testing.T) {
+	t.Parallel()
+	now, reads := time.Duration(0), 0
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { reads++; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	h.PinValue(ObjectValue(stepsArray(t, h, KindValueArray, 10)))
+	h.minorOnly()
+	h.openMark()
+	if !h.stepDue() {
+		t.Error("no step is due at the turn after the mark was opened")
+	}
+	h.steps.took, h.steps.ended, reads = time.Millisecond, now, 0
+	for turn := 1; turn <= 40; turn++ {
+		now += 100 * time.Microsecond
+		h.Polled()
+		for range 3 {
+			if due := h.stepDue(); due != (turn == 40) {
+				t.Fatalf("after %d turns of 0.1 ms a step is due: %v", turn, due)
+			}
+		}
+		if turn < 40 && reads != turn {
+			t.Fatalf("%d looks at the clock in %d turns", reads, turn)
+		}
+	}
+	h.steps.ended = now // a step in the same turn, after which it is asked anew
+	reads = 0
+	if h.stepDue() || reads != 1 {
+		t.Errorf("a step is due right after one, or the clock was not asked: %d looks", reads)
 	}
 }
