@@ -838,7 +838,17 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   subtraction, multiplication or comparison of two BigInts held in their
   Values, which the native handlers make themselves, is marked so too: in
   a runtime that runs the JIT, the feedback dispatcher's handler of it
-  leaves such a site to Go until it has a mark (below);
+  leaves such a site to Go until it has a mark (below). An update of a
+  property or an element by one instruction, `o.k += v` or `a[i]++`, is
+  marked as the operator it makes. The lowering takes the marks as well
+  (`Hints`' `BigInts`): what such an operator takes is read as a value, not
+  for a number, which the first compile would fail at. Where a guard
+  fails at an update of a BigInt, the site is not built generic
+  (`jitRegUpdateMet`): the interpreter makes the instruction again and marks
+  it, and the next compile is for BigInts, or for those past the int64 range.
+  The read and the operator are of one register instruction, and generic, the
+  addition is a call of Go for good. A site that has met BigInts and numbers
+  is, at its second failure, and one that fails for the fourth time;
 - the register pcs after calls and element writes Go went on at, which the
   code had been built with no entry at (`Resumed`, `jitRegResumeSeen`);
 -  the elements' kinds (`jitRegElemSeen`, jit_elem.go): at a host
@@ -3136,11 +3146,13 @@ the object's shape and its prototypes', or the chain's cell, are what the
 code compared just before, as for an addition with room, and nothing has run
 since (builds with `quickjs_verify` look, `verifyStoreCache`). Nor does it
 fill the megamorphic cache, whose entry an object without room could not
-use. The call moves the object's values, so a write makes it only where no
-reference live after it may have been read from a property table's cell
-(`ssa.Value`'s `RoomCall`, storeChecks' `roomChecks` and `mayTable`), and
-leaves at the write as before elsewhere. It leaves too, nothing changed,
-where Go refuses -- an object that is no ordinary one or may not be
+use. The call moves the object's values, which a reference read from there before
+is none the worse for: the code holds the value itself. Only the check of a
+deep call's path looks at the cell again (`OpJoinCheck`), so that in code that
+has one a write makes the call only where no reference live after it may have
+been read from a property table's cell (`ssa.Value`'s `RoomCall`, storeChecks'
+`roomChecks` and `mayTable`), and leaves at the write elsewhere. It leaves
+too, nothing changed, where Go refuses -- an object that is no ordinary one or may not be
 extended, a transition by the key to another shape than the code's, a change
 to an object code depends on (`jitBreaksCode`), or an addition that would
 take an object's values out of it at a layout code relies on
@@ -3959,35 +3971,41 @@ Int64s, or, where the site met BigInts past the int64 range from 0 to 2^64-1
 -- a 64-bit hash's or generator's -- as Uint64s. The arithmetic exits where
 a result leaves its type's range, for a division by zero and for the most
 negative int64 over -1; the bitwise operators exit nowhere; a shift is by a
-constant. `BigInt(x)` of a number is made natively, and `BigInt.asUintN(n,
-e)` and `asIntN`'s, of a width the call passes as a constant up to 64, check
-the function they call and cut `e`'s low bits; where `e` is an operator that
-only such operators and the call take, it is made on its operands' low 64
-bits alone, as V8 truncates them to machine words, its guards and the call's
-exiting to the state before the first of them, which nothing since has
-changed. Register code's operator writes a register no closure captures,
-which what takes it reads last (the program's `Live`); its call's width is
-the constant the window's register is given on the way to it. A loop's BigInts stay in unboxed phis, and a box only frame states
-name is made nowhere but at an exit, which makes the value of the unboxed
-BigInt (`abi.ExitLoc`'s `IsBig`), as V8's deoptimizer materializes one.
+constant. A step, `x++` or `o.k--`, is the operator with `1n`, and a
+postfix's old value the BigInt itself (`bigStep`, `bigUnary`). `BigInt(x)`
+of a number is made natively, and `BigInt.asUintN(n, e)` and `asIntN`'s, of
+a width the call passes as a constant up to 64, check the function they call
+and cut `e`'s low bits; where `e` is an operator that only such operators
+and the call take, it is made on its operands' low 64 bits alone, as V8
+truncates them to machine words, its guards and the call's exiting to the
+state before the first of them, which nothing since has changed. Register
+code's operator writes a register no closure captures, which what takes it
+reads last (the program's `Live`); its call's width is the constant the
+window's register is given on the way to it. A loop's BigInts stay in
+unboxed phis, and a box only frame states name is made nowhere but at an
+exit, which makes the value of the unboxed BigInt (`abi.ExitLoc`'s `IsBig`),
+as V8's deoptimizer materializes one.
 
 The rest -- BigInts on the heap -- Go makes from native code
 (`ssa.GoArith`), in the root or in a callee inlined -- a pure body's
-operator of an operand native code unboxed among them, once its
-speculation has failed -- giving back what the interpreter would of the
-root's operands' blocks (`ssa.CallSite`'s `Release`). A sum, a difference, a product, a
-quotient or a remainder is made first by the VM's leaf (`abi.Encoding`'s
-`BigFast`, `jitBigLeaf`), in fewer steps than Go's call: native code reaches
-it as it reaches `callGo`, through a routine the Go runtime sees as
-`callGo`, a function its caller called; it decodes the call itself, makes
-the result in a block given back, the value before's, or a new one -- as
-V8's code allocates a BigInt inline -- gives back as the call would, and
-leaves what would throw to the call. Operands of a word or two each it adds,
-subtracts and multiplies in registers, their result a value's or a new block
-of just its words (`jitLeafPair`): such are the sums of a loop whose operands
-are values and whose sum has left the int64 range, where unboxed code has
-exited for good. Every such operator is the leaf's to try, whether the code
-gives blocks back or not, until a site of it gives up (`BigOff`).
+operator of an operand native code unboxed among them, once its speculation
+has failed -- giving back what the interpreter would of the root's operands'
+blocks (`ssa.CallSite`'s `Release`). A step's site asks what its operand is
+(`bigElse`): of a BigInt the step is Go's too, as `x + 1n` (`bigStepGo`),
+and of anything else a number's, as at any generic site. A sum, a
+difference, a product, a quotient or a remainder is made first by the VM's
+leaf (`abi.Encoding`'s `BigFast`, `jitBigLeaf`), in fewer steps than Go's
+call: native code reaches it as it reaches `callGo`, through a routine the
+Go runtime sees as `callGo`, a function its caller called; it decodes the
+call itself, makes the result in a block given back, the value before's, or
+a new one -- as V8's code allocates a BigInt inline -- gives back as the
+call would, and leaves what would throw to the call. Operands of a word or
+two each it adds, subtracts and multiplies in registers, their result a
+value's or a new block of just its words (`jitLeafPair`): such are the sums
+of a loop whose operands are values and whose sum has left the int64 range,
+where unboxed code has exited for good. Every such operator is the leaf's to
+try, whether the code gives blocks back or not, until a site of it gives up
+(`BigOff`).
 
 Register code's operator writes its register itself, so a result stored
 over a value the register holds alone gives that value's block back

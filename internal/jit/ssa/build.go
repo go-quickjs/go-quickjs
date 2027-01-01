@@ -12986,6 +12986,14 @@ func (b *builder) instruction(blk *Block, pc int) {
 			b.assign(in.Dest, blk, v)
 			break
 		}
+		if in.Operator == ir.Pos {
+			// A postfix step's conversion, of a BigInt itself.
+			x := operand(in.Left)
+			if big, other := b.bigElse(blk, pc, x, gd); big != nil {
+				b.assign(in.Dest, big, x)
+				blk, gd.blk = other, other
+			}
+		}
 		// An operand not a number, once its guard has failed, is converted
 		// natively, an oddball, or by Go at a host exit: guarded again, the
 		// code had failed there at every compile -- s[i] | 0 of a string's
@@ -13002,9 +13010,34 @@ func (b *builder) instruction(blk *Block, pc int) {
 		b.assign(in.Dest, blk, boxF(x))
 	case ir.Update:
 		old := operand(in.Left)
+		if v := b.bigStep(blk, pc, in, operand, gd); v != nil {
+			b.assign(in.Dest, blk, v)
+			if in.Extra >= 0 {
+				if in.Postfix {
+					v = old
+				}
+				b.assign(in.Extra, blk, v)
+			}
+			break
+		}
 		generic := b.generic(pc)
 		var x *Value
-		if pc > 0 && b.p.Code[pc-1].Operate && b.p.Origin[pc-1] == b.p.Origin[pc] {
+		operated := pc > 0 && b.p.Code[pc-1].Operate && b.p.Origin[pc-1] == b.p.Origin[pc]
+		if !operated {
+			if big, other := b.bigElse(blk, pc, old, gd); big != nil {
+				gd.blk = big
+				v := b.bigStepGo(big, in, old, gd)
+				b.assign(in.Dest, big, v)
+				if in.Extra >= 0 {
+					if in.Postfix {
+						v = old
+					}
+					b.assign(in.Extra, big, v)
+				}
+				blk, gd.blk = other, other
+			}
+		}
+		if operated {
 			// The old value an operator's routine gave (ir.FormPostInc), a
 			// number: nothing to check, once it may have run script.
 			generic, x = false, f.newValue(blk, OpNumberF64, Float64, old)

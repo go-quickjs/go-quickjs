@@ -93,12 +93,15 @@ func HostOnly(err error) bool {
 // routine (ir's Operate, or Whole on a Branch), native code going on after
 // it -- an equality's at the branch's target or after it, as it found. Go had made each at an exit: s += o, d - o of a Date, o * 2,
 // x == EOF of a token and a sentinel object, their loops left native code
-// at every turn until the code was entered no more.
+// at every turn until the code was entered no more. BigInts are those of the
+// operators that have met BigInts (the VM's regBigOf): none of their operands
+// is read for a number (selectNumericProperties), which the first compile had
+// failed at.
 //
 // Each list is sorted, ascending, with no PC twice: a lowering finds a PC
 // in it by a binary search (regHinted), and the VM keeps them so.
 type Hints struct {
-	StringAdds, ElementReads, StringReads, WholeOps []int32
+	StringAdds, ElementReads, StringReads, WholeOps, BigInts []int32
 	// LoopCalls are the method calls (call_method_w) whose call caches
 	// have held a built-in the build makes a loop of (ssa.ForEachSite):
 	// Array.prototype's forEach, reduce, map, filter, some, every, find,
@@ -205,8 +208,11 @@ func paramCaptured(fn *bytecode.Function) bool {
 // cells, the new pipeline carries any value a read finds by where it found
 // it, so a read no native operation consumes -- a call's callee or argument,
 // which Go takes from the frame -- stays native there, as a global's cell or
-// a reference, rather than add an exit.
-func selectNumericProperties(p *ir.Program, cells bool) {
+// a reference, rather than add an exit. What an operator takes that has met
+// BigInts, at one of bigs (Hints' BigInts), is read as a value: read for a
+// number, o.k of o.k + 1n had left native code at the first, and the function
+// was compiled twice.
+func selectNumericProperties(p *ir.Program, cells bool, bigs []int32) {
 	// What a slot's value is read for after: a number, a receiver, or
 	// only to be stored as an element.
 	const number, reference, stored uint8 = 1, 2, 4
@@ -232,6 +238,14 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 		key := number
 		if in.Reference {
 			key = reference
+		}
+		// An operator's operand.
+		operand := number
+		switch in.Op {
+		case ir.Binary, ir.Unary, ir.Update, ir.Branch:
+			if len(bigs) != 0 && regHinted(bigs, p.Origin[pc], &p.HintSteps) {
+				operand = reference
+			}
 		}
 		switch in.Op {
 		case ir.PropertyRead, ir.BindingRead:
@@ -278,8 +292,8 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 			if !(cells && (in.Operator == ir.Eq || in.Operator == ir.Ne)) {
 				// The new pipeline compares any value: equality takes a read
 				// as it finds it, as a reference if it is one.
-				read(in.Left, number)
-				read(in.Right, number)
+				read(in.Left, operand)
+				read(in.Right, operand)
 			}
 		case ir.Unary, ir.Update:
 			take(in.Dest)
@@ -287,7 +301,7 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 				take(in.Extra)
 			}
 			if in.Operator != ir.Not {
-				read(in.Left, number)
+				read(in.Left, operand)
 			}
 		case ir.ArrayRead, ir.ArrayUpdate, ir.ArrayLength:
 			if kind := take(in.Dest); cells && in.Op != ir.ArrayLength && kind&(number|stored) == 0 {
@@ -325,8 +339,8 @@ func selectNumericProperties(p *ir.Program, cells bool) {
 			}
 		case ir.Branch:
 			if in.Operator != ir.Truth && in.Operator != ir.Nullish && !(cells && (in.Operator == ir.Eq || in.Operator == ir.Ne)) {
-				read(in.Left, number)
-				read(in.Right, number)
+				read(in.Left, operand)
+				read(in.Right, operand)
 			}
 		case ir.Host:
 			if (in.Window || in.Frame || in.Whole) && in.Dest >= 0 && in.Dest < p.Locals {

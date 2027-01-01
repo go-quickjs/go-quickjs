@@ -1895,6 +1895,10 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		return
 	}
 	l := r.jitRegLearnedFor(f, e)
+	big, bigGeneric := r.jitRegUpdateMet(f, c, l, wb, rpc)
+	if big && bigGeneric {
+		jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
+	}
 	// An element read made as a number that met what is none, or an
 	// addition that met a string (jitRegElemSeen, jitRegStringAddSeen):
 	// read as they are, or Go's, from the next lowering on -- and generic
@@ -1926,9 +1930,81 @@ func (r *Runtime) jitRegDeoptLearn(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 		// read natively from here, not generic.
 		return
 	}
-	if generic {
+	if generic && !big {
 		jitHintInsert(&l.failed, int32(rpc), &l.hintSteps)
 	}
+}
+
+// jitUpdateDeopts is how many deoptimizations an update's site of BigInts has
+// at the most before it is generic: the read of a number that met the first, a
+// new range, a shape or two.
+const jitUpdateDeopts = 4
+
+// jitRegUpdateMet looks at the update, o.k += v or o[i]++, that the register
+// instruction at rpc of c is, on f's frame whose window is at wb, as its guard
+// has failed. big says that BigInts are what it met, now or before, and generic
+// that it is to be built generic. For any other instruction, or an update of
+// anything else, big is false.
+//
+// The read and the operator of an update are of one register instruction, so
+// that built generic for the read's sake the addition is a call of Go for good.
+// But the interpreter, which makes the instruction now, marks it (regBigOf) as
+// one of BigInts, or of BigInts past the int64 range, and the next compile is
+// for those. What no mark makes better is generic: a site that has met BigInts
+// and something else, or numbers of both a sign and past the int64 range, and
+// one that goes on failing.
+func (r *Runtime) jitRegUpdateMet(f *frame, c *regCode, l *jitEntry, wb, rpc int) (big, generic bool) {
+	w := c.rc.Code[rpc]
+	v, b, down := Undefined, Undefined, false
+	switch op := w.Op(); op {
+	case bytecode.RAddProp, bytecode.RAddPropI:
+		p, ok := r.jitRegPropOp(f, c, wb, rpc)
+		if !ok || !p.recv.IsObject() {
+			return false, false
+		}
+		o := p.recv.Object()
+		i, sh := r.objFindOwn(o, p.key), r.objShape(o)
+		if i < 0 || sh == nil || int(i) >= int(sh.n) || sh.keys[i].flags&propAccessor != 0 || int(i) >= int(r.objValn(o)) {
+			return false, false
+		}
+		v = r.objVals(o)[i]
+		if op == bytecode.RAddProp {
+			b = r.stack[wb+int(w.B())]
+		}
+	case bytecode.RAddIndex, bytecode.RAddIndexI, bytecode.RAddIndexK:
+		o, k, ok := r.jitRegElemRead(c, wb, rpc)
+		if !ok {
+			return false, false
+		}
+		v, _ = r.jitKeyedRead(o, k)
+		switch op {
+		case bytecode.RAddIndex:
+			b = r.stack[wb+int(w.C())]
+		case bytecode.RAddIndexK:
+			b = r.stack[wb+int(w.B())]
+		}
+	default:
+		return false, false
+	}
+	marked, wide, _ := regBigSeen(f.cl, c.rc, rpc)
+	if !v.IsBigInt() {
+		return marked, marked
+	}
+	if step := bytecode.UpdateStep(w); step != 0 {
+		b, down = v, step < 0
+	}
+	if !marked {
+		return true, false
+	}
+	if wide {
+		x, ok := r.bigUint64Val(v)
+		_, bok := r.bigUint64Val(b)
+		if !ok || !bok || down && x == 0 {
+			return true, true
+		}
+	}
+	d := jitSiteDeoptsAt(l, int32(rpc))
+	return true, d != nil && d.n >= jitUpdateDeopts
 }
 
 // jitRegEntrySeen learns that an entry's speculation of f's function's code

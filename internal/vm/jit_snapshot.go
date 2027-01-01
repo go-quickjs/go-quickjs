@@ -646,7 +646,7 @@ func jitSnapCopy[T any](s []T) []T { return slices.Clone(s) }
 // lock").
 var jitSnapOps = [...][]ir.Op{
 	snapNativeCalls:    {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.BindingRead, ir.ReferenceRead, ir.BindingWrite, ir.FieldDefine, ir.Rethrow, ir.IterStep},
-	snapBigInt:         {ir.Binary, ir.Unary, ir.Branch, ir.StringAdd},
+	snapBigInt:         {ir.Binary, ir.Unary, ir.Branch, ir.StringAdd, ir.Update},
 	snapFrequency:      {ir.Host, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead},
 	snapOperands:       {ir.Binary, ir.Unary, ir.Branch, ir.Update},
 	snapProperty:       {ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.HasProperty},
@@ -655,7 +655,7 @@ var jitSnapOps = [...][]ir.Op{
 	snapCallShape:      {ir.Host, ir.FieldDefine, ir.ArrayLiteral},
 	snapTypedBigRead:   {ir.ArrayRead, ir.ArrayUpdate},
 	snapLiteral:        {ir.ObjectLiteral, ir.ArrayLiteral},
-	snapBigIntWide:     {ir.Binary, ir.Branch},
+	snapBigIntWide:     {ir.Binary, ir.Branch, ir.Unary, ir.Update},
 	snapInstanceOf:     {ir.Host},
 	snapBigString:      {ir.Host},
 	snapLeaf:           {ir.Host},

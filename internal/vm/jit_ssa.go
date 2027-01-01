@@ -787,7 +787,8 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	} else if c.p1 != 0 {
 		holder = c.p1
 	}
-	if c.idx < int32(r.objValn(holder)) && !r.objVals(holder)[c.idx].IsNumber() && !op.operator {
+	if c.idx < int32(r.objValn(holder)) && !r.objVals(holder)[c.idx].IsNumber() && !op.operator &&
+		!(op.update && r.objVals(holder)[c.idx].IsBigInt()) { // jitRegUpdateMet's
 		jitNumberMissed(e, pc)
 	}
 }
@@ -6331,14 +6332,14 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 		}
 	case in.Op == ir.Binary && (in.Operator == ir.Div || in.Operator == ir.Mod || in.Operator == ir.Pow || in.Operator == ir.BitAnd || in.Operator == ir.BitOr ||
 		in.Operator == ir.BitXor || in.Operator == ir.Shl || in.Operator == ir.Shr),
-		in.Op == ir.Unary && (in.Operator == ir.Neg || in.Operator == ir.BitNot):
+		in.Op == ir.Unary && (in.Operator == ir.Neg || in.Operator == ir.BitNot || in.Operator == ir.Pos), in.Op == ir.Update:
 		native = !generic
 	default:
 		return false
 	}
 	right := in.Right
-	if in.Op == ir.Unary {
-		// -x and ~x: of x alone.
+	if in.Op == ir.Unary || in.Op == ir.Update {
+		// -x, ~x and x++: of x alone.
 		right = in.Left
 	}
 	if in.Left.Slot < 0 || right.Slot < 0 {
@@ -6372,6 +6373,9 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 	}
 	x, ax := r.bigInt64Val(a)
 	y, by := r.bigInt64Val(b)
+	if in.Op == ir.Update {
+		y = 1
+	}
 	if aok && !ax || bok && !by {
 		if unsigned(a, aok) && unsigned(b, bok) {
 			jitHintInsert(&e.bigwide, key, &e.hintSteps)

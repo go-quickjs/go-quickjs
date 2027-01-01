@@ -3,9 +3,10 @@ package ssa
 import "testing"
 
 // TestRoomChecksAskEveryLiveValue: Go's call for room at a write of one key
-// moves every property the object has, so that a write makes none where a
-// reference read from a property of any key, or from an object one holds, is
-// live after it (roomChecks) -- of the persistent sets too, whose filter for
+// moves every property the object has, so that in code with a join's check,
+// which looks at the cells again, a write makes none where a reference read from
+// a property of any key, or from an object one holds, is live after it
+// (roomChecks) -- of the persistent sets too, whose filter for
 // what the write itself writes (storeFilter) leaves such references out.
 func TestRoomChecksAskEveryLiveValue(t *testing.T) {
 	t.Parallel()
@@ -22,11 +23,9 @@ func TestRoomChecksAskEveryLiveValue(t *testing.T) {
 		{"one read from another key", func(prop func(uint32) *Value, _ func(*Value) *Value) *Value { return prop(other) }, false},
 		{"one an object of another key holds", func(prop func(uint32) *Value, elem func(*Value) *Value) *Value { return elem(prop(other)) }, false},
 	} {
-		for how, name := range []string{liveByBits: "bits", liveBySets: "sets"} {
-			if name == "" {
-				continue
-			}
-			f := &Func{ThisSlot: -1}
+		for k, name := range []string{"bits", "sets", "bits, no join", "sets, no join"} {
+			how, joined := [2]int{liveByBits, liveBySets}[k&1], k < 2
+			f := &Func{ThisSlot: -1, joined: joined}
 			blk := f.newBlock(-1)
 			o := f.newValue(blk, OpFreeze, Tagged)
 			load := func(cell *Value) *Value {
@@ -59,8 +58,8 @@ func TestRoomChecksAskEveryLiveValue(t *testing.T) {
 				t.Fatalf("%s, by %s: the stores %v, live after it %v", c.name, name, l.stores, l.among(0, nil))
 			}
 			storeChecksAt(f, l)
-			if w.RoomCall() != c.room {
-				t.Errorf("%s, by %s: a call for room %v, want %v", c.name, name, w.RoomCall(), c.room)
+			if want := c.room || !joined; w.RoomCall() != want {
+				t.Errorf("%s, by %s: a call for room %v, want %v", c.name, name, w.RoomCall(), want)
 			}
 		}
 	}

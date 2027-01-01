@@ -1410,7 +1410,7 @@ func rsAddProp(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) in
 	if st.r.jitOn() {
 		err = st.addPropMark(pc, w, regs[w.A()], b)
 	} else {
-		err = st.r.regAddProp(st.cl, st.c, w, regs[w.A()], b)
+		err = st.r.regAddProp(st.cl, st.c, pc, w, regs[w.A()], b)
 	}
 	return st.done(err)
 }
@@ -1431,19 +1431,19 @@ func rhAddIndexK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 func rsAddIndexK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	f := st.at(pc)
 	c := st.c
-	return st.done(st.r.regAddIndex(f, c.rc.Aux[pc], regs[w.A()], Int32(int32(w.C())), regs[w.B()], w.X() != 0))
+	return st.done(st.r.regAddIndex(f, c, pc, regs[w.A()], Int32(int32(w.C())), regs[w.B()], w.X() != 0))
 }
 
 func rsAddIndex(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	f := st.at(pc)
 	c := st.c
-	return st.done(st.r.regAddIndex(f, c.rc.Aux[pc], regs[w.A()], regs[w.B()], regs[w.C()], false))
+	return st.done(st.r.regAddIndex(f, c, pc, regs[w.A()], regs[w.B()], regs[w.C()], false))
 }
 
 func rsAddIndexI(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	f := st.at(pc)
 	c := st.c
-	return st.done(st.r.regAddIndex(f, c.rc.Aux[pc], regs[w.A()], regs[w.B()], Int32(w.SC()), w.X() != 0))
+	return st.done(st.r.regAddIndex(f, c, pc, regs[w.A()], regs[w.B()], Int32(w.SC()), w.X() != 0))
 }
 
 // rhStrPart is str_part: a string or a number is joined as it is.

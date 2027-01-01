@@ -22,15 +22,11 @@ import (
 // makes, with the room an empty literal's have however many properties
 // each is given, outgrow it at the same writes in every one, where the
 // code had left, invalidated, and been compiled again, a few times at each
-// write before its site was taken for a megamorphic one. A write after
-// which a reference read from a property table is live, which the call
-// would move, makes no call: it leaves as before, the reference's value
-// the property's still.
+// write before its site was taken for a megamorphic one. So does a write after
+// which a reference is live that was read from the object's table, which the call
+// moves: the code holds the value itself.
 func TestJITAddRoom(t *testing.T) {
 	// Serial: its subtests hold the collector.
-	if !regNativeDefault {
-		t.Skip("no native code: the Go table adds every property")
-	}
 	const setup = `
 		const K = []
 		function fill(o, i) {
@@ -51,10 +47,8 @@ func TestJITAddRoom(t *testing.T) {
 		// The reference read from p, a literal the code makes itself, not
 		// from a table: never.
 		{"other", "other(K[r & 7] = new Object(), { ref: { v: r } }, r)", 0, 0},
-		// The reference read from o's values: the writes leave as before.
-		// Engine-heap PropStore starts at capacity 4, so q3 (4->8) and q7
-		// (8->16) are the two outgrow writes (4 leaves and 4 recompiles).
-		{"own", "own(K[r & 7] = Object.assign(new Object(), { ref: { v: r } }), r)", 4, 4},
+		// The reference read from o's values, which q3 and q7 outgrow.
+		{"own", "own(K[r & 7] = Object.assign(new Object(), { ref: { v: r } }), r)", 0, 0},
 	} {
 		for _, marking := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/marking=%v", c.name, marking), func(t *testing.T) {
@@ -74,7 +68,7 @@ func TestJITAddRoom(t *testing.T) {
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.leftNote = func(*Runtime, *jitRegEntry, int, int) { left++ }
 				})
-				r := newTestRuntime(t, Config{JIT: true})
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 				jitDefaultsForTest(r)
 				got, err := r.Run(compileForTest(t, src))
 				if err != nil {
@@ -94,17 +88,171 @@ func TestJITAddRoom(t *testing.T) {
 	}
 }
 
+// TestJITAddRoomOfOlderObjects holds that code stays which meets objects made
+// before the room of their kind grew, each of which outgrows its own at the
+// same write, a reference read from its table live after it. The code had left
+// there, had been thrown away and made again for the same, and the site taken for
+// a megamorphic one: how many of Octane's Box2D's objects were so when its code
+// was compiled was chance, and so was which of its functions were made again.
+func TestJITAddRoomOfOlderObjects(t *testing.T) {
+	// Serial: its subtests hold the collector.
+	const older = 60
+	for _, c := range []struct{ name, call string }{
+		{"own", "late(o, i)"},
+		{"inlined", "outer(o, i)"},
+	} {
+		for _, marking := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marking=%v", c.name, marking), func(t *testing.T) {
+				// Serial: the collector is held.
+				holdCollector(t)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				setup := fmt.Sprintf(`
+					function P(i) { this.ref = { v: i }; this.a = i }
+					function late(o, i) { const r = o.ref; o.b = i; return r.v + o.b }
+					function outer(o, i) { return late(o, i) + 1 }
+					const older = [];
+					for (let i = 0; i < %d; i++) older.push(new P(i));
+					function drive(list, n) { let s = 0; for (let i = 0; i < n; i++) { const o = list === null ? new P(i) : list[i]; s += %s } return s }
+					let out = 0`, older, c.call)
+				const warm = `for (let k = 0; k < 60; k++) out += drive(null, 200); String(out)`
+				const run = `out += drive(older, older.length); String(out)`
+				left, rooms := 0, 0
+				var r *Runtime
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.leftNote = func(*Runtime, *jitRegEntry, int, int) { left++ }
+					jc.goCallWork = func() {
+						for _, ctx := range r.jit.ssaCtxs {
+							if ctx != nil && ssa.GoOp(ctx.GoOp&0xff) == ssa.GoAddProp {
+								rooms++
+								break
+							}
+						}
+					}
+				})
+				r0 := newTestRuntime(t, Config{})
+				r = newTestRuntime(t, Config{JIT: true}.withNative(true))
+				jitDefaultsForTest(r)
+				both := func(src string) {
+					t.Helper()
+					want, err := r0.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := r.Run(compileForTest(t, src))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if g, w := r.strGo(got.String()), r0.strGo(want.String()); g != w {
+						t.Errorf("%s, the interpreter %s", g, w)
+					}
+				}
+				both(setup + "; " + warm)
+				if r.jit.compiled == 0 {
+					countFatalf(t, "nothing compiled")
+				}
+				compiled, guards := r.jit.compiled, r.jit.guards
+				left, rooms = 0, 0
+				both(run)
+				if rooms < older/2 {
+					countErrorf(t, "%d calls for the room of %d objects", rooms, older)
+				}
+				both(warm)
+				if n := r.jit.guards - guards; left != 0 || n != 0 {
+					countErrorf(t, "left native code %d times, %d guards failed", left, n)
+				}
+				if n := r.jit.compiled - compiled; n != 0 {
+					countErrorf(t, "%d functions compiled again for the older objects", n)
+				}
+			})
+		}
+	}
+}
+
+// TestJITAddRoomKeepsWhatWasRead holds that a reference read from an object's
+// table lives past the call that gives the object room, where native code alone
+// has it: the property it was read from written over before the write, or not,
+// and a collection, minor or major, come due in the call and made at the next
+// safepoint, before the reference is used. What a collection finds dead is
+// overwritten.
+//
+// It fails where a collection passes over all the places the maps name: spill
+// slots, keep cells and saved registers. It does not guard each kind by itself:
+// with only some of them passed over it has been seen to pass.
+func TestJITAddRoomKeepsWhatWasRead(t *testing.T) {
+	// Serial: its subtests hold the collector.
+	const src = `
+		function R(i) { this.v = i; this.w = [i, i + 1] }
+		function P(i) { this.ref = new R(i); this.a = i }
+		function step(k) { return k & 1 }
+		function kept(o, i) { const r = o.ref; o.b = i; let n = 0; for (let k = 0; k < 3; k++) n += step(k); return r.v + r.w[1] + o.b + n }
+		function over(o, i) { const r = o.ref; o.ref = null; o.b = i; let n = 0; for (let k = 0; k < 3; k++) n += step(k); return r.v + r.w[1] + o.b + n }
+		const older = [];
+		for (let i = 0; i < 400; i++) older.push(new P(i));
+		function drive(f, list, n) { let s = 0; for (let i = 0; i < n; i++) s += f(list === null ? new P(i) : list[i], i); return s }`
+	for _, f := range []string{"kept", "over"} {
+		for _, major := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/major=%v", f, major), func(t *testing.T) {
+				// Serial: the collector is held.
+				holdCollector(t)
+				due, ran, asked := false, 0, 0
+				var r *Runtime
+				collections := func() uint64 {
+					if s := r.heap.MemoryStats(); major {
+						return s.MajorGCs
+					} else {
+						return s.MinorGCs
+					}
+				}
+				before := uint64(0)
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.goCallWork = func() {
+						for _, ctx := range r.jit.ssaCtxs {
+							if ctx == nil || ssa.GoOp(ctx.GoOp&0xff) != ssa.GoAddProp {
+								continue
+							}
+							if asked++; due && collections() > before {
+								ran++
+							}
+							if due, before = true, collections(); major {
+								r.heap.RequestMajorGC()
+							} else {
+								// As much counted as makes one due, and let go of.
+								r.heap.RecordGrew(32 << 20)
+								r.heap.RecordFreed(32 << 20)
+							}
+							break
+						}
+					}
+				})
+				r = newTestRuntime(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Poison: true}}}.withNative(true))
+				jitDefaultsForTest(r)
+				got, err := r.Run(compileForTest(t, src+fmt.Sprintf(`
+					let out = 0; for (let k = 0; k < 60; k++) out += drive(%[1]s, null, 200);
+					String(drive(%[1]s, older, older.length))`, f)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Of each r.v, r.w[1] and o.b, i or one more, and 1 of the steps.
+				if want := fmt.Sprint(3*(400*399/2) + 2*400); r.strGo(got.String()) != want {
+					t.Errorf("%s, want %s", r.strGo(got.String()), want)
+				}
+				if asked < 200 || ran < asked*9/10 {
+					countErrorf(t, "%d calls for room, and a collection after %d of them", asked, ran)
+				}
+			})
+		}
+	}
+}
+
 // TestJITAddRoomInSets is TestJITAddRoom's "own" in a function of so many
 // values live across so many calls that the compiler keeps them as
-// persistent sets by its own choice (ssa's liveSets): a write makes no call
-// for room while a reference read from another of its object's properties is
-// live, though that is none the write itself could change. Without the
-// reference the same function's writes make the call.
+// persistent sets by its own choice (ssa's liveSets): a write makes the call
+// for room, and every value live across it is what it was, whether a reference
+// read from another of its object's properties is among them or not.
 func TestJITAddRoomInSets(t *testing.T) {
 	// Serial: its subtests hold the collector.
-	if !regNativeDefault {
-		t.Skip("no native code: the Go table adds every property")
-	}
 	const cells, calls = 400, 400
 	var decl, write, read, use strings.Builder
 	for i := range cells {
@@ -116,12 +264,9 @@ func TestJITAddRoomInSets(t *testing.T) {
 	// rewrite, never called, keeps the cells from being constants.
 	setup := decl.String() + "let ticks = 0; function tick() { ticks++ } function rewrite() {" + write.String() + "}\nconst K = [];\n"
 	body := read.String() + strings.Repeat("tick();\n", calls) + "o.q0 = i; o.q1 = i; o.q2 = i; o.q3 = i; o.q4 = i; o.q5 = i; o.q6 = i; o.q7 = i; let s = 0;\n" + use.String()
-	for _, c := range []struct {
-		name, first, last string
-		rooms             bool
-	}{
-		{"own", "const r = o.ref;", "return s + r.v + o.q7", false},
-		{"none", "", "return s + o.ref.v + o.q7", true},
+	for _, c := range []struct{ name, first, last string }{
+		{"own", "const r = o.ref;", "return s + r.v + o.q7"},
+		{"none", "", "return s + o.ref.v + o.q7"},
 	} {
 		src := fmt.Sprintf(`%s function f(o, i) { %s
 			%s %s }
@@ -140,7 +285,7 @@ func TestJITAddRoomInSets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := callStateRuntime(t, Config{JIT: true})
+				r := callStateRuntime(t, Config{JIT: true}.withNative(true))
 				rooms := 0
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.goCallWork = func() {
@@ -159,8 +304,8 @@ func TestJITAddRoomInSets(t *testing.T) {
 				if few, _ := r.GetProp(Obj(r.Global()), r.Intern("few")); !(few.Number() > 0) {
 					t.Errorf("the values live across f's stores were kept as persistent sets %v times", few.Number())
 				}
-				if rooms > 0 != c.rooms {
-					t.Errorf("%d calls for room, want any: %v", rooms, c.rooms)
+				if rooms == 0 {
+					t.Error("no write called Go for room")
 				}
 			})
 		}
@@ -174,9 +319,6 @@ func TestJITAddRoomInSets(t *testing.T) {
 // object of the shape with room could use.
 func TestJITAddRoomFillsNothing(t *testing.T) {
 	// Serial: forces collections and counts calls of Go.
-	if !regNativeDefault {
-		t.Skip("no native code: the Go table adds every property")
-	}
 	const objects = 2000
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
@@ -184,7 +326,7 @@ func TestJITAddRoomFillsNothing(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			r := jitRuntimeForTest(t, Config{JIT: true})
+			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
 			jitDefaultsForTest(r)
 			run := func(src string) Value {
 				t.Helper()
@@ -290,7 +432,7 @@ func TestJITAddRoomRefuses(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r := newTestRuntime(t, Config{JIT: true})
+			r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 			v, err := r.Run(compileForTest(t, `const made = []; for (let i = 0; i < 9; i++) made.push(new Object()); made.slice(-2)`))
 			if err != nil {
 				t.Fatal(err)
@@ -365,9 +507,6 @@ func TestJITAddRoomRefuses(t *testing.T) {
 //     Go's call for room is never asked for it.
 func TestJITAddRoomToAPrototype(t *testing.T) {
 	// Serial: counts calls of Go.
-	if !regNativeDefault {
-		t.Skip("no native code: the Go table adds every property")
-	}
 	const setup = `
 		for (let i = 0; i < 10; i++) Object.defineProperty(Object.prototype, "p" + i, { value: -1, writable: true, configurable: true });
 		function fill(o, i) { o.p0 = i; o.p1 = i; o.p2 = i; o.p3 = i; o.p4 = i; o.p5 = i; o.p6 = i; o.p7 = i; o.p8 = i; o.p9 = i }
@@ -387,7 +526,7 @@ func TestJITAddRoomToAPrototype(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
-				r := newTestRuntime(t, Config{JIT: true})
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 				jitDefaultsForTest(r)
 				run := func(src string) Value {
 					t.Helper()

@@ -1209,9 +1209,9 @@ func (v *Value) Cases() []PropertyCase {
 }
 
 // RoomCall reports whether v, an OpPropWrite that adds its property,
-// calls Go where the object has no room for it (GoAddProp): one after
-// which no reference live may have been read from a property table's
-// cell, which the call moves (storeChecks).
+// calls Go where the object has no room for it (GoAddProp): any, but in code
+// with a join's check one after which no reference live may have been read
+// from a property table's cell, which the call moves (storeChecks).
 func (v *Value) RoomCall() bool { return v.Op == OpPropWrite && v.Epoch != 0 }
 
 // RoomAdd reports whether add, one of v's additions, may be given room
@@ -1617,6 +1617,9 @@ type Func struct {
 	// KeepCopies counts, of Keeps, those the optimizations added
 	// (maxKeepCopies).
 	KeepCopies int
+	// joined says that the code has a join's check (OpJoinCheck), which looks
+	// at the cell again that a reference was read from.
+	joined bool
 	// KeepsFull says keepAcrossStores found no cells left for the values
 	// of some store: a call among those has no callee, and leaves for Go to
 	// make it.

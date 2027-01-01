@@ -1527,7 +1527,7 @@ func regEndThisRef(nf *frame, rc *regCode) {
 // regAddProp is add_prop's slow path: the property read as get_prop
 // reads it, b added, and the sum stored as set_prop stores it, through the
 // site's entry, which the store fills.
-func (r *Runtime) regAddProp(cl *closure, c *regCode, w bytecode.RInstr, obj, b Value) error {
+func (r *Runtime) regAddProp(cl *closure, c *regCode, pc int, w bytecode.RInstr, obj, b Value) error {
 	name := cl.names[c.siteName[w.C()]]
 	cur, err := r.getValueProp(obj, name)
 	if err != nil {
@@ -1541,6 +1541,12 @@ func (r *Runtime) regAddProp(cl *closure, c *regCode, w bytecode.RInstr, obj, b 
 	}
 	if err != nil {
 		return err
+	}
+	if r.jitOn() && sum.IsBigInt() {
+		if !b.IsBigInt() {
+			b = cur // a step's
+		}
+		r.regBigOf(c, pc, cur, b, sum)
 	}
 	if obj.IsObject() {
 		ic := &cl.ic[w.C()]
@@ -1556,7 +1562,7 @@ func (r *Runtime) regAddProp(cl *closure, c *regCode, w bytecode.RInstr, obj, b 
 // key_of_base converts it, the element read, b added as + adds or, for an
 // update, stepped as ++ steps, and the sum stored, at store, the stack
 // instruction whose position the store's errors take.
-func (r *Runtime) regAddIndex(f *frame, store uint32, obj, key, b Value, update bool) error {
+func (r *Runtime) regAddIndex(f *frame, c *regCode, pc int, obj, key, b Value, update bool) error {
 	if !key.IsString() && !key.IsNumber() && !key.IsSymbol() {
 		if obj.IsNullish() {
 			return r.throwTypeError("cannot read property of %s", r.describe(obj))
@@ -1580,7 +1586,13 @@ func (r *Runtime) regAddIndex(f *frame, store uint32, obj, key, b Value, update 
 	if err != nil {
 		return err
 	}
-	f.pc = store + 1
+	if r.jitOn() && sum.IsBigInt() {
+		if !b.IsBigInt() {
+			b = cur // a step's
+		}
+		r.regBigOf(c, pc, cur, b, sum)
+	}
+	f.pc = c.rc.Aux[pc] + 1
 	return r.setIndexed(obj, key, sum, f.cl.fn.Strict)
 }
 

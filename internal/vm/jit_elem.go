@@ -131,6 +131,7 @@ func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey
 		x := &e.regHints
 		h.StringAdds, h.ElementReads = slices.Clip(x.StringAdds), slices.Clip(x.ElementReads)
 		h.StringReads, h.WholeOps = slices.Clip(x.StringReads), slices.Clip(x.WholeOps)
+		h.BigInts = slices.Clip(x.BigInts)
 	}
 	// What the copy's taking looks at is counted nowhere: the learned
 	// hints' taking (jitRegLowering) is the same work, and counted.
@@ -241,7 +242,8 @@ func jitHintSortIfGrown(dst *[]int32, prev int, steps *int) {
 
 // jitHintsTake takes into h what the interpreter has met since of cl's
 // function's register code rc: the additions that met a string, its marks
-// (regStringAddOf), and what its operand lattice met (jitLatticeHints),
+// (regStringAddOf), the operators that met BigInts, theirs (regBigOf), and
+// what its operand lattice met (jitLatticeHints),
 // each pc once, each list left sorted (jitcompile.Hints): into what the
 // function learned (jitRegLowering), or into a copy (jitRegHintsCopy). It
 // adds to *steps the lists' entries it looked at (jitEntry's hintSteps).
@@ -249,7 +251,16 @@ func jitHintsTake(h *jitcompile.Hints, cl *closure, rc *bytecode.RegCode, steps 
 	if cl.reg == nil || cl.reg.rc != rc {
 		return
 	}
-	nAdds, nElem, nStr, nWhole := len(h.StringAdds), len(h.ElementReads), len(h.StringReads), len(h.WholeOps)
+	nAdds, nElem, nStr, nWhole, nBig := len(h.StringAdds), len(h.ElementReads), len(h.StringReads), len(h.WholeOps), len(h.BigInts)
+	if marks := cl.reg.bigSeen.Load(); marks != nil {
+		var seenBigs []uint64
+		n := len(rc.Code)
+		for i := range marks.bigs {
+			for word := marks.bigs[i].Load() | marks.wide[i].Load() | marks.heap[i].Load(); word != 0; word &= word - 1 {
+				jitHintAppend(&h.BigInts, &seenBigs, n, int32(i*32+bits.TrailingZeros32(word)), steps)
+			}
+		}
+	}
 	if marks := cl.reg.stringAdds.Load(); marks != nil {
 		var seenAdds []uint64
 		n := len(rc.Code)
@@ -269,12 +280,13 @@ func jitHintsTake(h *jitcompile.Hints, cl *closure, rc *bytecode.RegCode, steps 
 	jitHintSortIfGrown(&h.ElementReads, nElem, steps)
 	jitHintSortIfGrown(&h.StringReads, nStr, steps)
 	jitHintSortIfGrown(&h.WholeOps, nWhole, steps)
+	jitHintSortIfGrown(&h.BigInts, nBig, steps)
 }
 
 // jitHintsTaken reports whether jitHintsTake has anything of cl's to take
 // for its register code rc: marks or a lattice.
 func jitHintsTaken(cl *closure, rc *bytecode.RegCode) bool {
-	return cl.reg != nil && cl.reg.rc == rc && (cl.reg.stringAdds.Load() != nil || cl.jitRegOps != nil)
+	return cl.reg != nil && cl.reg.rc == rc && (cl.reg.stringAdds.Load() != nil || cl.reg.bigSeen.Load() != nil || cl.jitRegOps != nil)
 }
 
 // jitRegLowering is the register lowering of cl's function, its key key,
@@ -365,7 +377,7 @@ func (s *jitState) regLowering(key jitKey) *jitLowering {
 		s.lowerBytes += l.bytes
 	} else if len(l.hints.StringAdds) != len(h.StringAdds) || len(l.hints.ElementReads) != len(h.ElementReads) ||
 		len(l.hints.StringReads) != len(h.StringReads) || len(l.hints.WholeOps) != len(h.WholeOps) ||
-		len(l.hints.LoopCalls) != len(h.LoopCalls) {
+		len(l.hints.LoopCalls) != len(h.LoopCalls) || len(l.hints.BigInts) != len(h.BigInts) {
 		s.relower(l)
 	}
 	// The learned lists themselves, which their entry owns and counts:
@@ -1161,7 +1173,7 @@ func (st *regState) addPropMark(pc int, w bytecode.RInstr, obj, b Value) error {
 		// o.name += x of a string x: a string's addition.
 		regStringAddOf(st.c, pc)
 	}
-	return st.r.regAddProp(st.cl, st.c, w, obj, b)
+	return st.r.regAddProp(st.cl, st.c, pc, w, obj, b)
 }
 
 // jitHintsSame reports whether a and b are the same hints, list by list.

@@ -310,10 +310,14 @@ func clearShadows(f *Func) {
 // calls Go where the object has no room for it (RoomCall, GoAddProp),
 // which gives the object room and adds the property, moving the object's
 // values -- out of the room its allocation carries, which it clears, or
-// out of a table of its own, which nothing then holds. It does so only
-// where no reference live after it may have been read from any
-// property table's cell (roomChecks): elsewhere its addition leaves the
-// code where the object has no room, as before.
+// out of a table of its own, which nothing then holds. A reference read
+// from there before is none the less good for it: the code holds the value
+// whole, and a collection, which this call does not make, visits it by the
+// maps. Only the check of a deep call's path looks at the cell again
+// (OpJoinCheck): in code that has one the call is made only where no reference
+// live after it may have been read from any property table's cell
+// (roomChecks), and elsewhere the addition leaves the code where the object has
+// no room.
 func storeChecks(f *Func) {
 	storeChecksAt(f, liveAcross(f))
 }
@@ -453,7 +457,7 @@ func storeChecksAt(f *Func, live *liveStores) {
 				}
 			}
 		}
-		if room {
+		if room && f.joined {
 			f.RoomSteps += roomChecks(a, s, n, live, i, filter.tables, hs)
 		}
 	}
@@ -472,7 +476,7 @@ func roomWrite(s *Value) bool {
 }
 
 // roomChecks says whether s, the i'th store, a write roomWrite says may be
-// given room, makes the call of Go that gives it (Epoch 1) or not (0): only
+// given room, of code with a join's check, makes the call of Go that gives it (Epoch 1) or not (0): only
 // where no reference live after it may have been read from a property
 // table's cell (mayTable), nor any cell of an object that holds one
 // (Holder), which the call would move. That is asked of all that live has

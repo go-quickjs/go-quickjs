@@ -225,7 +225,7 @@ func lowerTyped(rc *bytecode.RegCode, fn *bytecode.Function) (*ir.Program, error
 	}
 	p.Bytes = RegBytes(rc)
 	p.Size = int(p.Bytes[len(p.Bytes)-1])
-	selectNumericProperties(p, true)
+	selectNumericProperties(p, true, nil)
 	liveRegs(p, rc, false)
 	if err := p.Validate(); err != nil {
 		return nil, refuse(-1, err.Error())

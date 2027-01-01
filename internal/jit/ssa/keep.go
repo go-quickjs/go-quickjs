@@ -631,6 +631,7 @@ func joinChecks(f *Func, kept []bool, joins []joinSaves) bool {
 		check := f.alloc(Value{Op: OpJoinCheck, Type: None, Args: f.refsOf(1 + 2*len(saves)), Block: b})
 		check.Args[0] = s
 		s.Uses++
+		f.joined = true
 		values := f.refsOf(len(b.Values) + len(saves) + 1)[:0]
 		for _, v := range b.Values {
 			if v == s {

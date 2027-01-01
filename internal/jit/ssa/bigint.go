@@ -260,14 +260,21 @@ func (b *builder) bigNative(blk *Block, pc int, in ir.Instruction, operand func(
 // built, the root's or an inlined callee's, made on a
 // BigInt unboxed as an Int64 where the site met BigInts held in their
 // values (BigIntFeedback) and its speculation has not failed: -x exits for
-// the most negative int64, ~x nowhere; or nil.
+// the most negative int64, ~x nowhere; or, of a postfix step's conversion
+// (ToNumeric), the BigInt as it is; or nil. A unary + of one throws, and is
+// marked nowhere.
 func (b *builder) bigUnary(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
 	fb := b.bigFeedback()
-	if in.Operator != ir.Neg && in.Operator != ir.BitNot || fb == nil || b.generic(pc) || !fb.BigInt(pc) ||
+	if in.Operator != ir.Neg && in.Operator != ir.BitNot && in.Operator != ir.Pos || fb == nil || b.generic(pc) || !fb.BigInt(pc) ||
 		in.Left.Slot < 0 {
 		return nil
 	}
 	f := b.f
+	if in.Operator == ir.Pos {
+		x := operand(in.Left)
+		b.bigAs(blk, x, bigType(fb.BigIntWide(pc), x), gd)
+		return x
+	}
 	x := b.bigAs(blk, operand(in.Left), Int64, gd)
 	c := f.newValue(blk, OpConstI64, Int64)
 	var r *Value
@@ -278,6 +285,62 @@ func (b *builder) bigUnary(blk *Block, pc int, in ir.Instruction, operand func(i
 		r = f.newValue(blk, OpXorW, Int64, x, c)
 	}
 	return b.bigBoxed(blk, r)
+}
+
+// bigStep is in, a step, ++ or --, at pc of the frame being built, the
+// root's or an inlined callee's, made on a BigInt unboxed, 1 added or taken
+// away, where the site met BigInts held in their values (BigIntFeedback) and
+// its speculation has not failed: as bigNative's x + 1n and x - 1n, it exits
+// past its type's range; or nil.
+func (b *builder) bigStep(blk *Block, pc int, in ir.Instruction, operand func(ir.Operand) *Value, gd *guarder) *Value {
+	fb := b.bigFeedback()
+	if fb == nil || b.generic(pc) || !fb.BigInt(pc) || in.Left.Slot < 0 {
+		return nil
+	}
+	f := b.f
+	x := operand(in.Left)
+	t := bigType(fb.BigIntWide(pc), x)
+	xi := b.bigAs(blk, x, t, gd)
+	one := f.newValue(blk, OpConstI64, t)
+	one.Const = ir.Value{Bits: 1}
+	signed := t == Int64
+	op := pick(signed, OpAddI64, OpAddU64)
+	if in.Operator == ir.Sub {
+		op = pick(signed, OpSubI64, OpSubU64)
+	}
+	return b.bigBoxed(blk, gd.guard(op, t, ir.GuardExit, xi, one))
+}
+
+// bigElse ends blk with a branch on whether x, the operand of the step or of
+// the conversion at pc, is a BigInt, where the site met BigInts and is generic:
+// one on the heap, or numbers too. It returns the block for a BigInt, and the
+// one for anything else, which the instruction goes on in; or nil. A step of a
+// BigInt on the heap had left native code at each turn, and its loop was the
+// interpreter's.
+func (b *builder) bigElse(blk *Block, pc int, x *Value, gd *guarder) (big, other *Block) {
+	fb := b.bigFeedback()
+	if fb == nil || !b.generic(pc) || !fb.BigInt(pc) || !b.goCalls() || x.Op == OpConst {
+		return nil, nil
+	}
+	is := gd.guard(OpTypeIs, Bool, ir.HostExit, x)
+	is.Index = int(ir.TypeBigInt)
+	big, other, _ = b.split(blk, is, true)
+	return big, other
+}
+
+// bigStepGo is the step in, ++ or --, of x, a BigInt, by a call of Go from
+// native code (GoArith), as goArith makes x + 1n.
+func (b *builder) bigStepGo(blk *Block, in ir.Instruction, x *Value, gd *guarder) *Value {
+	f := b.f
+	one := f.newValue(blk, OpConstI64, Int64)
+	one.Const = ir.Value{Bits: 1}
+	call := gd.guard(OpCall, Tagged, ir.HostExit, x, b.bigBoxed(blk, one))
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoArith, Argc: int(in.Operator), ThisSlot: -1, Big: true}), f.Keeps
+	f.Keeps++
+	cell := f.newValue(blk, OpCallCell, Source, call)
+	r := f.newValue(blk, OpKept, Tagged, cell, call)
+	r.Shadow = cell
+	return r
 }
 
 // relationalBig is bigNative's comparison, for a branch on one, or nil.

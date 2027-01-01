@@ -661,33 +661,35 @@ func TestJITCompileLinear(t *testing.T) {
 	// Values read from other functions' variables, each live across as many
 	// writes that add a property, whose object may need room for it: which
 	// of them such a write's call of Go could move is asked of a mask of
-	// the sets (ssa's roomChecks), where a look at each at each write was
-	// the values times the writes, 361,726 looks at 600 and 5,766,976 at
-	// 2,400. Both sizes are past what a function's sets are lists for,
-	// whose lengths together are bounded by the values.
+	// the sets (ssa's roomChecks), where a look at each at each write is
+	// the values times the writes. Only code with a join's check asks, and
+	// as it has inlined a callee it has no more slots than an exit's records
+	// have room for (abi.MaxRecords): the values are near as many as such
+	// code can have, enough for the sets not to be bitsets, and the bound is
+	// on what a write asks.
 	t.Run("rooms", func(t *testing.T) {
-		var cs [2]linearCompile
-		sizes := [2]int{600, 2400}
-		for k, n := range sizes {
-			name := fmt.Sprintf("rooms%d", n)
-			cs[k] = linearCompileOf(t, linearRoomsSource(name, n), name, plain, true)
-			if cs[k].liveSets == 0 {
-				t.Fatalf("%d values live across %d writes are not kept as persistent sets: the test tests nothing", n, n)
-			}
+		const n = 240
+		c := linearCompileOf(t, linearRoomsSource("rooms", n), "rooms", plain, true)
+		if c.liveSets == 0 {
+			t.Fatalf("%d values live across %d writes are not kept as persistent sets: the test tests nothing", n, n)
 		}
-		t.Logf("the writes' values asked: %d at %d, %d at %d", cs[0].rooms, sizes[0], cs[1].rooms, sizes[1])
-		if cs[0].rooms < sizes[0]/2 {
-			t.Fatalf("%d values asked at %d writes: they do not ask whether they may call for room", cs[0].rooms, sizes[0])
+		t.Logf("the writes' values asked: %d at %d", c.rooms, n)
+		if c.rooms < n/2 {
+			t.Fatalf("%d values asked at %d writes: they do not ask whether they may call for room", c.rooms, n)
 		}
-		if cs[1].rooms > 8*cs[0].rooms {
-			t.Errorf("four times the values and the writes asked %.1f times the values", float64(cs[1].rooms)/float64(cs[0].rooms))
+		if c.rooms > 8*n {
+			t.Errorf("%d writes with as many values live asked %d of them", n, c.rooms)
 		}
 	})
 }
 
 // linearRoomsSource is a function that reads n variables other functions
 // write, then adds n properties, twelve to an object, each past the room
-// it was made with, and then uses what it read.
+// it was made with, and then uses what it read. Before that it calls g,
+// inlined with its h, with a value live across the call: as h, called in tail
+// position in strict code, has run deep in the stack, its call has a path of
+// its own there, which joins the code again with a check (ssa's OpJoinCheck),
+// as joinCheckSetup's has.
 func linearRoomsSource(name string, n int) string {
 	var decl, write, read, adds, use strings.Builder
 	for i := range n {
@@ -700,9 +702,15 @@ func linearRoomsSource(name string, n int) string {
 		fmt.Fprintf(&adds, "\to.q%d = x;\n", i%12)
 		fmt.Fprintf(&use, "\ts += c%d.v;\n", i)
 	}
+	const join = `const K = [], box = { v: { x: 1 } };
+function h(b) { let s = b.v.x; for (let i = 0; i < 2; i++) s += i; return s }
+function g(b) { return h(b) }
+function down(n) { if (n === 0) { const s = g(box); return s } const r = down(n - 1); return r }
+for (let i = 0; i < 300; i++) down(40);
+`
 	// rewrite, never called, keeps the variables from being constants.
-	return fmt.Sprintf("%sconst K = [];\nfunction rewrite() {\n%s}\nfunction %s(x, y) {\n\tlet o, s = 0;\n%s%s%s\treturn s;\n}\n",
-		&decl, &write, name, &read, &adds, &use)
+	return fmt.Sprintf("\"use strict\";\n%s%sfunction rewrite() {\n%s}\nfunction %s(x, y) {\n\tconst p = box.v;\n\tlet o, s = 0;\n\tfor (let i = 0; i < 40; i++) s += g(box) + p.x;\n%s%s%s\treturn s;\n}\n",
+		&decl, join, &write, name, &read, &adds, &use)
 }
 
 // linearCalledSource is a loop whose body makes n closures over a parameter

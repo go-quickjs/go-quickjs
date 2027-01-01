@@ -148,7 +148,7 @@ func (st *regState) addImmMark(pc int, op bytecode.Op, a Value, imm int32) (Valu
 	return st.r.regBinImm(op, a, imm)
 }
 func (st *regState) addPropMark(pc int, w bytecode.RInstr, obj, b Value) error {
-	return st.r.regAddProp(st.cl, st.c, w, obj, b)
+	return st.r.regAddProp(st.cl, st.c, pc, w, obj, b)
 }
 
 // newRegCallsCounted is newRegCalls: there are no counts to make.
