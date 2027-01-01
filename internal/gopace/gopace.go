@@ -45,18 +45,19 @@
 // a limit.
 //
 // A limit the host sets for Go's memory (GOMEMLIMIT) was one for its scripts'
-// objects too, and is again: near it, with what the engine heaps hold counted
-// beside Go's own memory, a cycle is asked for each time a sixteenth of the
-// limit has been allocated on Go's heap or may be freed with a heap, and the
-// engine heaps collect sooner and keep nothing in reserve (Look). Like Go's
-// own, it is a goal: what is alive may exceed it. A process that lives near its
-// limit would collect all the time, so that no cycle is asked for the limit's
-// sake until as long has passed as the last one took: Go too gives its
-// collector half the time at most. Or until as much has come to be as was alive
-// after that one: it has paid for itself then, as at GOGC=100, and is no cycle of
-// a process that lives near its limit. By the clock alone, a cycle that waited
-// for the CPUs for most of a second, others having them, was followed by as long
-// without one: dropped runtimes took 370 MB of a limit of 200.
+// objects too, and is again: near it, with what the engine heaps hold and the
+// JIT's machine code (Beside) counted beside Go's own memory, a cycle is asked
+// for each time a sixteenth of the limit has been allocated on Go's heap or may
+// be freed with a heap, and the engine heaps collect sooner and keep nothing in
+// reserve (Look). Like Go's own, it is a goal: what is alive may exceed it. A
+// process that lives near its limit would collect all the time, so that no
+// cycle is asked for the limit's sake until as long has passed as the last one
+// took: Go too gives its collector half the time at most. Or until as much has
+// come to be as was alive after that one: it has paid for itself then, as at
+// GOGC=100, and is no cycle of a process that lives near its limit. By the
+// clock alone, a cycle that waited for the CPUs for most of a second, others
+// having them, was followed by as long without one: dropped runtimes took 370
+// MB of a limit of 200.
 package gopace
 
 import (
@@ -128,7 +129,7 @@ type figures struct {
 	live    uint64 // the bytes its last one found live
 	objects uint64 // the bytes of objects now, dead ones not swept yet among them
 	percent uint64 // GOGC; math.MaxUint64 is off
-	memory  uint64 // what Go has of the system's memory
+	memory  uint64 // what Go has of the system's memory, and Beside
 	limit   uint64 // GOMEMLIMIT; math.MaxInt64 is none
 	tired   bool   // the last cycle asked for ended a shorter while ago than it took
 	made    uint64 // the bytes allocated, ever
@@ -264,6 +265,13 @@ func endFor(most time.Duration) {
 // Marks reports whether Go's collector marks now, where that can be known. It is set
 // before anything else here is called, or not at all.
 var Marks func() bool
+
+// Beside is, where it is set, what the process has of the system's memory that neither Go
+// counts nor a heap tells of, and that goes back as its runtimes do: the machine code of
+// the JIT's arenas, 0.8 MB for a runtime that has compiled one function. It counts for
+// Go's limit alone, and where there is none is not asked. It is set as Marks is, and is
+// called with a lock held: it waits for nothing.
+var Beside func() uint64
 
 // Holds tells what h has now of the system's memory, for its objects, which counts
 // beside Go's own for its limit; and what it has taken of what the process runs out of
@@ -532,9 +540,17 @@ func samples() []metrics.Sample {
 func read() figures {
 	r := samples()
 	metrics.Read(r)
-	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
+	total, rel, limit := r[4].Value.Uint64(), r[5].Value.Uint64(), r[6].Value.Uint64()
 	return figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load(), r[7].Value.Uint64()}
+		withBeside(total-min(total, rel), limit, Beside), limit, int64(spanclock.Now()) < rested.Load(), r[7].Value.Uint64()}
+}
+
+// withBeside is what counts for limit where Go has memory: that, and what beside tells of.
+func withBeside(memory, limit uint64, beside func() uint64) uint64 {
+	if beside == nil || limit == math.MaxInt64 {
+		return memory
+	}
+	return addSat64(memory, beside())
 }
 
 // Turns counts the process's time by what it allocates: one more each time that both

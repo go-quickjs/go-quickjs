@@ -113,7 +113,7 @@ type chunkRef struct {
 }
 
 // chunksMapped is the bytes of every arena's committed chunks, spares
-// included, which a test reads.
+// included (MappedBytes).
 var chunksMapped atomic.Int64
 
 // codesPlaced counts the pieces of code placed, in all arenas.
@@ -594,7 +594,8 @@ func (a *Arena) Ranges() int {
 func SpareChunks() int { return int(sparesHeld.Load()) }
 
 // MappedBytes is the bytes of the process's arenas' committed chunks,
-// spares included, which a test reads.
+// spares included: what counts for a host's memory limit beside Go's own
+// memory (beside.go).
 func MappedBytes() int64 { return chunksMapped.Load() }
 
 // PlacedCodes is how many pieces of code the process has placed, which a run

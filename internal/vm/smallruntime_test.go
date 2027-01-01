@@ -20,6 +20,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/memstat"
 )
 
@@ -238,11 +239,18 @@ func TestDroppedRuntimesOfALargeHost(t *testing.T) {
 		// the script's lets go of it: the process took 560 MB where it did not.
 		// A machine under load has it take 190 to 250.
 		{"oneCPU", 50, 20000, 500, 300, []string{"GOGC=off", "GOMEMLIMIT=200MiB", "GOMAXPROCS=1"}},
+		// With the JIT each has 0.8 MB of machine code too, which neither Go nor the
+		// engine's heap counts: the process took 275 MB where nobody did.
+		{"code", 50, 20000, 300, 222, []string{"GOGC=off", "GOMEMLIMIT=200MiB"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Serial: measures what the collector has released.
+			cfg := Config{JIT: tc.name == "code"}
+			if cfg.JIT && !jit.Supported() {
+				t.Skip("no JIT")
+			}
 			if os.Getenv(droppedChild) == tc.name {
-				dropRuntimes(t, tc.ballast<<20, tc.objects, tc.made, tc.most, tc.name != "oneCPU")
+				dropRuntimes(t, cfg, tc.ballast<<20, tc.objects, tc.made, tc.most, tc.name != "oneCPU")
 				return
 			}
 			runAlone(t, "TestDroppedRuntimesOfALargeHost/"+tc.name, tc.name, tc.env...)
@@ -265,7 +273,7 @@ func TestDroppedSmallRuntimes(t *testing.T) {
 		runAlone(t, "TestDroppedSmallRuntimes", "tiny", "GOGC=100", "GOMEMLIMIT=off")
 		return
 	}
-	dropRuntimes(t, 100<<20, 100, 700, 320, true)
+	dropRuntimes(t, Config{}, 100<<20, 100, 700, 320, true)
 	if peak := memstat.PeakCommit() >> 20; peak > 320 {
 		t.Errorf("the system has set %d MB aside, want at most 320", peak)
 	}
@@ -301,7 +309,7 @@ func TestRefusedRuntimeHasTheDroppedFound(t *testing.T) {
 	}
 }
 
-// dropRuntimes makes runtimes of so many objects each and drops them, in a
+// dropRuntimes makes runtimes by cfg of so many objects each and drops them, in a
 // host with ballast bytes of its own, and holds the process's peak. With wait
 // the host waits for a cycle that is asked for before it makes the next, and
 // until what the cycle found dropped has been given back: the peak then says
@@ -311,7 +319,7 @@ func TestRefusedRuntimeHasTheDroppedFound(t *testing.T) {
 // 1318 MB, not 642. That it is given back by a look alone is for
 // TestDroppedHeapIsReleasedByALook, in package heap, and for the case of one CPU,
 // which waits for neither.
-func dropRuntimes(t *testing.T, ballast, objects, made int, most uint64, wait bool) {
+func dropRuntimes(t *testing.T, cfg Config, ballast, objects, made int, most uint64, wait bool) {
 	host := make([]byte, ballast)
 	for i := 0; i < len(host); i += 4096 {
 		host[i] = 1
@@ -322,7 +330,7 @@ func dropRuntimes(t *testing.T, ballast, objects, made int, most uint64, wait bo
 	runtime.ReadMemStats(&before)
 	fn := compileForTest(t, fmt.Sprintf(`var a = []; for (let i = 0; i < %d; i++) a.push({i: i, s: "x" + i}); a.length`, objects))
 	for range made {
-		if _, err := newTestRuntime(t, Config{}).Run(fn); err != nil {
+		if _, err := newTestRuntime(t, cfg).Run(fn); err != nil {
 			t.Fatal(err)
 		}
 		for wait && gopace.Collecting() {

@@ -507,6 +507,29 @@ func TestCyclesRestNearTheLimit(t *testing.T) {
 	}
 }
 
+// TestBesideCountsForTheLimit: what neither Go nor a heap counts brings a cycle near the
+// limit, and where the host has set none is not asked for.
+func TestBesideCountsForTheLimit(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	beside := func() uint64 { asked++; return 10 * mb }
+	g := limited(figuresOf(0, 50*mb, 50*mb, math.MaxUint64), 60*mb)
+	p := pacer{all: 85 * mb, grown: 80 * mb, held: 5 * mb}
+	if p.look(g); p.near {
+		t.Fatal("145 MB are near a limit of 160")
+	}
+	g.memory = withBeside(g.memory, g.limit, beside)
+	if _, due := p.look(g); !p.near || !due {
+		t.Errorf("155 MB of 160: near %v, a cycle due %v", p.near, due)
+	}
+	if got := withBeside(60*mb, math.MaxInt64, beside); got != 60*mb || asked != 1 {
+		t.Errorf("without a limit %d MB count, asked %d times", got/mb, asked-1)
+	}
+	if got := withBeside(60*mb, 160*mb, nil); got != 60*mb {
+		t.Errorf("%d MB count where there is nothing beside", got/mb)
+	}
+}
+
 // TestGoalOfWhatMayBeDropped: what of Go's heap may have been dropped is told of all engine
 // heaps together, and is not taken for alive; one that is closed has none.
 func TestGoalOfWhatMayBeDropped(t *testing.T) {

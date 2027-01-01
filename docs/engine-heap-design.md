@@ -3547,18 +3547,19 @@ Go's heap grows to in any case are not asked for, and each byte dropped is
 counted once.
 
 **`GOMEMLIMIT`** has a rule of its own, since Go's does not see the engine
-heaps; it holds with `GOGC=off`, as Go's does. While Go's memory and what the
-engine heaps hold come within a sixteenth of the limit, a cycle is asked for
-each time a sixteenth of the limit has been allocated on Go's heap or has come
-to be held by heaps that may have been dropped. The engine heaps go by it too:
-near the limit a major collection is due once a heap has grown by a quarter,
-not once it has doubled, and leaves no free blocks committed
-(`Heap.nearLimit`). Either kind comes for the limit's sake only once as long
-has passed since the last as that one took, as Go gives its own collector half
-the time at most: a host may live near its limit
-(`TestRuntimeNearTheGoLimit`). A cycle of Go's comes before that where as much
-has come to be as was alive after the last, the distance of an ordinary one at
-`GOGC=100`; a heap's major collection, where the heap has doubled. The clock
+heaps; it holds with `GOGC=off`, as Go's does. While Go's memory, what the
+engine heaps hold and the JIT's machine code (`gopace.Beside`: 0.8 MB for a
+runtime that has compiled one function, which neither of the two counts) come
+within a sixteenth of the limit, a cycle is asked for each time a sixteenth of
+the limit has been allocated on Go's heap or has come to be held by heaps that
+may have been dropped. The engine heaps go by it too: near the limit a major
+collection is due once a heap has grown by a quarter, not once it has doubled,
+and leaves no free blocks committed (`Heap.nearLimit`). Either kind comes for
+the limit's sake only once as long has passed since the last as that one took,
+as Go gives its own collector half the time at most: a host may live near its
+limit (`TestRuntimeNearTheGoLimit`). A cycle of Go's comes before that where as
+much has come to be as was alive after the last, the distance of an ordinary one
+at `GOGC=100`; a heap's major collection, where the heap has doubled. The clock
 alone let dropped runtimes far past the limit on a machine whose CPUs were
 taken, where a cycle is long because it waits. What is alive may pass the limit,
 as it may Go's.

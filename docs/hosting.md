@@ -93,10 +93,11 @@ runs the collector, and waits for it, a tenth of a second at the most; on a syst
 - With `GOGC=off` (`debug.SetGCPercent(-1)`) and no `GOMEMLIMIT` no cycle is
   asked for: the host's own `runtime.GC()` finds the dropped runtimes. Where the
   system refuses a new runtime its memory, one is run all the same.
-- With a `GOMEMLIMIT` (`debug.SetMemoryLimit`) the runtimes' heaps count
-  towards it beside Go's memory: near it the dropped runtimes are looked for and
-  the scripts' garbage is collected sooner. It is a goal, as it is for Go: what
-  is alive may pass it. `WithMemoryLimit` stops a script at a limit.
+- With a `GOMEMLIMIT` (`debug.SetMemoryLimit`) the runtimes' heaps and the JIT's
+  machine code count towards it beside Go's memory: near it the dropped runtimes
+  are looked for and the scripts' garbage is collected sooner. It is a goal, as
+  it is for Go: what is alive may pass it. `WithMemoryLimit` stops a script at a
+  limit.
 - What refers to a runtime, a `Value` of its included, keeps all of it.
 
 ### A runtime that waits
