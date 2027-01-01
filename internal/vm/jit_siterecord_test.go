@@ -67,6 +67,10 @@ func TestJITFeedbackMarkLeavesSiteRecords(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 	defer r.Close()
+	// The interpreter's objects are the site's samples, whatever the process's
+	// stress: f compiled at its first calls, a collection that empties its
+	// native code's pool has the site settle with no record.
+	jitDefaultsForTest(r)
 	run := func(src string) {
 		t.Helper()
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
