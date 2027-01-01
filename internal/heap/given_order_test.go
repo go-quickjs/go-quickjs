@@ -157,8 +157,8 @@ func addressOrder(t *testing.T) string {
 // TestGoIsLeftRoom: a mapping that the system has the addresses for, but that would leave
 // Go no 64 MB of them in one piece, is refused as one it has none for: a heap is not made,
 // one that is there says its limit is reached and stands, and Go, which would end the
-// process, has room for its own heap and for threads. As the addresses are free again both
-// go on.
+// process, has room for its own heap and for threads. So is a large piece of Go's memory
+// that the heap's owner asks for (MakeForGo). As the addresses are free again all go on.
 func TestGoIsLeftRoom(t *testing.T) {
 	// Serial: runs cycles of Go's collector, if in a process of its own.
 	const child = "HEAP_TEST_ROOM_FOR_GO"
@@ -215,6 +215,9 @@ func TestGoIsLeftRoom(t *testing.T) {
 	if _, err := h.AllocRawArray(1 << 17); !errors.Is(err, ErrMemoryLimit) || h.Refusal() == nil {
 		t.Errorf("a large object: %v, as the system said %v; want %v and why", err, h.Refusal(), ErrMemoryLimit)
 	}
+	if MakeForGo[[mb]byte](h, 0, 8, true) != nil || h.Refusal() == nil {
+		t.Errorf("Go has 8 MB of the 16, or nobody says why not: %v", h.Refusal())
+	}
 	h.VerifyHeap()
 	started := make(chan bool)
 	for range 8 {
@@ -237,6 +240,13 @@ func TestGoIsLeftRoom(t *testing.T) {
 	other.Close()
 	if _, err := h.AllocRawArray(1 << 17); err != nil {
 		t.Errorf("a large object, with 128 MB more: %v", err)
+	}
+	made := 0
+	for _, n := range []int{32, 512, 1 << 20} {
+		made += cap(MakeForGo[[mb]byte](h, 0, n, true))
+	}
+	if made != 32 {
+		t.Errorf("of 32 MB, 512 MB and more than there are addresses, %d MB are allocated with 128 free; want the first alone", made)
 	}
 }
 

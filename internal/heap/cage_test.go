@@ -146,6 +146,32 @@ func TestSmallCageLowRoom(t *testing.T) {
 	}
 }
 
+// TestRefusalIsOfTheLastAsked: what the system said as it refused the heap memory is not
+// said of what a full heap refuses after it, for which the system is not asked.
+func TestRefusalIsOfTheLastAsked(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused")
+	h, err := New(Config{Hooks: &ReserveHooks{MaxCageBytes: 8 << 20, RoomForGo: func(size uint64) error {
+		if size >= goArena {
+			return refused
+		}
+		return nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if made := MakeForGo[byte](h, 10, goArena-1, true); len(made) != 10 || cap(made) < goArena-1 || h.Refusal() != nil {
+		t.Errorf("a piece that comes out of the room left for Go: made %d of %d, refused %v", len(made), cap(made), h.Refusal())
+	}
+	if made := MakeForGo[uint64](h, 0, goArena/8, true); made != nil || h.Refusal() != refused {
+		t.Errorf("a piece that is refused: %d bytes are allocated, the refusal is %v, want %v", 8*cap(made), h.Refusal(), refused)
+	}
+	if h.cage.hasRoom(16<<20) || h.Refusal() != nil {
+		t.Errorf("16 MB of 8 are refused for %v, want nothing of the system's", h.Refusal())
+	}
+}
+
 // TestHeapCageExhaustion verifies that exhausting a small capped cage or
 // encountering a refused chunk/commit returns ErrMemoryLimit cleanly, leaves
 // previously allocated live objects intact, and releases all OS mappings on Close.

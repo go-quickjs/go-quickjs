@@ -77,6 +77,9 @@ type ReserveHooks struct {
 	Released func(base uintptr, size uint64)
 	// AddressSpace is how many more bytes the process may map.
 	AddressSpace func() uint64
+	// RoomForGo is in place of the look for a piece of size bytes that MakeForGo has, for
+	// one of any size, and on 64 bits too.
+	RoomForGo func(size uint64) error
 	// MaxCageBytes overrides the target 64-bit cage size (or 32-bit soft cap)
 	// for fast deterministic exhaustion tests without changing package globals.
 	MaxCageBytes uint64
@@ -367,8 +370,8 @@ func (c *cage) commit(mem []byte) error {
 }
 
 // Refusal is why the system refused the heap the memory or the addresses it last asked
-// for, nil where it gave them: an allocation that finds none says no more than
-// ErrMemoryLimit.
+// for, nil where it gave them, or was not asked, the heap being full: an allocation that
+// finds none says no more than ErrMemoryLimit.
 func (h *Heap) Refusal() error { return h.cage.refusal }
 
 // roomForGo is how much of the addresses a mapping is to leave in one piece where they have
@@ -379,9 +382,83 @@ func (h *Heap) Refusal() error { return h.cage.refusal }
 const roomForGo = 64 << 20
 
 // roomLook is held from a mapping until it is known what it leaves: one heap would take the
-// piece that another looks at for missing, and be refused. Who has it makes four calls of the
-// system at the most, and waits for nothing: no other lock, no cycle of Go's, no other heap.
+// piece that another looks at for missing, and be refused; or the one that Go is about to be
+// asked for. Who has it makes six calls of the system at the most, or allocates that piece,
+// and waits for no other lock and no other heap.
 var roomLook sync.Mutex
+
+// goArena is what Go's allocator takes of the addresses at a time where they have 32 bits,
+// and what it asks for beside a larger piece, to have it begin at a multiple of that
+// (runtime.sysReserveAligned).
+const goArena = 4 << 20
+
+// MakeForGo is a slice of n elements with room for room, all zero: nil where
+// addresses have 32 bits and the system has no room for it. Go would end the process there.
+// So a piece that is too large to come out of what every mapping leaves Go (roomForGo) is
+// asked for first, and with it as much as a mapping is to leave. Where there is none the
+// caller does without, or ends the script, with an error that says what the system said
+// (Refusal). mayWait is that a cycle of Go's may be run, which may find room.
+func MakeForGo[T any](h *Heap, n, room int, mayWait bool) []T {
+	if uint64(room)*uint64(unsafe.Sizeof(*new(T))) < h.asksFrom {
+		return make([]T, n, room)
+	}
+	return askForGo[T](h, n, room, mayWait)
+}
+
+// asksFrom is how large a piece of Go's is asked for before it is made, in a heap with hooks.
+func asksFrom(hooks *ReserveHooks) uint64 {
+	switch {
+	case hooks != nil && hooks.RoomForGo != nil:
+		return 0
+	case is64Bit == 0 && !hooks.maps():
+		return goArena
+	}
+	return math.MaxUint64
+}
+
+// AsksFrom is the size from which on MakeForGo asks.
+func (h *Heap) AsksFrom() uint64 { return h.asksFrom }
+
+func askForGo[T any](h *Heap, n, room int, mayWait bool) (made []T) {
+	h.askForGo(uint64(room)*uint64(unsafe.Sizeof(*new(T))), mayWait, func() { made = make([]T, n, room) })
+	return made
+}
+
+// askForGo has make run if there is room for size bytes of Go's.
+func (h *Heap) askForGo(size uint64, mayWait bool, make func()) {
+	c := h.cage
+	look := func() error {
+		if c.hooks != nil && c.hooks.RoomForGo != nil {
+			return c.hooks.RoomForGo(size)
+		}
+		if size > math.MaxUint32-2*goArena {
+			return ErrMemoryLimit
+		}
+		size := alignUp64(size, goArena) + goArena
+		mem, err := osReserve(size)
+		if err == nil {
+			err = c.leavesRoom()
+			_ = osRelease(sliceBase(mem), size)
+		}
+		return err
+	}
+	if gopace.ChecksLocks() {
+		c.unlocked()
+	}
+	// No range that waits has so many bytes: none is taken for it.
+	_, _, _, err := c.owner.set.sys.Make(math.MaxUint64, func() (uintptr, error) {
+		roomLook.Lock() // no other heap takes the piece before Go has
+		defer roomLook.Unlock()
+		err := look()
+		if err == nil {
+			make()
+		}
+		return 0, err
+	}, func() bool { return mayWait && c.mayRunCycle() })
+	if c.refusal = err; err == ErrMemoryLimit {
+		c.refusal = nil // the system was not asked
+	}
+}
 
 // leavesRoom returns the system's error where there is no such piece.
 func (c *cage) leavesRoom() error {
@@ -982,7 +1059,11 @@ func (c *cage) free() uint64 {
 // hasRoom says n more bytes leave the reserve, if it is not being spent.
 func (c *cage) hasRoom(n uint64) bool {
 	c.settleWarm()
-	return c.leaves(n) || c.finishAside() && c.leaves(n)
+	if c.leaves(n) || c.finishAside() && c.leaves(n) {
+		return true
+	}
+	c.refusal = nil // the heap is full: what the system said before is not why
+	return false
 }
 
 func (c *cage) leaves(n uint64) bool {

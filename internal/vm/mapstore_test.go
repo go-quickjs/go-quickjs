@@ -1,6 +1,11 @@
 package vm
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // A collection's storage follows what it holds, not everything it has ever
 // held: a Map used as a queue, or a Set cleared again and again, keeps a list
@@ -64,6 +69,69 @@ func TestMapStorageBounded(t *testing.T) {
 	}
 	if big.size != 0 || big.entriesCap > 64 || len(big.index) > 64 {
 		t.Errorf("emptied map: size %d, entries cap %d, index %d", big.size, big.entriesCap, len(big.index))
+	}
+}
+
+// TestMapIsWholeWhereTheHeapIsFull: a Map whose entries the engine's heap has no room for, as
+// it grows or as it gives back what it no longer needs, is as it was: each entry is found
+// by its key. The refusal ends the runtime, so that no script sees the Map again, and what
+// runs as it ends finds none half changed.
+func TestMapIsWholeWhereTheHeapIsFull(t *testing.T) {
+	t.Parallel()
+	const full = 1 << 16 // the entries that an index of 2^17 slots holds: a storage of 1 MB
+	for _, shrinks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it gives back %v", shrinks), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{MaxCageBytes: 32 << 20}})
+			m := newJSMap(r)
+			// refused reports whether run came to an allocation with no room for it.
+			refused := func(run func()) (is bool) {
+				defer func() {
+					if p := recover(); p != nil {
+						if is = p == any(ErrMemoryLimit) && r.heap.Exhausted(); !is {
+							panic(p)
+						}
+					}
+				}()
+				run()
+				return false
+			}
+			for i := range full {
+				m.set(r, Int(i), Int(-i))
+			}
+			if !refused(func() {
+				for range 1000 {
+					_, _ = r.heap.AllocValueArray(heap.KindValueArray, 30000) // 240 KB
+				}
+			}) {
+				t.Fatal("the heap is not full")
+			}
+			from, to, gen := 0, full, m.gen
+			if !refused(func() {
+				if !shrinks {
+					m.set(r, Int(to), Int(-to))
+					return
+				}
+				for from < full {
+					from++
+					m.delete(Int(from - 1))
+				}
+			}) {
+				t.Fatalf("the Map was given room with %d entries of %d", m.size, full)
+			}
+			if shrinks && (m.gen == gen || from <= full/2) {
+				t.Fatalf("refused with %d deleted, want more than half deleted, and the list made denser once", from)
+			}
+			if m.size != to-from {
+				t.Errorf("there are %d entries, want %d", m.size, to-from)
+			}
+			for i := range full + 1 {
+				v, ok := m.get(r, Int(i))
+				if want := i >= from && i < to; ok != want || ok && v != Int(-i) {
+					t.Fatalf("with %d to %d there, %d is %v, %v", from, to, i, v, ok)
+				}
+			}
+		})
 	}
 }
 

@@ -294,6 +294,8 @@ type Heap struct {
 	// collection is due then, or, while there are profiles, 0, so that each
 	// payload is told of (payloadMade).
 	payloadsAt uint64
+	// asksFrom is how large a piece of Go's memory is asked for before it is made (MakeForGo).
+	asksFrom uint64
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.
@@ -324,6 +326,7 @@ func New(cfg Config) (*Heap, error) {
 		idleAt:       idleLeast,
 		idleWanted:   true,
 		payloadsAt:   cfg.MinorTrigger,
+		asksFrom:     asksFrom(cfg.Hooks),
 		majorEnd:     time.Now(),
 		turnTime:     turnFirst,
 		turnLook:     time.Now(),

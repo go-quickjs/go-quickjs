@@ -501,6 +501,16 @@ and not one by one (`Runtime.makeStates`, `forgetStates`,
   of each before it, and for no cycle of Go's, which is run with the lock given back.
   Go's own heap does not know of the lock. It could be refused in that moment, if it
   asks for more just then and there are no other addresses.
+- *A large piece of Go's memory is asked for first*, where a script can make it as long
+  as it likes: the index of a Map or a Set, and the numbers of its entries
+  (`heap.MakeForGo`). On 32-bit Go asks the system for each of 4 MB and more by itself,
+  and ends the process where there is none. So as many addresses are reserved and
+  released again, and looked at for the 64 MB beside them, before Go makes it, with
+  `roomLook` held until it has. Where there is no room the script ends with
+  `ErrMemoryLimit`, which says what the system said, and the collection is as it was,
+  for a host to use on (`TestMapWithNoRoomToGrow`). An index that was to be shorter stays
+  as long as it is. A smaller piece comes out of the 64 MB that every mapping leaves. A
+  WeakMap's and a WeakSet's table are in the engine heap and are held to its limit.
 - *What the system refuses to take back* waits with the rest and is given back
   again after each cycle (`TestReleaseRefused`).
 

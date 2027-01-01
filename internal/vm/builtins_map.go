@@ -121,10 +121,21 @@ func (m *jsMap) growEntries(newCap int) {
 		m.rt.payloadResized(m.owner, m)
 		return
 	}
-	ref, err := m.rt.heap.AllocValueArray(heap.KindValueArray, roomFor(newCap*2))
+	m.moveEntries(m.newEntries(newCap), newCap)
+}
+
+// newEntries is storage for n entries. It panics where the heap has no room for it, which
+// ends the runtime: so a change to m that needs it has it before it begins.
+func (m *jsMap) newEntries(n int) heap.Ref {
+	ref, err := m.rt.heap.AllocValueArray(heap.KindValueArray, roomFor(n*2))
 	if err != nil {
 		panic(err)
 	}
+	return ref
+}
+
+// moveEntries is growEntries into ref, storage for newCap entries (newEntries).
+func (m *jsMap) moveEntries(ref heap.Ref, newCap int) {
 	if m.entriesLen > 0 && m.entriesRef != heap.RefNull {
 		nSlots := 2 * m.entriesLen
 		src := unsafe.Slice(m.rt.heap.ValueArraySlotPtr(m.entriesRef, 0), nSlots)
@@ -312,10 +323,13 @@ func (m *jsMap) freeSlot(h uint32) uint32 {
 }
 
 // add appends an entry for a key find did not find, with its hash. Where the storage has
-// as many as fit it adds none, and the script is stopped: it reports whether it added one.
+// as many as fit, or Go has no memory for more, it adds none, and the script is stopped: it
+// reports whether it added one. What there was is there still.
 func (m *jsMap) add(k, v Value, h, slot uint32) bool {
 	if 2*(m.entriesLen+1) > len(m.index) {
-		m.rebuild()
+		if !m.rebuild() {
+			return m.noRoom()
+		}
 		slot = m.freeSlot(h)
 	}
 	if m.entriesLen >= m.entriesCap {
@@ -325,11 +339,17 @@ func (m *jsMap) add(k, v Value, h, slot uint32) bool {
 				m.rt.stop(ErrMemoryLimit)
 				return false
 			}
-			m.rebuild() // without the deleted ones
+			if !m.rebuild() { // without the deleted ones
+				return m.noRoom()
+			}
 			slot = m.freeSlot(h)
 		}
 		if m.entriesLen >= m.entriesCap {
-			m.growEntries(min(max(2*m.entriesCap, 4), most))
+			more := min(max(2*m.entriesCap, 4), most)
+			if uint64(more)*8 >= m.rt.heap.AsksFrom() && !m.roomForSeqs(more) {
+				return m.noRoom()
+			}
+			m.growEntries(more)
 		}
 		if m.entriesLen >= m.entriesCap {
 			panic("vm: an entry past a collection's storage")
@@ -373,28 +393,42 @@ func (m *jsMap) fillEntry(j int, k, v Value, h, slot uint32) {
 // An index that only grows has a slot for every entry, with its hash,
 // which the larger one is made from: hashing every key again had been half
 // the hashing a Map filled from empty did.
-func (m *jsMap) rebuild() {
+//
+// It reports whether Go had memory for it, and for the numbers of the entries: where not
+// the collection is as it was.
+func (m *jsMap) rebuild() bool {
+	n := 8
+	for n < 3*(m.size+1) {
+		n <<= 1
+	}
+	var index []mapSlot
+	if uint64(n)*8 >= m.rt.heap.AsksFrom() {
+		if n, index = m.askForIndex(n); n == 0 {
+			return false
+		}
+	}
 	old := m.index
 	compacted := m.size != m.entriesLen
 	if compacted {
 		m.compact()
 	}
-	n := 8
-	for n < 3*(m.size+1) {
-		n <<= 1
-	}
 	if !compacted && n != len(old) && len(old) != 0 {
 		// Skip an intermediate rebuild while the index is small.
-		if len(old) <= 512 && n > len(old) {
+		if len(old) <= 512 && n > len(old) && index == nil {
 			n = max(n, 4*len(old))
 		}
 		// The index will accept n/2 entries before its next growth.
 		// Reserve that many together to avoid copying the ordered list
 		// again while filling the new index.
-		m.index = make([]mapSlot, n)
+		if index == nil {
+			index = make([]mapSlot, n)
+		}
 		if room := min(n/2, m.mostEntries()); m.entriesCap < room {
-			m.growEntries(room)
+			entries := m.newEntries(room)
+			m.index = index
+			m.moveEntries(entries, room)
 		} else {
+			m.index = index
 			m.rt.payloadResized(m.owner, m)
 		}
 		for _, s := range old {
@@ -402,12 +436,15 @@ func (m *jsMap) rebuild() {
 				m.place(s.hash, int(s.at-1))
 			}
 		}
-		return
+		return true
 	}
 	if n == len(m.index) {
 		clear(m.index)
 	} else {
-		m.index = make([]mapSlot, n)
+		if index == nil {
+			index = make([]mapSlot, n)
+		}
+		m.index = index
 		m.rt.payloadResized(m.owner, m)
 	}
 	if m.entriesRef != heap.RefNull {
@@ -416,10 +453,57 @@ func (m *jsMap) rebuild() {
 			m.place(keyHash(m.rt, slots[2*j]), j)
 		}
 	}
+	return true
+}
+
+// askForIndex has Go make what rebuild needs for an index of n slots, where that is so large
+// that Go may have no memory for it (heap.MakeForGo): the index, and room for the numbers of
+// as many entries as will come to lie in it. It returns no slots where there is none, with
+// nothing changed. An index that was to be shorter stays as it is then.
+func (m *jsMap) askForIndex(n int) (int, []mapSlot) {
+	if n == len(m.index) {
+		return n, nil
+	}
+	grows := n > len(m.index)
+	index := heap.MakeForGo[mapSlot](m.rt.heap, n, n, grows)
+	if index == nil && !grows {
+		return len(m.index), nil
+	}
+	if index == nil || grows && m.size == m.entriesLen && !m.roomForSeqs(min(n/2, m.mostEntries())) {
+		return 0, nil
+	}
+	return n, index
+}
+
+// roomForSeqs has room for the numbers of room entries, and reports whether Go has the
+// memory for it.
+func (m *jsMap) roomForSeqs(room int) bool {
+	if cap(m.seqs) >= room {
+		return true
+	}
+	seqs := heap.MakeForGo[uint64](m.rt.heap, len(m.seqs), room, true)
+	if seqs == nil {
+		return false
+	}
+	copy(seqs, m.seqs)
+	m.seqs = seqs
+	return true
+}
+
+// noRoom stops the script, as there is no memory for one more entry.
+func (m *jsMap) noRoom() bool {
+	m.rt.stop(m.rt.SpentError())
+	return false
 }
 
 // compact drops the deleted entries, keeping the others in their order.
 func (m *jsMap) compact() {
+	// A list that has emptied is given back rather than kept at the most it
+	// ever held.
+	shrinks, fewer := m.entriesCap > 64 && m.entriesCap > 4*m.size, heap.RefNull
+	if shrinks && m.size > 0 {
+		fewer = m.newEntries(m.size)
+	}
 	kept := 0
 	if m.entriesRef != heap.RefNull && m.entriesLen > 0 {
 		hdr := m.rt.heap.ValueArrayHeader(m.entriesRef)
@@ -443,14 +527,15 @@ func (m *jsMap) compact() {
 	}
 	m.entriesLen = kept
 	m.seqs = m.seqs[:kept]
-	// A list that has emptied is given back rather than kept at the most it
-	// ever held.
-	if m.entriesCap > 64 && m.entriesCap > 4*kept {
-		m.growEntries(kept)
+	if shrinks {
 		if kept == 0 {
-			m.seqs = nil
+			m.growEntries(0)
 		} else {
-			m.seqs = append([]uint64(nil), m.seqs...)
+			m.moveEntries(fewer, kept)
+			if seqs := heap.MakeForGo[uint64](m.rt.heap, kept, kept, false); seqs != nil {
+				copy(seqs, m.seqs)
+				m.seqs = seqs
+			}
 		}
 	}
 	m.gen++
@@ -507,7 +592,7 @@ func (m *jsMap) delete(k Value) bool {
 	p[0], p[1] = deletedKey, Undefined
 	m.size--
 	if dead := m.entriesLen - m.size; dead >= 16 && dead > m.size {
-		m.rebuild()
+		m.rebuild() // whose index is no longer than there is: nothing is refused
 	}
 	return true
 }
@@ -1376,7 +1461,7 @@ func reservePrefix[_ any](m *jsMap, occupied [4]uint64) {
 		for room < distinct {
 			room *= 4
 		}
-		m.index = make([]mapSlot, room*2)
+		m.index = make([]mapSlot, room*2) // 512 at the most, of 128 keys
 		if room == 4 {
 			room = 1 << bits.Len(uint(distinct-1))
 		}

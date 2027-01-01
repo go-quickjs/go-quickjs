@@ -42,7 +42,7 @@ func payloadSize(d any) uint64 {
 		}
 		return n
 	case *jsMap:
-		return uint64(unsafe.Sizeof(*p)) + uint64(cap(p.seqs))*8 + uint64(len(p.index))*uint64(unsafe.Sizeof(mapSlot{}))
+		return uint64(unsafe.Sizeof(*p)) + uint64(cap(p.seqs))*8 + uint64(cap(p.index))*uint64(unsafe.Sizeof(mapSlot{}))
 	case *ordElems:
 		// A Go map's entry of this kind takes about twice its key and value.
 		return uint64(unsafe.Sizeof(*p)) + uint64(cap(p.dense))*uint64(valueSize) + uint64(len(p.dict))*32
