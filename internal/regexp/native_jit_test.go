@@ -987,6 +987,127 @@ func TestNativeLongCode(t *testing.T) {
 	}
 }
 
+// Every class -- with points past the BMP, without, negated, folding case
+// there -- in every loop, greedy, lazy and entered again by backtracking,
+// answers as the matcher does on every subject of up to four units of a
+// letter, a pair's halves in both cases of a Deseret letter, and a second
+// half of no case: halves alone before a letter, before another half and at
+// the end, and pairs.
+func TestNativePastBMPClasses(t *testing.T) {
+	t.Parallel()
+	var subjects [][]uint16
+	level := [][]uint16{nil}
+	for range 5 {
+		subjects = append(subjects, level...)
+		var next [][]uint16
+		for _, u := range level {
+			for _, c := range []uint16{'a', 0xD801, 0xDC00, 0xDC28, 0xDFFF} {
+				next = append(next, append(slices.Clone(u), c))
+			}
+		}
+		level = next
+	}
+	classes := []string{
+		`.`, `[a-z]`, `[^a-z]`, `[\u{10400}]`, `[^\u{10400}]`, `[a\u{10400}-\u{10427}]`, `[^a\u{10400}-\u{10427}]`,
+		`[\u{107FF}\uD801]`, `[^\uDC00\u{10428}]`, `\p{L}`, `\P{L}`,
+	}
+	loops := []string{`C`, `^C$`, `C+`, `C+$`, `C+?$`, `^C*?a`, `C+a`, `(C+)(C)$`, `(C+?)(C+)$`, `^(?:C|a)+$`, `C{2,3}`, `(C)\1`}
+	for _, class := range classes {
+		for _, flags := range []string{"u", "iu"} {
+			for _, loop := range loops {
+				pattern := strings.ReplaceAll(loop, "C", class)
+				plain, nat, ok := compileBoth(t, pattern, flags)
+				if !ok {
+					t.Fatalf("/%s/%s does not compile", pattern, flags)
+				}
+				for _, u := range subjects {
+					for start := range len(u) + 1 {
+						sameOutcomeUnits(t, pattern, flags, u, start, plain, nat)
+					}
+				}
+				if !nat.HasNativeUTF16() && !(flags == "iu" && strings.Contains(loop, `\1`)) {
+					t.Errorf("/%s/%s: no native code over UTF-16", pattern, flags)
+				}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		pattern, flags string
+		subject        []uint16
+		want           []int
+	}{
+		{`[\u{10400}]+`, "u", []uint16{'a', 0xD801, 0xDC00, 0xD801, 0xDC28}, []int{1, 3}},
+		{`[\u{10400}]+`, "iu", []uint16{'a', 0xD801, 0xDC00, 0xD801, 0xDC28}, []int{1, 5}},
+		{`[^\u{10400}]+`, "u", []uint16{0xD801, 0xDC00, 0xD801, 0xD801, 0xDC28}, []int{2, 5}},
+		{`^(.+)(.)$`, "u", []uint16{0xD801, 0xDC00, 0xD801}, []int{0, 3, 0, 2, 2, 3}},
+		{`^(.+)(.)$`, "u", []uint16{0xD801, 0xD801, 0xDC00}, []int{0, 3, 0, 1, 1, 3}},
+	} {
+		_, nat, _ := compileBoth(t, tc.pattern, tc.flags)
+		searchUTF16(nat, tc.subject, 0, nil)
+		got := searchUTF16(nat, tc.subject, 0, nil)
+		if !nat.HasNativeUTF16() || !slices.Equal(got.caps, tc.want) || got.err != nil {
+			t.Errorf("/%s/%s on %x: %v %v (native %v), want %v", tc.pattern, tc.flags, tc.subject, got.caps, got.err, nat.HasNativeUTF16(), tc.want)
+		}
+	}
+}
+
+// longUnicodePattern is longPattern with the class a supplementary one:
+// each alternative reads a character that may be a pair, and tests one past
+// the BMP, out of line, behind the code of every alternative.
+func longUnicodePattern(n int) string {
+	var b strings.Builder
+	for i := range n {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		fmt.Fprintf(&b, `(x%d[%c%c%c-%c]+[\u{%x}-\u{%x}\u{%x}]?y)`, i, 'a'+i%20, 'A'+i%23, '0'+i%5, '0'+i%5+3, 0x10400+i%200, 0x10500+i%97, 0x1F600+i%64)
+	}
+	return b.String()
+}
+
+// The out-of-line code for pairs of the first alternatives is over a
+// megabyte away, past the reach of arm64's conditional branches, and is
+// entered and left there as the matcher has it.
+func TestNativeLongUnicodeCode(t *testing.T) {
+	t.Parallel()
+	const n = 1638 // 16,381 of the 16,384 instructions native code takes
+	pattern := longUnicodePattern(n)
+	re, err := Compile(pattern, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		p, ok := genNative(arch, re.prog, 2*(re.groupCount+1), true, true)
+		if !ok || p.text < 5<<18 {
+			t.Fatalf("on %s: %v, %d bytes of code", arch, ok, p.text)
+		}
+	}
+	plain, nat, _ := compileBoth(t, pattern, "u")
+	subjects := []string{
+		"x0a0\U00010400y", "x0a0\U0001F600y", "x0a0\U00010600y", "x0a0\U00010400",
+		"x700aK2\U00010500y x750", "..x1637r4\U00010425y", "x1637r4\U0001F625y", "x1637r4\U00010425",
+		"x0a0\xed\xa0\x81y", "x0a0\xed\xb0\x80y", "x0a0\xed\xa0\x81", "x1637r4\xed\xa0\x81\xed\xa0\x81y",
+	}
+	for _, s := range subjects {
+		for start := range 3 {
+			sameOutcome(t, pattern, "u", s, start, plain, nat)
+		}
+	}
+	if !nat.HasNativeUTF16() {
+		t.Fatal("no native code over UTF-16")
+	}
+	for _, c := range []struct {
+		subject string
+		group   int
+		end     int
+	}{{"..x0a0\U00010400y", 1, 9}, {"..x1637r4\U00010425y", n, 12}} {
+		got, _ := nat.SearchCheckedInto(nil, wtf8ToUnits(c.subject), 0, nil)
+		if len(got) != 2+2*n || got[0] != 2 || got[1] != c.end || got[2*c.group] != 2 || got[2*c.group+1] != c.end {
+			t.Fatalf("%q: %v", c.subject, got)
+		}
+	}
+}
+
 // With no choices or groups, only the attempt's failure address is on
 // the stack. Its start is a unit index, including after a failed attempt
 // starting on a supplementary character.

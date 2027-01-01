@@ -540,9 +540,17 @@ func (h *Heap) allocDynamicNoZero(size uint64, kind Kind) (Ref, error) {
 }
 
 // alignLong is before a flat string or a raw array of size bytes is allocated at
-// the cursor: padLong.
+// the cursor: padLong. A short one, as most are, is told apart in the caller.
 func (h *Heap) alignLong(size uint64, kind Kind) {
-	if size >= longAligned && size <= MaxImmixObjSize {
+	if size >= longAligned {
+		h.padCursor(size, kind)
+	}
+}
+
+// padCursor is alignLong's for an object of longAligned bytes and more: it lays
+// padLong's gap at the cursor.
+func (h *Heap) padCursor(size uint64, kind Kind) {
+	if size <= MaxImmixObjSize {
 		if pad := padLong(size, kind, h.cursor, h.limit); pad != 0 {
 			// Zeros are gone past where the objects are found one after another
 			// (eachObject).

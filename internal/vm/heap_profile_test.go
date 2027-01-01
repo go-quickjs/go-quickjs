@@ -139,6 +139,21 @@ function work(n){ for (let i = 0; i < n; i++) {
   re("abcd"); } }`,
 		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 map:0 cb:5 work:10": 3, "map:0 cb:5 work:10": 2, "cb:4 work:10": 1, "cb:5 work:10": 1, "re:7 work:11": 3},
 		map[string]float64{"mapMake:3 work:9": 3, "Map:0 mapMake:3 work:9": 4, ":5 cb:5 work:10": 3, "cb:4 work:10": 1, "cb:5 work:10": 2, "re:7 work:11": 3}},
+	// Calls of functions and of built-ins that call back by turns.
+	{"turns", `
+const two = [2, 1], big = {valueOf(){
+  return {}, 7; }};
+function down(i){
+  return i > 0 ? down(i - 1) : {i}; }
+function cmp(a, b){
+  return {a}, a - b; }
+function work(n){ for (let i = 0; i < n; i++) {
+  down(2);
+  two.sort(cmp);
+  down(1);
+  +big;
+  down(3); } }`,
+		map[string]float64{"down:5 down:5 down:5 work:9": 1, "cmp:7 sort:0 work:10": 1, "down:5 down:5 work:11": 1, "valueOf:3 work:12": 1, "down:5 down:5 down:5 down:5 work:13": 1}, nil},
 }
 
 // Each allocation is its own function's, also where the function has no frame of
@@ -165,7 +180,7 @@ func TestHeapSamplerStacks(t *testing.T) {
 						// The Go table's handlers note no pc where they need none.
 						got, want, main = withoutLines(got), withoutLines(want), " <main>"
 					}
-					checkStacks(t, got, want, main, n, 8)
+					checkStacks(t, got, want, main, n, 8, 8)
 				})
 			}
 		})
@@ -174,27 +189,32 @@ func TestHeapSamplerStacks(t *testing.T) {
 
 // withoutLines is m by functions alone.
 func withoutLines(m map[string]float64) map[string]float64 {
+	return without(regexp.MustCompile(`:\d+`), m)
+}
+
+// without is m with what re matches taken out of the stacks.
+func without(re *regexp.Regexp, m map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for k, n := range m {
-		out[regexp.MustCompile(`:\d+`).ReplaceAllString(k, "")] += n
+		out[re.ReplaceAllString(k, "")] += n
 	}
 	return out
 }
 
-// checkStacks checks that got has n times what want has, called by main, to
-// within slack, and no stack else of more than that.
-func checkStacks(t *testing.T, got, want map[string]float64, main string, n, slack float64) {
+// checkStacks checks that got has n times what want has, called by main, each to
+// within off, and no stack else of more than few.
+func checkStacks(t *testing.T, got, want map[string]float64, main string, n, off, few float64) {
 	t.Helper()
 	left := maps.Clone(got)
 	for k, per := range want {
 		k += main
-		if math.Abs(got[k]-per*n) > slack {
+		if math.Abs(got[k]-per*n) > off {
 			countErrorf(t, "%s: %v objects, want %v", k, got[k], per*n)
 		}
 		delete(left, k)
 	}
 	for k, c := range left {
-		if c > slack {
+		if c > few {
 			countErrorf(t, "%s: %v objects, want none", k, c)
 		}
 	}

@@ -15,15 +15,24 @@ func (h *Heap) AllocFlatASCIIBytes(n int) (Ref, []byte, error) {
 		return h.ImmortalRefs().EmptyString, nil, nil
 	}
 	sz := alignUp64(uint64(StringHdrSize)+uint64(n), 8)
-	h.alignLong(sz, KindFlatASCIIString)
-	ref, err := h.allocDynamicNoZero(sz, KindFlatASCIIString)
-	if err != nil {
-		return RefNull, nil, err
+	var ref Ref
+	if sz < longAligned && uintptr(sz) <= h.limit-h.cursor {
+		// A short one, as most are, at the cursor with no call.
+		ref = h.cage.refOf(h.cursor)
+		h.cursor += uintptr(sz)
+		*(*uint64)(h.cage.ptrAt(ref)) = youngWord(KindFlatASCIIString, StrFlagASCII, 0)
+	} else {
+		h.alignLong(sz, KindFlatASCIIString)
+		var err error
+		if ref, err = h.allocDynamicNoZero(sz, KindFlatASCIIString); err != nil {
+			return RefNull, nil, err
+		}
+		sh := h.Header(ref)
+		sh.Aux16 = StrFlagASCII
+		sh.Aux32 = 0
 	}
 	ptr := h.cage.ptrAt(ref)
 	sh := (*StringHeader)(ptr)
-	sh.Aux16 = StrFlagASCII
-	sh.Aux32 = 0
 	sh.Length = uint32(n)
 	sh.ByteLen = uint32(n)
 	buf := (*[maxTextBytes]byte)(unsafe.Add(ptr, StringHdrSize))[:n:n]

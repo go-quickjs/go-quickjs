@@ -634,29 +634,34 @@ func (g *nativeGen) load(dst, base vreg, disp int32) {
 }
 
 // readChar is rB = the character at ptr, below the subject's end, as a code
-// point -- a pair of surrogates is one -- and rW its width in bytes.
+// point -- a pair of surrogates is one -- and rW its width in bytes. What
+// reads the second of a pair is out of line: most characters are a unit.
 func (g *nativeGen) readChar(ptr vreg) {
 	a := g.m
-	done := a.NewLabel()
+	pair, done := a.NewLabel(), a.NewLabel()
 	a.LoadU16(rB, ptr, 0)
 	a.MovImm(rW, 2)
 	a.MovRR32(rT, rB)
 	a.OpImm(aluSub, rT, 0xD800, false)
 	a.OpImm(aluCmp, rT, 0x3FF, false)
-	a.Jcc(condA, done)
-	a.Lea(rT, ptr, 4)
-	a.Op(aluCmp, rT, rEnd, true)
-	a.Jcc(condA, done)
-	a.LoadU16(rT, ptr, 2)
-	a.OpImm(aluSub, rT, 0xDC00, false)
-	a.OpImm(aluCmp, rT, 0x3FF, false)
-	a.Jcc(condA, done)
-	a.OpImm(aluSub, rB, 0xD800, false)
-	a.ShiftImm(shiftLeft, rB, 10, false)
-	a.Op(aluAdd, rB, rT, false)
-	a.OpImm(aluAdd, rB, 0x10000, false)
-	a.MovImm(rW, 4)
+	a.Jcc(condBE, pair)
 	a.Bind(done)
+	g.later(func() {
+		a.Bind(pair)
+		a.Lea(rT, ptr, 4)
+		a.Op(aluCmp, rT, rEnd, true)
+		a.Jcc(condA, done)
+		a.LoadU16(rT, ptr, 2)
+		a.OpImm(aluSub, rT, 0xDC00, false)
+		a.OpImm(aluCmp, rT, 0x3FF, false)
+		a.Jcc(condA, done)
+		a.OpImm(aluSub, rB, 0xD800, false)
+		a.ShiftImm(shiftLeft, rB, 10, false)
+		a.Op(aluAdd, rB, rT, false)
+		a.OpImm(aluAdd, rB, 0x10000, false)
+		a.MovImm(rW, 4)
+		a.Jmp(done)
+	})
 }
 
 // matchChar goes to fail unless the character at ptr is one t passes, and
@@ -697,17 +702,20 @@ func (g *nativeGen) testUnit(sp []span, r vreg, fail label) {
 	g.testSpans(sp, 0, 0xFFFF, r, fail)
 }
 
-// testPoint goes to fail unless the code point in r is in sp.
+// testPoint goes to fail unless the code point in r is in sp. The test of one
+// past the BMP is out of line.
 func (g *nativeGen) testPoint(sp []span, r vreg, fail label) {
 	a := g.m
 	supp, ok := a.NewLabel(), a.NewLabel()
 	a.OpImm(aluCmp, r, 0x10000, false)
 	a.Jcc(condAE, supp)
 	g.testSpans(sp, 0, 0xFFFF, r, fail)
-	a.Jmp(ok)
-	a.Bind(supp)
-	g.testSpans(sp, 0x10000, 0x10FFFF, r, fail)
 	a.Bind(ok)
+	g.later(func() {
+		a.Bind(supp)
+		g.testSpans(sp, 0x10000, 0x10FFFF, r, fail)
+		a.Jmp(ok)
+	})
 }
 
 // test128 goes to fail unless the byte in r is in set: by comparisons

@@ -71,7 +71,7 @@ func (r *Runtime) jitStackFrames(w *stackWalk, max int) {
 				if st != nil {
 					pc, inlined = st.PC, jitInlinedFns(st.Inlines())
 				} else if t.ctx != nil {
-					pc, inlined = r.jitTopAt(t.ctx, l, own)
+					pc, inlined = r.jitTopAt(t.ctx, l, own, depth < r.frameDepth-1)
 				}
 				w.put(depth, stackFn{fn: fn, pc: pc})
 				for k, f := range inlined {
@@ -123,11 +123,24 @@ func jitInlinedFns(ins []abi.ExitInline) []stackFn {
 
 // jitTopAt is where the top level l of ctx is, and the callees inlined there,
 // the outermost first: at the call it is making, as the call's description says
-// (abi.GoCallState's PC, Inline and InlinePC); or, where a pool has run out,
-// which has no description, at the instruction that takes from it. own is the
-// closure it runs, nil if that is not known.
-func (r *Runtime) jitTopAt(ctx *abi.Context, l jitScanLevel, own *closure) (pc uint32, inlined []stackFn) {
-	if st := r.jitCallUnderWay(ctx); st != nil && st.Frame == l.e.code.Frame() { // or another code's, left there
+// (abi.GoCallState's PC, Inline and InlinePC); at its native call, where the
+// callee has left its code for the interpreter (jitTopCall); or, where a pool
+// has run out, which has no description, at the instruction that takes from it.
+// own is the closure it runs, nil if that is not known, and above whether there
+// are frames over its own. Without one the context's native call is one that has
+// returned, and with one its last call of Go may be, or be the callee's.
+func (r *Runtime) jitTopAt(ctx *abi.Context, l jitScanLevel, own *closure, above bool) (pc uint32, inlined []stackFn) {
+	st, now := r.jitCallUnderWay(ctx)
+	if st != nil && st.Frame != l.e.code.Frame() {
+		st = nil // another code's, left there
+	}
+	if above && (st == nil || !now) {
+		if at := jitTopCall(ctx, l.e); at != 0 {
+			call := (*abi.CallState)(nativePtr(&at))
+			return call.PC, jitInlinedFns(call.Inlines())
+		}
+	}
+	if st != nil {
 		pc, inlined, _ = r.jitCallAtOf(l, own, st)
 		return pc, inlined
 	}
@@ -291,19 +304,19 @@ func jitPathsMet(pc uint32, a []stackFn, pc2 uint32, b []stackFn) (uint32, []sta
 // routine of strings' or of RegExps', which has kept it while Go fills what it
 // takes its strings and arrays from; nil for a call without one. The routine of
 // leaves' calls (jitLeafFast) has it in FrameMap alone, which the collector goes
-// by too.
-func (r *Runtime) jitCallUnderWay(ctx *abi.Context) *abi.GoCallState {
+// by too. now is false for the last call of Go made, which may have returned.
+func (r *Runtime) jitCallUnderWay(ctx *abi.Context) (st *abi.GoCallState, now bool) {
 	at := uintptr(unsafe.Pointer(ctx))
 	if rx := r.jit.rx; rx != nil && rx.inRefill && rx.saveCtx == at && rx.saveSt != 0 {
-		return (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSt)))
+		return (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSt))), true
 	}
 	if ss := r.jit.str; ss != nil && r.heapProf.strRefill && ss.saveCtx == at && ss.saveSt != 0 {
-		return (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ss.saveSt)))
+		return (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&ss.saveSt))), true
 	}
 	if ctx.FrameMap != 0 {
-		return (*abi.GoCallState)(nativePtr(&ctx.FrameMap))
+		return (*abi.GoCallState)(nativePtr(&ctx.FrameMap)), true
 	}
-	return jitGoCallStateOf(ctx)
+	return jitGoCallStateOf(ctx), ctx.GoState != 0 || ctx.GoStatus != 0
 }
 
 // poolSite is the instruction of e's function that takes from pool.
