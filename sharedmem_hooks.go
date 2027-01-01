@@ -14,6 +14,9 @@ func init() {
 		if !ok || val.rt == nil || val.closed() {
 			return nil, false, nil
 		}
+		val.rt.BeginUse()
+		defer val.rt.EndUse()
+		val.keep()
 		m, ok, err := val.rt.SharedMemoryOf(val.v)
 		if !ok {
 			return nil, false, nil
@@ -29,6 +32,8 @@ func init() {
 		if !ok {
 			return Value{}, errors.New("quickjs: not shared memory")
 		}
+		r.rt.BeginUse()
+		defer r.rt.EndUse()
 		return wrapValue(r.rt, r.rt.NewSharedArrayBuffer(m)), nil
 	}
 }

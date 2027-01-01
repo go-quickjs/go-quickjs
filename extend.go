@@ -120,7 +120,9 @@ func (r *Runtime) DefineSyntheticModule(name string, exports []string, evaluate 
 		return err
 	}
 	rt := r.rt
-	r.rt.DefineSyntheticModule(name, exports, func() ([]vm.NativeExport, error) {
+	rt.BeginUse()
+	defer rt.EndUse()
+	rt.DefineSyntheticModule(name, exports, func() ([]vm.NativeExport, error) {
 		values, err := evaluate()
 		if err != nil {
 			return nil, thrownGoError(rt, err)
@@ -362,6 +364,8 @@ func (p *Promise) Value() Value {
 	if p.p == nil || p.rt.closed {
 		return Value{}
 	}
+	p.rt.rt.BeginUse()
+	defer p.rt.rt.EndUse()
 	return wrapValue(p.rt.rt, p.p.Value())
 }
 
@@ -477,6 +481,8 @@ func (r *Runtime) EnqueueJob(fn func()) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	r.rt.EnqueueJob(fn)
 }
 
@@ -513,6 +519,8 @@ func (r *Runtime) OnUnhandledPromiseRejection(fn func(reason, promise Value)) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if fn == nil {
 		r.rt.OnUnhandledRejection(nil)
 		return
@@ -538,6 +546,8 @@ func (r *Runtime) OnUncaughtException(fn func(err error)) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if fn == nil {
 		r.rt.OnUncaughtException(nil)
 		return
@@ -563,6 +573,8 @@ func (r *Runtime) OnImportMeta(fn func(specifier string, meta Value)) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if fn == nil {
 		r.rt.OnImportMeta(nil)
 		return
@@ -585,6 +597,8 @@ func (r *Runtime) Throw(v Value) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if err := v.checkIncoming(r.rt); err != nil {
 		return err
 	}
@@ -628,6 +642,8 @@ func (r *Runtime) ThrowError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowPlainError(format, args...))
 }
 
@@ -637,6 +653,8 @@ func (r *Runtime) ThrowTypeError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowTypeError(format, args...))
 }
 
@@ -646,6 +664,8 @@ func (r *Runtime) ThrowRangeError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowRangeError(format, args...))
 }
 
@@ -655,6 +675,8 @@ func (r *Runtime) ThrowReferenceError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowReferenceError(format, args...))
 }
 
@@ -664,6 +686,8 @@ func (r *Runtime) ThrowSyntaxError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowSyntaxError(format, args...))
 }
 
@@ -673,6 +697,8 @@ func (r *Runtime) ThrowEvalError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowEvalError(format, args...))
 }
 
@@ -682,6 +708,8 @@ func (r *Runtime) ThrowURIError(format string, args ...any) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapThrown(r.rt, r.rt.ThrowURIError(format, args...))
 }
 
@@ -690,6 +718,8 @@ func (r *Runtime) ThrowURIError(format string, args ...any) error {
 // Atomics.wait call throws a TypeError. Atomics.waitAsync stays available.
 func (r *Runtime) SetCanBlock(canBlock bool) {
 	if r.closedOrInitErr() == nil {
+		r.rt.BeginUse()
+		defer r.rt.EndUse()
 		vm.HostSetCanBlock(r.rt, canBlock)
 	}
 }

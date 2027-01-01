@@ -46,6 +46,8 @@ func (r *Runtime) StartAsyncWork() *AsyncWork {
 	if r.closedOrInitErr() != nil {
 		return &AsyncWork{}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return &AsyncWork{w: r.rt.StartHostWork()}
 }
 
@@ -142,15 +144,22 @@ func (r *Runtime) RunJobsContext(ctx context.Context) error {
 	}
 	rt := r.rt
 	prev := rt.Context()
-	rt.SetContext(ctx)
-	r.watchStop()
-	defer func() {
-		if !r.closed {
-			rt.SetContext(prev)
-			r.watchStop()
-		}
-	}()
-	return r.RunJobs()
+	set := func(ctx context.Context) {
+		rt.BeginUse()
+		defer rt.EndUse()
+		rt.SetContext(ctx)
+		r.watchStop()
+	}
+	_, err := r.guarded(func() (Value, error) {
+		set(ctx)
+		defer func() {
+			if !r.closed {
+				set(prev)
+			}
+		}()
+		return Value{}, r.RunJobs()
+	})
+	return err
 }
 
 // AbortOn stops whatever the runtime runs once done is closed -- a script, a
@@ -159,6 +168,8 @@ func (r *Runtime) RunJobsContext(ctx context.Context) error {
 // any, which is how a parent ends a worker.
 func (r *Runtime) AbortOn(done <-chan struct{}) {
 	if !r.closed && r.rt != nil {
+		r.rt.BeginUse()
+		defer r.rt.EndUse()
 		r.rt.SetAbort(done)
 		r.abort = done
 		r.watchStop()
@@ -182,6 +193,8 @@ func (r *Runtime) AsyncContext() Value {
 	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapValue(r.rt, r.rt.AsyncContext())
 }
 
@@ -193,6 +206,8 @@ func (r *Runtime) SetAsyncContext(v Value) (prev Value) {
 	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	p := r.rt.SetAsyncContext(r.vmValue(v))
 	return wrapValue(r.rt, p)
 }
@@ -309,12 +324,8 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 		if host.closed || host.rt == nil {
 			return Value{}, ErrClosed
 		}
-		res, settled, rejected, _ := host.rt.PromiseResult(pv)
-		if settled {
-			if rejected {
-				return Value{}, host.wrapError(host.rt.ThrowValue(res))
-			}
-			return wrapValue(host.rt, res), nil
+		if out, settled, err := host.settled(pv); settled {
+			return out, err
 		}
 		if !host.Busy() {
 			return Value{}, ErrNeverSettles
@@ -331,4 +342,18 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 			return Value{}, ErrClosed
 		}
 	}
+}
+
+// settled is what Await returns for the promise pv, once it has settled.
+func (r *Runtime) settled(pv vm.Value) (_ Value, settled bool, err error) {
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
+	res, settled, rejected, _ := r.rt.PromiseResult(pv)
+	switch {
+	case !settled:
+		return Value{}, false, nil
+	case rejected:
+		return Value{}, true, r.wrapError(r.rt.ThrowValue(res))
+	}
+	return wrapValue(r.rt, res), true, nil
 }

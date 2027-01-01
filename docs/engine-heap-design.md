@@ -1625,6 +1625,45 @@ caller's goroutine; the engine touches no heap there. The goroutine of a
 suspended WebAssembly stack counts as the runtime's: one of the two always
 waits for the other over a channel (`TestHeapEntriesFromAnyGoroutine`).
 
+### A collection while the host is away
+
+A collection comes as a script allocates or a call ends, so that a runtime nobody
+calls would keep what its script let go of last. It is therefore collected on a
+timer's goroutine ([idle.go](../internal/vm/idle.go)), the one use of a heap by
+another goroutine than its runtime's.
+
+**A word says who has the runtime** (`idleState.use`). The host has it from its
+outermost entry to that entry's end, whatever the entry waits for: a function of the
+host's, one that is waited for on another goroutine, compiled code, a job. The
+collection takes the word only where nobody has it, by a compare and swap, and so
+does an entry; each sees by it all that the other wrote. So **an idle collection never
+falls into a call.** What relies on that:
+
+- Between two calls all that the host can name has a root, a public value's
+  [cell](#public-values) or what holds a module, a realm or a promise for it, and no
+  function of the engine is under way whose variables a collection would have to know.
+  The stack that is scanned is the collecting goroutine's own, which has nothing.
+  A method of a public value's reads what the value names before it has the runtime, and
+  may need the value no more: it keeps the root until it has the runtime, or is done
+  (`Value.keep`), so that a root Go's collector finds dead is dead for good
+  (`TestReadsOfValuesKeepThem`, `TestDroppedValuesBesideACollection`).
+- Compiled code calls Go functions that make no collection and need no map of what the
+  code holds. None may come from elsewhere while such a call lasts
+  (`TestIdleNotWithinACall`).
+
+**Every call that uses the runtime takes the word**: `EnterEntry` does, and what
+only reads it, or writes something a collection reads, is between `BeginUse` and
+`EndUse`, which may be nested in entries and contain them. That goes for the public
+package's methods, and for what reaches a `vm.Runtime` by `hostaccess`. What no
+collection writes, an object's kind, the bytes of a flat string, the words of a
+BigInt, is read without it. A new method that does neither is a data race that shows
+once in many hours; the tests call every exported one, and use the library, while
+the runtime is collected on other goroutines without a pause, for the race detector
+to see (`TestEveryMethodBesideACollection`, `TestLibraryBesideACollection`).
+
+When such a collection is made, and what it leaves, is under [What a heap keeps when
+nobody calls it](#what-a-heap-keeps-when-nobody-calls-it).
+
 ### Borrowed strings
 
 Go code reads a heap string in one of two ways
@@ -1826,6 +1865,9 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   that runs for minutes is not interrupted, and nothing is collected meanwhile
   (`TestStaleStackSlotsAreSwept`, `TestCollectedInATurnThatRunsOn`,
   `TestCollectedWhereQuiet`).
+- **An idle heap is collected on another goroutine**
+  ([below](#what-a-heap-keeps-when-nobody-calls-it)), eight to sixteen seconds after
+  the runtime's last call that allocated anything to speak of.
 - Twice is `GOGC=100`'s factor.
 - Empty blocks of about one cycle's allocation stay committed over a
   collection, so that a program that allocates steadily does not have the
@@ -1858,6 +1900,87 @@ and committing](#reserving-and-committing)), and a host may make hundreds of
 runtimes in that time. One that adds to it past the bound has those looked at
 that have not touched theirs since the last look, which then lose it
 (`TestWarmMemoryOfManyHeaps`).
+
+**A runtime that is left alone is collected whole**, small garbage and all, on a timer's
+goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in
+it](#a-collection-while-the-host-is-away). Past a megabyte allocated since memory was
+last given back the heap asks to be looked at (`Heap.IdleWanted`), as the call ends, and
+a timer is set; there is none for a runtime that asks for nothing. It is looked at every
+eight seconds until it has allocated less than a megabyte between two looks, no call
+being in it at the second, and collected then if what it has allocated is an eighth of
+what it has in use, too. After that it is left alone until it asks again.
+
+`CollectIdle` marks [in steps](#marking-in-steps), whether or not scripts' collections
+do, of about two milliseconds each; a small heap, whose whole collection is no longer
+than a step, it collects at a stroke. Between two steps the collection lets an entry in
+that waits (`awaitUse`), and goes on five milliseconds later, or by the script's own
+collections if the runtime is busy by then. The last step, which sweeps, is the longest
+an entry may wait for: 6.8 ms with 200 MB alive, where the others take 2. A host that
+calls often and allocates little makes none of the steps itself (`stepMark.byIdle`). As
+many runtimes as a quarter of the CPUs are collected at once.
+
+**It gives back what the turn's end keeps**, too. `Runtime.GC` keeps the blocks of a
+nursery, for the script that may run next; after an idle collection four heaps of a
+process at most keep those, and 64 KB of the value stack, for the first call after the
+rest, which else has 150 page faults (`Heap.keepsWarm`). The others keep nothing
+(`Heap.GiveFree`). A chunk with nothing alive goes back whole. In the others the free
+blocks' pages do, by themselves: the chunk stays committed, the blocks are taken like
+any free ones, and `CommittedHeapBytes` leaves them out. So do the pages of the value
+stack above its top, which a deep recursion had touched. Where the system refuses, or a
+heap poisons what dies, they stay.
+
+**Go's heap** has garbage of the script's too, a few megabytes a runtime, and Go's
+collector comes to it two minutes after its last cycle where nothing allocates. Once an
+idle collection has ended and the process has allocated less than a megabyte in the
+second after, it is asked for a cycle and to give back what that frees
+([`gopace.Idle`](../internal/gopace/gopace.go)): if as much as 4 MB, and a quarter of
+what the last one found alive, have been allocated since that, so that many runtimes
+idle at once come to one cycle. What is in use of a heap whose host has been given
+values counts with it: the host may have dropped them, as the answer to its last call,
+and only a cycle tells. Where one does, the runtime is looked at once more, a second
+later (`Heap.OnDropped`, `TestIdleAnswerDropped`). Not with `GOGC=off`, and not where
+more than 256 MB are to be scanned, a third of a second of CPU: a host's own gigabytes
+are left to Go's own time.
+
+**What it sets off** is the host's to run. The callbacks of a `FinalizationRegistry` are
+queued, and who waits for the runtime's jobs is woken (`HostJobsReady`). The timer has
+the runtime by a weak pointer, so that it keeps none alive, and does nothing for one
+that has closed. `Close` has the runtime to itself from its beginning to its end
+(`BeginClose`): a step that went on beside it could find a sequence of the host's
+dropped once the queue of its jobs is closed, and run the sequence's end itself
+(`TestCloseWaitsForACollection`, `TestIdle*` in packages vm, gopace and quickjs, `TestCollectIdle*`).
+
+A panic of the collection's is kept, with its stack, and the heap is not collected any
+more. The word says so (`useBroken`), so that the host's next call finds it where it
+takes the runtime (`idleBroke`): it leaves the runtime as a panic within a call does, and
+panics with the same value on its own goroutine. The runtime's context is cancelled then
+and not before, or a loop that waits would end without a word; it is woken instead. A
+collection makes no object, so that it does not run out of memory of itself; were it to,
+the runtime would be closed, and nothing panic (`TestIdlePanicIsTheHosts`,
+`TestIdleOutOfMemory`).
+
+What the two do, alone and together, on a Ryzen Threadripper PRO 9985WX, in megabytes the
+process has: 200 runtimes with the standard library, made on eight CPUs with other work
+beside them.
+
+| | neither | the turn's end | left alone | both |
+|---|--:|--:|--:|--:|
+| an array grown to 2,500,000 elements in each, as the last is done | 9,490 | 1,500 | 8,170 | 1,770 |
+| ten seconds later | 9,490 | 1,500 | 830 | 740 |
+| 20 MB of small garbage and some requests in each, as the last is done | 7,880 | 7,570 | 7,610 | 7,050 |
+| ten seconds later | 7,880 | 7,570 | 1,810 | 1,560 |
+
+The first request that a runtime gets after twelve seconds of rest, in milliseconds, the
+median and the 99th percentile, and what the process has after five requests to each:
+
+| runtimes | neither | both |
+|--:|--:|--:|
+| 1 | 1.5, 2.3; 36 MB | 1.6, 3.1; 32 MB |
+| 10 | 1.0, 2.0; 405 MB | 1.5, 3.3; 94 MB |
+| 100 | 1.0, 5.8; 3,240 MB | 1.5, 2.9; 690 MB |
+
+A host that makes a small call each millisecond with 100 or 200 MB alive has the same
+times with either: a median of 2 to 3 us, and 0.3 to 0.5 ms for the longest call.
 
 ### Marking
 

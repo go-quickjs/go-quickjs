@@ -59,7 +59,7 @@ func Crypto(rt *quickjs.Runtime, random io.Reader) error {
 		"randomBytes":     c.randomBytes,
 		"randomFill":      c.randomFill,
 		"randomInt":       c.randomInt,
-		"timingSafeEqual": hostaccess.Wrap(rt, buffers.r.NewFunction("", 2, c.timingSafeEqual)),
+		"timingSafeEqual": hostFunction(rt, 2, c.timingSafeEqual),
 		"pbkdf2":          c.pbkdf2,
 		"hkdf":            c.hkdf,
 		"hashes":          hashNames,
@@ -159,7 +159,7 @@ func (c *cryptoHost) bytesOf(v quickjs.Value) ([]byte, error) {
 		return b, nil
 	}
 	why := "the data must be a string, a buffer or a view of one"
-	if isBuffer(hostaccess.VM(c.rt), hostaccess.Unwrap(v)) {
+	if valueIsBuffer(v) {
 		why = goneBuffer
 	}
 	return nil, c.rt.Throw(c.rt.NewError("TypeError", why))

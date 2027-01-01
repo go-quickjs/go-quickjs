@@ -44,6 +44,9 @@ func (r *Runtime) EnterEntry(audited bool, onAbnormal func()) EntryGuard {
 	if r == nil {
 		return EntryGuard{}
 	}
+	if r.entryDepth == 0 {
+		r.take()
+	}
 	var valMark, atomMark int
 	if r.heap != nil && !r.heapClosed {
 		valMark, atomMark = r.heap.HandleMarks()
@@ -83,7 +86,8 @@ func (r *Runtime) enterGoroutine(g *EntryGuard) {
 	now := heap.Goroutine()
 	if !r.heap.ScansStack() {
 		entry := enteredBy()
-		if r.entryDepth > 1 && (r.scanG != now || !r.nothingHeld(entry)) {
+		// With no entry under it but only a use (BeginUse), it is the outermost.
+		if r.entryDepth > 1 && r.scanG != 0 && (r.scanG != now || !r.nothingHeld(entry)) {
 			g.foreign = true
 			r.EnterNoGC()
 			return
@@ -188,13 +192,17 @@ func (g *EntryGuard) exit() {
 	// The safepoint finds the entry's function under way still (nothingHeld), so
 	// that r.entered stays until the next entry.
 	if r.releaseDue {
-		r.ReleaseClosed()
+		r.releaseClosed()
 	} else if !g.active && r.frameDepth == 0 && r.hostCalls == 0 {
 		r.entrySafepoint()
 	}
 	if r.heap != nil {
 		r.heap.Left()
+		if !r.heapClosed && r.heap.IdleWanted() {
+			r.askIdle()
+		}
 	}
+	r.giveUp()
 }
 
 // entrySafepoint makes the collection that is due as the outermost entry ends

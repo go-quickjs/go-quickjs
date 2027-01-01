@@ -1,12 +1,12 @@
 package quickjs_test
 
 import (
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"runtime"
 	"testing"
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // collect runs the collector enough for what it frees to be finalized, and a
@@ -75,7 +75,7 @@ func TestObjectsKeepNothingTheyLetGoOf(t *testing.T) {
 func TestStaleStackSlotsAreSwept(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
-	h := hostaccess.VM(rt).Heap()
+	h := apitest.Heap(rt)
 	// What both heaps hold, two minutes later: the engine's is not collected
 	// for the question, but as the script runs on.
 	rt.Set("liveMB", func() float64 {

@@ -680,14 +680,17 @@ functions made of a text, say -- also collects everything as Go's next cycle
 comes near, and asks for that cycle: Go would else take what they keep for
 alive, and let its heap grow to twice of it. A runtime collects as its script
 runs and as a call into it ends, and everything once two minutes have passed
-since it last did, in a loop that never ends too; one that nobody calls
-collects nothing, and only the memory it has ready for its next large arrays and
-strings goes back to the system, within some four minutes.
+since it last did, in a loop that never ends too. One that nobody calls, or whose
+calls do next to nothing, is collected eight to sixteen seconds later, on a goroutine
+of the engine's, and gives back the memory it has no use for; a call that comes
+meanwhile waits a few milliseconds
+([Hosting](hosting.md#a-runtime-that-waits)).
 
 `Runtime.GC` collects everything now, and gives the system the memory that the
 runtime had kept for its script to use next. A host that waits between requests
-can call it there, so that fewer collections fall into a request, and should as
-it puts a runtime back into a pool or leaves it unused for long:
+can call it there, so that fewer collections fall into a request. One that leaves a
+runtime unused need not, unless the memory is wanted sooner than the engine gives it
+back by itself:
 
 ```go
 rt.GC()

@@ -2,6 +2,7 @@ package quickjs
 
 import (
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"os"
 	"runtime"
 	"testing"
@@ -196,7 +197,7 @@ func TestDroppedRealmsAreCollected(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt.GC()
-			majors := rt.rt.Heap().MemoryStats().MajorGCs
+			majors := apitest.Heap(rt).MemoryStats().MajorGCs
 			func() {
 				for range 24 {
 					re, err := rt.NewRealm()
@@ -214,7 +215,7 @@ func TestDroppedRealmsAreCollected(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if n := rt.rt.Heap().MemoryStats().MajorGCs - majors; (n != 0) != c.gone {
+			if n := apitest.Heap(rt).MemoryStats().MajorGCs - majors; (n != 0) != c.gone {
 				if os.Getenv("QJS_GC_STRESS") != "" {
 					// Every safepoint collects: a count, not judged.
 					return
@@ -233,7 +234,7 @@ func TestRealmsMakeNoMinorCollection(t *testing.T) {
 	rt := New()
 	defer rt.Close()
 	rt.GC()
-	before := rt.rt.Heap().MemoryStats()
+	before := apitest.Heap(rt).MemoryStats()
 	var held []*Realm
 	for range 30 {
 		re, err := rt.NewRealm()
@@ -242,7 +243,7 @@ func TestRealmsMakeNoMinorCollection(t *testing.T) {
 		}
 		held = append(held, re)
 	}
-	after := rt.rt.Heap().MemoryStats()
+	after := apitest.Heap(rt).MemoryStats()
 	if n := after.MinorGCs - before.MinorGCs; n != 0 && os.Getenv("QJS_GC_STRESS") == "" {
 		// Under stress every safepoint collects.
 		t.Errorf("%d minor collections", n)
@@ -251,7 +252,7 @@ func TestRealmsMakeNoMinorCollection(t *testing.T) {
 	if _, err := held[29].Eval(`for (var i = 0; i < 400000; i++) ({ i: i })`); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.rt.Heap().MemoryStats(); got.MinorGCs+got.MajorGCs == after.MinorGCs+after.MajorGCs {
+	if got := apitest.Heap(rt).MemoryStats(); got.MinorGCs+got.MajorGCs == after.MinorGCs+after.MajorGCs {
 		t.Error("no collection for 400,000 objects")
 	}
 	runtime.KeepAlive(held)

@@ -137,13 +137,17 @@ type rootCleanupQueue struct {
 	mu      sync.Mutex
 	pending []rootCleanupEntry
 	some    atomic.Bool // whether pending has any, for drain to read alone
+	first   func()      // called for the first of them (Heap.OnDropped), on Go's goroutine for cleanups
 }
 
 func (q *rootCleanupQueue) push(slot, gen uint32) {
 	q.mu.Lock()
 	q.pending = append(q.pending, rootCleanupEntry{slot: slot, gen: gen})
-	q.some.Store(true)
+	first := !q.some.Swap(true)
 	q.mu.Unlock()
+	if first && q.first != nil {
+		q.first()
+	}
 }
 
 func (q *rootCleanupQueue) drain(dst []rootCleanupEntry) []rootCleanupEntry {
@@ -234,6 +238,7 @@ type hostRootTable struct {
 	held             builtRoot            // of those made since the last major collection and not freed
 	dropped          uint64               // the bytes of those freed since then
 	madeSinceGoGC    int
+	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
 	queue            *rootCleanupQueue
 	drainScratch     []rootCleanupEntry
 	initialGenForSet uint32 // 0 normally; tests may set near MaxUint32 for saturation tests
@@ -266,6 +271,7 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	s.weakCell = weak.Pointer[RootCell]{}
 	t.liveCount++
 	t.madeSinceGoGC++
+	t.made++
 	return idx, s.gen
 }
 
@@ -321,6 +327,27 @@ func (h *Heap) NewHostRoot(val Value) *RootCell {
 	return cell
 }
 
+// OnDropped has f called, on another goroutine, as Go's collector has found the first of
+// the cells dead that the host has dropped, and again once those have been let go of
+// (DrainHostRootCleanups). It is set before there is any, and f keeps no runtime alive.
+func (h *Heap) OnDropped(f func()) { h.hostRoots.queue.first = f }
+
+// DroppedWaits reports whether cells were found dead whose slots have not been let go
+// of yet.
+func (h *Heap) DroppedWaits() bool { return h.hostRoots.queue.some.Load() }
+
+// DroppedAtRest is what the host may have dropped of a heap that has just been
+// collected, for Go's collector alone to say: all that is in use, where the host has
+// been given values since this was last asked, or nothing.
+func (h *Heap) DroppedAtRest() uint64 {
+	t := &h.hostRoots
+	if t.made == t.idle || t.liveCount == 0 {
+		return 0
+	}
+	t.idle = t.made
+	return h.inUse()
+}
+
 // ReleaseHostRoot explicitly frees cell's slot (idempotent across copies).
 func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 	if cell == nil {
@@ -335,6 +362,11 @@ func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 }
 
 // DrainHostRootCleanups frees any slots whose Go cleanups have queued.
+//
+// It may be on another goroutine than the runtime's (CollectIdle), beside a method of a
+// public value's that has yet to take the runtime from it. So a method that has read
+// what the value names keeps the value's RootCell until it has the runtime, or is done
+// (package quickjs, Value.keep).
 func (h *Heap) DrainHostRootCleanups() int {
 	if !h.hostRoots.queue.some.Load() {
 		return 0 // most: each job of a promise asks

@@ -96,15 +96,35 @@ a dropped runtime do not run. Three things to know:
 
 ### A runtime that waits
 
-A runtime keeps memory for what its script is to allocate next, and collects
-only as its script runs or a call into it ends. One that is called now and then,
-or whose script runs on, collects everything some two minutes after it last did,
-and gives back what it finds free. One that nobody calls does nothing: it keeps the most its script
-came to since the last full collection, garbage included, until it is called or
-closed. So call `Runtime.GC` as a runtime goes back into a pool, or is to be left
-for minutes. It collects everything, gives back the memory of the heap, and has
-Go's collector give back what the script had there, if that was much; the next
-call takes fresh memory from the system, so that it is not for between two
+A runtime keeps memory for what its script is to allocate next, and garbage until
+its next full collection. One that is left alone does not keep them for long: eight
+to sixteen seconds after its last call a goroutine of the engine's collects it whole and
+gives the free memory back, if the script has allocated a megabyte or more since
+that was last done. So does one whose calls do little, as a timer's each second. A
+runtime that waits in an event loop, or in a pool, needs nothing of the host for
+that, and costs nothing while it waits: no goroutine and no timer is left once it
+has been collected. Where the whole process is still, Go's collector is run once
+after that, for what the scripts left on Go's heap and for the values the host was
+given and has dropped, unless it is off (`GOGC=off`) or has more than 256 MB to
+scan. A hundred runtimes with the standard library, their scripts done, held 400 MB
+so, 4 MB each.
+
+The host's calls and that collection keep out of each other's way. One that comes
+while the runtime is being collected waits for the step under way to end, some
+milliseconds, and the rest is made once the runtime is idle again. No function of the
+host's and no script runs on that goroutine: the callbacks of a
+`FinalizationRegistry` wait, as others' work does, for the runtime's own to run its
+jobs, and a loop is woken for them.
+
+A panic there, which is a bug of the engine's, does not end the process. A loop is
+woken for it, and the host's next call into that runtime has it, as a panic of the
+call's own: a script and `Runtime.Try` return an error of `ErrInternal` with its value
+and stack, another method panics, and the runtime is closed from then on. `Close`
+returns as ever, and other runtimes go on.
+
+Call `Runtime.GC` where that is too long to wait: as one of many runtimes goes back
+into a pool that is to stay small, or before the process is measured or frozen. The
+next call takes fresh memory from the system, so that it is not for between two
 requests that follow each other closely.
 
 ## A runtime on a CPU of its own

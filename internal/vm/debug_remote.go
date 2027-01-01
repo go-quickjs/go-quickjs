@@ -69,6 +69,8 @@ func (r *Runtime) DebugReady() <-chan struct{} {
 
 // DebugDrain runs the work posted so far, on the runtime's goroutine.
 func (r *Runtime) DebugDrain() {
+	r.BeginUse()
+	defer r.EndUse()
 	d := r.debug
 	if d == nil {
 		return

@@ -247,7 +247,7 @@ const (
 // that never ends, is due one all the same (collectQuiet): what its script let
 // go of had stayed for good.
 func (h *Heap) Polled() {
-	if h.turns++; h.turns%quietTurns != 0 || h.closed || time.Since(h.majorEnd) < h.quiet {
+	if h.turns++; h.turns%quietTurns != 0 || h.closed || h.steps.on && h.steps.byIdle || time.Since(h.majorEnd) < h.quiet {
 		return
 	}
 	h.quietDue, h.majorDue = true, true
@@ -1435,7 +1435,7 @@ func (h *Heap) collectMinor() {
 	// the major threshold, avoiding a wasted minor trace. So is one where
 	// records have grown enough for one, which no minor collection frees.
 	stroke := !h.steps.on && !h.inSteps()
-	if h.cfg.Steps.On {
+	if h.cfg.Steps.On || h.steps.on || h.steps.idle {
 		h.steps.began = h.stepNow()
 	}
 	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil && h.recordsDue() {
@@ -1768,6 +1768,8 @@ func (h *Heap) CollectAll() {
 
 // giveBack is the end of CollectAll, dead the bytes that went on Go's heap.
 func (h *Heap) giveBack(dead uint64) {
+	h.stats.GivenBack++
+	h.givenBack.made, h.givenBack.onGo = h.TotalAllocatedBytes(), h.onGo()
 	if dead += h.trimTables(); dead != 0 {
 		gopace.GivenBack(dead)
 	}
@@ -2053,7 +2055,7 @@ func (h *Heap) collectMajor() {
 	// allocation workloads (e.g. Splay) do not thrash mprotect/madvise and
 	// kernel page faults.
 	warmFreeLimit := 0
-	if !h.cage.spent && !h.nearLimit {
+	if !h.cage.spent && !h.nearLimit && (!h.steps.idle || h.keepsWarm()) {
 		warmFreeLimit = int(h.minorTrigger / BlockSize)
 		if liveBlks := int((v.liveBytes * 2) / BlockSize); liveBlks > warmFreeLimit && !h.givingBack {
 			warmFreeLimit = liveBlks

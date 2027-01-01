@@ -553,6 +553,12 @@ func (h *Heap) CopyGo(ref Ref) string {
 	return s
 }
 
+// IsFlat reports whether the string ref has its bytes in itself.
+func (h *Heap) IsFlat(ref Ref) bool {
+	k := h.Header(ref).Kind
+	return k == KindFlatASCIIString || k == KindFlatUTF8String
+}
+
 // EnsureUnits16 builds (if absent) and caches the UTF-16 RawArray on a
 // FlatUTF8String, SliceString, or ExternString, writing the Ref through the
 // object barrier so an old string keeps its newly allocated young units alive

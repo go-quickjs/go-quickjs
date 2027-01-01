@@ -32,3 +32,7 @@ func osDecommit(mem []byte) error {
 	}
 	return unix.Madvise(mem, unix.MADV_DONTNEED)
 }
+
+// osDiscard returns the pages of mem, which stays accessible, to the system: what is
+// read there next is zeros.
+func osDiscard(mem []byte) error { return osDecommit(mem) }

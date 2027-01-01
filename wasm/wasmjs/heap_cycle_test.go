@@ -4,12 +4,12 @@ package wasmjs_test
 
 import (
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"strconv"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/wasm/wasmjs"
 )
 
@@ -83,7 +83,7 @@ func TestHeapWasmInstanceCycle(t *testing.T) {
 					if inSteps {
 						// The cycles are old by now, and a mark in steps comes to
 						// them no more than one at a stroke.
-						h := hostaccess.VM(rt).Heap()
+						h := apitest.Heap(rt)
 						h.SetChecks(heap.Checks{Poison: true})
 						h.SetSteps(heap.StepMode{On: true, Every: 1, Objects: 500, Hold: 3})
 						for was, i := h.Steps().Finished, 0; h.Steps().Finished < was+2; i++ {
@@ -194,7 +194,7 @@ func TestHeapWasmRefsTraced(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode(mod)
-		h := hostaccess.VM(rt).Heap()
+		h := apitest.Heap(rt)
 		h.SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true, VerifyHeap: true})
 		before := h.MemoryStats().MajorGCs
 		got := eval(t, rt, `
@@ -263,7 +263,7 @@ func TestHeapWasmMemoryDropped(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode(mod)
-		hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Poison: true})
+		apitest.Heap(rt).SetChecks(heap.Checks{Poison: true})
 		if _, err := rt.Eval(`
 			globalThis.kept = [], globalThis.es = [];
 			(() => { for (let i = 0; i < 40; i++) {
@@ -310,7 +310,7 @@ func TestHeapWasmStartFunction(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode(mod)
-		hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
+		apitest.Heap(rt).SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
 		if got := eval(t, rt, `
 			let pad;
 			const churn = () => { for (let i = 0; i < 5; i++) pad = {i, s: "s" + i} };
@@ -342,7 +342,7 @@ func TestHeapWasmInstanceOfAFrame(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode(mod)
-		hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
+		apitest.Heap(rt).SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1, Poison: true})
 		if got := eval(t, rt, `
 			let pad;
 			const churn = () => { for (let i = 0; i < 5; i++) pad = {i, s: "s" + i} };
@@ -376,7 +376,7 @@ func TestHeapWasmSuspendingFunction(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode(mod)
-		hostaccess.VM(rt).Heap().SetChecks(heap.Checks{Poison: true})
+		apitest.Heap(rt).SetChecks(heap.Checks{Poison: true})
 		if _, err := rt.Eval(`
 			globalThis.es = [], globalThis.refs = [];
 			(() => { for (let i = 0; i < 40; i++) {

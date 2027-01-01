@@ -40,6 +40,8 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 	for _, o := range opts {
 		o(&c)
 	}
+	r.BeginUse()
+	defer r.EndUse()
 	// What the namespace builds on is taken now, before a script can
 	// replace it.
 	proxy, err := r.GetProp(vm.Obj(r.Global()), r.Intern("Proxy"))

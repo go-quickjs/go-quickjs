@@ -1,0 +1,197 @@
+package quickjs_test
+
+import (
+	"fmt"
+	"runtime"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
+	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+)
+
+// collectedAllTheWhile has rt collected without pause on other goroutines, as an
+// idle one is every now and then.
+func collectedAllTheWhile(rt *quickjs.Runtime) {
+	hostaccess.VM(rt).IdleClock(func(_ time.Duration, f func()) { go f() }, true)
+}
+
+// TestEveryMethodBesideACollection calls every exported method from the runtime's
+// goroutine while the runtime is collected again and again on others, with values
+// whose use runs script and with plain ones. An idle runtime is collected so, and
+// a method that reads what a collection writes, or writes what one reads, without
+// having the runtime to itself (enterHost, BeginUse) is a race that the race
+// detector finds here, and that finds a wrong object without it.
+func TestEveryMethodBesideACollection(t *testing.T) {
+	t.Parallel()
+	hosts := []func(t *testing.T) *entryHost{}
+	for v := range hostiles {
+		hosts = append(hosts, func(t *testing.T) *entryHost { return newEntryHost(t, v, panics) })
+	}
+	for v := range plains {
+		hosts = append(hosts, func(t *testing.T) *entryHost { return newPlainHost(t, v, panics) })
+	}
+	probe := newEntryHost(t, 0, panics)
+	types := probe.receivers(t)
+	probe.rt.Close()
+	called := map[string]bool{}
+	for typ, rv := range types {
+		for i := range rv.NumMethod() {
+			name := typ + "." + rv.Type().Method(i).Name
+			called[name] = true
+			if name == "Runtime.Close" || notCalled[name] != "" {
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				for n, host := range hosts {
+					h := host(t)
+					h.armed = false // what it is asked for it does
+					collectedAllTheWhile(h.rt)
+					rounds := 3
+					switch name {
+					case "Value.Keys", "Runtime.EvalModule", "Runtime.EvalModuleContext", "Value.Release":
+						rounds = 1 // a module's name is taken once, and a value given back
+					}
+					for range rounds {
+						for k, call := range h.calls(t, name, h.receivers(t)[typ].Method(i)) {
+							if p := onGoroutine(func() { call() }); p != nil {
+								t.Errorf("host %d, call %d: %v", n, k, p)
+							}
+						}
+						if h.rt.Context().Err() != nil {
+							break
+						}
+					}
+					if name != "Runtime.AbortOn" && h.rt.Context().Err() == nil {
+						if v, err := h.rt.Eval("[1, 2, 3].join()"); err != nil || v.String() != "1,2,3" {
+							t.Errorf("host %d: the runtime after gives %v, %v", n, v, err)
+						}
+					}
+					h.rt.Close()
+				}
+			})
+		}
+	}
+	for _, name := range apitest.Calls(t, ".") {
+		if !called[name] && notCalled[name] == "" {
+			t.Errorf("%s is not called here", name)
+		}
+	}
+}
+
+// Values that the host has made and not used yet have roots between two calls, so
+// that a collection there keeps them, and what they refer to.
+func TestValuesOfTheHostsBesideACollection(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	collectedAllTheWhile(rt)
+	for i := range 300 {
+		o := rt.NewObject()
+		a, err := rt.NewArray()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := rt.Eval(fmt.Sprintf("'text ' + %d + ' joined ' + %d", i, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Set("s", s); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Set("0", o); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.Set("held", a); err != nil {
+			t.Fatal(err)
+		}
+		v, err := rt.Eval("held[0].s")
+		if want := fmt.Sprintf("text %d joined %d", i, i); err != nil || v.String() != want || s.String() != want {
+			t.Fatalf("%q, %q, %v; want %q", v, s, err, want)
+		}
+	}
+}
+
+// A runtime that is left alone gives back what its script let go of, without a call of
+// the host's, once and no more; and collectedAllTheWhile, which the tests above go by,
+// does collect.
+func TestIdleRuntimeIsCollected(t *testing.T) {
+	t.Parallel()
+	// Small objects: large ones are mappings of their own on 32 bits, gone by then.
+	const garbage = `(function () { const all = []; for (let i = 0; i < 100000; i++) all.push({ i, a: [i, i + 1] }) })()`
+	synctest.Test(t, func(t *testing.T) {
+		rt := quickjs.New()
+		defer rt.Close()
+		if _, err := rt.Eval(garbage); err != nil {
+			t.Fatal(err)
+		}
+		before := hostaccess.VM(rt).HeapStats()
+		time.Sleep(7 * time.Second)
+		if n := hostaccess.VM(rt).HeapStats().GivenBack - before.GivenBack; n != 0 {
+			t.Errorf("collected %d times within 7 seconds", n)
+		}
+		time.Sleep(time.Minute)
+		after := hostaccess.VM(rt).HeapStats()
+		if n := after.GivenBack - before.GivenBack; n != 1 || after.CommittedHeapBytes > before.CommittedHeapBytes*3/4 && before.OccupiedLineBytes > 4<<20 { // of a heap under stress it is gone before
+			t.Errorf("collected %d times in a minute, %d KB committed of %d", n, after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
+		}
+	})
+	rt := quickjs.New()
+	defer rt.Close()
+	before := hostaccess.VM(rt).HeapStats().GivenBack
+	collectedAllTheWhile(rt)
+	for end := time.Now().Add(time.Minute); hostaccess.VM(rt).HeapStats().GivenBack < before+3; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not collected all the while")
+		}
+	}
+}
+
+// What the host was given and dropped after the runtime's last call goes with it: the
+// idle collection finds it alive if Go's collector has not run, and is made once more
+// when that has found it dropped.
+func TestIdleAnswerDropped(t *testing.T) {
+	// Serial: forces collections.
+	rt := quickjs.New()
+	defer rt.Close()
+	r := hostaccess.VM(rt)
+	waits := make(chan func(), 10)
+	r.IdleClock(func(_ time.Duration, f func()) { waits <- f }, false)
+	look := func(what string) {
+		t.Helper()
+		select {
+		case f := <-waits:
+			f()
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the runtime is not looked at %s", what)
+		}
+	}
+	inUse := func() uint64 {
+		s := r.HeapStats()
+		return (s.OccupiedLineBytes + s.LargeObjectBytes) >> 20
+	}
+	func() {
+		v, err := rt.Eval(`(() => { let a = []; for (let i = 0; i < 200000; i++) a.push({ i, s: "s" + i }); return a })()`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		look("after a call")
+		if n := inUse(); n < 10 || v.Len() != 200000 {
+			t.Errorf("%d MB are in use while the host has the answer, of %d elements", n, v.Len())
+		}
+	}()
+	for len(waits) == 0 && inUse() >= 10 {
+		runtime.GC()
+		time.Sleep(time.Millisecond)
+	}
+	look("once the answer was dropped")
+	if n := inUse(); n > 1 {
+		t.Errorf("%d MB are in use after the answer was dropped", n)
+	}
+	if n := len(waits); n != 0 {
+		t.Errorf("%d more looks were asked for", n)
+	}
+}

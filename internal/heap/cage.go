@@ -53,6 +53,8 @@ type ReserveHooks struct {
 	MapChunk         func(size uint64) ([]byte, error)
 	Commit           func(mem []byte) error // asked before the system is, to refuse
 	Decommit         func(mem []byte) error
+	Discard          func(mem []byte) error
+	KeepsWarm        func() bool // in place of Heap.keepsWarm's answer
 	ProtectReadOnly  func(mem []byte) error
 	Release          func(mem []byte) error
 	LiveRuntimeCount func() int64
@@ -92,6 +94,13 @@ func (h *ReserveHooks) decommit(mem []byte) error {
 		return h.Decommit(mem)
 	}
 	return osDecommit(mem)
+}
+
+func (h *ReserveHooks) discard(mem []byte) error {
+	if h != nil && h.Discard != nil {
+		return h.Discard(mem)
+	}
+	return osDiscard(mem)
 }
 
 func (h *ReserveHooks) protectReadOnly(mem []byte) error {
@@ -144,6 +153,7 @@ type mappingSet struct {
 	entries  []mappingEntry
 	pace     *gopace.Heap // the entry of the heap that has the mappings
 	warm     atomic.Int64 // what of warmAll is in them
+	rests    atomic.Bool  // the heap is one of resting
 }
 
 // setPace says which heap ends as the mappings are released.
@@ -228,6 +238,9 @@ func (s *mappingSet) releaseAll() {
 		pace.Close()
 	}
 	warmAll.Add(-s.warm.Swap(0))
+	if s.rests.Swap(false) {
+		resting.Add(-1)
+	}
 	if counted {
 		liveRuntimes.Add(-1)
 	}
@@ -396,6 +409,7 @@ type cage struct {
 
 	// Accounting.
 	committedBytes uint64
+	givenBlocks    int    // the free blocks of committed chunks whose pages have gone back (Heap.GiveFree)
 	stackBytes     uint64 // the part that is the value stacks', most of it touched by nothing
 	maxBytes32     uint64 // the most a 32-bit runtime maps
 }
@@ -761,6 +775,7 @@ func (c *cage) decommitChunk(ch *cageChunk) bool {
 		}
 		ch.committed = false
 		c.committedBytes -= ChunkSize
+		c.noneGiven(ch)
 		c.decommChunks = append(c.decommChunks, ch)
 		return true
 	}
@@ -772,6 +787,7 @@ func (c *cage) decommitChunk(ch *cageChunk) bool {
 		_ = c.hooks.release(e.raw)
 	}
 	ch.committed = false
+	c.noneGiven(ch)
 	ch.blocks = nil
 	c.committedBytes -= ChunkSize
 	// Remove ch from c.chunks so unmapped descriptors do not accumulate.

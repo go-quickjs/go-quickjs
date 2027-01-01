@@ -37,6 +37,7 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 		cfg = cfg.withReleaseCheck(tb, new(bool))
 	}
 	r := New(testConfigFor(tb, cfg))
+	r.IdleClock(nil, false) // a test collects by the heap, while no call is under way
 	e := testEntryOf(tb)
 	e.mu.Lock()
 	e.runtimes = append(e.runtimes, weak.Make(r))

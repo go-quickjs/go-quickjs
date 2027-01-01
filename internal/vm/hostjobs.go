@@ -165,6 +165,13 @@ func (r *Runtime) CloseHostJobs() {
 	}
 }
 
+// wake has whoever waits for HostJobsReady look again.
+func (q *hostQueue) wake() {
+	q.mu.Lock()
+	q.signal()
+	q.mu.Unlock()
+}
+
 // PostFromElsewhere runs fn on the runtime's goroutine, from any goroutine,
 // the next time the runtime runs its jobs.
 func (r *Runtime) PostFromElsewhere(fn func()) { r.postFromElsewhere(fn) }

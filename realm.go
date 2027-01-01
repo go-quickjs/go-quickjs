@@ -110,6 +110,8 @@ func (re *Realm) Global() Value {
 	if re.rt.closed {
 		return Value{}
 	}
+	re.rt.rt.BeginUse()
+	defer re.rt.rt.EndUse()
 	return wrapValue(re.rt.rt, vmObj(re.realm.Global()))
 }
 

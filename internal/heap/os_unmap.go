@@ -20,3 +20,14 @@ func osDecommit(mem []byte) error {
 		unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_FIXED|mapNoReserve)
 	return err
 }
+
+// osDiscard returns the pages of mem, which stays accessible, to the system: what is
+// read there next is zeros. It maps mem anew, as osDecommit does.
+func osDiscard(mem []byte) error {
+	if len(mem) == 0 {
+		return nil
+	}
+	_, err := unix.MmapPtr(-1, 0, unsafe.Pointer(unsafe.SliceData(mem)), uintptr(len(mem)),
+		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_FIXED)
+	return err
+}

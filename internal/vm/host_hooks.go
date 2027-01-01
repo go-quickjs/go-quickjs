@@ -225,6 +225,8 @@ func init() {
 		return o
 	}
 	HostData = func(r *Runtime, v Value) any {
+		r.BeginUse()
+		defer r.EndUse()
 		if !v.IsObject() {
 			return nil
 		}

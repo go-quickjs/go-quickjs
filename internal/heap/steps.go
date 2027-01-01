@@ -73,6 +73,8 @@ type stepMark struct {
 	checking             time.Duration // in checks of the heap, all told (stepNow)
 	markCost, sweepCost  float64       // what the last major collections took, ns a byte (noteCosts)
 	last                 bool          // the last one was marked in steps
+	idle                 bool          // in CollectIdle, which marks in steps whatever Config says
+	byIdle               bool          // the open mark is CollectIdle's
 	looks                int           // the steps after which checkStep was due
 	known                *refSet       // while checkSteps marks once more: what the steps kept
 }
@@ -150,7 +152,7 @@ func (h *Heap) inSteps() bool { return h.inStepsAfter(0) }
 // inStepsAfter is inSteps in a pause that a minor collection has begun, which took
 // minor.
 func (h *Heap) inStepsAfter(minor time.Duration) bool {
-	return h.cfg.Steps.On && !h.cage.spent && !h.nearLimit && !h.givingBack && h.stepsWorth(minor)
+	return (h.cfg.Steps.On || h.steps.idle) && !h.cage.spent && !h.nearLimit && !h.givingBack && h.stepsWorth(minor)
 }
 
 // stepsWorth reports whether a stroke would take longer, with the minor
@@ -255,7 +257,7 @@ func (h *Heap) openMark() {
 	m.on, m.looking, m.ahead, m.ready, m.rounds, m.minors = true, false, false, false, 0, 0
 	m.before, m.round, m.alloc = 0, 0, 0
 	m.lookTable, m.lookAt, m.lookPart = 0, 0, false
-	m.quiet, m.forGo, m.goNear, m.cycled = false, false, false, false
+	m.quiet, m.forGo, m.goNear, m.cycled, m.byIdle = false, false, false, false, m.idle
 	m.took, m.goLive = 0, gopace.Live() // and a step is due at the next turn
 	m.liveBytes, m.liveCount, m.spent, m.from, m.onGo = 0, 0, 0, h.inUse(), h.onGo()
 	// Of what the heap has grown by since the last major collection half is
@@ -655,10 +657,12 @@ func (h *Heap) notCounted(start time.Time) { h.steps.checking += time.Since(star
 
 // stepDue reports whether a step may be made between two turns of the host's,
 // which need not allocate: once four times as long has passed as the last took,
-// or a cycle of Go's has run that found much more alive (AfterGoCycle).
+// or a cycle of Go's has run that found much more alive (AfterGoCycle). A mark that
+// CollectIdle opened goes on by that: a host that calls often and allocates little is
+// not to make its steps, nor its end.
 func (h *Heap) stepDue() bool {
 	m := &h.steps
-	return m.on && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow().Sub(m.ended) >= 4*m.took)
+	return m.on && !m.byIdle && h.cfg.Steps.Every == 0 && (m.cycled || h.stepNow().Sub(m.ended) >= 4*m.took)
 }
 
 // openedFor has a major collection that is due, but which nobody waits for, be

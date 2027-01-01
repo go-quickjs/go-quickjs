@@ -20,7 +20,7 @@ func textHost(rt *quickjs.Runtime) (map[string]any, error) {
 		return nil, err
 	}
 	fn := func(length int, f vm.NativeFunc) any {
-		return hostaccess.Wrap(rt, hostaccess.VM(rt).NewFunction("", length, f))
+		return hostFunction(rt, length, f)
 	}
 	return map[string]any{"encode": fn(1, encodeText), "encodeInto": fn(2, encodeTextInto), "decode": fn(5, b.decodeText)}, nil
 }
@@ -221,3 +221,11 @@ const toTextJS = `
     return String(v);
   };
 `
+
+// hostFunction is a function of length parameters that calls f, a VM's own.
+func hostFunction(rt *quickjs.Runtime, length int, f vm.NativeFunc) any {
+	r := hostaccess.VM(rt)
+	r.BeginUse()
+	defer r.EndUse()
+	return hostaccess.Wrap(rt, r.NewFunction("", length, f))
+}

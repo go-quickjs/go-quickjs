@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -26,7 +27,7 @@ func newStressed(t *testing.T, opts ...quickjs.Option) *quickjs.Runtime {
 	t.Helper()
 	r := quickjs.New(opts...)
 	t.Cleanup(func() { r.Close() })
-	hostaccess.VM(r).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Poison: true})
+	apitest.Heap(r).SetChecks(heap.Checks{Stress: heap.StressMajor, Poison: true})
 	if err := r.Set("gogc", goCollects); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +447,7 @@ func TestHostLoopsCollect(t *testing.T) {
 			if _, err := r.Eval(`Object.defineProperty(globalThis, "long", {get: () => "y".repeat(100000) + Math.random()}); 0`); err != nil {
 				t.Fatal(err)
 			}
-			h := hostaccess.VM(r).Heap()
+			h := apitest.Heap(r)
 			most := uint64(0)
 			for i := range tc.n {
 				if err := tc.do(r, i); err != nil {
@@ -501,7 +502,7 @@ func TestHostKeepsTheKeysItReads(t *testing.T) {
 	if err := r.Set("natural", func(v any) { check(v.(map[string]any)) }); err != nil {
 		t.Fatal(err)
 	}
-	hostaccess.VM(r).Heap().SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 500, Poison: true})
+	apitest.Heap(r).SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 500, Poison: true})
 	if _, err := r.Eval(src + `for (let i = 0; i < 2; i++) { typed(object()); natural(object()) }`); err != nil {
 		t.Fatal(err)
 	}

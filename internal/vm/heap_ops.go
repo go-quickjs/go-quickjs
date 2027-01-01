@@ -668,8 +668,17 @@ func (r *Runtime) ArrayElements(o Object) []Value {
 	return r.objElems(o)
 }
 
+// IsCallable is for a host that may not have the runtime (BeginUse): but for a proxy's
+// payload it reads an object's kind alone, which no collection writes.
 func (r *Runtime) IsCallable(v Value) bool {
-	return v.IsObject() && r.objIsCallable(v.object())
+	if !v.IsObject() {
+		return false
+	}
+	if r.objClass(v.object()) == ClassProxy {
+		r.BeginUse()
+		defer r.EndUse()
+	}
+	return r.objIsCallable(v.object())
 }
 
 func (r *Runtime) isCallable(v Value) bool {

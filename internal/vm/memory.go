@@ -682,7 +682,8 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	m.drain("the stack or a frame")
 	// Everything else the runtime holds: its realms, jobs, modules, atoms.
 	// Engine-heap bookkeeping tables on runtimeTail are excluded so shapes,
-	// templates, and weak caches are not double-counted.
+	// templates, and weak caches are not double-counted. idle is no memory of the
+	// script's, and other goroutines write it (droppedAtRest, lookIdle).
 	walkStruct := func(sv reflect.Value) {
 		st := sv.Type()
 		for i := 0; i < sv.NumField(); i++ {
@@ -691,7 +692,7 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 				"regFree", "regFreeTyped", "cbFree", "nativeCtxs",
 				"heap", "refs", "scratch", "heapStack", "shapeTable", "templateTable", "realmTable", "moduleTable", "codeTable",
 				"mainRealm", "realmStack", "strConsts", "weakRefs", "finalizers", "pendingCleanups", "objFinalizers", "young",
-				"hostHeld", "runtimeTail", "filled", "cachedShapes", "unboundThis":
+				"hostHeld", "runtimeTail", "filled", "cachedShapes", "unboundThis", "idle":
 				continue
 			}
 			if m.visit == nil && keptForSpeed["Runtime."+st.Field(i).Name] {

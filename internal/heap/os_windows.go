@@ -69,3 +69,20 @@ func osBytes(addr uintptr, size uint64) []byte {
 	p := *(*unsafe.Pointer)(unsafe.Pointer(&addr))
 	return unsafe.Slice((*byte)(p), size)
 }
+
+var discardVirtualMemory = windows.NewLazySystemDLL("kernel32.dll").NewProc("DiscardVirtualMemory")
+
+// osDiscard returns the pages of mem, which stays accessible, to the system. What is
+// read there next is zeros or what was there, page by page.
+func osDiscard(mem []byte) error {
+	if len(mem) == 0 {
+		return nil
+	}
+	if err := discardVirtualMemory.Find(); err != nil {
+		return err
+	}
+	if rc, _, _ := discardVirtualMemory.Call(uintptr(unsafe.Pointer(unsafe.SliceData(mem))), uintptr(len(mem))); rc != 0 {
+		return windows.Errno(rc)
+	}
+	return nil
+}

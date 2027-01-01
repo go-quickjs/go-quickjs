@@ -181,6 +181,12 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.TraceFilled = r.traceFilledCaches
 	h.SweepFilled = r.sweepFilledCaches
 	h.OnDue = r.collectSoon
+	w := weak.Make(r)
+	h.OnDropped(func() {
+		if r := w.Value(); r != nil {
+			r.droppedAtRest()
+		}
+	})
 	if checks.Stress != 0 {
 		h.AskAgain()
 	}
@@ -591,13 +597,17 @@ func (r *Runtime) HeapUnmapCount() int {
 }
 
 // HeapStats is what r's engine heap holds and did.
-func (r *Runtime) HeapStats() heap.MemoryStats { return r.heap.MemoryStats() }
+func (r *Runtime) HeapStats() heap.MemoryStats {
+	r.BeginUse()
+	defer r.EndUse()
+	return r.heap.MemoryStats()
+}
 
 // HeapReport is a line of what r's engine heap did: its collections, how many
 // of the major ones left its blocks to be filled in the gaps between their
 // objects, and what its lines hold.
 func (r *Runtime) HeapReport() string {
-	st := r.heap.MemoryStats()
+	st := r.HeapStats()
 	return fmt.Sprintf("%d minor and %d major collections, %d for a cycle of Go's, gaps filled after %d; %.1f MB of lines in use, %.1f MB live at the last major, %.1f MB committed",
 		st.MinorGCs, st.MajorGCs, st.MajorsForGo, st.GapMajors, float64(st.OccupiedLineBytes)/(1<<20), float64(st.LastMajorLiveBytes)/(1<<20), float64(st.CommittedHeapBytes)/(1<<20))
 }
@@ -606,7 +616,13 @@ func (r *Runtime) HeapReport() string {
 func (r *Runtime) NewString(s string) String { return r.newString(s) }
 
 // StrCopyGo returns a Go-heap-owned copy of s's canonical WTF-8 text.
+// Neither of a string's characters nor of a BigInt's words does a collection write any,
+// so that a host may read a flat string (StrFlat) without the runtime (BeginUse). Another
+// is put together first, or lies beside others in a table.
 func (r *Runtime) StrCopyGo(s String) string { return r.strCopyGo(s) }
+
+// StrFlat reports whether s lies in one piece in the engine's heap.
+func (r *Runtime) StrFlat(s String) bool { return s == 0 || r.heap.IsFlat(heap.Ref(s)) }
 
 // StrLen returns the UTF-16 code-unit length of s.
 func (r *Runtime) StrLen(s String) int { return r.strLen(s) }

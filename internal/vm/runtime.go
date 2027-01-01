@@ -574,6 +574,9 @@ type runtimeTail struct {
 	// stood at the last safepoint of a heap that collects after every so many
 	// back edges or calls (heap.Checks.Stress; stressRan).
 	stressEdges, stressCalls int
+
+	// idle is what the runtime is collected by where its host leaves it alone.
+	idle idleState
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1742,7 +1745,19 @@ func (r *Runtime) regEnterRefused(base, argc int, err error) error {
 // or while an entry of the host's waits (EnterEntry), it does its work as
 // that call ends (hostLeave, EntryGuard's exit).
 func (r *Runtime) ReleaseClosed() {
-	if r.entryDepth > 0 || !r.left && (r.frameDepth > 0 || r.hostCalls > 0) {
+	if r.entryDepth > 0 {
+		r.releaseDue = true
+		return
+	}
+	r.takeToClose()
+	defer r.giveUp()
+	r.releaseClosed()
+}
+
+// releaseClosed is ReleaseClosed for who has the runtime (take), as its last
+// entry ends or none is under way.
+func (r *Runtime) releaseClosed() {
+	if !r.left && (r.frameDepth > 0 || r.hostCalls > 0) {
 		r.releaseDue = true
 		return
 	}

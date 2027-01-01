@@ -3,12 +3,12 @@ package quickjs_test
 import (
 	"errors"
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"iter"
 	"runtime"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // TestHeapHeldRealm verifies that a realm held only by a public *quickjs.Realm
@@ -23,7 +23,7 @@ func TestHeapHeldRealm(t *testing.T) {
 	if _, err := rt.Eval(`globalThis.mainMarker = "main-ok";`); err != nil {
 		t.Fatalf("main setup: %v", err)
 	}
-	vmRT := hostaccess.VM(rt)
+	h := apitest.Heap(rt)
 	subLive := func() {
 		re, err := rt.NewRealm()
 		if err != nil {
@@ -38,7 +38,7 @@ func TestHeapHeldRealm(t *testing.T) {
 			if _, err := re.Eval(`var a = []; for (var i = 0; i < 500; i++) a.push({ i: i, s: "x" + i }); a.length`); err != nil {
 				t.Fatalf("sub alloc %d: %v", i, err)
 			}
-			vmRT.Heap().CollectMajor()
+			h.CollectMajor()
 		}
 
 		// Both the held sub-realm and the main realm must still work intact.
@@ -57,8 +57,8 @@ func TestHeapHeldRealm(t *testing.T) {
 	// Dropping re allows Go GC + SweepDroppedHostRoots + CollectMajor to reclaim it.
 	for i := 0; i < 4; i++ {
 		runtime.GC()
-		vmRT.Heap().SweepDroppedHostRoots()
-		vmRT.Heap().CollectMajor()
+		h.SweepDroppedHostRoots()
+		h.CollectMajor()
 	}
 	mainV2, err := rt.Eval(`mainMarker`)
 	if err != nil || mainV2.String() != "main-ok" {
@@ -73,8 +73,8 @@ func TestHeapDroppedRealm(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
 
-	vmRT := hostaccess.VM(rt)
-	beforeLive := vmRT.Heap().MemoryStats().LastMajorLiveBytes
+	h := apitest.Heap(rt)
+	beforeLive := h.MemoryStats().LastMajorLiveBytes
 	_ = beforeLive
 
 	// Create and immediately drop several ShadowRealms, each allocating state in
@@ -88,8 +88,8 @@ func TestHeapDroppedRealm(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("ShadowRealm setup: %v", err)
 	}
-	vmRT.Heap().CollectMajor()
-	liveAfter := vmRT.Heap().MemoryStats().LastMajorLiveBytes
+	h.CollectMajor()
+	liveAfter := h.MemoryStats().LastMajorLiveBytes
 	if liveAfter > 2<<20 {
 		t.Fatalf("live bytes after dropping 8 ShadowRealms = %d, want < 2 MiB", liveAfter)
 	}
@@ -197,7 +197,7 @@ func TestHeapDroppedHostValues(t *testing.T) {
 	for i := 0; i < iters; i++ {
 		v, err := rt.Eval(`new Uint8Array(1024 * 1024)`)
 		if err != nil {
-			h := hostaccess.VM(rt).Heap()
+			h := apitest.Heap(rt)
 			t.Fatalf("iter %d under 64 MiB limit failed: %v (hostRoots=%d noGC=%d stats=%+v)", i, err, h.HostRootsLiveCount(), h.NoGC(), h.MemoryStats())
 		}
 		if i == 10 {

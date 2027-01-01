@@ -1,0 +1,444 @@
+package vm
+
+import (
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
+
+// idleTestClock is a clock of a test's for the looks at an idle runtime: each
+// waits until the test makes it.
+type idleTestClock struct {
+	mu    sync.Mutex
+	waits []time.Duration
+	look  func()
+}
+
+func newIdleTestClock(r *Runtime) *idleTestClock {
+	c := &idleTestClock{}
+	r.IdleClock(func(d time.Duration, f func()) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.waits, c.look = append(c.waits, d), f
+	}, false)
+	return c
+}
+
+// asked returns how long the looks asked for since the last call were to wait.
+func (c *idleTestClock) asked() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.waits
+	c.waits = nil
+	return w
+}
+
+// pass has the look that waits be made, on another goroutine, as a timer makes it.
+func (c *idleTestClock) pass() {
+	c.mu.Lock()
+	look := c.look
+	c.look = nil
+	c.mu.Unlock()
+	if look == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); look() }()
+	<-done
+}
+
+// run is a call of the host's that runs src.
+func (c *idleTestClock) run(t *testing.T, r *Runtime, src string) {
+	t.Helper()
+	if _, err := entryRun(t, r, src); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// idleTestGarbage lets go of some 5 MB.
+const idleTestGarbage = `for (let i = 0; i < 5000; i++) globalThis.last = new Array(100).fill(i);`
+
+// idleTestFunc has a script call f by name.
+func idleTestFunc(r *Runtime, name string, f NativeFunc) {
+	r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, f)), propDefault)
+}
+
+func idleTestModes(t *testing.T, f func(t *testing.T, r *Runtime)) {
+	for name, tc := range map[string]*testConfig{
+		"steps":     {heapSteps: &heap.StepMode{On: true}},
+		"steps off": {heapSteps: &heap.StepMode{}},
+		"no stack":  {heapSteps: &heap.StepMode{On: true}, noStackScan: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{test: tc, HeapHooks: &heap.ReserveHooks{KeepsWarm: func() bool { return false }}})
+			if r.heap == nil {
+				t.Skip("no heap")
+			}
+			f(t, r)
+		})
+	}
+}
+
+// A runtime that has allocated enough asks to be looked at, is collected once it
+// has been left alone, and is not looked at again until it has allocated as much
+// once more.
+func TestIdleCollectedOnce(t *testing.T) {
+	t.Parallel()
+	idleTestModes(t, func(t *testing.T, r *Runtime) {
+		c := newIdleTestClock(r)
+		c.run(t, r, `{ let all = []; for (let i = 0; i < 200000; i++) all.push({ i }) }`)
+		if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
+			t.Fatalf("asked for looks after %v, want one after %v", got, idleAfter)
+		}
+		before, most := r.heap.MemoryStats(), uint64(1)
+		if r.heap.MarkOpen() {
+			most = 2 // what the script let go of while its mark was open is kept by that
+		}
+		c.pass()
+		for n := 0; ; n++ { // where a step gave way to nobody it goes to the end
+			if got := c.asked(); len(got) == 0 {
+				break
+			} else if n == 10 {
+				t.Fatalf("still asks: %v", got)
+			}
+			c.pass()
+		}
+		after := r.heap.MemoryStats()
+		if n := after.GivenBack - before.GivenBack; n < 1 || n > most {
+			t.Errorf("memory was given back %d times, want once, or %d at most", n, most)
+		}
+		if after.CommittedHeapBytes >= before.CommittedHeapBytes {
+			t.Errorf("%d KB committed, of %d before", after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
+		}
+		c.run(t, r, `globalThis.few = [1, 2, 3].map(x => ({ x }));`)
+		if got := c.asked(); len(got) != 0 {
+			t.Errorf("asked for looks after %v with next to nothing allocated", got)
+		}
+		c.run(t, r, idleTestGarbage)
+		if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
+			t.Errorf("asked for looks after %v once more was allocated, want one after %v", got, idleAfter)
+		}
+		c.run(t, r, `if (few[2].x !== 3 || last[99] !== 4999) throw new Error("lost")`)
+	})
+}
+
+// A runtime that goes on allocating is not idle; one with a timer that does little
+// is.
+func TestIdleIsNotBusy(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	c := newIdleTestClock(r)
+	before := r.heap.MemoryStats()
+	c.run(t, r, idleTestGarbage)
+	for range 5 {
+		c.run(t, r, idleTestGarbage)
+		c.pass()
+		if got := c.asked(); len(got) == 0 || got[len(got)-1] != idleAfter {
+			t.Fatalf("a busy runtime asked for looks after %v, want %v last", got, idleAfter)
+		}
+	}
+	if n := r.heap.MemoryStats().GivenBack - before.GivenBack; n != 0 {
+		t.Errorf("a busy runtime gave memory back %d times", n)
+	}
+	c.run(t, r, `globalThis.little = new Array(100).fill(0);`)
+	c.pass()
+	if n := r.heap.MemoryStats().GivenBack - before.GivenBack; n != 1 {
+		t.Errorf("a runtime that did little gave memory back %d times, want once", n)
+	}
+}
+
+// Nothing is collected while a call is in the runtime, however long it takes and
+// wherever it waits: in a function of the host's that a script called, by the
+// interpreter or by native code, or that waits for a call back from another
+// goroutine; in one that a job called; or in a use that runs no script. Compiled
+// code relies on it: what it calls that makes no collection may hold references
+// the collector knows nothing of.
+func TestIdleNotWithinACall(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		r := newTestRuntime(t, Config{JIT: jit})
+		c := newIdleTestClock(r)
+		looks := 0
+		look := func(where string) {
+			// The script's own collections may have left a mark open.
+			had, open, steps := r.heap.MemoryStats(), r.heap.MarkOpen(), r.heap.Steps()
+			c.asked()
+			c.pass()
+			if got := r.heap.MemoryStats(); got.MajorGCs != had.MajorGCs || got.MinorGCs != had.MinorGCs || r.heap.MarkOpen() != open || r.heap.Steps() != steps {
+				t.Errorf("JIT %v: collected %s", jit, where)
+			}
+			if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
+				t.Errorf("JIT %v: %s the next look is after %v, want %v", jit, where, got, idleAfter)
+			}
+			looks++
+		}
+		where := "within a host's function"
+		idleTestFunc(r, "wait", func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			look(where)
+			return Undefined, nil
+		})
+		idleTestFunc(r, "back", func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			done := make(chan struct{})
+			go func() { // the function waits for a call that comes from elsewhere
+				defer close(done)
+				g := r.EnterEntry(true, nil)
+				defer g.Exit()
+				look("within a call back")
+				g.Complete()
+			}()
+			<-done
+			look("after a call back")
+			return Undefined, nil
+		})
+		c.run(t, r, idleTestGarbage) // asks for the first look
+		c.run(t, r, `wait(); back();`)
+		where = "within a function called in a loop"
+		c.run(t, r, `
+			function hot(n) { let a = []; for (let i = 0; i < n; i++) { a = [a.length, i]; if (i % 1000 === 999) wait() } return a }
+			hot(20000);`)
+		where = "within a job"
+		c.run(t, r, `Promise.resolve().then(() => wait());`)
+		g := r.EnterEntry(true, nil)
+		if err := r.DrainJobs(); err != nil {
+			t.Fatal(err)
+		}
+		g.Complete()
+		g.Exit()
+		r.BeginUse()
+		look("within a use")
+		r.EndUse()
+		if want := 3 + 20 + 1 + 1; looks != want {
+			t.Errorf("JIT %v: %d looks, want %d", jit, looks, want)
+		}
+		had := r.heap.MemoryStats().GivenBack
+		c.pass()
+		c.pass()
+		if n := r.heap.MemoryStats().GivenBack - had; n != 1 {
+			t.Errorf("JIT %v: once all calls have ended memory was given back %d times, want once", jit, n)
+		}
+	}
+}
+
+// A call that comes while the runtime is being collected waits for the step it is
+// in, and the rest is made later.
+func TestIdleGivesWay(t *testing.T) {
+	t.Parallel()
+	// By the look's steps alone: neither the script's nor a stress's.
+	r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}})
+	c := newIdleTestClock(r)
+	c.run(t, r, `globalThis.kept = []; for (let i = 0; i < 300000; i++) kept.push({ i });`+idleTestGarbage)
+	had := r.heap.MemoryStats()
+	c.asked()
+	r.idle.wanted.Store(true) // as a call has it that waits
+	c.pass()
+	if got := c.asked(); !slices.Equal(got, []time.Duration{idleAgain}) {
+		t.Fatalf("after a step the next look is after %v, want %v", got, idleAgain)
+	}
+	if !r.heap.MarkOpen() || r.heap.MemoryStats().GivenBack != had.GivenBack {
+		t.Fatalf("the mark is open: %v, memory given back %d times; want an open mark and none", r.heap.MarkOpen(), r.heap.MemoryStats().GivenBack-had.GivenBack)
+	}
+	r.idle.wanted.Store(false)
+	c.run(t, r, `kept[4] = null; kept[5].next = { i: "new" };`)
+	c.pass()
+	if r.heap.MarkOpen() || r.heap.MemoryStats().GivenBack != had.GivenBack+1 {
+		t.Errorf("the mark is open: %v, memory given back %d times; want none, and once", r.heap.MarkOpen(), r.heap.MemoryStats().GivenBack-had.GivenBack)
+	}
+	c.run(t, r, `if (kept[5].next.i !== "new" || kept[9999].i !== 9999) throw new Error("lost");`)
+
+	// Where a call comes to the mark's end first, the next look has nothing to do.
+	c.run(t, r, idleTestGarbage)
+	c.asked()
+	r.idle.wanted.Store(true)
+	c.pass()
+	if got := c.asked(); !slices.Equal(got, []time.Duration{idleAgain}) || !r.heap.MarkOpen() {
+		t.Fatalf("after a step the next look is after %v, want %v; the mark is open: %v", got, idleAgain, r.heap.MarkOpen())
+	}
+	r.idle.wanted.Store(false)
+	var opened uint64
+	r.heap.CollectAll()
+	had, opened = r.heap.MemoryStats(), r.heap.Steps().Opened
+	c.pass()
+	if got := c.asked(); len(got) != 0 || r.heap.Steps().Opened != opened || r.heap.MemoryStats().MajorGCs != had.MajorGCs {
+		t.Errorf("the next look is after %v, %d marks were opened, %d collections made; want none", got, r.heap.Steps().Opened-opened, r.heap.MemoryStats().MajorGCs-had.MajorGCs)
+	}
+
+	// And a call that does wait.
+	c.run(t, r, idleTestGarbage)
+	d := &r.idle
+	d.mu.Lock()
+	d.use.Store(useIdle)
+	called := make(chan struct{})
+	go func() { defer close(called); c.run(t, r, `kept.length = 1;`) }()
+	for !d.wanted.Load() {
+		runtime.Gosched()
+	}
+	select {
+	case <-called:
+		t.Error("a call did not wait for the collection's step")
+	default:
+	}
+	d.use.Store(useNone)
+	d.mu.Unlock()
+	<-called
+}
+
+// What a collection finds dead has its callback run by the host's loop, which is
+// woken, on the goroutine that runs the runtime's jobs.
+func TestIdleCallbacksOnTheHostsGoroutine(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	c := newIdleTestClock(r)
+	var on uintptr
+	idleTestFunc(r, "gone", func(r *Runtime, _ Value, args []Value) (Value, error) {
+		on = heap.Goroutine()
+		return Undefined, nil
+	})
+	c.run(t, r, `globalThis.reg = new FinalizationRegistry(gone); (() => { for (let i = 0; i < 100; i++) reg.register({ i }, i) })();`)
+	c.run(t, r, idleTestGarbage)
+	select {
+	case <-r.HostJobsReady():
+		t.Fatal("jobs wait before the collection")
+	default:
+	}
+	c.pass()
+	c.pass()
+	if on != 0 {
+		t.Fatal("a callback ran in the collection")
+	}
+	select {
+	case <-r.HostJobsReady():
+	default:
+		t.Fatal("the loop is not woken")
+	}
+	g := r.EnterEntry(true, nil)
+	if err := r.DrainJobs(); err != nil {
+		t.Fatal(err)
+	}
+	g.Complete()
+	g.Exit()
+	if on != heap.Goroutine() {
+		t.Errorf("the callbacks ran on goroutine %#x, want this one, %#x", on, heap.Goroutine())
+	}
+}
+
+// A look at a runtime that has closed, or whose clock was set anew, does nothing,
+// and one that waits keeps no runtime alive.
+func TestIdleLooksKeepNothing(t *testing.T) {
+	// Serial: forces collections.
+	r := newTestRuntime(t, Config{})
+	c := newIdleTestClock(r)
+	c.run(t, r, idleTestGarbage)
+	c.asked()
+	r.Close()
+	r.ReleaseClosed()
+	c.pass()
+	if got := c.asked(); len(got) != 0 {
+		t.Errorf("a closed runtime asks for looks after %v", got)
+	}
+
+	r = newTestRuntime(t, Config{})
+	c = newIdleTestClock(r)
+	c.run(t, r, idleTestGarbage)
+	had := r.heap.MemoryStats()
+	r.IdleClock(nil, false)
+	c.pass()
+	if got := r.heap.MemoryStats(); got.GivenBack != had.GivenBack || len(c.asked()) != 1 {
+		t.Error("a look of a clock that was replaced collected or asked for another")
+	}
+
+	c, w := func() (*idleTestClock, weak.Pointer[Runtime]) {
+		r := newTestRuntime(t, Config{})
+		c := newIdleTestClock(r)
+		c.run(t, r, idleTestGarbage)
+		return c, weak.Make(r)
+	}()
+	for n := 0; w.Value() != nil; n++ {
+		if n == 20 {
+			t.Fatal("a look that waits keeps the runtime alive")
+		}
+		runtime.GC()
+	}
+	c.asked()
+	c.pass()
+	if got := c.asked(); len(got) != 0 {
+		t.Errorf("a runtime that is gone asks for looks after %v", got)
+	}
+}
+
+// With the clock a runtime has by itself: it is collected some seconds after its
+// last call, no timer or goroutine of it is left then, and a runtime that does
+// little has none at all.
+func TestIdleByTheClock(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newTestRuntime(t, Config{})
+		r.IdleClock(func(d time.Duration, f func()) { time.AfterFunc(d, f) }, false)
+		c := &idleTestClock{}
+		c.run(t, r, idleTestGarbage)
+		had := r.heap.MemoryStats().GivenBack
+		stats := func() uint64 {
+			r.BeginUse()
+			defer r.EndUse()
+			return r.heap.MemoryStats().GivenBack - had
+		}
+		time.Sleep(idleAfter - time.Millisecond)
+		synctest.Wait()
+		if n := stats(); n != 0 {
+			t.Errorf("memory given back %d times too early", n)
+		}
+		time.Sleep(2*idleAfter + 2*time.Millisecond)
+		synctest.Wait()
+		if n := stats(); n != 1 {
+			t.Errorf("memory given back %d times, want once", n)
+		}
+		buf := make([]byte, 1<<20)
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, "synctest bubble") && (strings.Contains(g, "lookIdle") || strings.Contains(g, "gopace")) {
+				t.Errorf("a goroutine is left:\n%s", g)
+			}
+		}
+		time.Sleep(time.Hour)
+		if n := stats(); n != 1 {
+			t.Errorf("memory given back %d times in an hour, want once", n)
+		}
+		r.Close()
+		r.ReleaseClosed()
+	})
+}
+
+// An entry made within a use of the runtime's, as those that serve a debugger's
+// client are, collects as one that is not, also where no stack is read.
+func TestEntryWithinAUse(t *testing.T) {
+	t.Parallel()
+	for _, noScan := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noScan=%v", noScan), func(t *testing.T) {
+			t.Parallel()
+			setTestSwitch(t, func(tc *testConfig) { tc.noStackScan = noScan })
+			r := newTestRuntime(t, Config{})
+			enter := func() {
+				g := r.EnterEntry(true, nil)
+				defer g.Exit()
+				r.GC()
+				g.Complete()
+			}
+			before := r.heap.MemoryStats().MajorGCs
+			enter()
+			alone := r.heap.MemoryStats().MajorGCs - before
+			r.BeginUse()
+			enter()
+			r.EndUse()
+			if within := r.heap.MemoryStats().MajorGCs - before - alone; alone == 0 || within != alone {
+				t.Errorf("%d collections within a use, %d in an entry alone", within, alone)
+			}
+		})
+	}
+}

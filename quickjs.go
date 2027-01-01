@@ -673,12 +673,22 @@ func New(opts ...Option) *Runtime {
 // method, Close is for the runtime's own goroutine; a host that must end a
 // runtime from another cancels the context it runs under.
 func (r *Runtime) Close() error {
+	rt := r.rt
+	if rt != nil {
+		// To the end, though a hook of the host's panics: what an idle collection
+		// tells of would run here, on its goroutine, once the jobs are closed.
+		rt.BeginClose()
+		defer func() {
+			rt.ReleaseClosed()
+			r.rt = nil
+			rt.EndUse()
+		}()
+	}
 	r.closed = true
 	if r.unwatch != nil {
 		r.unwatch()
 		r.unwatch = nil
 	}
-	rt := r.rt
 	if rt != nil {
 		if rt.Running() {
 			rt.Halt(ErrClosed)
@@ -697,12 +707,6 @@ func (r *Runtime) Close() error {
 	}
 	hooks := r.onClose
 	r.onClose = nil
-	defer func() { // though a hook of the host's panics
-		if rt != nil {
-			rt.ReleaseClosed()
-		}
-		r.rt = nil
-	}()
 	for i := len(hooks) - 1; i >= 0; i-- {
 		if hooks[i] != nil {
 			(*hooks[i])()
@@ -719,15 +723,13 @@ func (r *Runtime) Close() error {
 // what the runtime let go of was much of Go's heap.
 //
 // A runtime collects as its scripts run, and keeps memory for what they are to
-// allocate next. A host calls GC where they are to run no more for a while: as
-// it puts a runtime back into a pool or leaves it unused for minutes. A runtime
-// that is only called now and then collects by itself, some two minutes after
-// its last full collection; one that is not called at all does nothing, and
-// keeps what it had. If called inside
-// a non-collecting section (such as a Go callback invoked from JavaScript),
-// collection is deferred to the next safepoint. Calling GC on a nil or closed
-// runtime is a no-op. Like every Runtime method, GC must be called on the
-// runtime's goroutine.
+// allocate next. One that is left alone, or called for next to nothing, is
+// collected by itself within some seconds, and gives that memory back. A host
+// calls GC where it wants that sooner, or between two requests, so that fewer
+// collections fall into one. If called inside a non-collecting section (such as a
+// Go callback invoked from JavaScript), collection is deferred to the next
+// safepoint. Calling GC on a nil or closed runtime is a no-op. Like every Runtime
+// method, GC must be called on the runtime's goroutine.
 func (r *Runtime) GC() {
 	if r == nil || r.closed || r.rt == nil {
 		return
@@ -1195,6 +1197,8 @@ type ctxLeave struct {
 }
 
 func (l ctxLeave) leave() {
+	l.rt.BeginUse()
+	defer l.rt.EndUse()
 	if l.nested {
 		if l.cancel != nil {
 			l.cancel()
@@ -1223,6 +1227,8 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 	// function the script called may have closed the Runtime, which lets go
 	// of it.
 	rt := r.rt
+	rt.BeginUse()
+	defer rt.EndUse()
 	if !rt.Running() {
 		// Whatever was in force before -- a loop's, between its tasks -- is
 		// again after, and so is the async context: a script that set one
@@ -1294,6 +1300,8 @@ func (r *Runtime) Global() Value {
 	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapValue(r.rt, vmObj(r.rt.Global()))
 }
 
@@ -1384,6 +1392,8 @@ func (r *Runtime) AbstractModuleSource() Value {
 	if r.closedOrInitErr() != nil {
 		return Value{}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return wrapValue(r.rt, vmObj(r.rt.AbstractModuleSource()))
 }
 
@@ -1412,6 +1422,8 @@ func (r *Runtime) SetClock(fn func() time.Time) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if fn == nil {
 		r.rt.SetClock(nil)
 		return
@@ -1436,6 +1448,8 @@ func (r *Runtime) SetRandomSource(src rand.Source) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	if src != nil {
 		src = &hostSource{src, r.rt}
 	}
@@ -1463,6 +1477,8 @@ func (r *Runtime) SetTimeZone(loc *time.Location) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	r.rt.SetTimeZone(loc)
 }
 
@@ -1473,6 +1489,8 @@ func (r *Runtime) SetLocale(tag string) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	r.rt.SetLocale(tag)
 }
 
@@ -1512,6 +1530,8 @@ func (r *Runtime) SetModuleLoader(fn ModuleLoader) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	r.rt.SetModuleLoader(vm.ModuleLoader(fn))
 	r.installModuleHooks()
 }
@@ -1574,6 +1594,8 @@ func (r *Runtime) SetAsyncModuleLoader(fn AsyncModuleLoader) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	var loader vm.AsyncModuleLoader
 	if fn != nil {
 		loader = func(ctx context.Context, specifier, referrer string, done func(source, resolved string, err error)) {
@@ -1633,6 +1655,8 @@ func (r *Runtime) compileAndRegisterModule(specifier, source string) (*vm.Module
 			IsDefault: imp.IsDefault,
 		}
 	}
+	r.rt.BeginUse()
+	defer r.rt.EndUse()
 	return r.rt.LoadModule(specifier, vm.ModuleShape{
 		Body:        fn,
 		Init:        info.Init,

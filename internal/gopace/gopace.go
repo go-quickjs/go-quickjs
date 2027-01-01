@@ -477,3 +477,60 @@ func helpSweep() {
 		runtime.Gosched()
 	}
 }
+
+// The garbage on Go's heap of a process that does nothing stays there until Go's
+// collector is two minutes past its last cycle, and what that frees goes back to the
+// system over the minutes after. So where a heap has been collected because its
+// runtime was left alone, Go's is too, once the process has been still for idleWait:
+// where next to nothing was allocated in it, and idleDue says that it is worth it.
+const (
+	idleWait  = time.Second
+	idleMakes = 1 << 20 // less than this allocated in idleWait is next to nothing
+	idleLeast = 4 << 20
+	idleScan  = 256 << 20
+)
+
+// idleDue reports whether a cycle is worth it that a still process has made, for the
+// last cycle's figures. At least 4 MB have been allocated since that, and a quarter of
+// what it found alive, so that a second heap collected in the same spell asks for none.
+// And no more than 256 MB are to be scanned, which takes a third of a second of CPU: a
+// host with gigabytes of its own that has nothing to do is not given seconds of it, and
+// Go comes to the garbage in its own time. What the host may have dropped of the heaps
+// themselves counts as well.
+func idleDue(live, objects, scan, percent, dropped uint64) bool {
+	return percent != math.MaxUint64 && scan <= idleScan && objects-min(objects, live)+dropped >= max(idleLeast, live/4)
+}
+
+// idled counts the calls of Idle, and idleDropped sums what they were given since a
+// process was last found still.
+var idled, idleDropped atomic.Uint64
+
+// Idle tells that a heap has been collected since its runtime was left alone, of which
+// the host may have dropped so many bytes, which only a cycle of Go's can tell. A process
+// that goes on allocating has cycles for that, and so asks for none here.
+func Idle(dropped uint64) {
+	idleDropped.Add(dropped)
+	n, was := idled.Add(1), allocated()
+	time.AfterFunc(idleWait, func() {
+		if idled.Load() != n || allocated()-was >= idleMakes {
+			return
+		}
+		pace.mu.Lock()
+		r := samples()
+		metrics.Read(r)
+		live, objects, percent := r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64()
+		pace.mu.Unlock()
+		scan := []metrics.Sample{{Name: "/gc/scan/total:bytes"}}
+		metrics.Read(scan)
+		if idleDue(live, objects, scan[0].Value.Uint64(), percent, idleDropped.Swap(0)) {
+			Collect(debug.FreeOSMemory, nil)
+		}
+	})
+}
+
+// allocated is what the process has allocated on Go's heap, all told.
+func allocated() uint64 {
+	r := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}
+	metrics.Read(r)
+	return r[0].Value.Uint64()
+}

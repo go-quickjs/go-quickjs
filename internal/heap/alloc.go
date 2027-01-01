@@ -60,6 +60,7 @@ type MemoryStats struct {
 	MinorGCs              uint64
 	MajorGCs              uint64
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
+	GivenBack             uint64 // how often memory was given back after one (CollectAll, CollectIdle, Polled)
 	HostRootGoGCs         uint64
 	MinorSurvivorBytes    uint64
 	LastMajorLiveCount    uint64
@@ -245,6 +246,14 @@ type Heap struct {
 	// Last, for no other field to move.
 	ahead    ahead    // how a large heap is marked (drainSome)
 	aheadFor *Visitor // drainAhead's
+
+	// givenBack is what had been allocated as memory was last given back
+	// (giveBack), and what the heap kept on Go's then (SinceGivenBack). The
+	// heap wants to be collected, once its runtime is left alone, from where it
+	// has allocated idleAt on, and says so once (IdleWanted).
+	givenBack  struct{ made, onGo uint64 }
+	idleAt     uint64
+	idleWanted bool
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.
@@ -271,6 +280,7 @@ func New(cfg Config) (*Heap, error) {
 		hostRoots:    newHostRootTable(),
 		tracedRefs:   newTracedRefTable(),
 		minorTrigger: cfg.MinorTrigger,
+		idleAt:       idleLeast,
 		majorEnd:     time.Now(),
 		turnTime:     turnFirst,
 		turnLook:     time.Now(),
@@ -454,6 +464,7 @@ func (h *Heap) reconcileConsumed() {
 		h.allocSinceGoGC += delta
 		h.cursorAtReconcile = h.cursor
 	}
+	h.noteMade()
 }
 
 // reconcileLimit sets h.limit from what bounds the bump: the end of the block's
@@ -793,6 +804,7 @@ func (h *Heap) acquireFreeBlock() (*blockMeta, error) {
 			blk.holes = blk.holes[:0]
 			blk.state = blockRecyclable
 			blk.chunk.usedBlks++
+			h.cage.takeGiven(blk)
 			return blk, nil
 		}
 		if h.unmadeBlocks() > 0 {
@@ -2348,7 +2360,7 @@ func (h *Heap) tellHeld() {
 	c := h.cage
 	n := uint64(0)
 	if !goMemory {
-		n = c.committedBytes - c.stackBytes - uint64(h.unmadeBlocks())*BlockSize
+		n = c.committedBytes - c.stackBytes - uint64(h.unmadeBlocks()+c.givenBlocks)*BlockSize
 	}
 	h.goPace.Holds(n)
 }
@@ -2417,7 +2429,7 @@ func (h *Heap) MemoryStats() MemoryStats {
 	s.OccupiedLineBytes = h.occupiedLineBytes
 	s.SmallAllocatedSinceGC = h.smallAllocSinceGC
 	s.LargeObjectBytes = h.largeObjectBytes
-	s.CommittedHeapBytes = h.cage.committedBytes
+	s.CommittedHeapBytes = h.cage.committedBytes - uint64(h.cage.givenBlocks)*BlockSize
 	s.ReservedAddressBytes = h.cage.reservedSize
 	s.GoExternalBytes = h.externs.goBytes
 	s.RecordBytes = h.recordBytes

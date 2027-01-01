@@ -43,6 +43,14 @@ variables are safe across `newObj`, `newArrObj`, `concat`, `objAppendVal`,
 - a host function;
 - `r.safepointGC` itself.
 
+One collection comes from elsewhere: that of a runtime nobody is in, on [another
+goroutine](engine-heap-design.md#a-collection-while-the-host-is-away). So what a
+host can call, or a package that `hostaccess` gives the VM to, has the runtime
+first: by `EnterEntry` where it may run script, by `BeginUse` and `EndUse` where it
+only reads the runtime, or writes something a collection reads. And what reads a
+public value (its field `v`, `hostaccess.Unwrap`) keeps it until then
+(`Value.keep`).
+
 What a collection finds of Go's side
 ([Go code and the collector](engine-heap-design.md#go-code-and-the-collector)):
 
@@ -504,6 +512,8 @@ finds a breach of it for certain.
 | a barrier for a write into a payload or a record, and nothing that may collect in between (3) | `rootcheck -barriers`, for Go's code |
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |
 | a flag that has a tracer visit more is told of (3) | only a run that sets it, with `QJS_GC_VERIFY_MINOR` or marks held open |
+| a call of the host's has the runtime (1) | `TestEveryMethodBesideACollection` and `TestLibraryBesideACollection` with the race detector; every exported method is asked for |
+| a public value is kept until its reader has the runtime (1) | `TestReadsOfValuesKeepThem`, over the package's source |
 | a weak name is told of while a mark is open (3) | marks held open with poison (the clean records are asked again) |
 | a field that hides an address in a `uintptr` (4) | `TestHeapInventory` |
 | a weak list or table keeps no dead name (5) | `TestNoDeadNames`, `checkCachesListed`, `checkJITListed`, `QJS_HEAP_VERIFY` |
@@ -525,7 +535,8 @@ Before landing any change in `internal/vm` or the JIT:
 1. **Go's memory:** Is every list, structure or exception that has a
    reference over a call into script held, and does `rootcheck` find nothing,
    plain and with `-tags quickjs_jit`, with `-barriers` and `-views` too?
-2. **Scopes:** Is every scope that is opened closed on every way out?
+2. **Scopes:** Is every scope that is opened closed on every way out? Does what the
+   host can call have the runtime (`EnterEntry`, `BeginUse`)?
 3. **Barriers:** Does every write to an existing object, `ValueArray`,
    `PropStore`, `Cell`, or extern Go struct go through a barrier helper
    (`storeProp`, `storeElem`, `storeUpval`, `StoreElemRange`, `ObjectBarrier`,

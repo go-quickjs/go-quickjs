@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -102,6 +103,14 @@ func wrapValue(rt *vm.Runtime, v vm.Value) Value {
 	return Value{v: v, root: root, rt: rt}
 }
 
+// keep has v's root be there until here: without it Go's collector may find the root
+// dead once a method has read what v names and needs v no more, and a collection of the
+// runtime's on another goroutine then frees the object under the method. So whoever
+// reads v.v calls it afterwards: once the runtime is held (EnterEntry, BeginUse), which
+// keeps such a collection out, or else once done with the object
+// (TestReadsOfValuesKeepThem).
+func (v Value) keep() { runtime.KeepAlive(v.root) }
+
 // foreign reports whether v belongs to a runtime other than rt, which must
 // not take it (ErrForeignValue).
 func (v Value) foreign(rt *vm.Runtime) bool { return v.rt != nil && v.rt != rt }
@@ -153,7 +162,10 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 // and passing one to the runtime is ErrClosed.
 func (v Value) Release() {
 	if v.root != nil && v.rt != nil {
+		v.rt.BeginUse()
+		defer v.rt.EndUse()
 		v.rt.ReleaseHostValue(v.root, v.v)
+		v.keep()
 	}
 }
 
@@ -187,13 +199,15 @@ func (v Value) Kind() Kind {
 		}
 		return KindObject
 	}
+	kind := KindObject
 	switch {
 	case v.rt.IsCallable(v.v):
-		return KindFunction
+		kind = KindFunction
 	case v.rt.IsArray(v.v):
-		return KindArray
+		kind = KindArray
 	}
-	return KindObject
+	v.keep()
+	return kind
 }
 
 // IsUndefined reports whether the value is undefined.
@@ -217,7 +231,9 @@ func (v Value) IsFunction() bool {
 	if v.rt == nil || v.gone() {
 		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindFunction
 	}
-	return v.rt.IsCallable(v.v)
+	f := v.rt.IsCallable(v.v)
+	v.keep()
+	return f
 }
 
 // IsArray reports whether the value is an array.
@@ -225,7 +241,9 @@ func (v Value) IsArray() bool {
 	if v.rt == nil || v.gone() {
 		return v.root != nil && v.root.ClosedKind() == heap.ClosedKindArray
 	}
-	return v.rt.IsArray(v.v)
+	a := v.rt.IsArray(v.v)
+	v.keep()
+	return a
 }
 
 // String returns the value's string form, as String(v) would in script.
@@ -261,10 +279,14 @@ func (v Value) String() string {
 		return jsnum.FormatFloat(v.v.Number())
 	case vm.KindBigInt:
 		if !v.v.IsHeapBigInt() {
-			return v.rt.ValueBigIntText(v.v)
+			text := v.rt.ValueBigIntText(v.v)
+			v.keep()
+			return text
 		}
 		if neg, words, ok := v.bigIntParts(); ok {
-			return vm.FormatBigIntParts(neg, words)
+			text := vm.FormatBigIntParts(neg, words)
+			v.keep()
+			return text
 		}
 		return ""
 	}
@@ -301,7 +323,9 @@ func (v Value) Bool() bool {
 		n := v.v.Number()
 		return n != 0 && !math.IsNaN(n)
 	}
-	return v.rt.Truthy(v.v)
+	b := v.rt.Truthy(v.v)
+	v.keep()
+	return b
 }
 
 // Float returns the value as a float64, converting if necessary. A value that
@@ -355,11 +379,19 @@ func (v Value) stringText() (string, bool) {
 		return c.Text, c.Kind == heap.ClosedKindString
 	}
 	if v.rt != nil && !v.gone() {
-		return v.rt.StrCopyGo(v.v.String()), true
+		if s := v.v.String(); !v.rt.StrFlat(s) {
+			v.rt.BeginUse()
+			defer v.rt.EndUse()
+		}
+		text := v.rt.StrCopyGo(v.v.String())
+		v.keep()
+		return text, true
 	}
 	return "", false
 }
 
+// bigIntParts are the sign and the words of v, a BigInt that lies in the heap: the
+// heap's own, so that who has read them keeps v until then.
 func (v Value) bigIntParts() (neg bool, words []uint64, ok bool) {
 	if !v.v.IsHeapBigInt() {
 		return false, nil, false
@@ -368,7 +400,9 @@ func (v Value) bigIntParts() (neg bool, words []uint64, ok bool) {
 		return c.Neg, c.Words, c.Kind == heap.ClosedKindBigInt
 	}
 	if v.rt != nil && !v.gone() {
-		return v.rt.HeapBigIntParts(v.v)
+		neg, words, ok := v.rt.HeapBigIntParts(v.v)
+		v.keep()
+		return neg, words, ok
 	}
 	return false, nil, false
 }
@@ -381,7 +415,14 @@ func (v Value) StrictEqual(other Value) bool {
 	}
 	if v.v.IsString() && other.v.IsString() {
 		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
-			return v.rt.StrictEquals(v.v, other.v)
+			if !v.rt.StrFlat(v.v.String()) || !v.rt.StrFlat(other.v.String()) {
+				v.rt.BeginUse()
+				defer v.rt.EndUse()
+			}
+			eq := v.rt.StrictEquals(v.v, other.v)
+			v.keep()
+			other.keep()
+			return eq
 		}
 		a, okA := v.stringText()
 		b, okB := other.stringText()
@@ -392,14 +433,20 @@ func (v Value) StrictEqual(other Value) bool {
 	}
 	if v.v.IsHeapBigInt() && other.v.IsHeapBigInt() {
 		if v.rt == other.rt && v.rt != nil && !v.gone() && !other.gone() {
-			return v.rt.StrictEquals(v.v, other.v)
+			eq := v.rt.StrictEquals(v.v, other.v)
+			v.keep()
+			other.keep()
+			return eq
 		}
 		negA, wordsA, okA := v.bigIntParts()
 		negB, wordsB, okB := other.bigIntParts()
 		if !okA || !okB {
 			return v.root != nil && v.root == other.root
 		}
-		return vm.EqualBigIntParts(negA, wordsA, negB, wordsB)
+		eq := vm.EqualBigIntParts(negA, wordsA, negB, wordsB)
+		v.keep()
+		other.keep()
+		return eq
 	}
 	if v.v.NeedsHostRoot() && other.v.NeedsHostRoot() && v.root != other.root && (v.rt != other.rt || v.released() || other.released()) {
 		// An object or a symbol is named by its place in its runtime's heap:
@@ -407,10 +454,14 @@ func (v Value) StrictEqual(other Value) bool {
 		// there since one was released.
 		return false
 	}
-	if v.rt != nil {
-		return v.rt.StrictEquals(v.v, other.v)
+	rt := v.rt
+	if rt == nil {
+		rt = other.rt
 	}
-	return other.rt.StrictEquals(v.v, other.v)
+	eq := rt.StrictEquals(v.v, other.v)
+	v.keep()
+	other.keep()
+	return eq
 }
 
 // Equal reports whether two values are == to each other, applying the coercion
@@ -431,6 +482,10 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	}
 	if v.v.IsObject() == other.v.IsObject() {
 		// Nothing is converted, or no object is: no script runs.
+		rt.BeginUse()
+		defer rt.EndUse()
+		v.keep()
+		other.keep()
 		res, err := rt.LooseEquals(v.v, other.v)
 		return res.Truthy(), wrapThrown(rt, err)
 	}
@@ -442,6 +497,8 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	}
 	g := rt.EnterEntry(false, onAbn)
 	defer g.ExitTo(&err)
+	v.keep()
+	other.keep()
 	if v.v.IsObject() == other.v.IsObject() {
 		// Nothing is converted, or no object is: no script runs.
 		res, err := rt.LooseEquals(v.v, other.v)
@@ -753,7 +810,11 @@ func (e *Error) Error() string {
 		return c.Text
 	}
 	if rt := e.value.rt; rt != nil && !e.value.gone() {
-		if s, ok := rt.StoppedErrorText(e.value.v); ok {
+		rt.BeginUse()
+		s, ok := rt.StoppedErrorText(e.value.v)
+		rt.EndUse()
+		e.value.keep()
+		if ok {
 			return s
 		}
 	}
@@ -819,6 +880,7 @@ func (e *Error) ownStack() (text string) {
 	}
 	g := rt.EnterEntry(false, nil)
 	defer g.Exit()
+	e.value.keep()
 	if v, err := rt.GetProp(e.value.v, rt.Intern("stack")); err == nil && !v.IsUndefined() {
 		text = wrapValue(rt, v).String()
 	}

@@ -2,6 +2,7 @@ package quickjs
 
 import (
 	"context"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"testing"
 )
 
@@ -46,9 +47,9 @@ func testProgramRerunsMakeNoLayouts(t *testing.T, src string, fewer float64) {
 	}
 	var engine [3]uint64 // the bytes of the engine's heap a run
 	per := func(i int, f func()) float64 {
-		at := r.rt.Heap().TotalAllocatedBytes()
+		at := apitest.Heap(r).TotalAllocatedBytes()
 		n := testing.AllocsPerRun(200, f)
-		engine[i] = (r.rt.Heap().TotalAllocatedBytes() - at) / 201
+		engine[i] = (apitest.Heap(r).TotalAllocatedBytes() - at) / 201
 		return n
 	}
 	anew := per(0, func() { check(r.runIn(ctx, nil, fn)) })

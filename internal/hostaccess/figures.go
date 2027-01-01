@@ -11,12 +11,16 @@ import "runtime"
 func Made(rt any) uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
+	VM(rt).BeginUse()
+	defer VM(rt).EndUse()
 	return m.TotalAlloc + VM(rt).Heap().TotalAllocatedBytes()
 }
 
 // Live is how many bytes are alive on Go's heap and on that of rt, a
 // *quickjs.Runtime, once both have been collected.
 func Live(rt any) int64 {
+	VM(rt).BeginUse()
+	defer VM(rt).EndUse()
 	h := VM(rt).Heap()
 	h.CollectAll() // first: what it frees lets go of memory of Go's
 	runtime.GC()

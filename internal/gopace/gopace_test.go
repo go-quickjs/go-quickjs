@@ -2,6 +2,8 @@ package gopace
 
 import (
 	"math"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/metrics"
 	"testing"
@@ -312,5 +314,101 @@ func BenchmarkLook(b *testing.B) {
 	defer h.Close()
 	for b.Loop() {
 		h.Look(0, 0, true)
+	}
+}
+
+// Once the process is still, what is dead on Go's heap goes back to the system; while
+// it allocates, and where Go's collector is off, no cycle is asked for.
+func TestIdleProcessGivesBack(t *testing.T) {
+	// Serial: forces collections, in its children.
+	const child = "QUICKJS_TEST_IDLE_PROCESS"
+	if percent := os.Getenv(child); percent != "" {
+		idleProcess(t, percent)
+		return
+	}
+	for _, percent := range []string{"1000", "off"} { // no cycle comes for 50 MB
+		t.Run("GOGC="+percent, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestIdleProcessGivesBack$", "-test.count=1")
+			cmd.Env = append(os.Environ(), child+"="+percent, "GOGC="+percent, "GOMEMLIMIT=off", "GODEBUG=")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		})
+	}
+}
+
+var idleSink []byte
+
+// idleProcess is TestIdleProcessGivesBack in a process of its own.
+func idleProcess(t *testing.T, percent string) {
+	stats := func() (m runtime.MemStats) {
+		runtime.ReadMemStats(&m)
+		return m
+	}
+	garbage := func() {
+		for range 48 {
+			idleSink = make([]byte, mb)
+		}
+		idleSink = nil
+	}
+	runtime.GC()
+	garbage()
+	before := stats()
+	Idle(0)
+	for range 3 {
+		time.Sleep(idleWait / 2)
+		idleSink = make([]byte, 2*mb)
+	}
+	if n := stats().NumGC - before.NumGC; n != 0 {
+		t.Errorf("%d cycles while the process allocates", n)
+	}
+	Idle(0)
+	Idle(0)
+	time.Sleep(idleWait / 2)
+	if n := stats().NumGC - before.NumGC; n != 0 {
+		t.Errorf("%d cycles before it is known that the process is still", n)
+	}
+	if percent == "off" {
+		time.Sleep(idleWait)
+		if n := stats().NumGC - before.NumGC; n != 0 {
+			t.Errorf("%d cycles where the collector is off", n)
+		}
+		return
+	}
+	for end := time.Now().Add(20 * time.Second); stats().HeapReleased < before.HeapReleased+24*mb; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d MB given back, of 48 that are dead", (stats().HeapReleased-before.HeapReleased)/mb)
+		}
+	}
+	before = stats()
+	Idle(0)
+	time.Sleep(idleWait * 3 / 2)
+	if n := stats().NumGC - before.NumGC; n != 0 {
+		t.Errorf("%d cycles for another heap in the same spell", n)
+	}
+}
+
+func TestIdleDue(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                                  string
+		live, objects, scan, percent, dropped uint64
+		want                                  bool
+	}{
+		{"half as much again", 40 * mb, 60 * mb, 40 * mb, 100, 0, true},
+		{"a tenth", 40 * mb, 44 * mb, 40 * mb, 100, 0, false},
+		{"a small heap", mb, 4 * mb, mb, 100, 0, false},
+		{"much of a small heap", mb, 6 * mb, mb, 100, 0, true},
+		{"the collector is off", 40 * mb, 80 * mb, 40 * mb, math.MaxUint64, 0, false},
+		{"much to scan", 2048 * mb, 4000 * mb, 2000 * mb, 100, 0, false},
+		{"much with no pointers", 2048 * mb, 4000 * mb, 100 * mb, 100, 0, true},
+		{"values of a heap", 40 * mb, 41 * mb, 40 * mb, 100, 20 * mb, true},
+		{"small values of a heap", 40 * mb, 41 * mb, 40 * mb, 100, 2 * mb, false},
+		{"less than was alive", 40 * mb, 30 * mb, 40 * mb, 100, 0, false},
+	} {
+		if got := idleDue(c.live, c.objects, c.scan, c.percent, c.dropped); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

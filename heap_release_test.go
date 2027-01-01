@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"math/bits"
 	"os"
 	"runtime"
@@ -250,7 +251,7 @@ func TestDroppedRuntimeReleasesItsHeap(t *testing.T) {
 		if _, err := rt.Eval(fillHeap); err != nil {
 			t.Fatal(err)
 		}
-		return hostaccess.VM(rt).Heap().Base()
+		return apitest.Heap(rt).Base()
 	}()
 	if !mappedAt(t, base) {
 		t.Fatal("the heap is not mapped: the test tests nothing")

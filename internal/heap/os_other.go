@@ -37,3 +37,6 @@ func osCommit(mem []byte) error              { return nil }
 func osDecommit(mem []byte) error            { clear(mem); return nil }
 func osProtectReadOnly(mem []byte) error     { return nil }
 func osRelease(mem []byte) error             { return nil }
+
+// osDiscard keeps mem: it is Go's.
+func osDiscard(mem []byte) error { return nil }

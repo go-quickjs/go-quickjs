@@ -3,6 +3,7 @@ package stdlib
 import (
 	"bytes"
 	"io"
+	"runtime"
 	"strings"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -30,6 +31,8 @@ type buffers struct {
 // where none sees them.
 func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
 	r := hostaccess.VM(rt)
+	r.BeginUse()
+	defer r.EndUse()
 	var err error
 	get := func(v vm.Value, name string) vm.Value {
 		if err == nil {
@@ -238,6 +241,8 @@ func isBuffer(r *vm.Runtime, v vm.Value) bool {
 	if r == nil || !v.IsObject() {
 		return false
 	}
+	r.BeginUse()
+	defer r.EndUse()
 	switch r.ObjClass(v.Object()) {
 	case vm.ClassArrayBuffer, vm.ClassTypedArray, vm.ClassDataView:
 		return true
@@ -245,9 +250,16 @@ func isBuffer(r *vm.Runtime, v vm.Value) bool {
 	return false
 }
 
+// valueIsBuffer is isBuffer of what a host has, which is kept until isBuffer is done.
+func valueIsBuffer(v quickjs.Value) bool {
+	is := isBuffer(hostaccess.ValueVM(v), hostaccess.Unwrap(v))
+	runtime.KeepAlive(v)
+	return is
+}
+
 // bytesOf is the bytes of the buffer or view v, those it is looking at and not
 // a copy, and whether v is one. One whose memory is gone has none.
 func bytesOf(v quickjs.Value) ([]byte, bool) {
 	b, ok := v.Bytes()
-	return b, ok || isBuffer(hostaccess.ValueVM(v), hostaccess.Unwrap(v))
+	return b, ok || valueIsBuffer(v)
 }
