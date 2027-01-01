@@ -141,8 +141,7 @@ A runtime made with it compiles every script, module, program and eval for a
 debugger: each statement, each loop's test, a `for` loop's update and a
 `for`-`of` or `for`-`in` head is a place the code can stop. The program runs:
 
-- **in the interpreter only,** without the tier that turns a function's
-  bytecode into closures;
+- **in the interpreter only,** also where the runtime is made `WithJIT`;
 - **with a test at each statement,** until a debugger asks to stop somewhere.
 
 It takes 1.1 to 1.5 times as long as it would otherwise, and with any

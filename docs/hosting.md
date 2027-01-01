@@ -100,7 +100,8 @@ A runtime keeps memory for what its script is to allocate next, and garbage unti
 its next full collection. One that is left alone does not keep them for long: eight
 to sixteen seconds after its last call a goroutine of the engine's collects it whole and
 gives the free memory back, if the script has allocated a megabyte or more since
-that was last done. So does one whose calls do little, as a timer's each second. A
+that was last done, and an eighth of what it has in use; about two minutes after it,
+if less. So does one whose calls do little, as a timer's each second. A
 runtime that waits in an event loop, or in a pool, needs nothing of the host for
 that, and costs nothing while it waits: no goroutine and no timer is left once it
 has been collected. Where the whole process is still, Go's collector is run once
@@ -129,156 +130,55 @@ requests that follow each other closely.
 
 ## A runtime on a CPU of its own
 
-Go's collector marks while the program runs. With cores to spare, that work
-runs on them and a script hardly notices it. A host that gives each runtime one
-CPU -- a prefork server of single-threaded processes, or a container with one
--- has none to spare: marking shares the thread with the script, and a cycle's
-marking took 12 ms rather than 1.5, so that the script runs under the write
-barrier for much of its time. Rendering a React page, the collector is marking
-for 42% of a render at `GOMAXPROCS=1` and 10% on 32 cores. Two settings change
-that, and neither needs anything of the engine; an option of the engine's,
-below, does it for a runtime.
+A host may give each runtime one CPU: a prefork server of single-threaded
+processes, or a container with one. Two collectors work there. The runtime's own
+collects what the script made, on the runtime's goroutine however many CPUs there
+are ([The collector's pace](embedding.md#the-collectors-pace)). Go's marks what is
+on Go's heap while the program runs, on a CPU that is idle, and with one CPU on the
+script's.
 
-Collect between requests, which is the better of the two: turn the collector's
-pacing off, collect when no request is waiting, and keep a memory limit, so
-that a request that outgrows it is still collected.
+The second needs no setting. Little of what a script makes is on Go's heap:
+a render of a 107 KB page by React 18 puts 59 KB there, 97 with the JIT, so that a
+cycle of Go's came once in 35 renders, and once in 55 with the JIT, and took about
+a millisecond of CPU. 800 renders after 200 to warm up, one process on one CPU of a
+Threadripper PRO 9985WX, against Go's default, medians of three runs, all but the
+first row's with `WithGCYield(false)`, for which see below:
 
-```go
-debug.SetGCPercent(-1)
-debug.SetMemoryLimit(512 << 20)
-
-for served := 1; ; served++ {
-    handle(<-requests, rt)
-    if served%4 == 0 {
-        runtime.GC()
-    }
-}
-```
-
-Or, with no change to the host's code, make every collection stop the world,
-by `GODEBUG=gcstoptheworld=1` in the process's environment: a script is paused
-while the collector marks, and never runs under the barrier.
-
-One process, `GOMAXPROCS=1`, 800 renders of a 107 KB page by React 18:
-
-| | With the JIT: a second | median | 99th percentile | Without: a second | median | 99th percentile |
-|---|---|---|---|---|---|---|
-| Go's default | 94 | 10.4 ms | 21.8 ms | 64 | 15.8 ms | 24.8 ms |
-| `gcstoptheworld=1` | 107 | 9.6 ms | 18.3 ms | 75 | 13.2 ms | 21.3 ms |
-| `runtime.GC()` after each | 98 | 8.5 ms | 16.3 ms | 74 | 12.0 ms | 20.6 ms |
-| `runtime.GC()` after every fourth | 111 | 8.6 ms | 16.3 ms | 80 | 12.0 ms | 20.7 ms |
-
-How often is the host's to choose: fewer collections take less time and more
-memory. On this page, which allocates 5 MB a render, collecting after every
-fourth took a heap of 33 MB against the default's 23 without the JIT, and the
-same 47 MB with it. A collection after each request is the simplest, and the
-heap the smallest, at the price of a whole cycle for each.
-
-Neither is for a process with more than one CPU, or more than one runtime:
-
-- Stopping the world on 32 cores took 3% longer than Go's default.
-- A collection is the process's, so stopping the world stops every runtime in
-  it. Thirty-two runtimes on one CPU, in test262's runner, kept taking each
-  other's turns: a test that finishes in moments had waited 30 seconds.
-
-The engine has a third way, for a runtime rather than the process: have it
-wait (`WithGCYield`), and when the runtime finds the collector marking -- at an
-interrupt check, or where the JIT's code returns to Go -- it sleeps until the
-marking is done, and Go marks with the idle CPU at full speed. The script
-pauses for a mark phase, as under `gcstoptheworld=1`, and no other goroutine
-is stopped. On a Ryzen 9 at `GOMAXPROCS=1`, Go's default, `gcstoptheworld=1`
-and `WithGCYield(true)`:
-
-| | Go's default | `gcstoptheworld=1` | `WithGCYield(true)` | its longest wait |
-|---|---|---|---|---|
-| V8 suite | 736 ms | 634 ms | 649 ms | 20 ms |
-| V8 suite, with the JIT | 439 ms | 378 ms | 388 ms | 20 ms |
-| A React render (`v8bench -bench ssr`) | 631 ms | 542 ms | 563 ms | 19 ms |
-| The same, with the JIT | 683 ms | 596 ms | 611 ms | 12 ms |
-
-It wins only while the CPU would otherwise be idle. Beside a goroutine that
-spins, the CPU goes to that goroutine while the runtime waits, the marking
-goes on at a quarter of the CPU, and the runtime waits that much longer: the V8
-suite took 12% longer with `WithGCYield(true)` than without it, and a single
-wait up to 115 ms. It does nothing at more than one CPU.
-
-So a runtime waits by default, but watches its waits for that cost, by Go's
-own accounts. How long a wait takes tells nothing: Go's idle mark
-worker does not look for timers, so a waiting runtime's sleep returns only when
-the worker stops -- at the marking's end, or when Go preempts it after 10 ms,
-as it does a goroutine holding the CPU. Alone on a Ryzen 9 9950X3D2, one poll
-lasted the rest of a mark phase, up to 22 ms; beside a spinning goroutine, 8
-to 28 ms.
-What Go did with the CPU meanwhile tells: it marks with an idle CPU, or
-leaves it idle, only while no goroutine is runnable, so either while the
-runtime waited (`/cpu/classes/gc/mark/idle` and `/cpu/classes/idle` in
-`runtime/metrics`) proves the CPU was free. Beside a spinning goroutine it was
-free for none of any wait, on Windows and Linux. Alone, the idle marking by
-itself was often near none -- at one CPU, Go's fractional mark worker, which
-runs whatever else wants the CPU, often did the marking and the CPU then sat
-idle until the phase ended -- but with its idle time, the CPU was free for a
-quarter to all of every 32 ms of waiting over five suites' runs.
-
-Once the process's waits add up to 32 ms, the CPU free for under an eighth of
-them has found it taken. The process's runtimes then stop waiting for the 8
-mark phases after, twice as many after each further such finding up to 64,
-and try again, so that a goroutine that stays costs about 32 ms of waiting in
-65 phases; a finding that the CPU was free puts the backoff back at 8. A
-process pays its first 32 ms beside such a goroutine before it knows -- the
-cost of the probe. Short processes feel it most: beside a spinning goroutine
-at one CPU, a fresh process running two bundles (`v8bench -bench fresh`) took
-3.7% longer than not waiting, against 15.9% for `WithGCYield(true)`; the V8
-suite 2.3% against 25.4%. The
-waits are summed, not judged one by one, because Go measures the CPU's time
-with its own clock, which on Windows moves every 15.6 ms unless a program asks
-for more, and adds a phase's idle time to its accounts only at the next
-phase's end: alone, single waits of up to 20 ms read no free time, while sums
-of 24 ms or more always read some, and a goroutine holding the CPU leaves none
-however the clock moves. The runtime measures its waits with the performance
-counter on Windows. The backoff is the process's, not each runtime's: a
-runtime made beside a busy goroutine takes it up rather than waiting as long
-again. It does not wait where `GODEBUG=gcstoptheworld` stops the world already.
-`WithGCYield(true)` waits regardless, for a process that gives its one CPU to
-one runtime at a time; `WithGCYield(false)` never waits, as
-`qjs --no-gc-yield` does.
-
-Waiting also tightens Go's pacing. While the runtime waits, the script
-allocates nothing during the marking, so the heap ends a mark phase where it
-began it (42 to 42 MB, against 45 to 55 MB without waiting), and Go sets the
-next goal at twice what is live rather than twice what is live and what the
-script allocated meanwhile. The peak heap is lower, and the cycles come more
-often and mark less each. At one CPU, with the JIT, on a Ryzen 9 9950X3D2:
-
-| | cycles, without waiting / waiting | MB marked, all cycles, without / with |
+| | Renders a second | With the JIT |
 |---|---|---|
-| fresh bundles | 50 / 67 | 1201 / 1198 |
-| Are We Fast Yet | 101 / 142 | 2972 / 2940 |
-| A React render | 13 / 15 | 160 / 154 |
-| Octane | 12 / 13 | 1395 / 1542 |
+| Go's default | 133 | 280 |
+| `GODEBUG=gcstoptheworld=1` | 133, -1% | 281, 0% |
+| `runtime.GC()` after each | 123, -8% | 215, -23% |
+| `runtime.GC()` after every fourth | 130, -2% | 231, -17% |
+| the runtime's `GC()` after each | 123, -8% | 279, 0% |
+| the runtime's `GC()` after every fourth | 130, -2% | 296, +6% |
 
-Where most of the heap dies between cycles, the marking adds up to the same;
-where a large live heap stays, an extra cycle marks it once more, as in
-Octane's.
+What a host can move out of its requests is the runtime's own collection, by
+`Runtime.GC` where no request waits. After each request that costs more than it
+saves, or as much, for it also gives back the memory that the next one takes again.
+What Go's collector takes beyond this is for the host's own data, and `GOGC` is for
+that. But do not turn it off to spare a script the marking: its cycles find what the
+script's dead objects had on Go's heap, and the values the host has dropped.
 
-So a single benchmark's figure can move either way while the total gains, with
-where a cycle falls. In the V8 suite at one CPU, RegExp's row took 10% longer,
-its own runs unchanged, because the cycle that had fallen after it fell inside
-it once EarleyBoyer's cycles, 29% faster, ended sooner. On a Ryzen 5 3600,
-Splay's row moved in one build and not in another. In the first it took 141 to
-167 ms waiting, against 113 to 125 ms without: a cycle that had fallen after
-Splay, when its tree was dead, fell inside it and marked the whole tree, 68
-MB. In the second, with the JIT's calls of Go taking their fast way, it was
-level (144.2 ms, against 143.4), and the suite took 5.6% less time (424.4 ms,
-against 449.8). Splay run on its own was not slower (a median of 181 ms
-waiting by default and 185 ms always, against 204 ms without). Octane, where
-waiting marked 10% more in all, took 4.8% less time on the 3600 (4950 ms,
-against 5197), its rows moving both ways with where the cycles fell --
-EarleyBoyer 57% faster, Splay 46% slower -- and its long benchmarks run on
-their own were not slower (Gameboy 969 to 977 ms, against 987 to 994; zlib
-2329 to 2424, against 2412 to 2429).
+`WithGCYield` has a runtime at `GOMAXPROCS=1` wait while Go's collector marks, so
+that it marks at full speed, and without the option a runtime waits so where
+nothing else wants the CPU. `WithGCYield(false)`, and `qjs --no-gc-yield`, never
+wait. A cycle's marking, a millisecond or two of work, then goes on beside the
+script for 10 to 20 ms on Linux and up to 80 on Windows, with a quarter of the CPU,
+and the script stores each pointer through Go's write barrier meanwhile. The same
+renders on one CPU of a Ryzen 9 9950X3D2 under Windows, whose clock steps by half a
+millisecond there, medians of seven runs:
 
-`GOGC` trades in the same way, more plainly: `GOGC=400` took 20% off fifty
-renders at one thread, and the peak heap went from 60 MB to 136.
+| | Renders a second | 99th percentile | Longest |
+|---|---|---|---|
+| waits, the default | 159 | 8.0 ms | 8.8 ms |
+| never waits | 155 | 11.5 ms | 12.9 ms |
+| waits, with the JIT | 342 | 5.0 ms | 6.3 ms |
+| never waits, with the JIT | 307 | 5.5 ms | 8.0 ms |
+
+On Linux the renders a second were the same with the wait and without. So the wait
+stays, by the rule above. The option is deprecated and goes in v0.52.0, and
+`--no-gc-yield` with it.
 
 ## The JIT's baseline tier
 

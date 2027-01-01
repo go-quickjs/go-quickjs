@@ -102,8 +102,8 @@ target the project builds (`TestHeapBuildsEverywhere`), since those of
    objects, and stops at every old object. What it reaches becomes old, where
    it lies.
 4. Lines with nothing marked in them are free for new objects.
-5. When the bytes in use have doubled, a *major collection* marks everything
-   from the roots, old objects too.
+5. When the bytes in use are two to three times what the last one left, a
+   *major collection* marks everything from the roots, old objects too.
 
 ### Glossary
 
@@ -294,9 +294,10 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   which a process that does nothing makes one every two minutes, the goroutine
   of the cleanups looks at the heaps that keep such memory (`lookAtWarm`), and
   gives back what its heap has not touched for ten seconds. This and the piece
-  before are all that another goroutine does to a heap: the list of these spans has a lock,
-  no object lies in them, and what else there is to account for waits for the
-  heap to look for room or to collect (`settleWarm`,
+  before are all that another goroutine does to a heap while the host may be in it
+  (an [idle collection](#a-collection-while-the-host-is-away) has it alone): the list
+  of these spans has a lock, no object lies in them, and what else there is to
+  account for waits for the heap to look for room or to collect (`settleWarm`,
   `TestIdleWarmMemoryGoesBack`, `TestWarmMemoryGivenBackInUse`).
 - A chunk's blocks are made one by one as they are first used, the lowest
   first (`Heap.makeBlock`), so that a heap of a few blocks writes no header
@@ -629,8 +630,9 @@ few that a script gives a name, a prototype or a home object.
 - `rootcheck -shares` ([tools](tools.md#rootcheck)) lists every write into such
   data that is not to a function's own, and every comparison of two of their
   addresses; its test holds the lists to those that are in order, each with its
-  reason. A heap that checks itself compares every template's shared data, at
-  each collection, with what a new function has (`verifyShared`).
+  reason. A heap that checks itself compares every template's shared data with
+  what a new function has (`verifyShared`), at each major collection and at the
+  minor ones [that check](#caches).
   `TestSharedFunctions` and `TestJITSharedFunctions` tell two functions of a
   template apart in each way a script can, in every tier.
 
@@ -998,8 +1000,9 @@ flag and a mark for the major collection
 5. The running realm, the runtime's first one and those a call will return to
    are visited at every collection, minor ones too. The first of them needs no
    touch: native code writes its fields. `pushRealm` and `popRealm` alone
-   change the running realm. They touch the one they leave, so what native code
-   wrote there is seen after (`TestHeapRealmSwitch`).
+   change the running realm. They touch both: the one they leave so that what
+   native code wrote there is seen after (`TestHeapRealmSwitch`), the other
+   since it is written from then on.
 6. **A number held over a safepoint is a root.** A cache that names a shape
    does not keep it, so code that takes a number from one and then runs script
    could store the number of another shape. Where a pointer to a record's
@@ -1056,8 +1059,12 @@ A minor collection frees young objects alone, so it looks only at the caches
 that took one since the last: the store lists them in `youngCaches`
 ([weak_caches.go](../internal/vm/weak_caches.go)). A major one looks through
 every cache of the templates that live. A heap that poisons makes the full
-search before each minor too, and panics where a cache names a young object and
-is not listed (`checkCachesListed`).
+search before a minor too, and panics where a cache names a young object and
+is not listed (`checkCachesListed`). It does so before each one, but in a
+program with 512 functions or more, where the checks would take most of the
+time: such a program makes each check that goes over all functions at one of so
+many of its minor collections, drawn anew each time (`checksAll`). A heap under
+stress makes them all.
 
 **A shape such a cache knows an object by lives as long as its prototype does
 without it** (`askCachedShapes`, `keepCachedShapes`), as does what the JIT's
@@ -1079,7 +1086,7 @@ parked, a function's learning as it takes a reference, a pool as it is filled
 or given an object back -- and the minor marks and sweeps what is listed. Its
 work so does not grow with the functions compiled
 (`TestJITMinorLooksAtYoungAlone`). A heap that poisons walks all of it before
-each minor and panics where a young object is in what is not listed, and the
+the minors that check and panics where a young object is in what is not listed, and the
 verifying walk of `VerifyMinor` visits all of it (`TestJITUnlistedIsFound`).
 
 **What the JIT keeps is told of where it is written.** The lists serve an open mark
@@ -1696,8 +1703,9 @@ waits for the other over a channel (`TestHeapEntriesFromAnyGoroutine`).
 
 A collection comes as a script allocates or a call ends, so that a runtime nobody
 calls would keep what its script let go of last. It is therefore collected on a
-timer's goroutine ([idle.go](../internal/vm/idle.go)), the one use of a heap by
-another goroutine than its runtime's.
+timer's goroutine ([idle.go](../internal/vm/idle.go)). But for the memory of dead
+large objects that is [given back](#reserving-and-committing) it is the one use of a
+heap by another goroutine than its runtime's.
 
 **A word says who has the runtime** (`idleState.use`). The host has it from its
 outermost entry to that entry's end, whatever the entry waits for: a function of the
@@ -2272,8 +2280,7 @@ that the pause is that of the two together and not of the whole heap. Everything
 else of a major collection, the sweep among it, is made at once at the end. A small
 heap is marked at a stroke all the same (below), and so is every one where
 `heap.Config`'s `Steps` is not on: `QJS_GC_STEPS=0` has a process's runtimes do so,
-to compare the two, and to tell whether a fault is the steps'. Where a test names a
-case to run before a default like this one changes, it is run then.
+to compare the two, and to tell whether a fault is the steps'.
 
 What it is for is the longest time a script stands still. `internal/cmd/v8bench/pauses`
 times each turn of a small request's work beside records that live; on a Ryzen 9
@@ -3397,9 +3404,10 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    what that reaches the steps must have reached (`checkSteps`); how much more
    they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
    the [table](#marking-in-steps), CI jobs all the VM's short tests, and those
-   of the packages around the engine. Two jobs have marks made at a stroke
-   (`QJS_GC_STEPS=0`), one for the interpreter and one for the JIT, as every small
-   heap's are, and large ones' too where memory is short.
+   of the packages around the engine. The interpreter's suite with the newest Go
+   and the JIT's on a CPU without AVX have marks made at a stroke
+   (`QJS_GC_STEPS=0`), as every small heap's are, and large ones' too where memory
+   is short.
 9. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
    entry that ends with more held than it began with, in every test.
 
@@ -3424,7 +3432,7 @@ What no run finds, a check of the code may:
   reference from a number, so an object it finds could not be moved.
   [Filling the gaps](#allocation) does part of what moving would.
 - **Parallel marking,** and a sweep in steps. [Marking in steps](#marking-in-steps)
-  is made on the runtime's own goroutine, and is off by default.
+  is made on the runtime's own goroutine, beside no script.
 - **WebAssembly's structs and arrays in this heap.** They would be small
   objects of it, a minor collection would free the young ones, and the
   [walk](#webassembly) and the table of traced references would go. A

@@ -92,6 +92,7 @@ compiles lazily.
 how many properties it will be given, a constructor's body is walked for the
 ones it assigns to `this` -- so the properties' slots travel in the object's
 own allocation rather than being a second one -- and an array literal knows its
-length, so its element storage is made once, at that size. A closure is the
-function object in the engine's heap and one allocation of Go's, its function
-data, the closure and the bindings it captures laid out together.
+length, so its element storage is made once, at that size. A closure is one
+object in the engine's heap, with the bindings it captures in it; what is the
+same for every function made by the same code -- its name, its length, the code
+itself -- they share, until a script changes it for one of them.

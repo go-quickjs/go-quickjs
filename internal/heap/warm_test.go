@@ -215,8 +215,8 @@ func TestTrimmedAside(t *testing.T) {
 		running = w.aside
 		w.mu.Unlock()
 	}
-	if w.gone == nil {
-		t.Error("nothing went back on another goroutine")
+	if !h.givesBackAside() {
+		t.Error("the heap leaves nothing to another goroutine")
 	}
 	h.cage.settleWarm()
 	if got, want := h.cage.committedBytes, atOnce.cage.committedBytes; got != want {
@@ -299,28 +299,36 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 }
 
 // TestWarmMemoryIsLookedAt: a cycle of Go's has the heaps with warm memory
-// looked at, and the look after it comes with the next cycle.
+// looked at, and the look after it comes with the next cycle. A look is known by
+// the uses of the memory it has seen, not by its time: one that finds no use since
+// the last leaves the time as it was, and so does one in the same tick of a coarse
+// clock.
 func TestWarmMemoryIsLookedAt(t *testing.T) {
 	// Serial: it forces collections of Go's.
 	unfenced(t, "it keeps no memory for its next use")
 	h := warmed(t, nil)
-	seen := func() time.Time {
-		h.cage.warm.mu.Lock()
-		defer h.cage.warm.mu.Unlock()
-		return h.cage.warm.since
-	}
-	for range 2 {
-		was := seen()
-		for end := time.Now().Add(20 * time.Second); seen().Equal(was); {
+	w := &h.cage.warm
+	for round := range 2 {
+		if _, err := h.AllocRawArray(4 << 20); err != nil { // of the warm memory
+			t.Fatal(err)
+		}
+		looked := func() bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.seen == w.uses
+		}
+		for end := time.Now().Add(20 * time.Second); !looked(); {
 			if time.Now().After(end) {
-				t.Fatal("nothing has looked at the heap's warm memory after Go's cycles")
+				warmCages.Lock()
+				asked, cages := warmCages.asked, len(warmCages.list)
+				warmCages.Unlock()
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				t.Fatalf("round %d: nothing has looked at the heap's warm memory after Go's cycles: %d bytes, listed %v, seen %d of %d uses, last looked at %v; a look is asked for: %v, of %d heaps",
+					round, w.bytes, w.listed, w.seen, w.uses, w.since, asked, cages)
 			}
 			runtime.GC()
 			time.Sleep(time.Millisecond)
-		}
-		// Touched, so that the next look sets the time again.
-		if _, err := h.AllocRawArray(4 << 20); err != nil {
-			t.Fatal(err)
 		}
 	}
 }

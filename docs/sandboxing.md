@@ -53,12 +53,26 @@ with the whole of the other, which it keeps; a shorter one is copied:
   left less than a 32nd of it free four times in a row is stopped, though what
   it asked for last would fit: each measurement would come a few allocations
   after the one before.
-- The runtime lets its heap grow past what is live before it collects, and
-  moves no object. A script stopped at a 64 MB limit had taken the process to
-  100-175 MB on the way, whether it filled arrays with objects, strings,
-  closures or a map's entries, and to 200-230 MB where it kept one small
-  object or string of the twenty it made and dropped the others. Size a host
-  by what its scripts take.
+- The process takes more than the limit, which counts what is alive and not the
+  pages that hold it. The runtime lets its heap grow before it collects, moves
+  no object, so that a small one can keep the 128 bytes it lies in, and
+  measures the heap with lists of its own. Fifteen scripts, each stopped at a
+  limit of 64 MB, on Linux and Windows, with the JIT and without, had taken the
+  process to:
+
+  | The script | The process's peak |
+  |---|---|
+  | fills an array with objects, arrays, strings, numbers, closures or buffers, or a `Map` | 80-230 MB |
+  | keeps one small object or string of the twenty it makes, and drops the others | 120-225 MB |
+  | the same with objects, where it makes 20,000 before it drops any | 240-345 MB |
+  | gives one object a property under each of 600,000 names | 250-320 MB |
+
+  So five times the limit is the worst that was found, and no bound: size a
+  host by what its scripts take.
+- A small object, a string or a short array takes about half of what it did up
+  to v0.50, and the limit counts what they take: a script can hold about twice
+  as many under the same one. A host that wants what a limit allowed before can
+  halve it.
 - `GOMEMLIMIT` (`runtime/debug.SetMemoryLimit`) is a goal for the process, not
   a bound: near it Go's collector and the runtimes' run sooner, but what is
   alive may pass it. To bound the process, use what the system has for it.

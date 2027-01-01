@@ -10,13 +10,13 @@
 # runs all the same.
 # The times need no upkeep but where the shards' jobs no longer take about as
 # long, or a run names a test as over its time (testslow's -budget).
-TestJITLegacyKeptArguments 150
+TestJITLegacyKeptArguments 150 own
 TestNativeCageBase 105
 TestJITCompileLinear 111 big own
 TestJITTailGiveKeepsOperands 92 own
 TestJITArgumentsOutRandom 79 own
 TestBaselineRoutinesGenerated 77 source
-TestJITDepthLimitInlined 76
+TestJITDepthLimitInlined 76 own
 TestStrAppendRandom 68 big
 TestDueCallbacksStayNative 64 own
 TestJITOperators 61 own
@@ -29,7 +29,7 @@ TestJITCallsKeepOperands 49 own
 TestJITPollSpares 47
 TestJITMeterLimitAtPoll 45 own
 TestStressedPrograms 45
-TestJITCallStateLiveInSets 43
+TestJITCallStateLiveInSets 43 own
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
 TestEdgeClockFallsByEdgesRun 39
@@ -49,72 +49,72 @@ TestIntendedInlining 26 source
 TestJITBreakingUses 26
 TestJITRegStressAgrees 26 own
 TestJITCallStatesBigInts 26 big own
-TestJITDepthLimitOrdinaryStack 26
+TestJITDepthLimitOrdinaryStack 26 own
 TestJITRegCallRoom 25 own
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
-TestJITBindingCopies 24
-TestJITDepthLimitViews 23
+TestJITBindingCopies 24 own
+TestJITDepthLimitViews 23 own
 TestJITLoopCallbackOwnName 23 own
-TestJITAnswerUnderAView 21
+TestJITAnswerUnderAView 21 own
 TestJITCursorTakenAgain 21 own
 TestJITC2CountsExactly 20
 TestJITLoweringsOnlyInRoom 20
 TestJITFrameRoomAtLoopStart 19 own
 TestBridgeStackClosureHeld 18
-TestJITLoopCallbackOwnNameRandom 18
-TestJITLegacyArgumentsForms 18
+TestJITLoopCallbackOwnNameRandom 18 own
+TestJITLegacyArgumentsForms 18 own
 TestJITLearnsScratchOperands 18 own
-TestAsmJITInlinedExits 17
+TestAsmJITInlinedExits 17 own
 TestJITSuperRetry 17 own
 TestRegNativeLinked 17
 TestJITProtoElementsMidLoop 17
 TestJITRegExpFillsCaptures 17 own
 TestJITRehomeAtPolls 16 own
 TestTypedArrayFromEndlessIterable 16 big
-TestJITSpreadCallRandom 16
+TestJITSpreadCallRandom 16 own
 TestBaselineStress 16
 TestJITCallStatesPastRecords 15 own
 TestJITCompareNumbersAfterOtherKinds 15 own
 TestJITFinallyScope 15 own
-TestJITFrameSlotsUnderALimit 15
+TestJITFrameSlotsUnderALimit 15 own
 TestJITParkedPoolsOfInlinedCallees 15 own
 TestJITCompilesOnceForManySites 15
 TestCallbacksCollect 15
 TestArrayRoomRandom 14
 TestJITCellsBack 14 own
-TestJITCodeIsOfItsFunctionsRealm 14
+TestJITCodeIsOfItsFunctionsRealm 14 own
 TestJITExoticSites 14 own
 TestJITGenLevelReadsGeneratorLevelsAlone 14
 TestJITIdleBurstsCompile 14 own
-TestJITInlinedCalleesFunction 14
+TestJITInlinedCalleesFunction 14 own
 TestJITPrototypeElementUnderNumberLoop 14
-TestJITKeepCellsRecursionDepth 14 big
-TestJITUnmadeClosureLeftOut 14
+TestJITKeepCellsRecursionDepth 14 big own
+TestJITUnmadeClosureLeftOut 14 own
 TestJITCallThroughAndDirect 13
 TestJITDeepTailLeafViaGeneric 13
 TestJITNumberElemsTurnUnderLoop 13
-TestJITGeneratorUnderLoopFrames 13
+TestJITGeneratorUnderLoopFrames 13 own
 TestJITArrayRoomRandom 12
-TestJITCompareLeftToItsExit 12
+TestJITCompareLeftToItsExit 12 own
 TestJITDifferentialRandom 12 alone
-TestJITLoopCallbackShown 12
+TestJITLoopCallbackShown 12 own
 TestJITOperatorSweep 12
 TestNoReferenceInFuncValues 12
 TestJITHeapSamplerStacks 12
 TestJITLongCodeCompilesARM64 11 big own
-TestJITSpreadCallWaysOut 11
+TestJITSpreadCallWaysOut 11 own
 TestBaselineTieredStress 10
 TestJITArrowGetterAgrees 10 own
 TestJITLiteralsUpvalueAddsPushes 10
-TestJITOperandOrder 10
+TestJITOperandOrder 10 own
 TestJITSpillMoreCompiles 10 own
 TestNumberFormattingMatchesExactDigits 10
 TestEveryBuiltinAsCallbackCollects 10
 TestBridgeTailKeptArguments 9
 TestJITCapturedBindingsFoundAgain 9 own
 TestJITCompareKeepsOperands 9 own
-TestJITPlainLoopAfterGenerators 9
+TestJITPlainLoopAfterGenerators 9 own
 TestJITRegLongFrameApart 9 own
 TestJITTruncatedIntArithmetic 9 own
 TestJITRetriedLoopJudgedInRunsFromTheStart 9
@@ -124,36 +124,37 @@ TestJITArgumentsElementWrites 8 own
 TestJITCallStatesPastGenerators 8
 TestJITCapturedOfDroppedCallee 8 own
 TestJITCompileInARunGoesOnApart 8 own
-TestJITEarlyResult 8
+TestJITEarlyResult 8 own
 TestJITFrameSlotsWhole 8
-TestJITFunctionsInScopes 8
-TestJITTurnBindings 8
+TestJITFunctionsInScopes 8 own
+TestJITTurnBindings 8 own
 TestDroppedRuntimesOfALargeHost 8
 TestJITEndedLevelIsNoView 8
-TestJITLoopFrameReceiver 8
-TestJITComparePlain 7
+TestJITLoopFrameReceiver 8 own
+TestJITComparePlain 7 own
 TestJITCompileWork 7 big own
-TestJITFrameFunctions 7
+TestJITFrameFunctions 7 own
 TestJITFrameGivenBetweenLikes 7
 TestJITLongCode 7 big own
-TestJITRegExpGlueMatchSplitSearchSemantics 7
-TestJITTypedOwnLength 7
+TestJITRegExpGlueMatchSplitSearchSemantics 7 own
+TestJITTypedOwnLength 7 own
 TestStringCutLoopStaysLinear 7
 TestBaselinePieceRoom 7
 TestLengthRaisedOverRoom 7
-TestJITAssignedParameterCopied 6
-TestJITCallStateLive 6
-TestJITClosuresOfOneCode 6
+TestJITGatherStopped 7 own
+TestJITAssignedParameterCopied 6 own
+TestJITCallStateLive 6 own
+TestJITClosuresOfOneCode 6 own
 TestJITCompactFrameCells 6
 TestJITEntryChecksInlinedRoom 6 own
 TestJITGlobalCellsEqualWrites 6
 TestJITGoEnteredRunsAreLoopFrames 6
-TestJITKeyedGetterFinishedByGo 6
-TestJITLoopStateOfGivenFrames 6
-TestJITNewTargetBelowTop 6
-TestJITPrivateAccessors 6
+TestJITKeyedGetterFinishedByGo 6 own
+TestJITLoopStateOfGivenFrames 6 own
+TestJITNewTargetBelowTop 6 own
+TestJITPrivateAccessors 6 own
 TestJITRealmsHaveTheirOwnCode 6 own
-TestJITRegExpGlueReplaceSemantics 6
+TestJITRegExpGlueReplaceSemantics 6 own
 TestJITSpillMore 6 own
 TestStringCutsUnderALimit 6
 TestJITCodeLetsClassesGo 6
@@ -163,9 +164,9 @@ TestBridgeStackClosureHeldTail 5
 TestJITBigLeaf 5
 TestJITContextFrameKinds 5
 TestJITDeepTailCalls 5 own
-TestJITDepthLimitContextsGivenBack 5
+TestJITDepthLimitContextsGivenBack 5 own
 TestJITDifferentialCallbacksRandom 5 alone
-TestJITFunctionNamedAsMappedParameter 5
+TestJITFunctionNamedAsMappedParameter 5 own
 TestJITLazyConstructionByDefault 5
 TestJITLevelWordsAfterNestedCalls 5
 TestJITRegArrowsOfArrowsThis 5 own
@@ -180,8 +181,11 @@ TestJITArgumentsObjectReads 5
 TestJITInt32Phis 5
 TestJITStrAppendRandom 5
 TestJITKeptArgumentsRandom 5
-TestJITLengthLearnedAgain 5
+TestJITLengthLearnedAgain 5 own
 TestJITManyArgumentsPastKeep 5
+TestJITConstructionKeepsWhatItOverwrites 5 own
+TestJITViewlessCalls 5 own
+TestJITFactsAgree 5 own
 TestJITAddNumbersOfStringSites 4
 TestJITCallStatesShared 4 own
 TestJITCompareStubs 4 own
@@ -189,9 +193,9 @@ TestJITDensify 4 big own
 TestJITDifferentialKeptRandom 4 alone
 TestJITExpandedFrameKinds 4
 TestJITFramesLeave 4 own
-TestJITGeneratorsAmongLevels 4
+TestJITGeneratorsAmongLevels 4 own
 TestJITKeepCellsLetGo 4 own
-TestJITLearningOracle 4
+TestJITLearningOracle 4 own
 TestJITLiteralHoldsWhatItReplaces 4 own
 TestJITRegArgumentsInlined 4 own
 TestJITRegCalledClosures 4 own

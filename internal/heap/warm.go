@@ -24,10 +24,11 @@ import (
 // system to take it.
 //
 // These two are the only things done to a heap by another goroutine than its
-// runtime's. They touch the list of the warm spans, under its lock, and
-// memory in which no object lies. What else there is to account for they leave
-// to the heap, in gone, which the heap takes up as it next looks for room or
-// collects (settleWarm).
+// runtime's while the runtime may be in use; an idle runtime's collection
+// (package vm's idle.go) has the heap alone. They touch the list of the warm
+// spans, under its lock, and memory in which no object lies. What else there is
+// to account for they leave to the heap, in gone, which the heap takes up as it
+// next looks for room or collects (settleWarm).
 
 // warmIdle is how long a heap neither takes warm memory nor adds to it before
 // that goes back.

@@ -164,7 +164,7 @@ hour.
 ### WebAssembly
 
 The wasm engine is held to the WebAssembly specification's own suites, which
-CI's `wasm-spec` job checks out at pinned commits, WebAssembly/spec
+CI checks out at pinned commits, WebAssembly/spec
 [`f3268fa9`](https://github.com/WebAssembly/spec/commit/f3268fa9dcb7d3a60d09546e743e7281e75cddb0)
 and WebAssembly/threads
 [`cc535ada`](https://github.com/WebAssembly/threads/commit/cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0):

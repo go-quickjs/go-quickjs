@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Under a stress (QJS_JIT_STRESS) a test that .github/vm-stress-times.txt
@@ -20,8 +18,9 @@ import (
 // the same as the stress is told from one that sets nothing, or a part. One of
 // them is the background's number of checks, which says nothing to a stress
 // without it: a test that would leave a runtime compiling in the background is
-// found under any stress. A runtime the collector has by then is not seen, nor
-// one that made its JIT's state before the test set its stress.
+// found under any stress. Each runtime is kept until its test or subtest ends, so
+// that none the collector would have had by then goes unseen. One that made its
+// JIT's state before the test set its stress is not told from another.
 func init() {
 	if jitStressDefault == (jitStressConfig{}) {
 		return
@@ -41,12 +40,7 @@ func init() {
 		}
 		r.jitStress.budget, r.jitStress.deopt, r.jitStress.checks = budget, deopt, checks
 		r.jitCallThreshold, r.jitICThreshold = calls, updates
-		w := weak.Make(r)
 		tb.Cleanup(func() {
-			r := w.Value()
-			if r == nil {
-				return
-			}
 			if s := r.jitStress; s.budget == budget || s.deopt == deopt || s.checks == checks || r.jitCallThreshold == calls || r.jitICThreshold == updates {
 				tb.Errorf("a runtime ran under a part of QJS_JIT_STRESS (stress %+v, warm-up %d and %d), and .github/vm-stress-times.txt calls %s \"own\": take the word from its line",
 					s, r.jitCallThreshold, r.jitICThreshold, name)

@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // peaked is a heap that has had 64 MB of small objects alive, with a payload
@@ -392,6 +394,10 @@ func TestGrownObjectsMemoryIsUsedAgain(t *testing.T) {
 // run, as a realm its host has dropped, was alive to that cycle. The next is not
 // left to wait until Go's heap has doubled over it, which a host that has nothing
 // more to do never brings about.
+//
+// One cycle is asked for, and a word on a stack that Go reads as it finds it, that of a
+// goroutine stopped between two calls, may keep the payload over that one. So once it
+// has ended the test makes the next itself: what the heap promises is that it asks.
 func TestDroppedAfterGoCycleFreed(t *testing.T) {
 	// Serial: forces Go's collections.
 	h, err := New(Config{MajorMinBytes: 128 << 20})
@@ -415,15 +421,24 @@ func TestDroppedAfterGoCycleFreed(t *testing.T) {
 	runtime.GC()
 	h.TraceRoots = nil
 	runtime.GC()
+	begun, ended := gopace.Begun(), gopace.Ended()
 	if !h.AfterGoCycle() {
 		t.Fatal("a small heap was not collected after a cycle of Go's")
 	}
 	if n := h.ExternCount(); n != 0 {
 		t.Fatalf("%d payloads left", n)
 	}
-	select {
-	case <-freed:
-	case <-time.After(20 * time.Second):
-		t.Fatal("a payload of 64 MB, dead, is on Go's heap still")
+	for end := time.Now().Add(20 * time.Second); ; {
+		select {
+		case <-freed:
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(end) {
+			t.Fatalf("a payload of 64 MB, dead, is on Go's heap still: %d cycles have been asked for since, %d have ended", gopace.Begun()-begun, gopace.Ended()-ended)
+		}
+		if gopace.Ended() != ended {
+			runtime.GC()
+		}
 	}
 }

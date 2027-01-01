@@ -375,9 +375,8 @@ func WithJITMemoryLimit(bytes int64) Option {
 // 64 checks made while the collector marks, so a change from 1 is seen at
 // the next mark phase and one to 1 within 64 such checks.
 //
-// Deprecated: a script's values are in the engine's own heap, which Go's
-// collector does not mark, so that waiting for it gains 1 to 2% where it had
-// gained more than a tenth. The option goes in v0.52.0, and with it the wait.
+// Deprecated: the option goes in v0.52.0. The wait stays, by the rule that
+// holds without the option: a Runtime waits where nothing else wants the P.
 func WithGCYield(on bool) Option {
 	return func(c *config) {
 		c.gcYield = -1

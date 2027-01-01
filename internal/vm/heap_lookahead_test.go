@@ -206,6 +206,11 @@ func TestLookAheadFindsAnUntoldFill(t *testing.T) {
 // What a mark in steps keeps of the caches of functions that have died, not
 // knowing of which function a filled site is, goes with the next: a program that
 // makes and drops functions has as much left after many marks as after a few.
+//
+// Where the JIT compiles in the background, not quite: what it learned of the calls of
+// one function or two is kept by a flush, unless a collection took the function's code
+// (jitState.flush), and which function it is goes by when the compiles end. That comes
+// and goes, a few templates in five hundred marks, where a leak adds some in each round.
 func TestMarksInStepsStayLevel(t *testing.T) {
 	t.Parallel()
 	for _, jit := range []bool{false, true} {
@@ -269,17 +274,27 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 			open()
 			first := left()
 			_, most := open()
-			least := 0
-			for range 4 {
-				least, _ = open()
+			least, counts := 0, []int{first}
+			// What is kept has been seen to rise in four rounds running, and a leak in
+			// all: few runs go past the second.
+			const rounds = 9
+			background := r.JITBackground()
+			for len(counts) == 1 || background && len(counts) < rounds && counts[len(counts)-1] > counts[len(counts)-2] {
+				for range 4 {
+					least, _ = open()
+				}
+				counts = append(counts, left())
 			}
-			if last := left(); last != first {
-				t.Errorf("%d templates and layouts are left after ten marks, %d after fifty more", first, last)
+			switch {
+			case !background && counts[1] != first:
+				t.Errorf("%d templates and layouts are left after ten marks, %d after fifty more", first, counts[1])
+			case len(counts) == rounds && counts[rounds-1] > counts[rounds-2]:
+				t.Errorf("templates and layouts left after ten marks, and after forty more each time: %d: they grow", counts)
 			}
 			if least > 2*most {
 				t.Errorf("%d templates and layouts at the most as a mark ends, %d at the least forty marks later: they grow", most, least)
 			}
-			t.Logf("%d left; %d at the most as a mark ends, then %d at the least; %+v", first, most, least, r.heap.Steps())
+			t.Logf("%d left; %d at the most as a mark ends, then %d at the least; %+v", counts, most, least, r.heap.Steps())
 		})
 	}
 }

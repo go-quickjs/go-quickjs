@@ -1106,9 +1106,10 @@ safepoint (docs/writing-vm-code.md): the root package's and
 internal/vm's tests then judge every answer, but only log their checks of
 how much work a run did, allocated or took in time (`countErrorf`). CI's
 "Marks held open" jobs set `minor`, with `QJS_GC_STEPS=every=N,objects=K,hold=M`,
-which has major collections mark in steps and holds each mark open, and one of
-them, in place of `minor`, `,nursery=64` after these: a collection for each 64 KB
-a script allocates. The first runs the packages around the engine so as well,
+which has major collections mark in steps and holds each mark open, and those of
+the small nursery, in place of `minor`, `,nursery=64` after these: a collection
+for each 64 KB a script allocates. The interpreter's runs the packages around the
+engine so as well,
 with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
 `qjs`, whose Go code holds references in variables where it calls into the
 engine. It runs them once more with every runtime collected each few

@@ -3157,7 +3157,9 @@ func TestJITPromotionRuntimeIsolation(t *testing.T) {
 }
 
 func TestJITPromotionKeepsFramelessCalls(t *testing.T) {
-	t.Parallel()
+	// Serial: the collector is held. A cycle of it that ends in the loop has
+	// a check made at one of the calls, which arms f's count.
+	holdCollector(t)
 	// The optimizing tier alone: f's calls give f none of its state.
 	// That holds while f's count is left at its first run's end, -1
 	// with its calls sent to Go, where each call runs frameless and none

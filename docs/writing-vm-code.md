@@ -223,7 +223,8 @@ holds any engine-heap reference (`Value`, `Object`, `String`, `Symbol`,
 `*closure`) must account for **both** minor and major GC:
 
 1. **Extern payloads attached via `objSetData` / `AttachExtern`:**
-   - Implement `TracePayload(v *heap.Visitor)` in `internal/vm/heap_trace.go`.
+   - Implement `TracePayload(v *heap.Visitor)`, in `internal/vm/heap_trace.go`
+     as most are or beside the type.
    - Visit every `Value` (`v.VisitValue(x.HeapValue())`), `Object`
      (`visitObjRef`), `String` (`visitStrRef`), `upvalue` (`v.VisitRef`),
      `TracedRef` (`v.VisitTracedRef`), `Atom` (`v.VisitAtom`), `*Realm` /
@@ -382,11 +383,11 @@ Assembly and generated code (`nativegen`, `baseline`, `mir`, `regexpgen`,
 
 - **Check register aliasing on every `emitDerefRef` / `refToPtr` / string
   helper.** Passing one register for two of its operands (for example
-  `emitDerefRef(r2, r6, r2)`, the destination and the cage's base) or clobbering
-  `src` while reading
-  `Parent`/`ByteOffset` of a `KindSliceString` or `KindExternString`) silently
-  corrupts the dereferenced pointer on non-flat string paths that simple ASCII
-  tests never hit. Always test native string/regexp paths with each
+  `emitDerefRef(r2, r6, r2)`, the destination and the cage's base), or clobbering
+  `src` while reading `Parent`/`ByteOffset` of a `KindSliceString` or
+  `KindExternString`, silently corrupts the dereferenced pointer on non-flat
+  string paths that simple ASCII tests never hit. Always test native
+  string/regexp paths with each
   representation: flat ASCII, a slice of it, extern ASCII, UTF-8, and a cons
   rope.
 - **Every native write into a heap object needs the StickyImmix barrier.**
@@ -411,9 +412,11 @@ Assembly and generated code (`nativegen`, `baseline`, `mir`, `regexpgen`,
   `[0, top)`, the frame's `SafepointMap` (`RegMask`, `RawRefMask`,
   `SpillLive`), or `abi.Context` / `jitState` root tracing.
 - **Pool refills must pin the partially filled pool.** Any loop filling an
-  `abi.ObjectPool` must set `r.jit.fillingPool = pool` and update `pool.Count`
-  after each allocation so a GC triggered mid-refill traces the entries already
-  placed in `pool.Refs[0:pool.Count]`.
+  `abi.ObjectPool` begins with `defer r.jit.filled(r.jit.fill(pool))`
+  ([jit_young.go](../internal/vm/jit_young.go)) and updates `pool.Count` after
+  each allocation, so that a collection in the middle of it traces the entries
+  already placed in `pool.Refs[0:pool.Count]`, and the next one finds the pool
+  listed.
 - **Marking invariance still applies (`AGENTS.md`).** Native code must perform
   the same work whether Go's collector is marking or not
   (`TestJITSameWorkWhileMarking`).
@@ -548,7 +551,7 @@ finds a breach of it for certain.
 | a public value is kept until its reader has the runtime (1) | `TestReadsOfValuesKeepThem`, over the package's source; outside it `hostaccess.Pinned` asks, and `rootcheck -outside` finds the use of `hostaccess.Unwrap`, which does not |
 | a weak name is told of while a mark is open (3) | marks held open with poison (the clean records are asked again) |
 | a field that hides an address in a `uintptr` (4) | `TestHeapInventory` |
-| a weak list or table keeps no dead name (5) | `TestNoDeadNames`, `checkCachesListed`, `checkJITListed`, `QJS_HEAP_VERIFY` |
+| a weak list or table keeps no dead name (5) | `TestNoDeadNames`, `checkCachesListed`, `checkJITListed` (of a program with 512 functions or more at some minor collections alone, but for a run with `QJS_GC_STRESS`), `QJS_HEAP_VERIFY` |
 | a cache keyed on an atom's or a layout's number is swept or asks the version (5) | no check of its own: a stale answer after the number is used again |
 | a list a compile shares is not written (6) | the check at each compile's end in the package's tests; the race detector |
 | what the heap keeps of Go's is counted (7) | no check: a figure of memory that is off |
