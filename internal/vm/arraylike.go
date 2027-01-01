@@ -109,7 +109,10 @@ func (r *Runtime) readArrayLike(a *arrayLike, this Value) error {
 // truncated towards zero and clamped to the representable range, so a negative
 // or absent length is simply zero rather than an error.
 func (r *Runtime) lengthOf(o Object) (int64, error) {
-	if r.objClass(o) == ClassArray {
+	if h := r.head(o); headClass(h) == ClassArray {
+		if headFlags(h)&objHasSparseElements == 0 {
+			return int64(r.refs.ElemsLen(h)), nil
+		}
 		return int64(r.objArrayLen(o)), nil
 	}
 	v, err := r.getProp(o, atomLength, Obj(o))

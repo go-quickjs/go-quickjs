@@ -213,6 +213,11 @@ func (b *Refs) Elem(oh *ObjectHeader, i uint32) Value {
 	return *(*Value)(unsafe.Add(b.Ptr(ah.Elems), uintptr(i)*ValueSize))
 }
 
+// ElemsStore is the store of the elements of oh's object, which has some.
+func (b *Refs) ElemsStore(oh *ObjectHeader) Ref {
+	return (*ArrayHeader)(unsafe.Pointer(oh)).Elems - Ref(ValueArrayHdrSize>>refShift)
+}
+
 // ElemsRoom is Elems of the capacity of the elements' store
 // (Heap.ObjElemsSlice).
 func (b *Refs) ElemsRoom(oh *ObjectHeader) []Value {

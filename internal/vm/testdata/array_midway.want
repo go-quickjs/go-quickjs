@@ -1,0 +1,144 @@
+fill, it nothing: 5:10,7,7,7,7
+fill, it is emptied: 5:-,7,7,7,7
+fill, it is cut: 5:10,7,7,7,7
+fill, it grows: 605:10,7,7,7,7,0
+fill, it is copied: 5:10,7,7,7,7 copy 5:10,20,30,40,50
+fill, it is frozen: 5:10,20,30,40,50 TypeError: cannot assign to read-only property "1"
+fill, it is sealed: 5:10,7,7,7,7
+fill, it gets a read-only element: 5:10,7,30,40,50 TypeError: cannot assign to read-only property "2"
+fill, it gets an accessor: 5:10,7,31,7,7 set 7
+fill, it gets a hole: 5:10,7,7,7,7
+fill, it gets another prototype: 5:10,7,7,7,7
+fill, it gets a far element: 5000001:10,7,7,7,7,-
+copyWithin, it nothing: 5:20,30,40,50,50
+copyWithin, it is emptied: 0:
+copyWithin, it is cut: 2:20,-
+copyWithin, it grows: 605:20,30,40,50,50,0
+copyWithin, it is copied: 5:20,30,40,50,50 copy 5:10,20,30,40,50
+copyWithin, it is frozen: 5:10,20,30,40,50 TypeError: cannot assign to read-only property "0"
+copyWithin, it is sealed: 5:20,30,40,50,50
+copyWithin, it gets a read-only element: 5:20,30,30,40,50 TypeError: cannot assign to read-only property "2"
+copyWithin, it gets an accessor: 5:20,31,31,50,50 set 40
+copyWithin, it gets a hole: 5:20,-,40,50,50
+copyWithin, it gets another prototype: 5:20,30,40,50,50
+copyWithin, it gets a far element: 5000001:20,30,40,50,50,-
+copyWithin, a getter, it nothing: 5:10,1,1,30,40
+copyWithin, a getter, it is emptied: 3:-,1,1
+copyWithin, a getter, it is cut: 3:10,1,1
+copyWithin, a getter, it grows: 605:10,1,1,30,40,0
+copyWithin, a getter, it is copied: 5:10,1,1,30,40 copy 5:10,1,30,30,40
+copyWithin, a getter, it is frozen: 5:10,1,30,30,40 TypeError: cannot assign to read-only property "2"
+copyWithin, a getter, it is sealed: 5:10,1,1,30,40
+copyWithin, a getter, it gets a read-only element: 5:10,1,30,30,40 TypeError: cannot assign to read-only property "2"
+copyWithin, a getter, it gets an accessor: 5:10,1,31,30,40 set 1
+copyWithin, a getter, it gets a hole: 5:10,1,1,30,40
+copyWithin, a getter, it gets another prototype: 5:10,-,1,30,40
+copyWithin, a getter, it gets a far element: 5000001:10,1,1,30,40,-
+reverse, a getter, it nothing: 5:50,1,30,1,10 set1 40
+reverse, a getter, it is emptied: 4:-,1,-,1
+reverse, a getter, it is cut: 4:50,1,-,1
+reverse, a getter, it grows: 605:50,1,30,1,10,0 set1 40
+reverse, a getter, it is copied: 5:50,1,30,1,10 set1 40 copy 5:50,1,30,40,10
+reverse, a getter, it is frozen: 5:50,1,30,40,10 set1 40 TypeError: cannot assign to read-only property "3"
+reverse, a getter, it is sealed: 5:50,1,30,1,10 set1 40
+reverse, a getter, it gets a read-only element: 5:50,1,30,1,10 set1 40
+reverse, a getter, it gets an accessor: 5:50,1,31,1,10 set1 40
+reverse, a getter, it gets a hole: 5:50,1,-,1,10 set1 40
+reverse, a getter, it gets another prototype: 5:50,40,30,1,10
+reverse, a getter, it gets a far element: 5000001:50,1,30,1,10,- set1 40
+shift, a getter, it nothing: 4:1,1,40,50 set1 30
+shift, a getter, it is emptied: 4:1,1,-,-
+shift, a getter, it is cut: 4:1,1,-,-
+shift, a getter, it grows: 4:1,1,40,50 set1 30
+shift, a getter, it is copied: 4:1,1,40,50 set1 30 copy 5:10,1,30,40,50
+shift, a getter, it is frozen: 5:10,1,30,40,50 TypeError: cannot assign to read-only property "0"
+shift, a getter, it is sealed: 5:1,1,40,50,50 set1 30 TypeError: cannot delete non-configurable property "4"
+shift, a getter, it gets a read-only element: 5:1,1,30,40,50 set1 30 TypeError: cannot assign to read-only property "2"
+shift, a getter, it gets an accessor: 4:1,1,31,50 set1 31 set 40
+shift, a getter, it gets a hole: 4:1,1,40,50
+shift, a getter, it gets another prototype: 4:1,30,40,50
+shift, a getter, it gets a far element: 4:1,1,40,50 set1 30
+unshift, a getter, it nothing: 6:8,1,1,30,40,50 set1 10
+unshift, a getter, it is emptied: 6:8,1,1,-,-,-
+unshift, a getter, it is cut: 6:8,1,1,-,-,- set1 10
+unshift, a getter, it grows: 6:8,1,1,30,40,50 set1 10
+unshift, a getter, it is copied: 6:8,1,1,30,40,50 set1 10 copy 6:10,1,30,30,40,50
+unshift, a getter, it is frozen: 6:10,1,30,30,40,50 TypeError: cannot assign to read-only property "2"
+unshift, a getter, it is sealed: 6:8,1,1,30,40,50 set1 10
+unshift, a getter, it gets a read-only element: 6:10,1,30,30,40,50 TypeError: cannot assign to read-only property "2"
+unshift, a getter, it gets an accessor: 6:8,1,31,30,40,50 set 1 set1 10
+unshift, a getter, it gets a hole: 6:8,1,1,30,40,50 set1 10
+unshift, a getter, it gets another prototype: 6:8,10,1,30,40,50
+unshift, a getter, it gets a far element: 6:8,1,1,30,40,50 set1 10
+splice, a getter, it nothing: 4:1,1,40,50 set1 30
+splice, a getter, it is emptied: 4:1,1,-,-
+splice, a getter, it is cut: 4:1,1,-,-
+splice, a getter, it grows: 4:1,1,40,50 set1 30
+splice, a getter, it is copied: 4:1,1,40,50 set1 30 copy 5:10,1,30,40,50
+splice, a getter, it is frozen: 5:10,1,30,40,50 TypeError: cannot assign to read-only property "0"
+splice, a getter, it is sealed: 5:1,1,40,50,50 set1 30 TypeError: cannot delete non-configurable property "4"
+splice, a getter, it gets a read-only element: 5:1,1,30,40,50 set1 30 TypeError: cannot assign to read-only property "2"
+splice, a getter, it gets an accessor: 4:1,1,31,50 set1 31 set 40
+splice, a getter, it gets a hole: 4:1,1,40,50
+splice, a getter, it gets another prototype: 4:1,30,40,50
+splice, a getter, it gets a far element: 4:1,1,40,50 set1 30
+sort, it nothing: 5:50,40,30,20,10
+sort, it is emptied: 5:50,40,30,20,10
+sort, it is cut: 5:50,40,30,20,10
+sort, it grows: 605:50,40,30,20,10,0
+sort, it is copied: 5:50,40,30,20,10 copy 5:10,20,30,40,50
+sort, it is frozen: 5:10,20,30,40,50 TypeError: cannot assign to read-only property "0"
+sort, it is sealed: 5:50,40,30,20,10
+sort, it gets a read-only element: 5:50,40,30,40,50 TypeError: cannot assign to read-only property "2"
+sort, it gets an accessor: 5:50,40,31,20,10 set 30
+sort, it gets a hole: 5:50,40,30,20,10
+sort, it gets another prototype: 5:50,40,30,20,10
+sort, it gets a far element: 5000001:50,40,30,20,10,-
+fill of a subclass, it nothing: 5:7,undefined,7,7,7 set1 7
+fill of a subclass, it is emptied: 5:7,undefined,undefined,7,7 set1 7 set2 7
+fill of a subclass, it is cut: 5:7,undefined,undefined,7,7 set1 7 set2 7
+fill of a subclass, it grows: 605:7,undefined,7,7,7,0 set1 7
+fill of a subclass, it is copied: 5:7,undefined,7,7,7 set1 7 copy 5:10,undefined,30,40,50
+fill of a subclass, it is frozen: 5:10,undefined,30,40,50 TypeError: cannot assign to read-only property "0"
+fill of a subclass, it is sealed: 5:7,undefined,7,7,7 set1 7
+fill of a subclass, it gets a read-only element: 5:7,undefined,30,40,50 set1 7 TypeError: cannot assign to read-only property "2"
+fill of a subclass, it gets an accessor: 5:7,undefined,31,7,7 set1 7 set 7
+fill of a subclass, it gets a hole: 5:7,undefined,undefined,7,7 set1 7 set2 7
+fill of a subclass, it gets another prototype: 5:7,7,7,7,7
+fill of a subclass, it gets a far element: 5000001:7,undefined,7,7,7,- set1 7
+assignments, it nothing: 5:40,41,42,43,50
+assignments, it is emptied: 4:-,41,42,43
+assignments, it is cut: 4:40,41,42,43
+assignments, it grows: 605:40,41,42,43,50,0
+assignments, it is copied: 5:40,41,42,43,50 copy 5:40,20,30,40,50
+assignments, it is frozen: 5:40,20,30,40,50
+assignments, it is sealed: 5:40,41,42,43,50
+assignments, it gets a read-only element: 5:40,41,30,43,50
+assignments, it gets an accessor: 5:40,41,31,43,50 set 42
+assignments, it gets a hole: 5:40,41,42,43,50
+assignments, it gets another prototype: 5:40,41,42,43,50
+assignments, it gets a far element: 5000001:40,41,42,43,50,-
+strict assignments, it nothing: 5:40,41,42,43,50
+strict assignments, it is emptied: 4:-,41,42,43
+strict assignments, it is cut: 4:40,41,42,43
+strict assignments, it grows: 605:40,41,42,43,50,0
+strict assignments, it is copied: 5:40,41,42,43,50 copy 5:40,20,30,40,50
+strict assignments, it is frozen: 5:40,20,30,40,50 TypeError: cannot assign to read-only property "1"
+strict assignments, it is sealed: 5:40,41,42,43,50
+strict assignments, it gets a read-only element: 5:40,41,30,40,50 TypeError: cannot assign to read-only property "2"
+strict assignments, it gets an accessor: 5:40,41,31,43,50 set 42
+strict assignments, it gets a hole: 5:40,41,42,43,50
+strict assignments, it gets another prototype: 5:40,41,42,43,50
+strict assignments, it gets a far element: 5000001:40,41,42,43,50,-
+Reflect.set of each, it nothing: 5:40,41,42,43,50
+Reflect.set of each, it is emptied: 4:-,41,42,43
+Reflect.set of each, it is cut: 4:40,41,42,43
+Reflect.set of each, it grows: 605:40,41,42,43,50,0
+Reflect.set of each, it is copied: 5:40,41,42,43,50 copy 5:40,20,30,40,50
+Reflect.set of each, it is frozen: 5:40,20,30,40,50 no1 no2 no3
+Reflect.set of each, it is sealed: 5:40,41,42,43,50
+Reflect.set of each, it gets a read-only element: 5:40,41,30,43,50 no2
+Reflect.set of each, it gets an accessor: 5:40,41,31,43,50
+Reflect.set of each, it gets a hole: 5:40,41,42,43,50
+Reflect.set of each, it gets another prototype: 5:40,41,42,43,50
+Reflect.set of each, it gets a far element: 5000001:40,41,42,43,50,-

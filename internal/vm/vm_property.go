@@ -512,6 +512,18 @@ func (r *Runtime) setProp(obj Object, key Atom, val Value, receiver Value, stric
 			return true, nil
 		}
 	}
+
+	// Overwriting an element an array has, on itself, is what its methods do
+	// over and over. A dense element is always a writable data property, so
+	// the chain is not asked; and nothing runs from the look at the header to
+	// the store, which takes the element's place from it. Elements shared with
+	// another array, or bound to arguments, go the long way (objSetElem).
+	if rcv == obj && cls == ClassArray && key.IsIndex() && headFlags(h)&(objMappedArguments|objSharedElems) == 0 {
+		if i := key.Index(); i < r.refs.ElemsLen(h) && !isHole(Value(r.refs.Elem(h, i))) {
+			r.heap.StoreElem(r.refs.ElemsStore(h), i, val.HeapValue())
+			return true, nil
+		}
+	}
 	return r.setPropWalk(obj, key, val, receiver, strict)
 }
 

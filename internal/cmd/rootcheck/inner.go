@@ -118,6 +118,8 @@ var innerFar = map[string]far{
 	"heap.start: Ref(c.first >> refShift)":                                                       walk,
 	"vm.captureLocal: r.heap.RefOf(uintptr(unsafe.Pointer(target)))":                             slot,
 	"vm.openOn: r.heap.RefOf(uintptr(unsafe.Pointer(slot)))":                                     slot,
+
+	"heap.ElemsStore: (*ArrayHeader)(unsafe.Pointer(oh)).Elems - Ref(ValueArrayHdrSize >> refShift)": start,
 }
 
 // far says how far from its object's beginning a reference may lead.
