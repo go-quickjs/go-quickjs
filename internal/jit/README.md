@@ -8504,7 +8504,10 @@ place does not say, so the object is given one that does.
 The second is the realm's *no-elements protector* (`elemsWatch`), V8's
 `NoElementsProtector`: the realm's Array.prototype and Object.prototype
 hold no element, no sparse elements and no index in their tables, and the
-first's prototype is the second, whose is none. Pushes, appends at an
+first's prototype is the second, whose is none. Every build arms it as a
+realm is made (`armElemsWatch`): Go's own appends, pushes and stores into
+holes ask the prototypes' mark in place of walking them (`chainWatched`,
+`noInheritedIndices`). In native code, pushes, appends at an
 array's length, stores into holes and the in operator's answer of an index
 (mir's `noElementsDep`) take an array of the realm's prototype to have
 nothing up its chain to ask -- the receiver's own checks stay: an Array,
@@ -8525,7 +8528,8 @@ break would invalidate the very code that asked, which would then go on
 past the store in code that no longer holds; refused, the store is the
 interpreter's, at the code's exit, in a frame of its own. Once broken, the
 realm's code is compiled without the prototypes (`jitArrayProtos`,
-`jitFeedback`'s `ArrayProtos`), and its arrays' elements so added in Go. The baseline
+`jitFeedback`'s `ArrayProtos`), and its arrays' elements so added in Go,
+which walks the chain at each. The baseline
 tier and the native handlers keep their checks: they are their inline
 caches', as Sparkplug's are. Tests: `TestJITDepsBreakLazy` breaks a test's
 dependency from a native callee, the breaking frame, an inlined callee and
@@ -8535,6 +8539,10 @@ past an inlined frame's skipped contexts, and before the install;
 marking, the loop reading holes, pushing, storing past the end or asking
 in -- and `TestJITNoElementsBreaks` between runs, each way, with the
 changes that must not break it and another realm's break.
+`TestStoresBesideAnIndexUpTheChain` has every interpreter and tier store
+beside each kind of property an index up the chain can be, there before,
+put there as the value is made and midway through a loop, and
+`TestPrototypesWatched` says what breaks the protector.
 
 A keyed read native code makes by its cell (`ssa.OpElemCell`) that finds
 no element there asks Go (`GoElemCell`) before it leaves. An index past

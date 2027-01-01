@@ -12,7 +12,7 @@
 // a change is held to is this package's test, of every build with QUICKJS_ROOTCHECK=all.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...] [-list]
-//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-elems|-stores|-layouts|-unread [-tags quickjs_jit] [-list]
+//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-elems|-stores|-layouts|-scopes|-unread [-tags quickjs_jit] [-list]
 package main
 
 import (

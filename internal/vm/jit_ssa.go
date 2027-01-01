@@ -3892,12 +3892,17 @@ func (r *Runtime) jitCalleeMakes(f *frame, c Value) bool {
 // down, and extends them at their lengths: native code had left for Go at
 // each such store.
 func (r *Runtime) jitStoreElem(o Object, n float64, v Value) bool {
-	i := uint32(n)
 	h := r.head(o)
+	cls := headClass(h)
+	if cls == ClassArray && n == float64(r.refs.ElemsLen(h)) && r.appendElem(o, n, v) {
+		// At the length, grown as the interpreter's assignment grows it
+		// (heap.ObjEnsureElemsCap).
+		return true
+	}
+	i := uint32(n)
 	if float64(i) != n || headFlags(h)&objMappedArguments != 0 {
 		return false
 	}
-	cls := headClass(h)
 	if cls == ClassTypedArray {
 		// What native code does not store: before the view's storage is
 		// looked at, which typedWrite does, for native code's next store;
@@ -3914,18 +3919,13 @@ func (r *Runtime) jitStoreElem(o Object, n float64, v Value) bool {
 		r.storeElem(o, i, v)
 		return true
 	}
-	if uint(i) == uint(len(el)) && r.appendElem(o, n, v) {
-		// At the length, grown as the interpreter's assignment grows it
-		// (heap.ObjEnsureElemsCap).
-		return true
-	}
 	// Not a prototype the no-elements protector watches (objElemsWatched):
 	// the element would break it, and the code that depends on it, which
 	// may be the code that called -- whose store, once made, it would go
 	// on from. Refused, the store is the interpreter's, at the exit the
 	// code takes, in a frame of its own.
 	const want = objExtensible | objArrayLengthWritable
-	if cls != ClassArray || headFlags(h)&(want|objHasSparseElements|objElemsWatched) != want || !r.arrayUnindexed(h) {
+	if cls != ClassArray || headFlags(h)&(want|objHasSparseElements|objElemsWatched) != want || !r.chainWatched(h) && !r.arrayUnindexed(h) {
 		return false
 	}
 	// What setValueProp would do: setElem, unless the store is so far past

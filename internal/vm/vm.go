@@ -722,17 +722,29 @@ func (r *Runtime) appendElem(o Object, n float64, v Value) bool {
 	h, i := r.head(o), uint32(n)
 	if headClass(h) != ClassArray || float64(i) != n || i != r.refs.ElemsLen(h) ||
 		headFlags(h)&(want|objHasSparseElements|objMappedArguments|objSharedElems|objElemsWatched) != want ||
-		!r.arrayUnindexed(h) {
+		!r.chainWatched(h) && !r.arrayUnindexed(h) {
 		return false
 	}
-	return r.objAppendElem(o, v)
+	// objAppendElem's, with the header at hand.
+	va := r.refs.ElemsEnd(h)
+	if va == nil {
+		return r.objAppendElemGrow(o, v)
+	}
+	if end := heap.AppendElem(h, va, v.HeapValue()); v.HeapValue().IsHeapRef() {
+		r.heap.ElementBarrier(r.refs.ElemsStore(h), va, end)
+	}
+	return true
 }
 
+// fillHole stores v at index n of an array whose element n is a hole, as an
+// assignment would, and reports whether it did: what appendElem asks of
+// the array but a writable length, and of its chain, makes the assignment
+// a new element's -- new Array(n) leaves n holes to be filled.
 func (r *Runtime) fillHole(o Object, n float64, v Value) bool {
 	const want = objExtensible
 	h, i := r.head(o), uint32(n)
 	if headClass(h) != ClassArray || float64(i) != n || i >= r.refs.ElemsLen(h) || !isHole(Value(r.refs.Elem(h, i))) ||
-		headFlags(h)&(want|objHasSparseElements|objMappedArguments) != want || !r.arrayUnindexed(h) {
+		headFlags(h)&(want|objHasSparseElements|objMappedArguments) != want || !r.chainWatched(h) && !r.arrayUnindexed(h) {
 		return false
 	}
 	r.storeElem(o, i, v)

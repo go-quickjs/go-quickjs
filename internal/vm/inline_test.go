@@ -47,8 +47,6 @@ var intendedInlining = []string{
 	// The same of a header its caller has read, for the paths that ask one
 	// object more than one thing.
 	"(*Runtime).head",
-	"(*Runtime).iterCursor",
-	"(*Runtime).cursorOf",
 	"(*Runtime).headShape",
 	"(*Runtime).headVal",
 	"(*Runtime).headSlot",
@@ -57,6 +55,8 @@ var intendedInlining = []string{
 	"(*Runtime).headElems",
 	"(*Runtime).headTyped",
 	"(*shape).growRoom",
+	// An append's look at an array as a literal makes it.
+	"(*Runtime).chainWatched",
 	"(*Runtime).objIsExtensible",
 	// An array method's read of an element, a handler's store into a captured
 	// variable, an index's conversion, and a window's raise of the high water.
@@ -134,7 +134,13 @@ var intendedInlining64 = []string{
 	"(*Runtime).proxyOf",
 	// A BigInt operation's operands.
 	"(*Runtime).heapParts",
+	"(*Runtime).iterCursor",
+	"(*Runtime).cursorOf",
 }
+
+// intendedInlinedHeap is the heap's functions the package's calls of must be in
+// line: an append's look for room and its store.
+var intendedInlinedHeap = []string{"heap.(*Refs).ElemsEnd", "heap.AppendElem"}
 
 // intendedInliningJIT is intendedInlining's of the build with the JIT:
 // the reads and writes of a native level's frame words (jitLevel), each a
@@ -327,6 +333,11 @@ func TestIntendedInlining(t *testing.T) {
 			for _, fn := range fns {
 				if !inlinable[fn] {
 					t.Errorf("%s is no longer inlinable (tags %q): it has grown past the inliner's budget, or calls what has", fn, tags)
+				}
+			}
+			for _, fn := range intendedInlinedHeap {
+				if !strings.Contains(string(out), ": inlining call to "+fn+"\n") {
+					t.Errorf("no call of %s is in line (tags %q)", fn, tags)
 				}
 			}
 			if tags == "quickjs_jit" && jitHostBuilds() {

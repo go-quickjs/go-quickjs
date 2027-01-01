@@ -234,6 +234,32 @@ func (b *Refs) ElemsStore(oh *ObjectHeader) Ref {
 	return (*ArrayHeader)(unsafe.Pointer(oh)).Elems - Ref(ValueArrayHdrSize>>refShift)
 }
 
+// ElemsEnd is the store of the elements of oh's object, an array or another
+// with room for them (ObjFlagHasExt), where it is the object's own and has
+// room for one more, for AppendElem; else nil.
+func (b *Refs) ElemsEnd(oh *ObjectHeader) *ValueArrayHeader {
+	ah := (*ArrayHeader)(unsafe.Pointer(oh))
+	if ah.Elems == RefNull {
+		return nil
+	}
+	va := (*ValueArrayHeader)(unsafe.Add(b.Ptr(ah.Elems), -ValueArrayHdrSize))
+	if va.IsShared() || ah.Length >= va.AllocCap {
+		return nil
+	}
+	return va
+}
+
+// AppendElem writes val past the last element of oh's object, whose store va
+// is (ElemsEnd), and returns its index. Of a val that is a heap's value the
+// caller tells the barrier (Heap.ElementBarrier of ElemsStore).
+func AppendElem(oh *ObjectHeader, va *ValueArrayHeader, val Value) uint32 {
+	ah := (*ArrayHeader)(unsafe.Pointer(oh))
+	n := ah.Length
+	*(*Value)(unsafe.Add(unsafe.Pointer(va), ValueArrayHdrSize+uintptr(n)*ValueSize)) = val
+	va.InitLen, ah.Length = n+1, n+1
+	return n
+}
+
 // ElemsRoom is Elems of the capacity of the elements' store
 // (Heap.ObjElemsSlice).
 func (b *Refs) ElemsRoom(oh *ObjectHeader) []Value {

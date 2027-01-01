@@ -593,19 +593,25 @@ func (r *Runtime) pushDense(this Value, args []Value) (Value, bool) {
 	h := r.head(o)
 	f := headFlags(h)
 	const takes = objExtensible | objArrayLengthWritable
-	if s := r.headShape(h); headClass(h) != ClassArray || f&(takes|objHasSparseElements) != takes || s == nil || s.proto != r.proto.array {
+	s := r.headShape(h)
+	if headClass(h) != ClassArray || f&(takes|objHasSparseElements) != takes || s == nil || s.proto != r.proto.array {
 		return Undefined, false
 	}
 	n := int64(r.refs.ElemsLen(h)) + int64(len(args))
-	if n > maxArrayLength || !r.noInheritedIndices(o) {
+	if n > maxArrayLength || headFlags(r.head(s.proto))&objElemsWatched == 0 && !r.noInheritedIndices(o) {
 		return Undefined, false
 	}
 	if f&objSharedElems != 0 {
 		r.objUnshareElems(o)
 	}
 	if len(args) == 1 {
-		if !r.objAppendElem(o, args[0]) {
-			return Undefined, false
+		v := args[0].HeapValue()
+		if va := r.refs.ElemsEnd(h); va == nil {
+			if !r.objAppendElemGrow(o, args[0]) {
+				return Undefined, false
+			}
+		} else if end := heap.AppendElem(h, va, v); v.IsHeapRef() {
+			r.heap.ElementBarrier(r.refs.ElemsStore(h), va, end)
 		}
 	} else if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(args)) && !r.objAppendElemsGrow(o, args) {
 		return Undefined, false

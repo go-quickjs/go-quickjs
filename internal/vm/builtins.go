@@ -3679,8 +3679,11 @@ func (r *Runtime) noInheritedIndices(o Object) bool {
 	// together: every push asks this.
 	up := r.head(r.proto.object)
 	uf := headFlags(up)
+	if (f|uf)&(objHasSparseElements|objElemRecord) != 0 {
+		return false
+	}
 	s, us := r.headShape(h), r.headShape(up)
-	if (f|uf)&(objHasSparseElements|objElemRecord) == 0 && s != nil && us != nil && s.index != nil && us.index != nil &&
+	if s != nil && us != nil && s.index != nil && us.index != nil &&
 		s.proto == r.proto.object && us.proto == 0 {
 		return !s.index.indexKeys && !us.index.indexKeys &&
 			(f&objHasExt == 0 || r.refs.ElemsLen(h) == 0) && (uf&objHasExt == 0 || r.refs.ElemsLen(up) == 0)

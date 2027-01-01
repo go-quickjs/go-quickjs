@@ -333,7 +333,7 @@ func (r *Runtime) unindexed(h *heap.ObjectHeader, s *shape) bool {
 // nor anything up its chain has an index or an element.
 func (r *Runtime) arrayUnindexed(h *heap.ObjectHeader) bool {
 	s := r.headShape(h)
-	return r.unindexedTable(h, s) && r.noneIndexed(r.headProto(h, s))
+	return (h.Valn == 0 || r.unindexedTable(h, s)) && r.noneIndexed(r.headProto(h, s))
 }
 
 // unindexedTable reports whether h's object, of the layout s, has no key of

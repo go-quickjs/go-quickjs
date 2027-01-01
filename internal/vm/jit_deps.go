@@ -7,7 +7,6 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
@@ -45,6 +44,9 @@ type jitDeps struct {
 	broken bool
 	code   []jitDepCode
 }
+
+// newDeps is a dependency of no code yet, of the runtime's.
+func (r *Runtime) newDeps() jitDeps { return jitDeps{r: r} }
 
 // jitDepCode is code listed on a dependency, weakly: its entry, and the
 // template of the closure it was installed for, which jitRegInvalidate
@@ -231,70 +233,6 @@ func (r *Runtime) jitDepsBreak(d *jitDeps, why string) {
 		}
 		r.jitLazyFrames(e)
 	}
-}
-
-// elemsWatch is a realm's no-elements protector: its Array.prototype, ap,
-// and Object.prototype, op, hold no element, no sparse elements and no
-// index in their tables, and ap's prototype is op, whose is none, for as
-// long as they are watched (objElemsWatched) -- V8's
-// NoElementsProtector. Code that pushes, appends, stores into a hole or
-// answers the in operator of an index without checking them
-// (jit.SSACode's NoElements) depends on it (deps). What gives either an
-// element, an index or a new prototype breaks it first (elemsBroken),
-// for good: the realm's code is compiled after it without the
-// prototypes (jitArrayProtos), and its arrays' elements so added in Go.
-type elemsWatch struct {
-	r      *Runtime
-	ap, op Object
-	deps   jitDeps
-}
-
-// trace visits the two prototypes: a layout whose side has the protector
-// names both, and elemsBroken comes from either to the other.
-func (w *elemsWatch) trace(v *heap.Visitor) {
-	v.VisitRef(heap.Ref(w.ap))
-	v.VisitRef(heap.Ref(w.op))
-}
-
-// armElemsWatch watches the current realm's Array.prototype and
-// Object.prototype, just built, if they hold no element and their chain is
-// as the protector says: each on a layout of its own, whose side, which
-// goes with the layout's new identities (passSide), finds the protector
-// from either.
-func (r *Runtime) armElemsWatch() {
-	ap, op := r.proto.array, r.proto.object
-	if ap == 0 || op == 0 {
-		return
-	}
-	aps, ops := r.objShape(ap), r.objShape(op)
-	if aps == nil || ops == nil || !aps.unique || !ops.unique ||
-		r.objProto(ap) != op || r.objProto(op) != 0 || len(r.objElems(ap)) != 0 || len(r.objElems(op)) != 0 ||
-		(r.objFlags(ap)|r.objFlags(op))&objHasSparseElements != 0 || !r.objNoIndexKeys(ap) || !r.objNoIndexKeys(op) {
-		return
-	}
-	w := &elemsWatch{r: r, ap: ap, op: op, deps: jitDeps{r: r}}
-	r.keyTold(aps)
-	r.keyTold(ops)
-	sideOf[struct{}](aps).elems = w
-	sideOf[struct{}](ops).elems = w
-	r.objAddFlags(ap, objElemsWatched)
-	r.objAddFlags(op, objElemsWatched)
-}
-
-// elemsBroken breaks the no-elements protector of o, a watched prototype
-// (objElemsWatched) about to be given an element, an index or a new
-// prototype: neither prototype is watched after it nor names the
-// protector, and the code that depends on it is invalidated, its
-// activations under way sent to Go where they go on (jitDepsBreak).
-//
-//go:noinline
-func (r *Runtime) elemsBroken(o Object) {
-	w := r.objShape(o).side.elems
-	for _, p := range [...]Object{w.ap, w.op} {
-		r.objClearFlags(p, objElemsWatched)
-		r.objShape(p).side.elems = nil
-	}
-	w.r.jitDepsBreak(&w.deps, "no elements")
 }
 
 // jitBreaksCode reports whether a change of o's layout or elements would

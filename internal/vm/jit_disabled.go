@@ -46,15 +46,6 @@ func (*closureCode) jitRanFrameless()            {}
 
 type jitRealmFields struct{}
 
-// elemsWatch is the no-elements protector, which only the JIT's code
-// depends on: without it nothing is watched (objElemsWatched).
-type elemsWatch struct{}
-
-func (*elemsWatch) trace(*heap.Visitor) {}
-
-// armElemsWatch watches nothing without the JIT.
-func (*Runtime) armElemsWatch() {}
-
 // globalCells is what compiled code took of a global object's bindings,
 // which only the JIT's code does.
 type globalCells struct{}
@@ -71,12 +62,13 @@ func (*Runtime) globalShadowed(Object, Atom)        {}
 func (*Runtime) globalsShadowed(Object)             {}
 func (*Runtime) checkGlobalCells(Object)            {}
 
-// elemsBroken is never called without the JIT: nothing is watched.
-func (r *Runtime) elemsBroken(Object) {}
-
 // jitDeps is the code a dependency has, which only the JIT's code is:
 // none without it (protoCell's deps).
 type jitDeps struct{}
+
+// newDeps and jitDepsBreak are of no code without the JIT.
+func (*Runtime) newDeps() (d jitDeps)          { return }
+func (*Runtime) jitDepsBreak(*jitDeps, string) {}
 
 // insideDeps is the code that relies on a layout's objects having their
 // values in them, which only the JIT's code does.
