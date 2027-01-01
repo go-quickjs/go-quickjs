@@ -36,6 +36,9 @@ type Function struct {
 	Host HostFunc
 	// Name is the host's name for a host function, for stack traces.
 	Name string
+	// Held is what a host function's implementation has of its host's
+	// that the host's collector frees, for a walk to give it (Walker).
+	Held any
 }
 
 // NewHostFunction returns a host function of canonical type t.
@@ -127,6 +130,11 @@ type Instance struct {
 	// last count of its budget's that walked it, under the budget's mu:
 	// what a count that cannot walk it counts for it (Budget.recount).
 	budgetLive int64
+	// calls are the host's calls running, which those of the instance's
+	// functions are among, or nil; walked is the last walk that came to the
+	// instance (Walker's Gen).
+	calls  *Calls
+	walked uint32
 	// elemCharge is what the element segments' references hold of the
 	// budget, given back as each is dropped (dropElem).
 	elemCharge *charge

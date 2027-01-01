@@ -302,6 +302,11 @@ func invoke(ctx context.Context, fn *Function, args []Val, t *Trace) (results []
 		outer = fn.Inst.budget
 		outer.enter(x)
 	}
+	var calls *Calls
+	if fn.Inst != nil && fn.Inst.calls != nil {
+		calls = fn.Inst.calls
+		calls.enter(x)
+	}
 	// What the call held is given back however it ends. The exec is used
 	// again only where the call returned, or its panic became an error: a
 	// panic that recovered lets through, or a runtime.Goexit, may have left
@@ -310,6 +315,9 @@ func invoke(ctx context.Context, fn *Function, args []Val, t *Trace) (results []
 	defer func() {
 		if outer != nil {
 			outer.leave(x)
+		}
+		if calls != nil {
+			calls.leave(x)
 		}
 		turn.Exit()
 		x.stackHeld = 0

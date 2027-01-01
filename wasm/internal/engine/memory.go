@@ -77,6 +77,9 @@ type Memory struct {
 	hostView  any
 	hostGrown func(newBytes uint64)
 
+	// Held is what the host keeps with an unshared memory.
+	Held any
+
 	// cleanup returns the reservation to the OS when the Memory is
 	// collected, unless a host holds the memory; holds counts the hosts'
 	// holds (Hold), under mu.

@@ -157,7 +157,7 @@ func Instantiate(ctx context.Context, code *Code, imports []Extern) (inst *Insta
 			}
 		}
 	}()
-	return instantiate(ctx, code, imports, nil)
+	return instantiate(ctx, code, imports, nil, nil)
 }
 
 // InstantiateBudget is Instantiate charging the instance's memories, tables
@@ -165,6 +165,13 @@ func Instantiate(ctx context.Context, code *Code, imports []Extern) (inst *Insta
 // be allocated; a table or a GC object that does not fit returns, or stops
 // execution with, ErrMemoryLimit.
 func InstantiateBudget(ctx context.Context, code *Code, imports []Extern, b *Budget) (inst *Instance, err error) {
+	return InstantiateCalls(ctx, code, imports, b, nil)
+}
+
+// InstantiateCalls is InstantiateBudget for a host that walks wasm's
+// objects (Walker): the calls of the instance's functions are among calls
+// while they run, and the instance while it is made.
+func InstantiateCalls(ctx context.Context, code *Code, imports []Extern, b *Budget, calls *Calls) (inst *Instance, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			switch e := r.(type) {
@@ -179,12 +186,14 @@ func InstantiateBudget(ctx context.Context, code *Code, imports []Extern, b *Bud
 			}
 		}
 	}()
-	return instantiate(ctx, code, imports, b)
+	return instantiate(ctx, code, imports, b, calls)
 }
 
-func instantiate(ctx context.Context, code *Code, imports []Extern, b *Budget) (*Instance, error) {
+func instantiate(ctx context.Context, code *Code, imports []Extern, b *Budget, calls *Calls) (*Instance, error) {
 	m := code.Module
-	inst := &Instance{Module: m, Code: code, budget: b}
+	inst := &Instance{Module: m, Code: code, budget: b, calls: calls}
+	calls.begin(inst)
+	defer calls.end(inst)
 	// The instance is built in a turn of its budget's (Budget.Enter),
 	// given back before the start function, whose call takes its own.
 	turn := b

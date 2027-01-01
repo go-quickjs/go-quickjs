@@ -26,6 +26,9 @@ type Table struct {
 
 	// charge is what the table holds of a budget, if it is charged to one.
 	charge *charge
+
+	// walked is the last walk that came to the table (Walker's Gen).
+	walked uint32
 }
 
 // refBytes is what an element of a table takes.

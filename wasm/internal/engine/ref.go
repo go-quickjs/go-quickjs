@@ -28,11 +28,14 @@ const (
 
 // header begins every object a Ref points to. It is laid out as a Ref is,
 // so that the first cell of a struct can be its header: its type's runtime
-// information, or nil for an object without a defined type, and its kind.
+// information, or nil for an object without a defined type, and its kind,
+// a byte, as native code reads it.
 type header struct {
 	rtt  *rtt
 	kind ObjKind
-	_    [7]byte
+	_    [3]byte
+	// walked is the last walk that came to the object (Walker's Gen).
+	walked uint32
 }
 
 // i31Mark is what an i31's pointer points to.
