@@ -1,7 +1,10 @@
 package quickjs_test
 
 import (
+	"os"
+	"os/exec"
 	"runtime"
+	"strconv"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -12,6 +15,30 @@ import (
 // string doubled again and again used to wrap its length round, or end the
 // process out of memory when it was written out (KI-03).
 func TestStringLengthLimit(t *testing.T) {
+	// Serial: runs Go's collector, and holds up to a gigabyte.
+	const child = "QUICKJS_TEST_STRING_LENGTH"
+	part := os.Getenv(child)
+	// run runs a part of the test. Where an address has 32 bits it does so in a process
+	// of its own: Go's heap keeps the addresses it has had, which would be up to 1.6 GB of
+	// the 2 that a process has there on Windows, for the next part as for all other tests.
+	run := func(name string, f func(t *testing.T)) {
+		if part != "" && part != name {
+			return
+		}
+		t.Run(name, func(t *testing.T) {
+			if strconv.IntSize != 32 || part != "" {
+				// What the last part built is let go of first.
+				runtime.GC()
+				f(t)
+				return
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestStringLengthLimit$", "-test.count=1")
+			cmd.Env = append(os.Environ(), child+"="+name)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%v\n%.4000s", err, out)
+			}
+		})
+	}
 	for name, src := range map[string]string{
 		"doubling":    `let s = "ab".repeat(100); for (let i = 0; i < 70; i++) s += s; s`,
 		"repeat":      `"x".repeat(2 ** 29)`,
@@ -35,29 +62,28 @@ func TestStringLengthLimit(t *testing.T) {
 		// found before anything is built.
 		"normalize": `"\uFDFA".repeat(3e7).normalize("NFKD")`,
 	} {
-		t.Run(name, func(t *testing.T) {
-			// What the last case built is let go of first: on a 32-bit
-			// platform the two need not fit together.
-			runtime.GC()
+		run(name, func(t *testing.T) {
 			checkEval(t, `try { `+src+`; "made" } catch (e) { e.name + ": " + e.message }`,
 				"RangeError: Invalid string length")
 		})
 	}
-	// Up to the limit is a string like any other.
-	checkEval(t, `"xy".repeat(1000).padEnd(3000, "z").length`, "3000")
+	run("up to the limit", func(t *testing.T) {
+		checkEval(t, `"xy".repeat(1000).padEnd(3000, "z").length`, "3000")
+	})
 
 	// A runtime with a memory limit replaces by the general path, not the
 	// one that knows the result's length before it writes it.
-	for _, src := range []string{
-		`"ab".repeat(8192).replace(/a/g, "x".repeat(65536))`,
-		`"ab".repeat(8192).replace(/a/g, "$&" + "x".repeat(65535))`,
+	for name, src := range map[string]string{
+		"regexp repl last, memory limit":   `"ab".repeat(8192).replace(/a/g, "x".repeat(65536))`,
+		"regexp repl last $, memory limit": `"ab".repeat(8192).replace(/a/g, "$&" + "x".repeat(65535))`,
 	} {
-		runtime.GC()
-		rt := quickjs.New(quickjs.WithMemoryLimit(8 << 30))
-		v, err := rt.Eval(`try { ` + src + `; "made" } catch (e) { e.name + ": " + e.message }`)
-		if err != nil || v.String() != "RangeError: Invalid string length" {
-			t.Errorf("with a memory limit, %s = %v, %v", src, v, err)
-		}
-		rt.Close()
+		run(name, func(t *testing.T) {
+			rt := quickjs.New(quickjs.WithMemoryLimit(8 << 30))
+			defer rt.Close()
+			v, err := rt.Eval(`try { ` + src + `; "made" } catch (e) { e.name + ": " + e.message }`)
+			if err != nil || v.String() != "RangeError: Invalid string length" {
+				t.Errorf("%s = %v, %v", src, v, err)
+			}
+		})
 	}
 }

@@ -943,15 +943,18 @@ func begins() {
 // ended has a cycle that was asked for be over, and looks whether what was told to
 // have died before it had marked is due the next (Dropped), and what a heap has found
 // alive since it began (Found): that one was due then too, and nobody else may come to
-// ask for it.
+// ask for it. So may those of EachOver.
 func ended() {
 	collecting.Add(-1)
 	pace.mu.Lock()
 	if pace.late == 0 && !pace.waits {
 		pace.mu.Unlock()
-		return
+	} else {
+		(*Heap)(nil).settle()
 	}
-	(*Heap)(nil).settle()
+	for _, f := range passed.over {
+		f()
+	}
 }
 
 // cycleEnded has the cycle asked for that was due as another marked, now that this has

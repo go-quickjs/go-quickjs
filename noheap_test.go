@@ -3,6 +3,7 @@ package quickjs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/bits"
 	"reflect"
 	"runtime"
@@ -23,6 +24,76 @@ func WithNoHeapForTest(err error) Option {
 // readsSource are the methods of a Runtime that return an error and have the
 // runtime do nothing: they read source, with or without a heap.
 var readsSource = map[string]bool{"CheckSyntax": true, "CheckModuleSyntax": true, "Compile": true}
+
+// memoryAsked has ask called for each piece of memory that a heap of 64 MB at the most asks
+// the system for, which gives none where that has an error.
+func memoryAsked(ask func() error) *heap.ReserveHooks {
+	hooks := &heap.ReserveHooks{MaxCageBytes: 64 << 20, Commit: func([]byte) error { return ask() }}
+	// A heap whose addresses have 32 bits, or are Go's, maps each chunk and commits none.
+	if bits.UintSize == 32 || runtime.GOARCH == "wasm" {
+		given := map[uintptr][]byte{}
+		hooks.MapChunk = func(size uint64) ([]byte, error) {
+			if err := ask(); err != nil {
+				return nil, err
+			}
+			mem := make([]byte, size)
+			given[uintptr(unsafe.Pointer(&mem[0]))] = mem
+			return mem, nil
+		}
+		hooks.Release = func(base uintptr, _ uint64) error {
+			if given[base] == nil {
+				return errors.New("the system's")
+			}
+			return nil
+		}
+	}
+	return hooks
+}
+
+// TestNoMoreMemoryForAScript: a script whose heap can grow no more ends with ErrMemoryLimit,
+// and where it is the system that gives no more, with what that said beside it. It is
+// ErrMemoryLimit itself where the heap is full.
+func TestNoMoreMemoryForAScript(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the system refuses")
+	for name, script := range map[string]string{
+		"objects":      `for (const all = [];;) all.push({ a: all.length, b: [1, 2, 3] })`,
+		"large arrays": `for (const all = [];;) all.push(new Array(20000).fill(1))`,
+	} {
+		for _, system := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the system refuses %v", name, system), func(t *testing.T) {
+				t.Parallel()
+				full := false
+				hooks := memoryAsked(func() error {
+					if full {
+						return refused
+					}
+					return nil
+				})
+				rt := New(func(c *config) { c.heapHooks = hooks })
+				defer rt.Close()
+				if _, err := rt.Eval("1"); err != nil {
+					t.Fatal(err)
+				}
+				full = system
+				_, err := rt.Eval(script)
+				want := ErrMemoryLimit.Error()
+				if system {
+					want = "out of memory: no room for the runtime's heap to grow: the system refuses"
+				}
+				if !errors.Is(err, ErrMemoryLimit) || errors.Is(err, refused) != system || err.Error() != want {
+					t.Errorf("the script ends with %v, want %s", err, want)
+				}
+				if full = false; !errors.Is(err, ErrMemoryLimit) {
+					return
+				}
+				if v, err := rt.Eval("1 + 1"); err != nil && !errors.Is(err, ErrClosed) || err == nil && v.String() != "2" {
+					t.Errorf("the next gives %v, %v", v, err)
+				}
+			})
+		}
+	}
+}
 
 // TestNoMemoryForARuntime has the system refuse a runtime its address space,
 // and then its memory each time it is asked for some until it is made. New returns a Runtime
@@ -56,9 +127,6 @@ func TestNoMemoryForARuntime(t *testing.T) {
 					noHeapMethods(t, rt, nil, want)
 				}
 			}
-			// A heap whose addresses have 32 bits, or are Go's, maps each chunk and
-			// commits none.
-			chunked := bits.UintSize == 32 || runtime.GOARCH == "wasm"
 			globals := false
 			for allowed := 0; ; allowed++ {
 				if allowed > 1000 {
@@ -71,24 +139,7 @@ func TestNoMemoryForARuntime(t *testing.T) {
 					}
 					return nil
 				}
-				hooks := &heap.ReserveHooks{MaxCageBytes: 64 << 20, Commit: func([]byte) error { return ask() }}
-				if chunked {
-					given := map[uintptr][]byte{}
-					hooks.MapChunk = func(size uint64) ([]byte, error) {
-						if err := ask(); err != nil {
-							return nil, err
-						}
-						mem := make([]byte, size)
-						given[uintptr(unsafe.Pointer(&mem[0]))] = mem
-						return mem, nil
-					}
-					hooks.Release = func(base uintptr, _ uint64) error {
-						if given[base] == nil {
-							return errors.New("the system's")
-						}
-						return nil
-					}
-				}
+				hooks := memoryAsked(ask)
 				rt := New(append(opts, func(c *config) { c.heapHooks = hooks })...)
 				_, err := rt.Eval("1")
 				if err == nil {

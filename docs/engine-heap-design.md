@@ -454,8 +454,8 @@ a runtime that is dropped and not closed too, and for one whose making failed.
   (`TestHeapsInTurnsWhileGoIsQuiet`). So it is where nothing waits but the
   process has other runtimes, which a host may have dropped: what they had is given
   back, or the mapping is made of it (`TestRefusedRuntimeHasTheDroppedFound`). For a
-  heap that grows such cycles have a tenth of the time at the most, where no
-  runtime is made between them (`refusedCycle`). On 64-bit a mapping is a runtime's
+  heap that grows such cycles have a tenth of the time at the most, where nothing
+  waits and no runtime is made between them (`refusedCycle`). On 64-bit a mapping is a runtime's
   cage: where the system refuses the memory for a part of it, as Windows does
   once all processes have as much set aside as there is, no cycle is run, and the
   heap has the refusal. None is run within a collection of the
@@ -473,7 +473,10 @@ a runtime that is dropped and not closed too, and for one whose making failed.
 - *Many runtimes closed one after another* have more wait: a value stack each on
   32-bit, a cage's addresses on 64-bit. On 32-bit Go's heap may want them next, and
   runs no cycle for them. So one is asked for as more than those 128 MB wait; once it
-  has ended, another, if an eighth of that was given while it ran (`askIfOver`). The
+  has ended, another, if an eighth of that was given while it ran (`askIfOver`). Dropped
+  runtimes are found by a cycle's mark and give what they had while it sweeps, when no
+  other can be asked for: what waits is looked at again as each asked-for cycle is over
+  (`gopace.EachOver`, `TestDroppedHeapsGoThoughFoundLate`). The
   `Close` that passes the bound waits for it, for a tenth of a second at the most, and
   so does the one after which no runtime is left, if more than the bound was given
   since there was none before and an eighth of it waits still (`Await`). A host that
@@ -486,7 +489,12 @@ a runtime that is dropped and not closed too, and for one whose making failed.
   without any Go can neither begin the thread that its
   collector asks for nor grow its heap, and the process ends where the engine would
   have had an error. They are reserved and released again at each mapping, two calls
-  of the system, and nothing holds them in between.
+  of the system. In between they are not there for anyone else: another heap would be
+  refused as if they were gone, so heaps map memory one after the other (`roomLook`,
+  `TestHeapsLookForRoomInTurn`), each waiting for four calls of the system at the most
+  of each before it, and for no cycle of Go's, which is run with the lock given back.
+  Go's own heap does not know of the lock. It could be refused in that moment, if it
+  asks for more just then and there are no other addresses.
 - *What the system refuses to take back* waits with the rest and is given back
   again after each cycle (`TestReleaseRefused`).
 

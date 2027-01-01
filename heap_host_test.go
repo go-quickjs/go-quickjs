@@ -932,6 +932,9 @@ func TestSerializeLeavesNoGarbage(t *testing.T) {
 	r := quickjs.New()
 	defer r.Close()
 	h := apitest.Heap(r)
+	if h == nil {
+		t.Fatal("the runtime has no heap")
+	}
 	if !h.ScansStack() {
 		t.Skip("no collection is made under an engine's function where no stack is read")
 	}

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"unsafe"
 )
@@ -236,6 +237,73 @@ func TestGoIsLeftRoom(t *testing.T) {
 	other.Close()
 	if _, err := h.AllocRawArray(1 << 17); err != nil {
 		t.Errorf("a large object, with 128 MB more: %v", err)
+	}
+}
+
+// TestHeapsLookForRoomInTurn: one piece of 64 MB is all that is left for Go, and enough for
+// however many heaps map memory elsewhere at once: none takes the piece for missing as
+// another looks at it, which would have it refused, and a cycle of Go's run for nothing.
+func TestHeapsLookForRoomInTurn(t *testing.T) {
+	// Serial: takes the process's addresses, if in a process of its own.
+	const child = "HEAP_TEST_LOOK_FOR_ROOM"
+	if os.Getenv(child) == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.v", "-test.run=^TestHeapsLookForRoomInTurn$")
+		cmd.Env = append(os.Environ(), child+"=1", "GOGC=off", "GOMAXPROCS=4", "GOMEMLIMIT=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%.4000s", err, out)
+		}
+		return
+	}
+	const mb = 1 << 20
+	heaps := make([]*Heap, 4)
+	for i := range heaps {
+		h, err := New(Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		heaps[i] = h
+	}
+	var taken []uintptr
+	for {
+		mem, err := osReserve(roomForGo)
+		if err != nil {
+			break
+		}
+		taken = append(taken, sliceBase(mem))
+	}
+	// The system looks for room from one end: small mappings go to the first piece, and the
+	// last stays whole.
+	first, last := taken[0], taken[len(taken)-1]
+	releaseAt(t, first, roomForGo)
+	reserveAt(t, first+32*mb, 32*mb)
+	releaseAt(t, last, roomForGo)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var all sync.WaitGroup
+	for _, h := range heaps {
+		all.Go(func() {
+			for i := range 2000 {
+				_, e, taken, err := h.cage.newMapping(mb, h.cage.hooks.mapChunk)
+				if err != nil {
+					t.Errorf("mapping %d: %v", i, err)
+					return
+				}
+				if err := osRelease(e.base, e.size); err != nil || taken {
+					t.Errorf("mapping %d: %v, one that waited %v", i, err, taken)
+					return
+				}
+			}
+		})
+	}
+	all.Wait()
+	if runtime.ReadMemStats(&after); after.NumGC != before.NumGC {
+		t.Errorf("%d cycles of Go's were run for room that was there", after.NumGC-before.NumGC)
 	}
 }
 

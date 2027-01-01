@@ -403,6 +403,92 @@ func TestAwait(t *testing.T) {
 	}
 }
 
+// over is called as a cycle that was asked for is over (gopace.EachOver).
+var over atomic.Pointer[func()]
+
+func init() {
+	gopace.EachOver(func() {
+		if f := over.Load(); f != nil {
+			(*f)()
+		}
+	})
+}
+
+// TestAsksAnew: what is given while a cycle that was asked for sweeps still, as what a
+// runtime had is that this cycle has found dropped, has another run once that one is over,
+// and no more than that one, though each that gave some was refused it.
+func TestAsksAnew(t *testing.T) {
+	// Serial: counts the cycles that the process asks for.
+	for gopace.Collecting() {
+		time.Sleep(100 * time.Microsecond)
+	}
+	s := newSystem(800)
+	s.in.scarce, s.in.ended, s.in.ask = true, process.ended, process.ask
+	f := s.in.asksAnew
+	over.Store(&f)
+	defer over.Store(nil)
+	begun := gopace.Begun()
+	given := make(chan bool)
+	if !gopace.Collect(func() {
+		runtime.GC()
+		for i := range 9 {
+			s.GiveLate(uintptr(1000*i+1000), 100)
+		}
+		close(given)
+	}, nil) {
+		t.Fatal("no cycle is run")
+	}
+	<-given
+	for end := time.Now().Add(10 * time.Second); s.Waiting() != 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	for gopace.Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	if n, cycles := s.Waiting(), gopace.Begun()-begun; n != 0 || cycles != 2 {
+		t.Errorf("%d of 900 bytes wait, after %d cycles, want none after 2", n, cycles)
+	}
+}
+
+// TestRefusedAsksNoMore: what the system does not take back, more of it than may wait, has
+// no cycle begun once those have run that it waited for, though each that ends looks again.
+func TestRefusedAsksNoMore(t *testing.T) {
+	// Serial: counts the cycles that the process asks for.
+	for gopace.Collecting() {
+		time.Sleep(100 * time.Microsecond)
+	}
+	s := newSystem(800)
+	s.in.scarce, s.in.ended, s.in.ask = true, process.ended, process.ask
+	s.refused = "release"
+	var ends atomic.Int32
+	f := func() {
+		s.in.asksAnew()
+		ends.Add(1)
+	}
+	over.Store(&f)
+	defer over.Store(nil)
+	run := func(gc func()) (cycles uint64) {
+		begun, was := gopace.Begun(), ends.Load()
+		if !gopace.Collect(gc, nil) {
+			t.Fatal("no cycle is run")
+		}
+		for end := time.Now().Add(10 * time.Second); ends.Load() == was || gopace.Collecting(); {
+			if time.Sleep(time.Millisecond); time.Now().After(end) {
+				t.Fatalf("no end of it after %d cycles", gopace.Begun()-begun)
+			}
+		}
+		return gopace.Begun() - begun
+	}
+	if n := run(func() { runtime.GC(); s.GiveLate(1000, 900) }); n != 2 {
+		t.Errorf("%d cycles for what is given while the first sweeps, want 2", n)
+	}
+	for range 3 {
+		if n := run(runtime.GC); n != 1 || s.Waiting() != 900 {
+			t.Errorf("%d cycles, and %d bytes wait; want the one asked for, and the 900 refused", n, s.Waiting())
+		}
+	}
+}
+
 // TestMakeWhileAnotherReleases: a mapping is refused, and what waited is off the list by then,
 // another having looked, but the system does not have it back yet. That is waited for.
 func TestMakeWhileAnotherReleases(t *testing.T) {

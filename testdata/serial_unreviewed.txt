@@ -1843,7 +1843,6 @@ stdlib/worker_test.go TestWorkerThreads
 stdlib/worker_test.go TestWorkersLikeNode
 stdlib/worker_test.go TestWorkersMax
 stdlib/worker_test.go TestWorkersRefused
-stringlength_test.go TestStringLengthLimit
 top_level_tree_test.go TestTopLevelModuleTrees
 top_level_tree_test.go TestTopLevelTrees
 tostring_test.go TestFullCaseMappings

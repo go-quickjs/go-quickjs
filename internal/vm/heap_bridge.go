@@ -136,6 +136,15 @@ func (e *noHeapError) Unwrap() error { return e.err }
 
 func (e *noHeapError) Is(target error) bool { return target == ErrMemoryLimit }
 
+// SpentError is what a script ends with whose heap has no more memory: ErrMemoryLimit,
+// which says that the heap is full, or where the system refused it more, what that said.
+func (r *Runtime) SpentError() error {
+	if err := r.heap.Refusal(); err != nil {
+		return &noHeapError{what: "heap to grow", err: err}
+	}
+	return ErrMemoryLimit
+}
+
 // What the first realm makes, and a small script beside it: every built-in
 // function has a payload, and one with properties a layout of its own
 // (TestRealmRoom).
@@ -567,7 +576,7 @@ func (r *Runtime) spaceSpent() {
 		}
 	}
 	if r.heap.Spent() && r.stopped == nil {
-		r.stop(ErrMemoryLimit)
+		r.stop(r.SpentError())
 	}
 }
 

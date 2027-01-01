@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -1756,7 +1757,7 @@ func (r *Runtime) regexpLoopStop(tickFirst bool) error {
 // came first, the run's context or the host's abort, whose error it then is.
 // It reports whether the stop is one of these two.
 func (r *Runtime) EndOwnStop() (runs bool) {
-	if r.stopped == nil || r.stopped == ErrMemoryLimit {
+	if r.stopped == nil || errors.Is(r.stopped, ErrMemoryLimit) {
 		return false
 	}
 	r.stopped = nil
@@ -1989,7 +1990,7 @@ func (r *Runtime) forgetStop() {
 	if r.frameDepth != 0 || r.draining != 0 {
 		return
 	}
-	spent := r.stopped == ErrMemoryLimit
+	spent := errors.Is(r.stopped, ErrMemoryLimit)
 	r.stopped = nil
 	r.dropJobs()
 	// Its turn is over too: what its frames left past the stack's top

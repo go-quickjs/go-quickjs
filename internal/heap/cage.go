@@ -85,6 +85,9 @@ type ReserveHooks struct {
 	MaxRecords uint32
 }
 
+// maps reports whether the memory is a test's.
+func (h *ReserveHooks) maps() bool { return h != nil && (h.MapChunk != nil || h.Reserve != nil) }
+
 func (h *ReserveHooks) reserve(size uint64) ([]byte, error) {
 	if h != nil && h.Reserve != nil {
 		return h.Reserve(size)
@@ -337,6 +340,10 @@ func (c *cage) newMapping(size uint64, get func(size uint64) ([]byte, error)) (m
 		return mem, mappingEntry{base: sliceBase(mem), size: size}, false, err
 	}
 	e.base, e.size, taken, err = c.owner.set.sys.Make(size, func() (uintptr, error) {
+		if is64Bit == 0 && !c.hooks.maps() {
+			roomLook.Lock()
+			defer roomLook.Unlock()
+		}
 		mem, err := get(size)
 		if err == nil && is64Bit == 0 {
 			if err = c.leavesRoom(); err != nil {
@@ -371,9 +378,14 @@ func (h *Heap) Refusal() error { return h.cage.refusal }
 // still be run (addrwait's Make).
 const roomForGo = 64 << 20
 
+// roomLook is held from a mapping until it is known what it leaves: one heap would take the
+// piece that another looks at for missing, and be refused. Who has it makes four calls of the
+// system at the most, and waits for nothing: no other lock, no cycle of Go's, no other heap.
+var roomLook sync.Mutex
+
 // leavesRoom returns the system's error where there is no such piece.
 func (c *cage) leavesRoom() error {
-	if h := c.hooks; h != nil && (h.MapChunk != nil || h.Reserve != nil) {
+	if c.hooks.maps() {
 		return nil // a test's memory
 	}
 	room := min(roomForGo, alignDown64(c.maxBytes32/16, osReserveAlign))

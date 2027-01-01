@@ -129,14 +129,14 @@ func (g *EntryGuard) Exit() {
 	g.exit()
 }
 
-// ExitTo is Exit for an entry whose error is err, which is ErrMemoryLimit
+// ExitTo is Exit for an entry whose error is err, which is SpentError's
 // where the engine's heap ended it.
 func (g *EntryGuard) ExitTo(err *error) {
 	if g.active && g.r != nil {
 		if p := recover(); !g.ended(p) {
 			defer panic(p)
 		} else if p != nil {
-			*err = ErrMemoryLimit
+			*err = g.r.SpentError()
 		}
 	}
 	g.exit()

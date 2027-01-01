@@ -18,7 +18,10 @@ func TestCloseFromInsideRunsNothingMore(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()
 	mem := rt.NewBytes(make([]byte, 4))
-	b, _ := mem.Bytes()
+	b, ok := mem.Bytes()
+	if !ok || len(b) != 4 {
+		t.Fatalf("Bytes: %d bytes, %v; want the buffer's 4", len(b), ok)
+	}
 	rt.Set("mem", mem)
 	rt.Set("closeNow", func(r *quickjs.Runtime) { r.Close() })
 	_, err := rt.Eval(`

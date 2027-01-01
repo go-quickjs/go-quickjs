@@ -345,6 +345,65 @@ func TestCloseWaitsWhereAddressesAreFew(t *testing.T) {
 	}
 }
 
+// TestDroppedHeapsGoThoughFoundLate drops 250 heaps with a value stack of 2 MB each, has one
+// cycle run, and nothing more happens: the stacks go back all the same, though that cycle
+// may still sweep as its cleanups give them, on one processor for one. Where addresses have
+// 32 bits no more than may wait are left.
+func TestDroppedHeapsGoThoughFoundLate(t *testing.T) {
+	// Serial: counts the cycles of a process of its own.
+	const child = "HEAP_TEST_FOUND_LATE"
+	if goMemory || is64Bit == 1 {
+		t.Skip("addresses are not short")
+	}
+	if os.Getenv(child) == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, procs := range []string{"1", "2", "4", "16"} {
+			cmd := exec.Command(exe, "-test.v", "-test.run=^TestDroppedHeapsGoThoughFoundLate$")
+			cmd.Env = append(os.Environ(), child+"=1", "GOGC=off", "GOMEMLIMIT=off", "GOMAXPROCS="+procs)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Errorf("%s processors: %v\n%.3000s", procs, err, out)
+			}
+			t.Logf("%s", out)
+		}
+		return
+	}
+	drop := func() {
+		var heaps [250]*Heap // all alive until the last is made
+		for i := range heaps {
+			h, err := New(Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.NewValueStack(1 << 18); err != nil {
+				t.Fatal(err)
+			}
+			heaps[i] = h
+		}
+		runtime.KeepAlive(&heaps)
+	}
+	const may = 128 << 20 // addrwait's most
+	for round := range 3 {
+		drop()
+		begun := gopace.Begun()
+		for !gopace.Collect(runtime.GC, nil) {
+			time.Sleep(time.Millisecond)
+		}
+		// Every heap is found, and then nothing gives anything any more.
+		for end := time.Now().Add(5 * time.Second); (liveRuntimes.Load() > 5 || gopace.Collecting() || osSystem.Waiting() > may) && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		n, alive := osSystem.Waiting(), liveRuntimes.Load()
+		t.Logf("round %d: %d MB wait, %d heaps are alive, %d cycles", round, n>>20, alive, gopace.Begun()-begun)
+		if n > may || alive > 5 {
+			t.Errorf("round %d: %d MB wait and %d heaps are alive, want %d and 5 at the most", round, n>>20, alive, may>>20)
+		}
+	}
+}
+
 // TestCycleForARefusal: where the system refuses a mapping while addresses wait, a cycle is
 // run for them, once; and none within a collection of the heap, where the refusal stands. A
 // mapping made under one of the heap's locks panics in a test, refused or not.

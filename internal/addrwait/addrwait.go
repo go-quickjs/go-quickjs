@@ -122,6 +122,16 @@ func init() {
 		more = process.look()
 		return process.askIfOver(true) || more
 	})
+	gopace.EachOver(process.asksAnew)
+}
+
+// asksAnew is for the end of a cycle that was asked for. While that runs no other may be,
+// and from its mark on it is of no use to what is given: a runtime that it finds dropped
+// gives all it had while it sweeps still.
+func (l *waits) asksAnew() {
+	if l.look() {
+		l.askIfOver(true)
+	}
 }
 
 // writeBarrier is the flag that compiled Go tests before it stores a pointer, set while

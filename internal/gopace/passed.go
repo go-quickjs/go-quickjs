@@ -12,6 +12,7 @@ var passed struct {
 	armed atomic.Bool // there is an object whose cleanup is to count
 	asked atomic.Bool // somebody has asked since the last was counted
 	then  []func() (more bool)
+	over  []func() // EachOver's
 }
 
 // Passed is how many of Go's cycles are known to have ended since the process first asked.
@@ -38,6 +39,11 @@ func Counted() uint64 { return passed.n.Load() }
 // long as it returns true they are counted though nobody asks. It is called as the program
 // is initialized.
 func EachCycle(f func() (more bool)) { passed.then = append(passed.then, f) }
+
+// EachOver has f called as each cycle that was asked for is over, its sweep with it: the
+// next may be asked for from here on (Collect), and who was refused one meanwhile has
+// nobody else to say so. It is called as the program is initialized.
+func EachOver(f func()) { passed.over = append(passed.over, f) }
 
 // awaitCycle has the next cycle counted. The object is not of those Go puts together with
 // others in one of 16 bytes, which would keep it.

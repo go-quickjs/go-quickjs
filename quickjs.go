@@ -858,8 +858,9 @@ func (r *Runtime) Context() context.Context {
 
 // ErrMemoryLimit is returned when a script has exceeded the memory limit
 // WithMemoryLimit set, or filled the engine's heap where no limit is set: 32
-// GiB at most, and less where the process's address space is small. A Runtime
-// that New had no memory for returns an error that wraps it. Where no
+// GiB at most, and less where the process's address space is small. Where it was
+// the system that refused the heap more memory, or a Runtime that New makes any,
+// the error says so and wraps the system's: errors.Is finds both. Where no
 // memory at all is left for what the engine was doing, the runtime is closed
 // too, and its other methods return ErrClosed.
 var ErrMemoryLimit = vm.ErrMemoryLimit
@@ -958,12 +959,13 @@ func (r *Runtime) guard(err *error, nested bool, depth int, ended *bool) {
 	if nested {
 		panic(p)
 	}
-	r.closeBroken()
 	if u.Value == any(ErrMemoryLimit) {
 		// The engine's heap had no memory at all for an allocation.
-		*err = ErrMemoryLimit
+		*err = r.rt.SpentError()
+		r.closeBroken()
 		return
 	}
+	r.closeBroken()
 	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
 }
 
