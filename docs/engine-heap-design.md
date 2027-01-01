@@ -2406,7 +2406,9 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   script that runs, looks at the clock; two minutes after the last major
   collection the heap is collected, at the next safepoint, and its idle memory
   given back, as for `Runtime.GC`. Each such collection that frees less than a
-  sixteenth has the next wait twice as long, up to 32 minutes. A host function
+  sixteenth has the next wait twice as long, up to 32 minutes; but two minutes are enough
+  where a value that the host dropped was found since the last one read the host's
+  values (`TestFoundWhileAMarkIsOpen`). A host function
   that runs for minutes is not interrupted, and nothing is collected until it calls
   the runtime or returns
   (`TestStaleStackSlotsAreSwept`, `TestCollectedInATurnThatRunsOn`,
@@ -3365,10 +3367,10 @@ drops each result would keep them all. So the engine looks after it:
    has cleared the weak pointer to its cell or its group (`TestHostCollectsNothingItHas`).
    The groups of values that are kept do not form again, so that a cycle of Go's takes
    about 1 ms more for 100,000 of them with one CPU, and 0.3 ms with four; the call only
-   brings that forward, for every host that goes on comes to it. Where the collection has to wait for a safepoint it leaves the groups to that.
-   All there are go before a limit's error is told
-   (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is closed. What was broken out
-   of a group counts as given just then: what it holds is
+   brings that forward, for every host that goes on comes to it. Where the collection has
+   to wait for a safepoint it leaves the groups to that. All there are go before a
+   limit's error is told (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is
+   closed. What was broken out of a group counts as given just then: what it holds is
    not known to be kept (`TestBrokenUpIsNotKnownToBeKept`).
 
    A host that keeps one value in 32 has one kept in nearly each group of 32, each of which
@@ -3614,11 +3616,47 @@ longer drives. Some things go by its cycles all the same, and package
   mark ends, and another cycle may run meanwhile. What the mark had reached before is
   alive at its end, though that cycle found it dropped. So what is known goes by the last
   cycle that has told, and where the host was found to have dropped older values while the
-  mark was open, nothing the heap has grown by is known to be kept (`noteLook`,
-  `TestDroppedWhileAMarkIsOpenIsNotKept`): the figure of the mark before stands until the
-  next. So it is too where a mark opens between the end of Go's cycle and the turn's, and
-  has been at values that the cycle found dropped: the slots are looked through before a
-  mark is opened, not as it opens. So that Go is told in time, a
+  mark was open, a part of what the older ones led to is not known to be kept (`noteLook`,
+  `TestDroppedWhileAMarkIsOpenIsNotKept`). Which of them led to what a mark does not say,
+  so each is taken to have as much as any other, and the dropped ones at least what they
+  have by themselves, their elements and properties with it (`droppedOlder`,
+  `TestFewDroppedInAMarkAreFew`). Were nothing known to be kept, a host that keeps its last
+  thousands of values, and so drops some in each mark, would have a major collection for
+  each of Go's cycles. So it is too where a mark opens between the end of Go's cycle and the
+  turn's, and has been at values that the cycle found dropped: the slots are looked through
+  before a mark is opened, not as it opens.
+
+  What one dropped value of very many leads to, a graph of any size, may so be taken for
+  kept, and stays until the next major collection:
+  - *While the host goes on,* until the heap has come to its own goal, about twice what
+    lives. Of a host that kept 10,000 answers, one of which led to 50 MB, those were gone
+    in 340 ms at the most, and its process came to 230 MB with one CPU and 500 with four.
+  - *Where memory is short, at once,* or as soon as if none of it were known to be kept:
+    near the limit for Go's memory and after a cycle the host has Go run (`takeNone`,
+    `TestDroppedGraphWhereMemoryIsShort`). Against a runtime's limit it does not count; but
+    the process has it, and so it goes as the script's memory is measured, if what is in
+    use could pass the limit before that is measured again
+    (`TestDroppedGraphDoesNotMeetTheLimit`).
+  - *Where the host makes nothing more,* but reads, its runtime counts as
+    [left alone](#what-a-heap-keeps-when-nobody-calls-it), which goes by what is allocated,
+    and is collected half a minute at the most after one of Go's cycles has found the value
+    dropped. Of those there is one for each 100,000 reads or so, and one every two minutes.
+    A script that runs on and allocates little has the heap collected as for its own
+    garbage (`Polled`), and two minutes after the last time at the latest once the value
+    is found dropped (`TestDroppedGraphGoesWithNothingMade`).
+
+  A host with a runtime for each CPU, which keeps the last 10,000 answers of each, one of
+  them leading to 50 MB (AMD Ryzen Threadripper PRO 9985WX, three processes each): from the
+  request that drops that one to the graph's end (least to most of the runs), and the
+  highest that the process came to:
+
+  | | 1 CPU: ms | requests | MB | 4 CPUs: ms | requests | MB |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | v0.50.1 | 111-183 | 9,900-20,000 | 314 | 172-238 | 15,800-26,600 | 1,017 |
+  | nothing of older values taken for kept | 34-115 | 2,300-10,000 | 132 | 40-76 | 2,400-6,400 | 402 |
+  | as it is | 29-315 | 1,200-34,400 | 227 | 37-338 | 2,700-34,200 | 501 |
+
+  So that Go is told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
   here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large

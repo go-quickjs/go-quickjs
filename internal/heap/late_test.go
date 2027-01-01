@@ -245,3 +245,51 @@ func TestNoCycleIsLate(t *testing.T) {
 		}
 	})
 }
+
+// TestClosedWithACycleUnderWay: a heap is closed while the cycle that it asked for has not
+// begun to mark, or sweeps, and while a mark of its own is open. What is told as that cycle
+// ends, and what the host releases or asks by then, reads nothing of the memory given up.
+func TestClosedWithACycleUnderWay(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, sweeps := range []bool{false, true} {
+		a, open, end := behindGate(t, true)
+		h := a.h
+		h.SetChecks(Checks{Poison: true}) // which gives the memory to the system at once
+		h.PinValue(a.v)                   // which the host is given again and again
+		kept := a.give(1000)
+		for n := 0; OlderForTest(h) < len(kept); n++ { // the size of those is read as they are let go of
+			if n == 100 {
+				t.Fatalf("%d of %d values are older ones", OlderForTest(h), len(kept))
+			}
+			a.cycle()
+			h.collectDropped()
+		}
+		for n := 0; n < 1<<20 && !gopace.Collecting(); n++ {
+			a.read()
+		}
+		cycles := gopace.Cycles()
+		if sweeps {
+			for open(); gopace.Cycles() == cycles; {
+				runtime.Gosched()
+			}
+		}
+		h.CollectMinor() // nothing is young as a mark is opened
+		if h.openMark(); !gopace.Collecting() || !h.MarkOpen() {
+			t.Fatalf("a cycle is under way %t, a mark open %t", gopace.Collecting(), h.MarkOpen())
+		}
+		h.Close()
+		for _, cell := range kept[:len(kept)/2] {
+			h.ReleaseHostRoot(cell)
+		}
+		open()
+		end()
+		a.asked() // it has ended, and been told of
+		kept = nil
+		runtime.GC()
+		h.CycleSeen()
+		h.Polled()
+		if freed, more := h.LookDropped(); freed != 0 || more || h.IdleWorth() || h.CollectIdle(time.Second) || h.CatchUp() {
+			t.Errorf("sweeps %t: a closed heap has let go of %d values, or is due something", sweeps, freed)
+		}
+	}
+}

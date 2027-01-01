@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"math"
 	"runtime"
 	"testing"
 	"time"
@@ -294,6 +295,69 @@ func TestCollectedWhereQuiet(t *testing.T) {
 	}
 	if h.quiet != quietFirst {
 		t.Errorf("the next is due after %v, want %v", h.quiet, quietFirst)
+	}
+}
+
+// TestFoundWhileAMarkIsOpen: what a value led to that was found dropped while a mark was open
+// has been found alive by that. So one that is left alone has something to collect, one near
+// its runtime's limit is due another, and so is any two minutes after that mark, however
+// little the collections before have freed. Where it was found before, there is none of that
+// once the mark has ended, which frees it. But while it is open the one at rest is worth a
+// look, which goes on with it, and the one near the limit is due its end.
+func TestFoundWhileAMarkIsOpen(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, c := range []struct {
+		name              string
+		opened, end, more bool // a mark is open as the value is found; it is ended; there is more to collect
+	}{
+		{"found in a mark", true, true, true},
+		{"found before a mark", false, true, false},
+		{"found before a mark that is open", false, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			g := newGroupedHost(t)
+			h, cells := g.h, g.give(1)
+			s, err := h.AllocFlatASCIIString(string(make([]byte, 2*idleLeast)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.PinValue(StringValue(s))
+			h.CollectAll()
+			if c.opened {
+				h.openMark()
+			}
+			runtime.KeepAlive(cells)
+			cells = nil
+			found := h.hostRoots.found
+			for range 3 {
+				g.cycle()
+			}
+			if h.hostRoots.found == found {
+				t.Fatal("the value was not found dropped")
+			}
+			if !c.opened {
+				h.openMark()
+			}
+			if c.end {
+				h.lastStep()
+			}
+			if h.IdleWorth() != c.more || h.FoundDropped(idleLeast) != c.more || h.FoundDropped(math.MaxUint64) {
+				t.Errorf("worth a look at rest %t, due one near the limit %t, and far from it %t",
+					h.IdleWorth(), h.FoundDropped(idleLeast), h.FoundDropped(math.MaxUint64))
+			}
+			if !c.end {
+				return
+			}
+			h.quiet, h.majorEnd = quietMost, time.Now().Add(-quietFirst)
+			n := h.stats.MajorGCs
+			for range quietTurns {
+				h.Polled()
+			}
+			if h.Safepoint(); (h.stats.MajorGCs != n) != c.more {
+				t.Errorf("there is another two minutes later: %t", !c.more)
+			}
+		})
 	}
 }
 

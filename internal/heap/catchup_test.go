@@ -2,6 +2,7 @@ package heap
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -446,6 +447,88 @@ func TestDroppedWhileAMarkIsOpenIsNotKept(t *testing.T) {
 	}
 }
 
+// TestFewDroppedInAMarkAreFew: where the host dropped a few of very many older values while
+// the mark was open, what it has come to is known to be kept but for their part of it, and
+// but for what they have by themselves, be it in their elements or properties.
+func TestFewDroppedInAMarkAreFew(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	const numbers, large, each = 1000, 10, droppedSize / 8
+	for _, c := range []struct {
+		name           string
+		numbers, large int // how many are dropped
+		want           uint64
+	}{
+		{"1 in 100, numbers", numbers / 100, 0, 0},
+		{"a large one", 0, 1, droppedSize},
+		{"half of all", numbers / 2, large / 2, large / 2 * droppedSize},
+		{"all", numbers, large, large * droppedSize},
+	} {
+		for _, store := range []string{"text", "elements", "properties"} {
+			t.Run(c.name+", "+store, func(t *testing.T) {
+				// Serial: forces collections (runtime.GC).
+				d := newDroppingHost(t, StepMode{On: true, Small: true})
+				h := d.h
+				few := make([]*RootCell, numbers)
+				for i := range few {
+					few[i] = h.NewHostRoot(small(int32(i)))
+				}
+				var big []*RootCell
+				if store == "text" {
+					big = d.give(large)
+				}
+				for range large - len(big) {
+					o, err := h.AllocArrayWithFlags(0, 0, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					big = append(big, h.NewHostRoot(ObjectValue(o)))
+					if store == "elements" {
+						if _, err := h.ObjEnsureElemsCap(o, each); err != nil {
+							t.Fatal(err)
+						}
+						continue
+					}
+					props, err := h.AllocValueArray(KindPropStore, each)
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.SetObjectPropStore(o, props)
+				}
+				if c.large == large { // and all given twice: they have no more than there is
+					for _, cell := range big[:large] {
+						big = append(big, h.NewHostRoot(h.hostRoots.at(cell.slot).val))
+					}
+				}
+				h.CollectMajor()
+				d.cycle(func() {})
+				if h.collectDropped(); !h.steps.on {
+					t.Fatal("no mark is open")
+				}
+				for h.steps.marksLeft() {
+					h.step(stepLeast)
+				}
+				for _, cell := range slices.Concat(few[:c.numbers], big[:c.large], big[large:]) {
+					h.ReleaseHostRoot(cell) // not left to the cycle, which finds groups of them dead
+				}
+				d.cycle(func() {})
+				h.collectDropped()
+				for n := 0; h.steps.on; n++ {
+					if n == 100 {
+						t.Fatal("the mark does not end")
+					}
+					h.CollectMinor()
+				}
+				r := &h.hostRoots
+				if got := r.alive - r.own; !r.mixed || got < c.want || got >= c.want+droppedSize {
+					t.Errorf("%d KB of %d are not known to be kept, want %d", got>>10, r.alive>>10, c.want>>10)
+				}
+				runtime.KeepAlive(few)
+				runtime.KeepAlive(big)
+			})
+		}
+	}
+}
+
 // TestLookDueByAllThatHasGrown: a major collection that comes meanwhile, by the heap's own
 // goal, does not put off the one that tells the pace: that goes by all that may have been
 // dropped, and not by what has come since.
@@ -695,4 +778,108 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 		t.Error("behind, though it is never to wait")
 	}
 	runtime.KeepAlive(kept)
+}
+
+// TestDroppedGraphWhereMemoryIsShort: that few were dropped in a mark is no reason to leave
+// what they led to where the host is short of memory, or has had Go collect for it. A heap
+// that is at rest is collected whole.
+func TestDroppedGraphWhereMemoryIsShort(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	const numbers, large = 1000, 10
+	ours := func(d *droppingHost) bool {
+		d.cycle(func() {})
+		d.h.hostCycles = gopace.HostCycles() // none of them was one that the host has Go run
+		return d.h.AfterGoCycle()
+	}
+	for _, c := range []struct {
+		name string
+		half bool // and not the one alone
+		then func(d *droppingHost) (collected bool)
+		want bool
+	}{
+		{"memory enough", true, ours, false},
+		{"near the limit for Go's memory", true, func(d *droppingHost) bool {
+			d.h.cage.hooks = &ReserveHooks{NearLimit: func() bool { return true }}
+			d.h.CollectMinor()
+			return ours(d)
+		}, true},
+		{"the host's own runtime.GC", true, func(d *droppingHost) bool {
+			runtime.GC()
+			return d.h.AfterGoCycle()
+		}, true},
+		{"at rest", false, func(d *droppingHost) bool {
+			d.cycle(func() {})
+			d.h.LookDropped()
+			if !d.h.IdleWorth() {
+				return false
+			}
+			for d.h.CollectIdle(time.Second) {
+			}
+			return true
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			d := newDroppingHost(t, StepMode{On: true, Small: true})
+			h := d.h
+			var few []*RootCell
+			graph := func() { // an array of one string, which its own bytes do not count
+				o, err := h.AllocArrayWithFlags(0, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				few = append(few, h.NewHostRoot(ObjectValue(o)))
+				if _, err := h.ObjEnsureElemsCap(o, 1); err != nil {
+					t.Fatal(err)
+				}
+				s, err := h.AllocFlatASCIIString(d.text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.ObjAppendElem(o, StringValue(s))
+			}
+			graph()
+			for i := range numbers {
+				few = append(few, h.NewHostRoot(small(int32(i))))
+			}
+			big := d.give(large)
+			h.CollectMajor()
+			d.cycle(func() {})
+			if h.collectDropped(); !h.steps.on {
+				t.Fatal("no mark is open")
+			}
+			for h.steps.marksLeft() {
+				h.step(stepLeast)
+			}
+			// The mark has read it, and ends with it alive.
+			h.ReleaseHostRoot(few[1])
+			d.cycle(func() {})
+			h.collectDropped()
+			for n := 0; h.steps.on; n++ {
+				if n == 100 {
+					t.Fatal("the mark does not end")
+				}
+				h.CollectMinor()
+			}
+			if r := &h.hostRoots; !r.mixed || r.alive-r.own >= droppedSize {
+				t.Fatalf("%d KB of %d are not known to be kept", (r.alive-r.own)>>10, r.alive>>10)
+			}
+			was := h.inUse()
+			if c.half {
+				for _, cell := range append(few[2:len(few)/2+large:len(few)], few[0]) {
+					h.ReleaseHostRoot(cell)
+				}
+			}
+			few[0] = nil
+			got := c.then(d)
+			for n := 0; h.steps.on && n < 100; n++ {
+				h.CollectMinor()
+			}
+			if left := h.inUse(); got != c.want || c.want && left > was-droppedSize {
+				t.Errorf("collected: %v, want %v; %d KB in use, %d before", got, c.want, left>>10, was>>10)
+			}
+			runtime.KeepAlive(few)
+			runtime.KeepAlive(big)
+		})
+	}
 }

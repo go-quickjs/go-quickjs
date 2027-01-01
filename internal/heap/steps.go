@@ -80,7 +80,9 @@ type stepMark struct {
 	onYoung              bool          // the lists have what those led to, and nothing after it
 	toldOf               uint32        // which were not among those as the roots were last read (hostRootTable.known)
 	from, onGo           uint64        // inUse and onGo as it was opened
-	freedOld             uint64        // and how many of the host's older values had been let go of
+	freedOld             uint64        // and how many of the host's older values had been let go of,
+	older                int           // how many it read (markHostRoots), and
+	freedBytes           uint64        // what those let go of since have by themselves (bytesOf)
 	quiet, forGo         bool          // it was opened for Polled, or for a cycle of Go's that has run
 	cycled               bool          // a cycle of Go's has run since the last step, and the end is waited for on its account
 	goCycles, goWas      uint64        // the cycles Go's had ended as it was opened, and what Go's heap had then at most (goGrew)
@@ -321,7 +323,8 @@ func (h *Heap) openMark() {
 		h.OnMajorStart()
 	}
 	h.youngWait, m.youngDue, m.onYoung, h.hostRoots.young = true, true, false, reach{}
-	m.freedOld = h.hostRoots.freedOld
+	m.freedOld, m.freedBytes, m.older = h.hostRoots.freedOld, 0, 0
+	h.hostRoots.foundRead = h.hostRoots.found
 	h.stepRoots() // which lets go of none
 }
 

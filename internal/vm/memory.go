@@ -144,11 +144,14 @@ func (m *memoryMeter) allocated(r *Runtime) uint64 {
 // last measured.
 func (r *Runtime) checkMemory() error {
 	m := r.meter
-	if int64(m.allocated(r)-m.allocsAt) < max(m.limit/4, 1<<20) {
+	if int64(m.allocated(r)-m.allocsAt) < m.apart() {
 		return nil
 	}
 	return r.measureMemory(0)
 }
+
+// apart is how much is allocated from one measurement to the next, if the limit is not met.
+func (m *memoryMeter) apart() int64 { return max(m.limit/4, 1<<20) }
 
 // measureMemory measures the heap, reporting ErrMemoryLimit if it and need
 // more bytes would be over the limit.
@@ -206,6 +209,11 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 			if m.worn(met) {
 				r.heap.RequestMajorGC()
 				return false
+			}
+			if r.heap.FoundDropped(uint64(max(0, m.limit-m.apart()))) {
+				// What those led to does not count. The process would have it beside all that
+				// the script may have, and be over the limit before it is measured again.
+				r.heap.RequestMajorGC()
 			}
 			return true
 		}

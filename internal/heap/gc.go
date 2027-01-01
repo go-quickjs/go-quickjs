@@ -256,10 +256,14 @@ func (h *Heap) AfterGoCycle() bool { return !h.closed && h.cycleTells() && h.col
 func (h *Heap) cycleTells() bool {
 	h.hostRoots.unheard = false
 	h.SweepDroppedHostRoots()
+	hosts := gopace.HostCycles()
+	if hosts > h.hostCycles {
+		h.takeNone()
+	}
 	freed := h.droppedFreed()
 	grown := h.goGrown(gopace.Live())
 	inUse, dropped := h.inUse(), h.hostRoots.dropped
-	made, hosts, asked := h.madeAll()-h.hostRoots.madeThen, gopace.HostCycles(), h.goPace.Asked()
+	made, asked := h.madeAll()-h.hostRoots.madeThen, h.goPace.Asked()
 	small := inUse <= h.cfg.MajorMinBytes+dropped
 	paid := made >= h.lastInUse() || hosts > h.hostCycles || asked
 	h.hostCycles = max(h.hostCycles, hosts)
@@ -318,7 +322,14 @@ const (
 // that never ends, is due one all the same (collectQuiet): what its script let
 // go of had stayed for good.
 func (h *Heap) Polled() {
-	if h.turns++; h.turns%quietTurns != 0 || h.closed || h.steps.on && h.steps.byIdle || time.Since(h.majorEnd) < h.quiet {
+	if h.turns++; h.turns%quietTurns != 0 || h.closed || h.steps.on && h.steps.byIdle {
+		return
+	}
+	quiet := h.quiet
+	if h.hostRoots.found != h.hostRoots.foundRead {
+		quiet = quietFirst // what the host dropped, and has been found since, may lead to most of it
+	}
+	if time.Since(h.majorEnd) < quiet {
 		return
 	}
 	h.quietDue, h.majorDue = true, true
@@ -2163,6 +2174,7 @@ func (h *Heap) collectMajor() {
 	if inSteps {
 		h.markRest(v)
 	} else {
+		h.hostRoots.foundRead = h.hostRoots.found
 		h.unmarkAll()
 	}
 	h.markAll(v)

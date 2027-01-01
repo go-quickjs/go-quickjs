@@ -381,6 +381,7 @@ func (h *Heap) Close() {
 		return
 	}
 	h.closed = true
+	h.steps.on = false // no mark is open of what is given up
 	h.profiles = nil
 	h.goPace.Close()
 	// Clear extern table handles so Go payloads become unreachable.

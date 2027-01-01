@@ -279,6 +279,7 @@ func (l *singleCells) cut(n int) {
 
 // valuesAsked is from where on values count for the next cycle of Go's (askForValues).
 type valuesAsked struct {
+	_         [0]func()       // no equality function: nobody compares two
 	made      uint64          // how many had been made as the last cycle that is known of began to mark,
 	allocated uint64          // and what had been allocated (madeAll)
 	last      uint64          // the bytes there were since as the distance was last reckoned
@@ -306,7 +307,8 @@ type hostRootTable struct {
 	freedThen        uint64 // and at the last major collection, and
 	heldThen         int    // how many there were then,
 	alive            uint64 // and what it found alive
-	own              uint64 // of which as much is known not to be what the host has dropped
+	own              uint64 // of which as much is known not to be what the host has dropped,
+	doubt            uint64 // but for this, which is taken to be by how few those are (droppedOlder)
 	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
 	known            uint32 // of the slots made before so many Go's collector has told which were dropped (noteLook)
 	young            reach  // what the last mark found by none but those made since (markYoung)
@@ -324,6 +326,7 @@ type hostRootTable struct {
 	unheard          bool   // a cycle told of nothing there, which the next turn is to hear of (Unheard)
 	missedAt         uint32 // how many cycles are to be counted for one to have run unseen since CycleSeen (CycleMissed)
 	found, foundThen uint64 // how many Go's collector had found dropped, and by the last major collection
+	foundRead        uint64 // and as the last mark read the host's values: what those found since led to is alive for it
 	madeThen         uint64 // and what had been allocated by then
 	waitedAt         uint64 // what had been allocated when the host last waited for one
 	waitedFor        uint64 // the last cycle asked for that it waited for and that went on, by its number (gopace.Ended)
@@ -425,7 +428,8 @@ func (t *hostRootTable) freeBuilt(idx uint32) {
 	delete(t.built, idx)
 }
 
-func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
+func (h *Heap) freeSlot(idx, gen uint32) bool {
+	t := &h.hostRoots
 	s := t.at(idx)
 	if s == nil || !s.inUse || s.gen != gen {
 		return false
@@ -436,6 +440,9 @@ func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
 	t.freed++
 	if !t.isYoung(s) {
 		t.freedOld++
+		if h.steps.on && !h.busy { // a collection that panicked may have left the value half looked at
+			h.steps.freedBytes += h.bytesOf(s.val)
+		}
 	}
 	c, at := &t.chunks[idx>>rootShift], idx%rootSlots
 	if !s.grouped {
@@ -457,6 +464,24 @@ func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
 	c.free = at + 1
 	t.room = min(t.room, int(idx>>rootShift))
 	return true
+}
+
+// bytesOf is what v has by itself, and its elements and properties with it, whatever
+// else it refers to.
+func (h *Heap) bytesOf(v Value) uint64 {
+	if !v.IsHeapRef() {
+		return 0
+	}
+	n := h.AllocSize(v.Ref()) + h.PayloadBytes(v.Ref())
+	if v.IsObject() {
+		elems, props := h.StoresOf(v.Ref())
+		for _, s := range [...]Ref{elems, props} {
+			if s != RefNull {
+				n += h.AllocSize(s)
+			}
+		}
+	}
+	return n
 }
 
 // giveChunks lets go of the chunks that have no slot in use. The slots that take their
@@ -482,11 +507,18 @@ func (h *Heap) NewHostRoot(val Value) *RootCell {
 	return cell
 }
 
-// DroppedWaits reports whether cells have been found dead since the last major collection,
-// or may be by the next cycle of Go's, since groups were broken up.
-func (h *Heap) DroppedWaits() bool {
-	return h.hostRoots.found != h.hostRoots.foundThen || h.hostRoots.broke
-}
+// leadOn reports whether what values led to that Go's collector has found dropped may be there
+// still: those found since the last mark read the host's values, for it finds that alive, and
+// while that mark is open those it did not read any more, for it has freed nothing yet.
+func (t *hostRootTable) leadOn() bool { return t.found != t.foundRead || t.found != t.foundThen }
+
+// DroppedWaits reports whether cells have been found dead and what they led to may be there
+// still, or may be found so by the next cycle of Go's, since groups were broken up.
+func (h *Heap) DroppedWaits() bool { return h.hostRoots.leadOn() || h.hostRoots.broke }
+
+// FoundDropped reports whether what values found dropped led to may be there still, in a heap
+// of which most or more is in use.
+func (h *Heap) FoundDropped(most uint64) bool { return h.hostRoots.leadOn() && h.inUse() >= most }
 
 // DroppedAtRest is what the host may have dropped of a heap that has just been
 // collected, for Go's collector alone to say: all that is in use, where the host has
@@ -506,12 +538,15 @@ func (h *Heap) DroppedAtRest() uint64 {
 func (h *Heap) noteAlive() {
 	t := &h.hostRoots
 	was, unknown, onGo := t.alive, uint64(0), uint64(0) // and what of that is on Go's heap
+	t.doubt = 0
 	t.alive = h.inUse()
 	switch {
 	case t.looks:
 		onGo = min(t.young.payloads, h.externs.goBytes)
 		if unknown = min(t.young.own+onGo, t.alive); t.mixed {
-			unknown, onGo = t.alive-min(t.own, t.alive), 0
+			part := h.droppedOlder(t.alive - unknown)
+			t.doubt = t.alive - unknown - part
+			unknown += part
 		}
 		t.own, t.looks = t.alive-unknown, false
 	case t.given == t.givenThen:
@@ -530,6 +565,29 @@ func (h *Heap) noteAlive() {
 		alive := h.occupiedLineBytes + h.largeObjectBytes
 		h.goPace.Found(alive, alive-min(unknown-min(onGo, unknown), alive), t.given)
 	}
+}
+
+// droppedOlder is how much is taken for the dropped ones' of the n bytes that the mark in
+// steps which has just ended found alive by the host's older values, of which some were
+// dropped after it had read them (mixed). Which of them led to what it does not say. So each
+// has as much as any other, or the dropped ones what they have by themselves (bytesOf),
+// where that is more. All n were taken for dropped once, and a host that keeps its last
+// thousands of small values, and so drops some in each mark, had a major collection for
+// each cycle of Go's. Where more may depend on it, all n are again (takeNone).
+func (h *Heap) droppedOlder(n uint64) uint64 {
+	m := &h.steps
+	freed := h.hostRoots.freedOld - m.freedOld
+	part := uint64(float64(n) * float64(freed) / float64(max(m.older, 1)))
+	return min(max(part, m.freedBytes), n)
+}
+
+// takeNone is that none of what the host's older values lead to is taken for kept any more
+// that may be a dropped one's (droppedOlder): where memory is short, and where the host has
+// had Go collect to have back what it dropped, a major collection is due as soon as if one
+// of them led to all there is.
+func (h *Heap) takeNone() {
+	t := &h.hostRoots
+	t.own, t.doubt = t.own-t.doubt, 0
 }
 
 // noteCycle notes, before the host is given a value, whether a cycle of Go's that was
@@ -847,13 +905,13 @@ func (h *Heap) ReleaseHostRoot(cell *RootCell) {
 	if cell == nil {
 		return
 	}
-	if !cell.released.CompareAndSwap(false, true) {
+	if !cell.released.CompareAndSwap(false, true) || h.closed {
 		return
 	}
 	if s := h.hostRoots.at(cell.slot); s != nil && s.inUse && s.gen == cell.gen && s.grouped && !s.first {
 		cell.leave()
 	}
-	h.hostRoots.freeSlot(cell.slot, cell.gen)
+	h.freeSlot(cell.slot, cell.gen)
 	runtime.KeepAlive(cell)
 }
 
@@ -1031,7 +1089,7 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 			g.fit.cell(s.no, !dead)
 		}
 		if dead {
-			t.freeSlot(e.idx, e.gen)
+			h.freeSlot(e.idx, e.gen)
 			freed++
 			continue
 		}
@@ -1115,6 +1173,10 @@ func (h *Heap) maybeScheduleBackgroundGoGC() {
 	h.nearLimit = h.goPace.Look(h.totalAllocated, inUse, ask)
 	if hooks := h.cage.hooks; hooks != nil && hooks.NearLimit != nil {
 		h.nearLimit = hooks.NearLimit()
+	}
+	if h.nearLimit && h.hostRoots.doubt != 0 {
+		h.takeNone()
+		h.noteGoal()
 	}
 	h.askForValues()
 }
@@ -1291,14 +1353,17 @@ func (h *Heap) markHostRoots(v *Visitor) {
 		return
 	}
 	t := &h.hostRoots
+	older := 0
 	for c := range t.chunks {
 		slots := t.chunks[c].slots
 		for i := range slots {
 			if s := &slots[i]; s.inUse && !t.isYoung(s) {
 				v.VisitValue(s.val)
+				older++
 			}
 		}
 	}
+	h.steps.older = max(h.steps.older, older)
 }
 
 // traceHostRoots visits the host's values: a minor collection's those alone that lie in a
@@ -1384,6 +1449,19 @@ func RootSlotForTest(cell *RootCell) uint32 { return cell.slot }
 
 // LookInMarkForTest is how many cycles are to be counted for a look while Go marks (Looks).
 func LookInMarkForTest(h *Heap) uint64 { return h.hostRoots.when.at }
+
+// OlderForTest is how many of h's values are older ones: what Go's collector has told of them
+// is known (isYoung).
+func OlderForTest(h *Heap) (n int) {
+	for c := range h.hostRoots.chunks {
+		for i := range h.hostRoots.chunks[c].slots {
+			if s := &h.hostRoots.chunks[c].slots[i]; s.inUse && !h.hostRoots.isYoung(s) {
+				n++
+			}
+		}
+	}
+	return n
+}
 
 // LateForTest has the cycle that was asked for be late (noteLate).
 func LateForTest(h *Heap) { h.hostRoots.asks.late = true }

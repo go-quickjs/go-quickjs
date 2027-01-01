@@ -827,6 +827,8 @@ does when it never waits, and to 600 MB in others. On six CPUs it never waited, 
 itself. A host that hands out large values
 says at once that it is done with one by `Value.Release`, with a runtime by
 `Close`, and has what they let go of collected by `Runtime.GC` when it suits it.
+`Release` is called where the runtime is used, as every method of a `Value`: on another
+goroutine, `Post` it, for nothing tells the host of that mistake.
 [Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) is about Go's collector
 on a single CPU.
 

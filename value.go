@@ -158,6 +158,9 @@ func (v Value) released() bool { return v.root != nil && v.root.Released() }
 // that of a number, a boolean, undefined or null, of the zero Value, or of a
 // closed runtime's value.
 //
+// Like every method of a Value it is called where the runtime is used: on another
+// goroutine, Post it. Nothing tells the host of that mistake.
+//
 // A released value and its copies name nothing any more. Their methods answer
 // as those of a closed runtime's values do -- with ErrClosed, or with what a
 // Value knows without its runtime, which of a string or a BigInt is nothing --

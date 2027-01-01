@@ -349,7 +349,7 @@ func TestHeapRootSlotGeneration(t *testing.T) {
 
 	// A second release of c1, and one of its slot's old generation, must NOT release c2.
 	h.ReleaseHostRoot(c1)
-	if h.hostRoots.freeSlot(slot1, gen1) {
+	if h.freeSlot(slot1, gen1) {
 		t.Errorf("slot %d was freed by its old generation %d", slot1, gen1)
 	}
 

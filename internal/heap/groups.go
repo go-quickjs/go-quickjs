@@ -192,7 +192,7 @@ func (h *Heap) lookAtGroups() (freed int) {
 		}
 		if dead {
 			for j := range e.n {
-				if s := t.slotOf(e, j); s != nil && t.freeSlot(e.slots[j], s.gen) {
+				if s := t.slotOf(e, j); s != nil && h.freeSlot(e.slots[j], s.gen) {
 					freed++
 				}
 			}

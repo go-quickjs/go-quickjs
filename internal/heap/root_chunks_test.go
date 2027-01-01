@@ -64,7 +64,7 @@ func TestEmptyChunksAreLetGoOf(t *testing.T) {
 		t.Errorf("%d chunks for as many values as before, which had 100", got)
 	}
 	for i, c := range cells {
-		if c != kept && table.freeSlot(c.slot, c.gen) {
+		if c != kept && h.freeSlot(c.slot, c.gen) {
 			t.Fatalf("the cell of value %d, let go of before, let go of a later one", i)
 		}
 	}

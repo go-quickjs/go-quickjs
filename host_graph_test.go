@@ -65,10 +65,112 @@ func (h *graphHost) inUse() uint64 {
 	return s.OccupiedLineBytes + s.LargeObjectBytes
 }
 
+// TestDroppedGraphDoesNotMeetTheLimit: what one dropped value of many led to is no part of
+// what a runtime has against its memory limit, and is gone once a script has met that.
+func TestDroppedGraphDoesNotMeetTheLimit(t *testing.T) {
+	// Serial: Go's collections
+	for _, before := range []bool{false, true} {
+		t.Run(map[bool]string{false: "found as it meets the limit", true: "found before"}[before], func(t *testing.T) {
+			// Serial: Go's collections
+			h := newGraphHost(t, quickjs.WithMemoryLimit(graphSize*3/2))
+			h.kept[5000] = quickjs.Value{}
+			most := h.inUse()
+			for values := hostaccess.VM(h.rt).Heap().HostRootsLiveCount; before; {
+				was := values()
+				runtime.GC()
+				evalIn(t, h.rt, `0`)
+				before = values() == was
+			}
+			for i := range 15 { // MB that the script keeps
+				if _, err := h.rt.Eval(`(globalThis.own ??= []).push(Array.from({ length: 1 << 10 }, (_, i) => new Array(128).fill(i)))`); err != nil {
+					t.Fatalf("%d MB: %v", i, err)
+				}
+				most = max(most, h.inUse())
+			}
+			if n := h.inUse(); n >= graphSize*5/4 || most < graphSize {
+				t.Errorf("%d MB are in use, %d at most", n>>20, most>>20)
+			}
+			runtime.KeepAlive(h.kept)
+		})
+	}
+}
+
+// TestDroppedGraphGoesWithNothingMade: what one dropped value of many led to goes though the
+// host makes nothing more. One that only reads has its runtime collected at the next look
+// whether that is left alone, for it allocates next to nothing. A script that runs on and
+// allocates little has it collected two minutes after the last time, once Go has found the
+// value dropped, and not twice as long after each time that found next to nothing dead. The
+// one that reads is told of by several rules (IdleWorth), each of which is enough: it holds
+// what comes of them, and none of them by itself.
+func TestDroppedGraphGoesWithNothingMade(t *testing.T) {
+	// Serial: Go's collections
+	t.Run("the host reads", func(t *testing.T) {
+		// Serial: Go's collections
+		h := newGraphHost(t)
+		was := h.inUse()
+		h.kept[5000] = quickjs.Value{}
+		looks := 0
+		for end := time.Now().Add(20 * time.Second); h.inUse() > was-graphSize*3/4; {
+			if time.Now().After(end) {
+				t.Fatalf("%d MB are in use, %d before, after %d looks", h.inUse()>>20, was>>20, looks)
+			}
+			for i := range 200000 { // whose own count has Go collect
+				if v, err := h.kept[i%5000].Get("text"); err != nil || v.Kind() != quickjs.KindString {
+					t.Fatal(v, err)
+				}
+			}
+			select {
+			case look := <-h.looks:
+				look()
+				looks++
+			default:
+			}
+		}
+		t.Logf("gone after %d looks", looks)
+		runtime.KeepAlive(h.kept)
+	})
+	t.Run("a script runs on", func(t *testing.T) {
+		// Serial: Go's collections
+		h := newGraphHost(t)
+		was, heap, rounds, found, stayed := h.inUse(), hostaccess.VM(h.rt).Heap(), 0, 0, 0
+		values := heap.HostRootsLiveCount()
+		if err := h.rt.Set("goesOn", func() bool {
+			rounds++
+			if rounds == 10 { // the collections before have found next to nothing dead
+				h.kept[5000] = quickjs.Value{}
+			}
+			if n := heap.HostRootsLiveCount(); rounds > 10 && found == 0 && n < values {
+				found = rounds
+			} else if rounds <= 10 {
+				values = n
+			}
+			if found != 0 && !heap.MarkOpen() {
+				stayed++ // a mark takes as many rounds as it does, and no two minutes each
+			}
+			runtime.GC() // as Go does by itself every two minutes
+			heap.AgeForTest(2 * time.Minute)
+			s := heap.MemoryStats()
+			return s.OccupiedLineBytes+s.LargeObjectBytes > was-graphSize*3/4 && rounds < 50
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.rt.Eval(`while (goesOn()) for (let i = 0; i < 1e5; i++);`); err != nil {
+			t.Fatal(err)
+		}
+		// A mark that was open as it was found has read it, and the next is due two minutes
+		// after that one's end.
+		if t.Logf("dropped in round 10, found by round %d, gone by round %d, with no mark open in %d", found, rounds, stayed); found == 0 || stayed > 2 {
+			t.Error("it stayed for longer than that after it was found dropped")
+		}
+		runtime.KeepAlive(h.kept)
+	})
+}
+
 // TestHostCollectsADroppedGraph: a host that has Go collect, and then the runtime, has back
 // what one dropped value of many led to, be it a small part of the heap: one given long ago,
 // and one given just before, beside others that are kept; also where the calls are made in
-// a function of the host's that a script waits for.
+// a function of the host's that a script waits for. Within a call a value given just before
+// may be gone by chance where nothing breaks its group up: the others show that.
 func TestHostCollectsADroppedGraph(t *testing.T) {
 	// Serial: Go's collections
 	for _, c := range []struct {
