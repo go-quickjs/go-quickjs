@@ -165,7 +165,7 @@ func (r *Runtime) initObjectBuiltins() {
 			// the layout: a setter on the target may change it, and the keys
 			// left are then taken the long way, from the same list.
 			var keys []Atom
-			c := rt.shapeKeys(so)
+			c := rt.shapeKeys(so) // gcroot: s has it, which is asked after each call below, and so held
 			s := rt.objShape(so)
 			if rt.objHasRecord(so) {
 				// Its record's indices first, as its keys come, then its
@@ -177,6 +177,9 @@ func (r *Runtime) initObjectBuiltins() {
 				}
 			}
 			if c != nil && c.copyable {
+				// s is compared as a pointer, not by its number: it is what holds
+				// the names in c over the calls, assignRecord's above too, since a
+				// scan of Go's stack finds the layout by it.
 				i := 0
 				for ; i < len(c.atoms) && rt.objShape(so) == s; i++ {
 					if _, err := rt.setProp(target, c.atoms[i], rt.objVals(so)[c.slots[i]], Obj(target), true); err != nil {

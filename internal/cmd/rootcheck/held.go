@@ -474,8 +474,12 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 		}
 		return x
 	}
-	derived := map[*types.Var][]*types.Var{} // an element's variable: of whose it is
-	refilled := map[ast.Expr]bool{}          // the arrays named by an assignment to all their elements
+	type source struct { // what a variable is an element of, for the calls in within, a range over it, or anywhere
+		of     *types.Var
+		within ast.Node
+	}
+	derived := map[*types.Var][]source{}
+	refilled := map[ast.Expr]bool{} // the arrays named by an assignment to all their elements
 	assign := func(l, r ast.Expr, at ast.Node) {
 		v := c.root(l)
 		x := get(v)
@@ -489,8 +493,8 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 			if r == nil {
 				return
 			}
-			if u := c.root(r); u != nil && u != v {
-				derived[v] = append(derived[v], u)
+			if u := c.root(r); u != nil && u != v && !c.oneOf(r) {
+				derived[v] = append(derived[v], source{of: u})
 			}
 			if !c.zero(r) {
 				x.froms = append(x.froms, r)
@@ -595,7 +599,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 					if x := get(v); x != nil {
 						x.defs = append(x.defs, s)
 						if src != nil {
-							derived[v] = append(derived[v], src)
+							derived[v] = append(derived[v], source{src, s})
 						}
 						x.stores = append(x.stores, s.X)
 					}
@@ -628,15 +632,17 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 		}
 	}
 	// What a pin names, and what that is an element of, is rooted.
-	var pin func(v *types.Var, d int)
-	pin = func(v *types.Var, d int) {
+	var pin func(v *types.Var, at ast.Node, d int)
+	pin = func(v *types.Var, at ast.Node, d int) {
 		x := get(v)
 		if x == nil || x.pinned && d > 0 || d > 4 || !c.keepsAny(v.Type()) && !c.hasInterface(v.Type(), 0) {
 			return
 		}
 		x.pinned = true
 		for _, u := range derived[v] {
-			pin(u, d+1)
+			if u.within == nil || within(at, u.within) {
+				pin(u.of, at, d+1)
+			}
 		}
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -655,7 +661,7 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 			ast.Inspect(a, func(m ast.Node) bool {
 				if id, ok := m.(*ast.Ident); ok {
 					if v, ok := c.info.Uses[id].(*types.Var); ok && !c.partOnly(id, a) {
-						pin(v, 0)
+						pin(v, x, 0)
 					}
 				}
 				return true
@@ -666,10 +672,77 @@ func (c *checker) variables(f *fn) map[*types.Var]*variable {
 	return vars
 }
 
+// oneOf reports whether e is, or is a part of, some of the elements of what may have others:
+// a slice with an end of its own, or an element by an index that is no variable of a loop
+// round it.
+func (c *checker) oneOf(e ast.Expr) bool {
+	for {
+		switch x := unparen(e).(type) {
+		case *ast.IndexExpr:
+			if !c.everyIndex(x) {
+				return true
+			}
+			e = x.X
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.SliceExpr:
+			if !wholeSlice(x) {
+				return true
+			}
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.UnaryExpr:
+			e = x.X
+		default:
+			return false
+		}
+	}
+}
+
+// wholeSlice reports whether x is all of what it slices.
+func wholeSlice(x *ast.SliceExpr) bool { return x.Low == nil && x.High == nil }
+
+// everyIndex reports whether x's index is a variable that a loop round x declares.
+func (c *checker) everyIndex(x *ast.IndexExpr) bool {
+	id, ok := unparen(x.Index).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	v := c.object(id)
+	for l := c.loop(x); l != nil; l = c.loop(l) {
+		switch l := l.(type) {
+		case *ast.ForStmt:
+			if l.Init != nil && v.Pos() >= l.Init.Pos() && v.Pos() < l.Init.End() {
+				return true
+			}
+		case *ast.RangeStmt:
+			if l.Key != nil && v.Pos() >= l.Key.Pos() && v.Pos() < l.Key.End() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // partOnly reports whether e, where id stands, has only a part of what id's variable has:
-// a field that has no reference, or beside which another has one.
+// some of its elements (oneOf), or a field that has no reference, or beside which another has one.
 func (c *checker) partOnly(id *ast.Ident, e ast.Expr) bool {
 	for n := ast.Node(id); n != ast.Node(e); {
+		if x, ok := c.parents[n].(*ast.IndexExpr); ok && ast.Node(x.X) == n {
+			if !c.everyIndex(x) {
+				return true
+			}
+			n = x
+			continue
+		}
+		if x, ok := c.parents[n].(*ast.SliceExpr); ok && ast.Node(x.X) == n {
+			if !wholeSlice(x) {
+				return true
+			}
+			n = x
+			continue
+		}
 		s, ok := c.parents[n].(*ast.SelectorExpr)
 		if !ok || ast.Node(s.X) != n {
 			return false

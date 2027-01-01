@@ -536,6 +536,60 @@ func aFieldOfNoReferenceHeld(r *Runtime) {
 }
 
 //go:noinline
+func (r *Runtime) holdOne(v Value) { r.hold(&list{[]Value{v}}) }
+
+func oneOfAListHeld(r *Runtime) {
+	vs := r.all() // want
+	r.holdOne(vs[0])
+	r.collect()
+	use(vs...)
+}
+
+func oneOfAListHeldByItsVariable(r *Runtime) {
+	vs := r.all() // want
+	v := vs[1]
+	r.holdOne(v)
+	r.collect()
+	use(vs...)
+}
+
+func theLastOfAListHeld(r *Runtime) {
+	vs := r.all() // want
+	var last Value
+	for _, v := range vs {
+		last = v
+	}
+	r.holdOne(last)
+	r.collect()
+	use(vs...)
+}
+
+func someOfAListHeld(r *Runtime) {
+	vs := r.all() // want
+	r.hold(&list{vs[:1]})
+	r.collect()
+	use(vs...)
+}
+
+func eachOfAListHeld(r *Runtime) {
+	vs := r.all()
+	for _, v := range vs {
+		r.holdOne(v)
+	}
+	r.collect()
+	use(vs...)
+}
+
+func eachOfAListHeldByItsNumber(r *Runtime) {
+	vs := r.all()
+	for i := range vs {
+		r.holdOne(vs[i])
+	}
+	r.collect()
+	use(vs...)
+}
+
+//go:noinline
 func listOf(r *Runtime) *list { return &list{r.all()} }
 
 // Thrown is the engine's own error, which names a value.

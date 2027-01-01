@@ -361,7 +361,7 @@ func TestSample(t *testing.T) {
 			for _, words := range []bool{true, false} {
 				r := rules{
 					refs: set("Value", "Object"), rooted: set("Runtime"),
-					pins: set("Runtime.hold"), sinks: set("Runtime.collect"), words: words,
+					pins: set("Runtime.hold", "Runtime.holdOne"), sinks: set("Runtime.collect"), words: words,
 				}
 				var wants, got []string
 				for i, l := range strings.Split(string(src), "\n") {
