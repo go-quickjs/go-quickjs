@@ -13,10 +13,15 @@ import (
 
 // idleLook has the looks at rt as an idle runtime be made where the test says: each
 // call of what it returns is one, on another goroutine, which it waits for. A look
-// collects, however little was allocated.
+// collects, however little was allocated. One that is asked for at once is left out: it
+// comes by what the process's other tests allocate (TestSettledByTheTurns).
 func idleLook(rt *Runtime) (look func() (again bool)) {
 	next := make(chan func(), 1)
-	rt.rt.IdleClock(func(_ time.Duration, f func()) { next <- f }, true)
+	rt.rt.IdleClock(func(d time.Duration, f func()) {
+		if d != 0 {
+			next <- f
+		}
+	}, true)
 	return func() bool {
 		select {
 		case f := <-next:
