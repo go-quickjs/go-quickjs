@@ -1235,6 +1235,19 @@ jobs:
         shell: bash
         run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt,.github/vm-left-times.txt -budget ${{ matrix.budget }} -title "what died left as it was, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
 
+      # Whether the VM's tests would see a reference to the dead where the heap
+      # makes what it frees unreadable (docs/tools.md, QJS_HEAP_FENCES): one test
+      # of a heap so, in the build that the step above has made. The portability
+      # job, whose heap tests all run so, builds none of the VM's.
+      - name: What died made unreadable, in a runtime
+        if: ${{ !cancelled() && matrix.build == 'interpreter' }}
+        shell: bash
+        env:
+          QJS_HEAP_FENCES: "1"
+          QJS_GC_STRESS: ""
+          QJS_HEAP_POISON: ""
+        run: go run ./internal/cmd/testslow -title "what died made unreadable" -- go test -json -count=1 -timeout 5m -run '^TestFencesStopADeadReference$' ./internal/vm
+
       - name: Upload the tests' events
         if: always()
         uses: actions/upload-artifact@v4

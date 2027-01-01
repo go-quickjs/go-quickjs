@@ -1419,9 +1419,10 @@ alive stays readable: the fences miss a use of it, which the poison or
 without, nothing is overwritten, under stress either, and the collector runs the
 ways it has in production. A test that names its heap's checks has fences too, and
 `TestFencesStopADeadReference` fails in a run that would not stop a read of what
-died. A fault in a collection says when and by whom the memory was freed. For one
-elsewhere, native code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests
-write each part's history to FILE.PID, a line of 512 bytes with its addresses. The
+died, and CI runs it in one of the "What died left as it was" jobs. A fault in a
+collection says when and by whom the memory was freed. For one elsewhere, native
+code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests write each
+part's history to FILE.PID, a line of 512 bytes with its addresses. The
 tests of internal/heap take `QJS_HEAP_FENCES` too, and CI's portability job runs
 them so; those of how much memory a heap keeps or gives back skip then, each with
 its reason. No more than 16,384 parts wait in a process, by the number of mappings a
