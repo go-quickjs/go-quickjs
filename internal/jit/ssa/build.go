@@ -4411,6 +4411,7 @@ type PropertyCase struct {
 	Shape   uintptr
 	Index   int32
 	Table   uint32 // last holder's property table (HolderChain.Table)
+	Method  uint32 // its protected method (HolderChain.Method)
 	Holders [2]Holder
 	// More are the holders past Holders' (PropertySite's More).
 	More []Holder

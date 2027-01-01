@@ -8569,7 +8569,16 @@ its own layout (`ssa.LayoutsOwn`). Native code goes by the layouts it
 checked before one, and its next store compares nothing. Go protects
 no methods in such a call (`layoutsHeld`), a poll's compile included.
 A background snapshot copies the protected slots and keeps their
-objects alive. A single-case load with the expected object
+objects alive.
+
+When a call inlines several methods, its dispatch can identify the
+receiver's shape too. On the matching edge, `knownFacts` takes the
+shape of the one case with that method, provided every case protects
+its slot. A shared target tells it no shape. It checks the versions
+of the lookup and the loaded word first, since evaluating arguments
+can call out or change the receiver.
+
+A single-case load with the expected object
 needs no identity check (`methodIs`), but the call and its exits can
 still use the word. For a paired load into a register the guard checks
 the receiver as usual, then the load makes the protected method's tagged

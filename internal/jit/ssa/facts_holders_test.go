@@ -212,3 +212,54 @@ func TestFactsSameObject(t *testing.T) {
 		t.Errorf("ops %v %v %v %v %v, want the second guard of 0x5000 alone gone", first.Op, again.Op, other.Op, another.Op, typed.Op)
 	}
 }
+
+// A method test in a polymorphic inline dispatch can identify the
+// receiver, but only on the matching edge and while the lookup holds.
+func TestFactsMethodEdge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		method      uint32
+		call, known bool
+	}{
+		{"first", 11, false, true},
+		{"second", 22, false, true},
+		{"shared", 11, false, false},
+		{"unprotected", 11, false, false},
+		{"argument call", 11, true, false},
+		{"transition", 11, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newFactsCase(t, 3, [2]int{0, 1}, [2]int{0, 2})
+			b, obj := c.blocks[0], c.obj(0)
+			cell := c.f.newValue(b, OpPropCell, Source, obj)
+			cell.Const.Bits = shape1
+			h := &HolderChain{Holders: [2]Holder{{Object: 1, Shape: 0x4000, Cell: 1}}, Table: 10, Method: 11}
+			other := PropertyCase{Shape: shape2, Holders: [2]Holder{{Object: 2, Shape: 0x5000, Cell: 2}}, Table: 20, Method: 22}
+			switch tc.name {
+			case "shared":
+				other.Method = h.Method
+			case "unprotected":
+				other.Method = 0
+			}
+			cell.IC = &InlineCache{Holders: h, Cases: []PropertyCase{other}}
+			word := c.f.newValue(b, OpLoadCell, Tagged, cell)
+			if tc.call {
+				c.call(0, GoCall)
+			}
+			if tc.name == "transition" {
+				c.add(0, c.obj(0), shape1, shape3)
+			}
+			b.Kind, b.Control = BlockIf, c.f.newValue(b, OpObjectIs, Bool, word)
+			b.Control.Const.Bits = uint64(tc.method)
+			shape := uint64(shape1)
+			if tc.method == 22 {
+				shape = shape2
+			}
+			c.read(1, obj, shape, tc.known)
+			c.read(2, obj, shape, false)
+			c.check()
+		})
+	}
+}

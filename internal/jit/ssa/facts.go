@@ -2091,7 +2091,7 @@ func caseOf(v *Value, i int) PropertyCase {
 	if i == 0 {
 		c := PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index)}
 		if h := v.Holders(); h != nil {
-			c.Holders, c.More, c.Table = h.Holders, h.More, h.Table
+			c.Holders, c.More, c.Table, c.Method = h.Holders, h.More, h.Table, h.Method
 		}
 		return c
 	}
@@ -2240,7 +2240,7 @@ func (k *factScratch) casesRead(v *Value) {
 			} else {
 				v.IC.Cases = nil
 				if i != 0 {
-					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More, Table: c.Table})
+					v.IC.Holders = k.f.holderChain(HolderChain{Holders: c.Holders, More: c.More, Table: c.Table, Method: c.Method})
 				}
 				k.holderRead(v)
 			}
@@ -2599,13 +2599,57 @@ func (k *factScratch) sameObject(v *Value) {
 	k.vals[i].is = v.Const.Bits
 }
 
-// edge is what b, the one successor of p's branch it is, knows of the
-// value p's branch asks typeof of (OpTypeIs): of the type's kinds where
-// the branch went there because it is of the type, of none surely of it
-// where because it is not.
+// methodEdge records the receiver's shape on entry to an inlined
+// method. The dispatch identifies one case only if every case protects
+// its method and just one has this target. The receiver and the load
+// must still be as the lookup found them, even after argument evaluation.
+func (k *factScratch) methodEdge(c *Value) {
+	load := c.Args[0]
+	if load.Op != OpLoadCell {
+		return
+	}
+	cell := load.Args[0]
+	if !readsCases(cell) {
+		return
+	}
+	p := k.placeOf[cell.ID] - 1
+	if p < 0 || k.cells[p].v != cell || !k.shapeHeld(k.cells[p]) ||
+		k.tagged[p].v != load || !k.holds(p, k.tagged[p]) {
+		return
+	}
+	obj := root(cell.Args[0]).ID
+	if k.shapeOf(obj) != k.cells[p].shape {
+		return
+	}
+	var shape uint64
+	for i := range 1 + len(cell.IC.Cases) {
+		x := caseOf(cell, i)
+		if x.Method == 0 || x.Holders[0].Cell == 0 || x.Table == 0 {
+			return
+		}
+		if uint64(x.Method) == c.Const.Bits {
+			if shape != 0 {
+				return
+			}
+			shape = uint64(x.Shape)
+		}
+	}
+	if shape != 0 {
+		k.set(obj, k.found(shape))
+	}
+}
+
+// edge is what b knows from p's branch: the receiver of a particular
+// method, or the kinds a typeof test admits or rules out.
 func (k *factScratch) edge(p, b *Block) {
 	c := p.Control
-	if p.Kind != BlockIf || c == nil || c.Op != OpTypeIs || len(p.Succs) != 2 || p.Succs[0] == p.Succs[1] {
+	if p.Kind != BlockIf || c == nil || len(p.Succs) != 2 || p.Succs[0] == p.Succs[1] {
+		return
+	}
+	if c.Op != OpTypeIs {
+		if c.Op == OpObjectIs && p.Succs[0] == b {
+			k.methodEdge(c)
+		}
 		return
 	}
 	may, sure := typeKinds(c.Index)
