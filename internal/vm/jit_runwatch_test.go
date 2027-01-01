@@ -3,8 +3,10 @@
 package vm
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,9 +100,11 @@ func (k *jitRunTier) report(end time.Duration) string {
 // It writes nothing the run reads. The stacks are taken with the world
 // stopped (runtime.Stack), which a goroutine in native code joins only
 // once it calls Go -- a poll, an operation's call: the look waits for it,
-// and a long wait says the run spent it in native code that called Go
-// nowhere. The contexts and the runs are read from another goroutine than
-// the one that writes them, word by word and atomically, as
+// and a long wait for the world to stop (stopped, in seconds) says the run
+// spent it in native code that called Go nowhere; the whole look (wait) is
+// the printing of the stacks too. The run's goroutine is known by how its
+// stack begins (run). The contexts and the runs are read from another
+// goroutine than the one that writes them, word by word and atomically, as
 // watchStopForTest writes the run's counters: not under the race
 // detector, which would report the reads of the words Go writes on the
 // run's goroutine. The stacks are taken there too.
@@ -116,8 +120,10 @@ type jitRunWatch struct {
 	top     [2]int64
 	depth   int64
 	wait    time.Duration
+	stopped float64
 	stacks  []byte
 	waiting bool
+	run     []byte
 }
 
 // jitWatchLevel is a context in the chain native code runs in, as the
@@ -135,9 +141,13 @@ type jitWatchLevel struct {
 }
 
 // jitWatchRun starts r's watch, which looks at after: the run's start is
-// now. Its end (end) stops it.
+// now, on the calling goroutine. Its end (end) stops it.
 func jitWatchRun(r *Runtime, after time.Duration) *jitRunWatch {
 	w := &jitRunWatch{r: r, stop: make(chan struct{}), done: make(chan struct{})}
+	// "goroutine 7 ", as the stacks of all begin the run's.
+	self := make([]byte, 64)
+	self = self[:runtime.Stack(self, false)]
+	w.run = self[:bytes.IndexByte(self, '[')]
 	start := time.Now()
 	go func() {
 		defer close(w.done)
@@ -157,6 +167,7 @@ func jitWatchRun(r *Runtime, after time.Duration) *jitRunWatch {
 			w.top[1] = atomic.LoadInt64((*int64)(unsafe.Pointer(&r.stackTop)))
 		}
 		taken := make(chan []byte, 1)
+		stops := jitWorldStops()
 		from := time.Now()
 		go func() {
 			// All of them: the package's paused tests alone, some 1,500 goroutines,
@@ -179,8 +190,20 @@ func jitWatchRun(r *Runtime, after time.Duration) *jitRunWatch {
 			w.stacks = <-taken
 		}
 		w.wait = time.Since(from)
+		_, w.stopped = jitHistDelta(jitWorldStops(), stops, -1)
 	}()
 	return w
+}
+
+// jitWorldStops is how long the process's stops of the world took to have
+// every goroutine stopped, the collector's aside.
+func jitWorldStops() *metrics.Float64Histogram {
+	s := []metrics.Sample{{Name: "/sched/pauses/stopping/other:seconds"}}
+	metrics.Read(s)
+	if s[0].Value.Kind() != metrics.KindFloat64Histogram {
+		return nil
+	}
+	return s[0].Value.Float64Histogram()
 }
 
 // end stops the watch and waits for its look, if it has begun one.
@@ -248,15 +271,38 @@ func jitWatchName(e *jitRegEntry) string {
 	return "?"
 }
 
-// jitWatchLate is what a report says of stacks that show nothing of the run.
-const jitWatchLate = "taken only after the run ended"
+// What a report says of a look that shows nothing of the run's program: the
+// run ended before the look or before the stacks could be taken, or the run's
+// goroutine was not in its program, which it had yet to begin or had left.
+const (
+	jitWatchNoLook  = "the watch did not look"
+	jitWatchLate    = "taken only after the run ended"
+	jitWatchOutside = "the run's goroutine outside its program"
+)
+
+// jitWatchMissed reports whether the account why is of a look that shows
+// nothing of the run's program.
+func jitWatchMissed(why string) bool {
+	return strings.Contains(why, jitWatchNoLook) || strings.Contains(why, jitWatchLate) || strings.Contains(why, jitWatchOutside)
+}
+
+// outside reports whether the stacks have the run's goroutine and it is not
+// in a program (Runtime.runProgram).
+func (w *jitRunWatch) outside() bool {
+	for _, g := range bytes.Split(w.stacks, []byte("\n\n")) {
+		if bytes.HasPrefix(g, w.run) {
+			return !bytes.Contains(g, []byte(").runProgram("))
+		}
+	}
+	return false
+}
 
 // report says what the watch saw, the code ids of the contexts native
 // calls ran in named by the entries r has for them now (jitState's
 // regSelves); read on the runtime's goroutine, once the run has ended.
 func (w *jitRunWatch) report() string {
 	if !w.looked {
-		return "the watch did not look"
+		return jitWatchNoLook
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "at %v:", w.at.Round(time.Millisecond))
@@ -310,8 +356,10 @@ func (w *jitRunWatch) report() string {
 	how := "taken"
 	if w.waiting {
 		how = jitWatchLate
+	} else if w.outside() {
+		how += ", " + jitWatchOutside
 	}
-	fmt.Fprintf(&b, "\n\tgoroutines' stacks, %s, the world stopped after %v:\n%s", how, w.wait.Round(time.Millisecond), w.stacks)
+	fmt.Fprintf(&b, "\n\tgoroutines' stacks, %s, in %v, the world stopped within at most %.3gs:\n%s", how, w.wait.Round(time.Millisecond), w.stopped, w.stacks)
 	return b.String()
 }
 
@@ -362,8 +410,10 @@ func TestJITRunWatchSaysWhere(t *testing.T) {
 		// Serial: reads time against a deadline (the run's).
 		r := jitRuntimeForTest(t, Config{JIT: true})
 		var why string
-		// On a loaded machine the world may stop only once a short run has ended. The
-		// account says so then, and a longer run is watched: the last must be told of.
+		// A machine that stands still for the length of a short run has the look come
+		// once the run has ended, or not at all, or before the run has begun its program.
+		// The account says so then, or that the power still makes the numbers it will
+		// multiply, and a longer run is watched: the last must be told of.
 		for window := 100 * time.Millisecond; window <= 1600*time.Millisecond; window *= 2 {
 			var got string
 			var took time.Duration
@@ -371,7 +421,8 @@ func TestJITRunWatchSaysWhere(t *testing.T) {
 			if got != jitTimedOut {
 				t.Fatalf("a long toString gave %q in %v, want %q", got, took, jitTimedOut)
 			}
-			if !strings.Contains(why, jitWatchLate) {
+			making := strings.Contains(why, ").bigPow(") && !strings.Contains(why, "internal/bignum.")
+			if !jitWatchMissed(why) && !making {
 				break
 			}
 		}
@@ -383,6 +434,47 @@ func TestJITRunWatchSaysWhere(t *testing.T) {
 		for _, w := range want {
 			if !strings.Contains(why, w) {
 				t.Errorf("the account says nothing of %q", w)
+			}
+		}
+	})
+	t.Run("missed", func(t *testing.T) {
+		t.Parallel()
+		// A look that shows nothing of the program says so, and one that shows the
+		// program does not.
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		look := func() *jitRunWatch {
+			w := jitWatchRun(r, 0)
+			<-w.done
+			return w
+		}
+		var in *jitRunWatch
+		r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 0, func(*Runtime, Value, []Value) (Value, error) {
+			in = look()
+			return Undefined, nil
+		})), propDefault)
+		before := look()
+		if _, err := r.Run(compileForTest(t, "look()")); err != nil {
+			t.Fatal(err)
+		}
+		never := jitWatchRun(r, time.Hour)
+		for _, w := range []*jitRunWatch{before, in, never} {
+			w.end()
+		}
+		for _, c := range []struct {
+			what  string
+			watch *jitRunWatch
+			want  string
+		}{
+			{"a run that ended before the look", never, jitWatchNoLook},
+			{"a run yet to begin its program", before, jitWatchOutside},
+			{"a run in its program", in, ""},
+		} {
+			why := c.watch.report()
+			if !strings.Contains(why, c.want) {
+				t.Errorf("%s: the account says nothing of %q: %s", c.what, c.want, why)
+			}
+			if got := jitWatchMissed(why); got != (c.want != "") {
+				t.Errorf("%s: taken for a look that missed the program: %v: %s", c.what, got, why)
 			}
 		}
 	})
