@@ -211,6 +211,18 @@ func (r *Runtime) regexpLiteralDone(c *bytecode.Constant, o Object) {
 	r.regexpSpares[i] = regexpSpare{c: c, obj: o}
 }
 
+// keepRegExpLayout keeps s, a new RegExp's layout, for those the realm makes after it,
+// and for the native code that asks whether a RegExp is as the realm made it, if
+// objects share it: a later one is asked otherwise.
+func (r *Runtime) keepRegExpLayout(s *shape) {
+	if s = sharedLayout(s); s == nil {
+		return
+	}
+	r.regexpInitShape = markProgram(s)
+	r.touchRealm(r.Realm)
+	r.jitRegExpLayoutKept()
+}
+
 // newRegExpObject is a RegExp object of a compiled pattern.
 func (r *Runtime) newRegExpObject(re *regexp.Regexp) Value {
 	s := r.regexpInitShape
@@ -231,7 +243,7 @@ func (r *Runtime) newRegExpObject(re *regexp.Regexp) Value {
 		// lastIndex is writable but neither enumerable nor configurable.
 		r.objSetOwnRaw(o, atomLastIndex, Int(0), propWritable)
 		if s == nil {
-			r.regexpInitShape = markProgram(r.objShape(o))
+			r.keepRegExpLayout(r.objShape(o))
 		}
 	}
 	return Obj(o)
@@ -1118,6 +1130,9 @@ func (g *groupsLayout) trace(v *heap.Visitor) {
 		v.VisitAtom(uint32(a))
 	}
 	if g.shape != nil && g.shape.recordID != 0 {
+		if asksShared(v) {
+			askShared("groupsLayout.shape", g.shape)
+		}
 		v.VisitRecord(heap.RecordShape, g.shape.recordID)
 	}
 }

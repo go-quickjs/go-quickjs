@@ -121,15 +121,19 @@ func (r *Runtime) newFunction(f *frame, tmpl *closure) (Object, *funcData, []upv
 
 // sharedFunctions fills refs with functions of tmpl that nothing but what they
 // capture, none yet, tells apart, all of one layout looked up once. It is false,
-// and makes none, where each has something of its own from the start, or the
-// heap has no room.
+// and makes none, where each has something of its own from the start, a layout
+// included, or the heap has no room.
 func (r *Runtime) sharedFunctions(tmpl *closure, refs []uint32) bool {
 	fn := tmpl.fn
 	s := r.sharedFuncOf(tmpl)
 	if s == nil || len(refs) == 0 || isClassConstructorKind(fn.Kind) || r.instanceProtoFor(fn) != 0 {
 		return false
 	}
-	sid := r.layoutNumber(r.rootFor(ClassFunction, r.funcProtoFor(fn)))
+	root := sharedLayout(r.rootFor(ClassFunction, r.funcProtoFor(fn)))
+	if root == nil {
+		return false
+	}
+	sid := r.layoutNumber(root)
 	for i := range refs {
 		ref, err := r.heap.AllocClosure(sid, uint16(objExtensible|objHasExt|objHasData), len(fn.Upvalues), fn.Kind == bytecode.KindArrow,
 			r.Realm.recordID, tmpl.closureCode.recordID, s.slot)

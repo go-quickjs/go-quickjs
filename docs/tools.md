@@ -624,6 +624,21 @@ often, and how the collector has what they give back, and a test compares it wit
 emitters' source. A routine that gives something back to a pool goes there.
 
 ```sh
+go run ./internal/cmd/rootcheck -layouts -tags quickjs_jit
+```
+
+With `-layouts` it lists instead each write of an object's layout, or of a layout's
+number, into a field or a package variable, and each making of many objects by one
+layout, where the layout has not come from `sharedLayout`, which gives none that is one
+object's own (docs/engine-heap-design.md, "Shapes and atoms"). `vmLayoutRules` in
+layouts.go names the fields that need no question, each with its reason: most are
+compared with an object's layout and never given to one. The test fails, too, for a
+field in that table that the package no longer has; `testdata/layouts` is the sample.
+A reason that begins with "shared" says that objects share what the field has: package
+vm asks that of it as the heap checks itself (`askShared`), and
+`TestSharedLayoutsAreLookedAt` fails for a field of which it does not.
+
+```sh
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
 ```
 

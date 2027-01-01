@@ -267,6 +267,13 @@ type Heap struct {
 	// with a nil rec the check is over.
 	NamesTold func(rec Record, isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)
 	noted     *notedNames // what a look ahead found, in a heap that poisons (checkNames)
+	// NamedWhere, in such a heap, says for checkNames which part of rec names what is
+	// or isRecord says yes to.
+	NamedWhere func(rec Record, is func(Ref) bool, isRecord func(RecordTable, uint32) bool) string
+
+	// OwnLayout, if set, reports whether a layout, by its number, is one object's own,
+	// so that VerifyHeap is to find it with one alone.
+	OwnLayout func(layout uint32) bool
 
 	ahead    ahead    // how a large heap is marked (drainSome)
 	aheadFor *Visitor // drainAhead's

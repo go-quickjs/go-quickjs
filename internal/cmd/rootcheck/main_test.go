@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
 	"go/types"
 	"maps"
@@ -532,6 +533,151 @@ func TestSharedFunctions(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A layout is kept for other objects only if objects share it: whatever keeps one asks
+// first (sharedLayout), and each field that keeps one otherwise is known, with the
+// reason, and met.
+func TestKeptLayoutsAreAskedOf(t *testing.T) {
+	t.Parallel()
+	r, used := vmLayoutRules(), map[string]bool{}
+	var mu sync.Mutex
+	t.Run("vm", func(t *testing.T) {
+		t.Parallel()
+		for _, tags := range []string{"", "quickjs_jit"} {
+			t.Run("tags="+tags, func(t *testing.T) {
+				t.Parallel()
+				p, err := loaded(tags, "internal/vm")
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, need := checkLayouts(p, r)
+				for _, f := range found {
+					t.Error(f.String(p))
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for f := range need {
+					used[f] = true
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		for f, why := range r.fields {
+			if !used[f] {
+				t.Errorf("%s needs no entry (%s)", f, why)
+			}
+		}
+		for f := range r.asks {
+			if !used[f] {
+				t.Errorf("nobody asks %s", f)
+			}
+		}
+	})
+}
+
+// TestSharedLayoutsAreLookedAt: what the rule says of a field without a look at what it
+// holds, that objects share it, a heap that checks itself asks (package vm's
+// askShared, by the name the rule has for it), or it says here why that cannot be.
+func TestSharedLayoutsAreLookedAt(t *testing.T) {
+	t.Parallel()
+	never := map[string]string{
+		"PropertyAdd.Next": "a compile's own, which no look comes by; its code has the number",
+		"jsonParser.root":  "a parse's own, which no look comes by; what it leads to is asked of in the hints",
+		"pendingRoot.root": "in the site's cache before the look, which empties the list",
+	}
+	besides := map[string]string{
+		"arrayRoom.shapeID": "written of a layout asked for there",
+		"initCache.to":      "written by native code, which the rule does not read",
+		"propCache.shape":   "the layout an addition begins at, or a literal's root",
+	}
+	asked := map[string]bool{}
+	for _, tags := range []string{"", "quickjs_jit"} {
+		p, err := loaded(tags, "internal/vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "askShared" {
+						name, ok := call.Args[0].(*ast.BasicLit)
+						if !ok {
+							t.Errorf("%s: askShared of no name written there", p.at(call.Pos()))
+							return true
+						}
+						asked[strings.Trim(name.Value, `"`)] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	fields := vmLayoutRules().fields
+	for f, why := range fields {
+		shared := strings.HasPrefix(why, "shared")
+		if shared && !asked[f] && never[f] == "" {
+			t.Errorf("no look of the heap asks of %s, which is %s", f, why)
+		}
+		if asked[f] && !shared && besides[f] == "" {
+			t.Errorf("a look asks of %s, which is %s", f, why)
+		}
+	}
+	for f := range asked {
+		if fields[f] == "" && besides[f] == "" {
+			t.Errorf("a look asks of %s, which the rule does not know", f)
+		}
+	}
+	for f := range never {
+		if asked[f] || !strings.HasPrefix(fields[f], "shared") {
+			t.Errorf("%s needs no entry", f)
+		}
+	}
+	for f := range besides {
+		if !asked[f] || strings.HasPrefix(fields[f], "shared") {
+			t.Errorf("%s needs no entry", f)
+		}
+	}
+}
+
+// TestLayoutsSample holds the check to a package that keeps layouts in each way the
+// rule knows, and beside each what is like it and in order.
+func TestLayoutsSample(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join("testdata", "layouts")
+	p, err := load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "layouts.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := vmLayoutRules()
+	r.asks = set("sharedLayout")
+	r.fields = map[string]string{"cache.seen": "compared", "cache.next": "shared: a sample's", "object.layout": "an object's own"}
+	var wants, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+			wants = append(wants, strconv.Itoa(i+1))
+		}
+	}
+	found, used := checkLayouts(p, r)
+	for _, f := range found {
+		got = append(got, strconv.Itoa(p.fset.Position(f.pos).Line))
+	}
+	if !slices.Equal(got, wants) {
+		t.Errorf("findings at lines %v, want %v", got, wants)
+		for _, f := range found {
+			t.Log(f.String(p))
+		}
+	}
+	for _, f := range []string{"cache.seen", "cache.next", "object.layout", "sharedLayout"} {
+		if !used[f] {
+			t.Errorf("%s was not met", f)
+		}
+	}
 }
 
 // TestSharesSample holds the check to a package that has each kind of write

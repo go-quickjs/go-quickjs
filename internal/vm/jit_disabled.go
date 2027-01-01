@@ -175,6 +175,7 @@ func (*closureCode) jitCallFeedRefs(func(int, Object)) {}
 func (*propPoly) seenRefs(func(Object)) {}
 
 func (*propPoly) seenShapes(func(*shape)) {}
+func (*propPoly) askSharedSeen()          {}
 
 // Engine-heap GC tracing and weak sweeping hooks are no-ops without the JIT.
 func (*shape) traceJIT(*heap.Visitor)                 {}
@@ -443,6 +444,8 @@ func (r *Runtime) jitSweepNote(int) {}
 
 // jitICChanged notes nothing without the JIT.
 func (r *Runtime) jitICChanged(*closure, uint32) {}
+
+func (r *Runtime) jitRegExpLayoutKept() {}
 
 // jitLearnsNow is 0: nothing learns for a JIT there is not.
 func (*Runtime) jitLearnsNow() uint32 { return 0 }

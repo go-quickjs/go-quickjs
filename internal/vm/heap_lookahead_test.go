@@ -329,7 +329,7 @@ func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
 		t.Fatalf("a mark is open: %v, the layout is dead: %v", r.heap.MarkOpen(), own.recordDead)
 	}
 	site := &r.objFn(global("f").Object()).closure.ic[0]
-	site.next = own
+	site.shape = own // as a receiver's: what the site gives objects may be no object's own
 	r.cacheTook(site)
 	r.heap.CollectMinor()
 	r.heap.RequestMark() // which ends the one that is open
@@ -337,8 +337,8 @@ func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
 	if r.heap.MarkOpen() {
 		t.Fatal("the mark is open still")
 	}
-	if !own.recordDead || site.next == own {
-		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.next == own)
+	if !own.recordDead || site.shape == own {
+		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.shape == own)
 	}
 }
 
@@ -493,26 +493,46 @@ func TestLookAheadAtConstants(t *testing.T) {
 type toldCase struct {
 	name, fn, warm, first, store string
 	dies                         bool // what the site is given dies in the same mark: another check may find it first
+	// note, if set, is what the script's note() does: a store no program makes with a
+	// layout that can die, told of or not. where is then what the check says of it.
+	note  func(r *Runtime, cc *closureCode, told bool)
+	where string
 }
 
 var toldCases = []toldCase{
 	{"a property site", "read",
 		`function read(o) { return o.x } const kept = [{x: 1}, {x: 1, y: 2}]; for (let i = 0; i < 60; i++) read(kept[0])`,
-		``, `kept.push({w: 1, x: 3}); read(kept[2]) + read(kept[2]) + read(kept[1])`, false},
+		``, `kept.push({w: 1, x: 3}); read(kept[2]) + read(kept[2]) + read(kept[1])`, false, nil, ""},
 	{"a call of one template's functions", "call",
 		`function make(k) { return function (x) { let s = k; for (let i = 0; i < 2; i++) s += x; return s } }
 		const kept = [make(1), make(2), make(3)]; function call(f) { return f(3) } for (let i = 0; i < 60; i++) call(kept[0])`,
-		`call(kept[1])`, `call(kept[2])`, false},
+		`call(kept[1])`, `call(kept[2])`, false, nil, ""},
 	{"a construction", "build",
 		`function F(v) { this.v = v } function G(v) { this.w = v } function build(C) { return new C(1) } for (let i = 0; i < 60; i++) { build(F); new G(2) }`,
-		``, `build(G); build(G).w`, false},
+		``, `build(G); build(G).w`, false, nil, ""},
 	{"a construction whose function got another layout", "build",
 		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()
 		const P = {}; function other(v) {} Object.setPrototypeOf(other, P)`,
-		``, `Object.setPrototypeOf(F, P); build(); build().v`, false},
+		``, `Object.setPrototypeOf(F, P); build(); build().v`, false, nil, ""},
 	{"a construction whose function got a layout that dies", "build",
 		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()`,
-		``, `Object.setPrototypeOf(F, {}); build(); Object.setPrototypeOf(F, {})`, true},
+		``, `Object.setPrototypeOf(F, {}); build(); Object.setPrototypeOf(F, {})`, true, nil, ""},
+	{"an empty array's site", "empty", `function empty() { return [] } empty()`, ``, `note()`, true, noteOtherArrays, `the empty array's site 0 of "empty"`},
+}
+
+// noteOtherArrays has the first empty array of cc note the layout of the arrays of a
+// prototype that nothing holds.
+func noteOtherArrays(r *Runtime, cc *closureCode, told bool) {
+	if len(cc.arraySites()) == 0 {
+		arraySiteNew[struct{}](cc, 0, 0)
+	}
+	site, sh := cc.arraySites()[0], r.rootFor(ClassArray, r.newObj(r.proto.array, ClassObject))
+	r.layoutNumber(sh)
+	if told {
+		site.noteLayout(r, cc, sh)
+	} else {
+		site.shapeID = sh.recordID
+	}
 }
 
 // run runs c in r: past() goes on to where the look ahead of a mark in steps is done
@@ -538,8 +558,14 @@ func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 		}
 		return nil
 	})
+	if c.note != nil {
+		define("note", func() error {
+			c.note(r, r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure.closureCode, told)
+			return nil
+		})
+	}
 	define("drop", func() error {
-		if !told {
+		if !told && c.note == nil {
 			r.young.props, r.young.calls, r.filled = nil, nil, filledCaches{}
 		}
 		return nil
@@ -575,6 +601,8 @@ func testToldStores(t *testing.T, new func(t *testing.T) *Runtime, elsewhere ...
 				case !told && slices.Contains(elsewhere, c.name):
 				case !told && !strings.Contains(found, "nobody told of") && (!c.dies || found == ""):
 					t.Errorf("a store that tells nobody is not found: %q", found)
+				case !told && !strings.Contains(found, c.where):
+					t.Errorf("the check says %q, and not %q", found, c.where)
 				}
 			})
 		}

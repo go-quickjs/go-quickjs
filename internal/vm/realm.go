@@ -88,8 +88,9 @@ func (r *Runtime) initRealm() {
 	// and a realm is built once.
 	r.funcSlab, r.building = nil, false
 	r.shapes.building = false
-	// Cache the realm's default Array root so the first array allocated by a
-	// script reuses it instead of growing the shape count on first use.
+	// The layout the realm's arrays start from, which the sites and pools of empty
+	// arrays keep: every realm has one, whatever its tree holds (realmLayout), so
+	// that an array never starts with a layout of its own.
 	r.rootFor(ClassArray, r.proto.array)
 	// RegExp.prototype and RegExp as the RegExp methods' fast paths want
 	// them, until a script changes them.

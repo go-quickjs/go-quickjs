@@ -393,6 +393,9 @@ func (rec *templateRecord) TraceRecord(v *heap.Visitor) {
 	if v.IsMajor() {
 		rec.rt.askCachedShapes(cc)
 	}
+	if asksShared(v) {
+		cc.askSharedCaches()
+	}
 	cc.traceCallFeed(v)
 	cc.traceJIT(rec.rt, v)
 }
@@ -750,6 +753,9 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 		traceRegexpExecLeafHook(re.regexpExecDead, v)
 	}
 	re.traceJIT(rec.rt, v)
+	if asksShared(v) {
+		re.askSharedRealm()
+	}
 }
 
 func (rec *realmRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
@@ -1078,6 +1084,9 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 	}
 	if r.shapes != nil {
+		if asksShared(v) {
+			r.shapes.askSharedTree()
+		}
 		for _, sh := range r.shapes.roots {
 			if sh != nil && sh.recordID != 0 {
 				v.VisitRecord(heap.RecordShape, sh.recordID)

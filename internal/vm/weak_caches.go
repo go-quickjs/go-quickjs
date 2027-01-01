@@ -334,6 +334,62 @@ func (r *Runtime) namesTold(rec heap.Record, isLive func(heap.Ref) bool, isRecor
 	cc.jitNamesTold(calls, isLive, isRecordLive)
 }
 
+// namedWhere says which of the caches of rec, a template, names what is or isRecord
+// says yes to, for the message of a check that found a name nobody had told of.
+func (r *Runtime) namedWhere(rec heap.Record, is func(heap.Ref) bool, isRecord func(heap.RecordTable, uint32) bool) string {
+	t, ok := rec.(*templateRecord)
+	if !ok || t.cc == nil {
+		return ""
+	}
+	cc, found := t.cc, false
+	isLive := func(ref heap.Ref) bool { found = found || is(ref); return true }
+	isRecordLive := func(table heap.RecordTable, id uint32) bool { found = found || isRecord(table, id); return true }
+	w := cacheSweep{isMajor: true, looking: true, isLive: isLive, isRecordLive: isRecordLive}
+	where := func(format string, i int) string {
+		name := "a function"
+		if t.cl != nil && t.cl.fn != nil {
+			name = t.cl.fn.Name
+		}
+		return fmt.Sprintf(": "+format+" of %q", i, name)
+	}
+	if cc.ctorInit != nil {
+		if w.init(cc); found {
+			return where("the initializer's cache (%d)", 0)
+		}
+	}
+	for i := range cc.ic {
+		if w.deadEntry(&cc.ic[i]); found {
+			return where("the property site %d, its entry", i)
+		}
+		if w.prop(&cc.ic[i]); found {
+			return where("the property site %d, one of its other entries", i)
+		}
+	}
+	if cc.fwd != nil {
+		for i := range cc.fwd {
+			if w.prop(&cc.fwd[i]); found {
+				return where("the forwarder's site %d", i)
+			}
+		}
+	}
+	if w.calls(cc); found {
+		return where("a call's cache (%d there are)", len(cc.regCalls))
+	}
+	for i, ar := range cc.arraySites() {
+		if ar != nil && ar.shapeID != 0 {
+			if isRecordLive(heap.RecordShape, ar.shapeID); found {
+				return where("the empty array's site %d", i)
+			}
+		}
+	}
+	if cc.someFn != 0 {
+		if isLive(heap.Ref(cc.someFn)); found {
+			return where("one of its functions (%d)", 0)
+		}
+	}
+	return where("what the JIT learned (%d)", 0)
+}
+
 // askCachedShapes lists, for the end of the major collection under way, the
 // shapes the caches of cc, a function it reached, know objects by: those of
 // its property sites, with the shape an addition gives, and those its

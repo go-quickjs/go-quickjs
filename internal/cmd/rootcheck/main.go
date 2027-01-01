@@ -6,7 +6,7 @@
 // With -outside it lists those of the packages that use package vm.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
-//	go run ./internal/cmd/rootcheck -barriers|-names|-shares|-views [-tags quickjs_jit]
+//	go run ./internal/cmd/rootcheck -barriers|-names|-shares|-views|-layouts [-tags quickjs_jit]
 package main
 
 import (
@@ -31,6 +31,7 @@ func main() {
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
 	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
+	layouts := flag.Bool("layouts", false, "list where a layout is kept for other objects without asking whether objects share it, instead")
 	flag.Parse()
 	var out []string
 	if *outside != "" {
@@ -100,6 +101,13 @@ func main() {
 		found, _ := checkBarriers(p, vmBarrierRules())
 		for _, u := range found {
 			fmt.Println(u.String(p))
+		}
+		return
+	}
+	if *layouts {
+		found, _ := checkLayouts(p, vmLayoutRules())
+		for _, f := range found {
+			fmt.Println(f.String(p))
 		}
 		return
 	}

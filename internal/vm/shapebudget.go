@@ -365,7 +365,7 @@ func sweepShapes[_ any](t *shapeTree) {
 			}
 		}
 	}
-	n := w.found
+	n := w.found + t.held
 	t.stats.Dropped += w.dropped
 	t.stats.Chained += w.chained
 	t.count, t.settled = n, n

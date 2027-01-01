@@ -2500,7 +2500,7 @@ What makes one that is clean unclean again:
 | Written | Told by |
 |---|---|
 | a reference, a layout, an atom | `touch`, as ever: the record is traced again too |
-| a layout's transition, or the layouts of a spread | `NamesLayout`, where the layout named is not reached |
+| a layout's transition, the layouts of a spread, the one a site of empty arrays keeps | `NamesLayout`, where the layout named is not reached |
 | the function a template was last run by, its code, its key | `NamesWeakly` |
 | a property site's cache, a call's, a construction's | the lists a minor collection goes by (`youngCaches`), on which, while a mark is open, a cache is put whatever it was filled with; each minor collection hands them on (`filledCaches`) |
 | what the JIT learned, its code as it is installed or put back, its pools | `jitYoung`'s lists, handed on alike |
@@ -2519,7 +2519,8 @@ swept (`checkJITSwept`).
 That shows such a write only where what it names dies in the same mark, which is
 seldom. So a heap that poisons also notes, at the look, what each clean record names,
 and asks in the last step for what is new (`checkNames`). A name that is new is to be
-one that a list of the last step's has (`namesTold`), whether it is dead or alive. Two
+one that a list of the last step's has (`namesTold`), whether it is dead or alive. The
+panic says what is named and, of a template, by which of its caches (`namedWhere`). Two
 are let pass: what `NamesLayout` said is no news, and a layout that the mark had
 reached by the end of the look. Neither can die in that mark.
 `TestLookAheadToldOfStores` makes stores of each kind between the look and the last
@@ -2963,6 +2964,18 @@ as it may Go's.
   touches the shape, which no object's `logged` bit would show
   (`TestHeapShapeSideYoung`). A major collection marks the shapes that live
   objects, live caches and live code name, and drops the others.
+- **A layout is kept for other objects only if objects share it.** Most layouts are
+  shared: objects made alike have one, and an addition gives an object another. A layout
+  can also be one object's own (`shape.unique`), as a prototype's is. What keeps a
+  layout, or its number, for objects made later -- a site, a pool, the realm for its
+  RegExps -- asks `sharedLayout` first, and where that gives none keeps nothing: each
+  object then asks for its own (`rootFor`), and objects that would be made many at once
+  are made one at a time. The layout that a realm's arrays start from is always shared:
+  `initRealm` makes it, whatever the tree holds (`realmLayout`), one a realm, counted as
+  the others are and gone with its realm. `rootcheck -layouts`
+  ([tools](tools.md#rootcheck)) finds a place that keeps a layout and does not ask.
+  Where it takes a field's word for it, and where native code writes the field, a heap
+  that [checks itself](#checking-the-collector) asks each of its layouts (`askShared`).
 - **An atom** is a number for a property key. Its text is a Go string, and the
   names the built-ins have are shared by all runtimes and never die. The
   symbols of a runtime's atoms are roots of a minor collection; a major one
@@ -3445,7 +3458,10 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
 6. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
    line maps agree; no old object with `logged = 0` refers to a young one; no
    weak table holds a dead `Ref`; every payload's slot in use has a live owner,
-   whose header has its address; a scan of Go's stack finds where each live
+   whose header has its address; no two objects have a layout that is
+   [one object's own](#shapes-and-atoms), and no field that keeps one for objects made
+   later has such a one, which the minor verifier (3) and the second marking of (8) ask
+   too (`TestSharedLayoutsAreVerified`); a scan of Go's stack finds where each live
    object of the blocks begins; S1 holds for the value stack. It lists no
    objects as the heap goes, so that a collection does with it what it does with
    no check, as with none of those before: with marks held open (7) it is what
@@ -3484,6 +3500,8 @@ What no run finds, a check of the code may:
 | [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
 | `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
+| `rootcheck -layouts`, `TestKeptLayoutsAreAskedOf` | a layout kept for objects made later by what did not ask whether objects share it |
+| `TestSharedLayoutsAreLookedAt` | a field said to keep only layouts that objects share, of which no heap that checks itself asks |
 | `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |
 | `TestHeapInventory` | a field of type `uintptr` or `unsafe.Pointer` in package vm, `internal/regexp` or `wasm/wasmjs` that is not in the test's list, with its rule: a type does not show that such a word is an object's address |
 | `TestHeapContextFields` | a field of the native context without a kind |

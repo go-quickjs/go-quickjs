@@ -273,7 +273,7 @@ func (r *Runtime) jitRegExpEnsure() {
 		if r.regexpInitShape == nil {
 			tmp := r.newLiteralObject(r.proto.regexp, ClassRegExp, 1)
 			r.objSetOwnRaw(tmp, atomLastIndex, Int(0), propWritable)
-			r.regexpInitShape = markProgram(r.objShape(tmp))
+			r.keepRegExpLayout(r.objShape(tmp))
 		}
 		protoShape := r.objShape(r.proto.regexp)
 		var protoShapeID uint32
@@ -308,6 +308,15 @@ func (r *Runtime) jitRegExpEnsure() {
 			}
 		}
 		r.Realm.rx = rx
+	}
+}
+
+// jitRegExpLayoutKept has the realm's native RegExp code compare with the layout just
+// kept (keepRegExpLayout), where it was made while none was: it had taken no RegExp for
+// one as the realm makes them.
+func (r *Runtime) jitRegExpLayoutKept() {
+	if rx := r.Realm.rx; rx != nil {
+		rx.initShape, rx.initShapeID = r.regexpInitShape, r.ensureShapeRecord(r.regexpInitShape)
 	}
 }
 

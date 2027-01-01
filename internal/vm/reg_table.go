@@ -2217,6 +2217,11 @@ func rsNewArrayK(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 		}
 		t = sharedMade(r, vals)
 		r.cacheGlobal(s, t)
+		if sharedLayout(r.objShape(t)) == nil {
+			// The site's arrays are made alone, as one that shares no more: its
+			// others start as t is.
+			s.idx = -1
+		}
 		if cl.recordID != 0 {
 			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
 		}

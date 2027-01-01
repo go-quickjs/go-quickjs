@@ -418,6 +418,9 @@ func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 			}
 		}
 		if src.root != nil && src.root.recordID != 0 {
+			if asksShared(v) {
+				askShared("jitPoolSource.root", src.root)
+			}
 			v.VisitRecord(heap.RecordShape, src.root.recordID)
 		}
 		if src.realm != nil && src.realm.recordID != 0 {
@@ -529,7 +532,62 @@ func traceJITLearnedStrong(s *jitState, v *heap.Visitor, l *jitLearned) {
 			traceObjectPool(s, v, list[i].pool)
 		}
 	}
+	if asksShared(v) {
+		l.askSharedLayouts()
+	}
 	traceJITLearnedTemplates(v, l)
+}
+
+// askSharedLayouts is askShared of what l's literals begin with and its writes give
+// their receivers.
+//
+//go:noinline
+func (l *jitLearned) askSharedLayouts() {
+	for i := range l.literals {
+		askShared("jitLiteral.root", l.literals[i].root)
+	}
+	for i := range l.poly {
+		p := &l.poly[i]
+		for j := range p.cases {
+			p.cases[j].askShared()
+		}
+		for j := range p.adds {
+			askShared("jitDeepAdd.next", p.adds[j].next)
+		}
+	}
+}
+
+// askSharedSeen is askShared of what p's site saw besides its entries.
+func (p *propPoly) askSharedSeen() {
+	if p.seen == nil {
+		return
+	}
+	for i := range p.seen.entries[:p.seen.n] {
+		p.seen.entries[i].askShared()
+	}
+	for i := range p.seen.deep {
+		askShared("jitDeepSeen.next", p.seen.deep[i].next)
+	}
+}
+
+// askSharedTables is askShared of what the JIT's tables give, those that native code
+// reads: of the megamorphic cache's additions and the copies by layout.
+//
+//go:noinline
+func (s *jitState) askSharedTables() {
+	if s.mega != nil {
+		for i := range s.mega {
+			e := &s.mega[i]
+			if e.Shape != 0 && e.Next != 0 && e.Index&(abi.MegaCell|abi.MegaNear) == 0 {
+				askShared("MegaEntry.Next", megaAdded(e))
+			}
+		}
+	}
+	if s.copies != nil {
+		for i := range s.copies {
+			askShared("jitCopyEntry.to", s.copies[i].to)
+		}
+	}
 }
 
 // traceJITLearnedTemplates visits the code l's calls learned (jitInline's
@@ -2421,6 +2479,9 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 	}
 	visitObjRef(v, s.ssaShared.charCodeAt)
 	visitObjRef(v, s.ssaShared.strProto)
+	if asksShared(v) {
+		s.askSharedTables()
+	}
 	if s.copies != nil {
 		for i := range s.copies {
 			traceObjectPool(s, v, s.copies[i].pool)

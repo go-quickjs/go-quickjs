@@ -1559,6 +1559,9 @@ func (fd *funcData) TracePayload(v *heap.Visitor) {
 		v.VisitRecord(heap.RecordRealm, fd.realm.recordID)
 	}
 	if fd.ctorRoot != nil && fd.ctorRoot.recordID != 0 {
+		if asksShared(v) {
+			askShared("funcData.ctorRoot", fd.ctorRoot)
+		}
 		v.VisitRecord(heap.RecordShape, fd.ctorRoot.recordID)
 	}
 	if c := fd.cls; c != nil {

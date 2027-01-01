@@ -54,7 +54,7 @@ func (fb *jitFeedback) VirtualRoot(pool uintptr) (uintptr, uintptr, bool) {
 	case src.root != nil && !src.array && src.lit == nil && fb.r.templateOf(src.tmpl) == nil:
 		root, proto = src.root, Object(p.ProtoRef)
 	}
-	if root == nil || proto == 0 {
+	if root = sharedLayout(root); root == nil || proto == 0 {
 		return 0, 0, false
 	}
 	for i := range fb.virtualRoots {

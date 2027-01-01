@@ -1932,7 +1932,10 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		t := ic.p1
 		store := r.heap.ObjElemsStore(heap.Ref(t))
 		if ic.idx >= 0 && store != heap.RefNull && r.heap.StoreLiteralSiteID(store) < sharedGiveUp {
-			s := r.rootFor(ClassArray, r.proto.array)
+			s := sharedLayout(r.rootFor(ClassArray, r.proto.array))
+			if s == nil {
+				return // the pool stays empty, and each array is made alone
+			}
 			sid := r.layoutNumber(s)
 			ah := r.heap.ArrayHeader(heap.Ref(t))
 			if err := r.heap.AllocSharedArrayBatch(sid, ah.Elems, ah.Length, uint16(objExtensible|objArrayLengthWritable|objHasExt|objSharedElems), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
@@ -1980,7 +1983,10 @@ func (r *Runtime) jitFillLiteral(l *jitLiteral) {
 		}
 		n = jitLiteralArrayRoomFor[struct{}](r, pool, n)
 	}
-	s := r.rootFor(ClassArray, r.proto.array)
+	s := sharedLayout(r.rootFor(ClassArray, r.proto.array))
+	if s == nil {
+		return // the pool stays empty, and each array is made alone
+	}
 	sid := r.layoutNumber(s)
 	if err := r.heap.AllocArrayBatch(sid, uint32(n), uint16(objExtensible|objArrayLengthWritable|objHasExt), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
 		pool.Count = 0
@@ -5988,13 +5994,13 @@ func (r *Runtime) jitFillObjectPool(pool *abi.ObjectPool, proto Object, root *sh
 	if r.jit != nil {
 		defer r.jit.filled(r.jit.fill(pool))
 	}
-	if root != nil && !root.unique {
+	if shared := sharedLayout(root); shared != nil {
 		room := n
 		if room > maxBlockRoom && jitApartBreaks(root) {
 			room = maxBlockRoom
 		}
 		if room <= maxBlockRoom {
-			sid := r.layoutNumber(root)
+			sid := r.layoutNumber(shared)
 			if err := r.heap.AllocObjectBatch(sid, uint8(room), uint16(objExtensible|objInlineProps), pool.Refs[:int(pool.Size)], &pool.Count); err != nil {
 				pool.Count = 0
 			}
@@ -6013,7 +6019,7 @@ func (r *Runtime) jitFillObjectPool(pool *abi.ObjectPool, proto Object, root *sh
 // first is of root: root, or, where root is unique, a root of the object's
 // own, the class's for proto as newOrdinary asks for it.
 func (r *Runtime) jitPoolRoot(root *shape, proto Object, i int) *shape {
-	if i == 0 || root == nil || !root.unique {
+	if i == 0 || root == nil || sharedLayout(root) != nil {
 		return root
 	}
 	return r.rootFor(ClassObject, proto)

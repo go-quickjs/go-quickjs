@@ -165,6 +165,7 @@ func (h *Heap) describe(ref Ref, from map[Ref]referrer) string {
 //   - Every element, property and cell holds a value of a kind that is made
 //     (Value.isMade): above all no number but a float64.
 //   - An object that counts elements has a store with as many (verifyElems).
+//   - A layout that is one object's own is no other's (OwnLayout).
 func (h *Heap) VerifyHeap() {
 	// What it notes is kept from one look to the next: a limit on a script's memory
 	// goes by all that Go's heap allocates, and would be measured for these alone.
@@ -175,6 +176,10 @@ func (h *Heap) VerifyHeap() {
 			clear(t[:])
 		}
 	}
+	if kept.layouts == nil {
+		kept.layouts = make(map[uint32]Ref)
+	}
+	clear(kept.layouts)
 	work := kept.work[:0]
 	var ephs []Ref
 
@@ -228,6 +233,15 @@ func (h *Heap) VerifyHeap() {
 		}
 		h.verifyWords(ref, hdr)
 		h.verifyElems(ref, hdr)
+		if h.OwnLayout != nil && hdr.Kind < 64 && hdr.Aux32 != NoLayout && h.OwnLayout(hdr.Aux32) {
+			if of, ok := kept.layouts[hdr.Aux32]; ok {
+				// What gave the second its layout, some time since the last look, nothing
+				// says any more: what both are has to do.
+				panic(fmt.Sprintf("heap: VerifyHeap refs %#x (kind=%d) and %#x (kind=%d) have both the layout %d (%v), which is one object's own",
+					of, h.Header(of).Kind, ref, hdr.Kind, hdr.Aux32, h.GetRecord(RecordShape, hdr.Aux32)))
+			}
+			kept.layouts[hdr.Aux32] = ref
+		}
 		seen.add(ref)
 		count++
 		if hdr.Kind == KindEphemeronTable {
@@ -311,6 +325,7 @@ type verified struct {
 	refs    refSet
 	work    []Ref
 	records map[recordRef]bool
+	layouts map[uint32]Ref // the object that has each layout which is one object's own
 }
 
 // verifyWords panics for a word in an array, a property store or a closed cell

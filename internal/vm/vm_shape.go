@@ -558,6 +558,9 @@ type shapeTree struct {
 	// the tree makes between two sweeps, each made without waiting for a
 	// collection (shapeRoom), or 0.
 	sweepEvery int
+	// held is, for a test of a tree with no room, how many shapes a sweep
+	// counts beside those it finds.
+	held int
 	// extending is, while child sweeps the tree, the shape it extends,
 	// which the sweep keeps.
 	extending *shape
@@ -842,7 +845,7 @@ func (r *Runtime) rootIn(tree *shapeTree, c Class, p Object) *shape {
 		chargeShape[struct{}](t, p)
 		s = &shape{tree: t, num: t.nextNum(), proto: p, generic: true, rootClass: c}
 		t.registerNewShape(s)
-	case t != nil && shapeClass(c) && takeShape[struct{}](t, p):
+	case t != nil && shapeClass(c) && (r.realmLayout(t, c, p) || takeShape[struct{}](t, p)):
 		s = &shape{tree: t, num: t.nextNum(), proto: p, generic: true, rootClass: c}
 		t.registerNewShape(s)
 	case t != nil && shapeClass(c):
@@ -853,6 +856,24 @@ func (r *Runtime) rootIn(tree *shapeTree, c Class, p Object) *shape {
 	setRoot[struct{}](ps, at, s)
 	r.keyTold(ps)
 	return s
+}
+
+// realmLayout counts the layout that the realm's arrays start from as a shape of t,
+// and reports whether c and p ask for it: sites and pools of empty arrays keep it, so
+// that there is one whatever the tree holds. initRealm asks for it, once a realm, and
+// Array.prototype's own layout holds it (setRoot): no sweep and no collection drops it
+// while the realm lives, and it goes out of the count with the realm.
+//
+// It is counted past maxShapes too, as the layout of the realm's built-in functions
+// is. What bounds the realms is the memory they take, some 200 KB each, long before
+// there are as many as shapes. Past the bound a request for a layout costs what it
+// does at the bound (takeShape): a sweep where a collection has run since the last.
+func (r *Runtime) realmLayout(t *shapeTree, c Class, p Object) bool {
+	if c != ClassArray || p != r.proto.array {
+		return false
+	}
+	chargeShape[struct{}](t, p)
+	return true
 }
 
 func (r *Runtime) ownLayout(o Object) *shape {
@@ -1278,6 +1299,17 @@ func (r *Runtime) undrop(o Object) {
 	if s := r.objShape(o); s != nil && s.marks&shapeDropped != 0 {
 		r.undropSlow(o)
 	}
+}
+
+// sharedLayout is s where objects share it, and nil where it is one object's own.
+// Whatever keeps a layout to give it to objects made later asks here first, and with
+// none asks for a layout as each object is made (internal/cmd/rootcheck's rule of
+// layouts kept, heap.OwnLayout).
+func sharedLayout(s *shape) *shape {
+	if s == nil || s.unique {
+		return nil
+	}
+	return s
 }
 
 // markProgram is s, marked as a program's layout -- a literal's, a

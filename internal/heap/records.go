@@ -436,8 +436,7 @@ func (l *recordLook) noteReached() {
 // nobody told of (NamesTold), whether that has died or not. That a name was written
 // with no word shows by itself only where what it names dies in the same mark; here
 // each such write shows that a program makes between the look and the last step. A
-// layout that the mark had reached by the look is let pass: it cannot die in the mark,
-// and a site that notes the one that all arrays start with tells of none (arrayRoom).
+// layout that the mark had reached by the look is let pass: it cannot die in the mark.
 func (l *recordLook) checkNames(s *recordSlot, rec recordRef) {
 	was, ok := l.h.noted.of[nameOf(rec.table, rec.id)]
 	if !ok {
@@ -463,7 +462,14 @@ func (l *recordLook) checkNames(s *recordSlot, rec recordRef) {
 			continue
 		}
 		l.ref, l.rec = n.parts()
-		panic(fmt.Sprintf("heap: the record %d of table %d (%T) names %s, which it did not when a look ahead was at it, and nobody told of", rec.id, rec.table, s.rec, l.what()))
+		where, what := "", ""
+		if l.h.NamedWhere != nil {
+			where = l.h.NamedWhere(s.rec, func(ref Ref) bool { return weakName(ref) == n }, func(table RecordTable, id uint32) bool { return id != 0 && nameOf(table, id) == n })
+		}
+		if named, ok := l.h.GetRecord(l.rec.table, l.rec.id).(fmt.Stringer); ok && l.ref == RefNull {
+			what = " (" + named.String() + ")"
+		}
+		panic(fmt.Sprintf("heap: the record %d of table %d (%T) names %s%s, which it did not when a look ahead was at it, and nobody told of%s", rec.id, rec.table, s.rec, l.what(), what, where))
 	}
 }
 

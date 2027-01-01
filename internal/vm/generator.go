@@ -637,7 +637,7 @@ func (r *Runtime) iterResult(v Value, done bool) Object {
 	o := r.newLiteralObject(r.proto.object, ClassObject, 2)
 	r.objSetOwnRaw(o, atomValue, v, propDefault)
 	r.objSetOwnRaw(o, atomDone, Bool(done), propDefault)
-	if s := r.objShape(o); s != nil && !s.unique && s.n == 2 {
+	if s := sharedLayout(r.objShape(o)); s != nil && s.n == 2 {
 		r.iterResultShape = markProgram(s)
 	}
 	return o
