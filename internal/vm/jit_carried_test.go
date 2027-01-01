@@ -253,3 +253,28 @@ func TestJITRegGoOnJudgedAsRun(t *testing.T) {
 		})
 	}
 }
+
+// Once escape analysis removes the vector allocation, the loop takes
+// add from the prototype alone. Replacing it must still break the code
+// that carried the vector between iterations.
+func TestJITCarriedMethod(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, regCarriedExitSrc+`
+		function work(n) {
+			const d = new P(1)
+			let s = new P(0)
+			for (let i = 0; i < n; i++) s = s.add(d)
+			return s.v
+		}
+	`)
+	both.agree(t, "work(2000)", "work(2000)")
+	r := both.jit
+	e := jitNativeForTest(t, r, "work")
+	jitCallForTest(t, r, "work(100)", 100)
+	jitCallForTest(t, r, "P.prototype.add = function (o) { return new P(this.v + 2 * o.v) }; 1", 1)
+	if !e.invalid {
+		t.Fatal("replacing add left the loop valid")
+	}
+	jitCallForTest(t, r, "work(100)", 200)
+}

@@ -8588,6 +8588,12 @@ supplies its tagged word instead of a table slot. The common load
 then takes the selected word, already known to be an object. Each
 arm still records its own chain dependency.
 
+Where escape analysis removes the receiver, the lookup starts
+at its known prototype (`OpHolderCell`). If the code holds a copy
+of the protected method and the adjacent load alone takes its
+cell, the chain dependency suffices. Even a loop carrying a new
+object on each turn needs no repeated lookup or identity check.
+
 A single-case read can take as its source a copy in the
 code's feedback (`MethodCell`). Like a constant's cell, the copy keeps
 the method reachable even if a call changes the prototype and breaks

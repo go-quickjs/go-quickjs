@@ -15452,6 +15452,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.CmpImm(a64B, 0, false)
 		guard.jump(arm64.NE)
 	case ssa.OpHolderCell:
+		if c.isLazy(v) {
+			break // the following load supplies the method
+		}
 		// As amd64's: the chain from the prototype on, then the last one's
 		// table.
 		c.protoChain(v.Holders().List(), guard, false)

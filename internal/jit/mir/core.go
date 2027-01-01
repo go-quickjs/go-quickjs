@@ -2212,6 +2212,16 @@ func (c *core) findLazy() error {
 				if x := v.Args[0]; x.Op == ssa.OpToInt32 {
 					uses[x.ID]--
 				}
+			case ssa.OpHolderCell:
+				// Escape analysis proved the receiver's prototype. Its
+				// chain alone can now supply a protected method, even
+				// for a new receiver on every turn of a loop.
+				h := v.Holders()
+				if h != nil && h.Method != 0 && h.MethodCell != 0 && c.enc.TagObject != 0 &&
+					pairedPropertyLoad(b.Values[i:], uses) && c.chainDep(h.Holders[0]) {
+					c.lazy[v.ID] = true
+					flags[v.ID] |= methodWord
+				}
 			case ssa.OpPropCell:
 				tail := b.Values[i:]
 				if !pairedPropertyLoad(tail, uses) {
@@ -2244,7 +2254,7 @@ func (c *core) findLazy() error {
 						x = x.Args[1]
 					}
 					if x.Op == ssa.OpLoadCell {
-						if cell := x.Args[0]; cell.Op == ssa.OpPropCell && flags[cell.ID]&(methodWord|selectedMethod) != 0 {
+						if cell := x.Args[0]; (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpHolderCell) && flags[cell.ID]&(methodWord|selectedMethod) != 0 {
 							flags[v.ID] |= knownTag
 						}
 					}
@@ -2259,7 +2269,7 @@ func (c *core) findLazy() error {
 						// copy keeps the object alive across calls.
 						if x := v.Args[0]; x.Op == ssa.OpLoadCell && flags[x.ID]&reusedLoad == 0 {
 							cell := x.Args[0]
-							if flags[cell.ID]&methodWord != 0 && cell.MethodCell() != 0 && uint64(cell.Holders().Method) == is.Const.Bits {
+							if flags[cell.ID]&methodWord != 0 && (cell.Op == ssa.OpHolderCell || cell.MethodCell() != 0) && uint64(cell.Holders().Method) == is.Const.Bits {
 								c.lazy[x.ID] = true
 							}
 						}
@@ -2425,7 +2435,7 @@ func pairedPropertyLoad(values []*ssa.Value, uses []int32) bool {
 		return false
 	}
 	cell, load := values[0], values[1]
-	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() &&
+	return (cell.Const.Bits != 0 || cell.Op == ssa.OpHolderCell) && !cell.Tries() && !cell.Megamorphic() &&
 		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
 }
 
@@ -2473,7 +2483,7 @@ func (c *core) holderSlot(v *ssa.Value) (index, disp int32) {
 // pairedCell reports whether a property's guard leaves its cell to the load
 // that follows it: where the value is, from scratch register A, is pairAt.
 func (c *core) pairedCell(cell *ssa.Value) bool {
-	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
+	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpHolderCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
 }
 
 // methodReceiver reports whether the property read that gave the
@@ -2511,6 +2521,9 @@ func (c *core) methodIs(load *ssa.Value, object uint64) bool {
 		return false
 	}
 	cell := load.Args[0]
+	if cell.Op == ssa.OpHolderCell {
+		return c.isLazy(cell) && uint64(cell.Holders().Method) == object
+	}
 	if cell.Op != ssa.OpPropCell || cell.Tries() || cell.Megamorphic() || len(cell.Cases()) != 0 {
 		return false
 	}

@@ -17454,6 +17454,9 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.CmpMem8(scratchB, int32(c.enc.FuncBound), 0)
 		guard.jump(amd64.CondNE)
 	case ssa.OpHolderCell:
+		if c.isLazy(v) {
+			break // the following load supplies the method
+		}
 		// A prototype's property, of the receiver the code does not make
 		// (ssa's escape.go): the chain from its prototype on, as a read's
 		// holders are checked (holder), then the last one's table.
