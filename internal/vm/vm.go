@@ -324,6 +324,9 @@ func (cl *closure) closureMade() {
 // finishClosure gives o, a function of tmpl just made of data fd, with its
 // captures, what else f gives it.
 func (r *Runtime) finishClosure(f *frame, tmpl *closure, o Object, fd *funcData) Object {
+	if fd.closure.upvalues != nil {
+		r.ownCaptures(o, fd)
+	}
 	tmpl.closureMade()
 	kind := fd.ctorKind
 	if tmpl.fn.Kind == bytecode.KindArrow {

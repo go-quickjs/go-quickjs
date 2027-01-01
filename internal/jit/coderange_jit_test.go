@@ -591,3 +591,39 @@ func TestArenaReleaseWhileFilling(t *testing.T) {
 		a.ReleaseEmpty()
 	}
 }
+
+// What an arena let go of has no address of it, of the arena's own things and of
+// those that are in none of its lists any more: the memory goes back to the system.
+func TestArenaForgetsWhatItGaveBack(t *testing.T) {
+	t.Parallel()
+	if !Supported() {
+		t.Skip("no native code")
+	}
+	a := NewArena()
+	codes := []*RawCode{placeRaw(t, a, chunkCode(0x41)), placeRaw(t, a, chunkCode(0x42)), placeRaw(t, a, chunkCode(0x43))}
+	waitFill(t, a)
+	chunks, ranges := slices.Clone(a.chunks), a.mem.rangesOf()
+	if len(chunks) != 3 || len(ranges) == 0 {
+		t.Fatalf("%d chunks in %d ranges, want 3 in one", len(chunks), len(ranges))
+	}
+	for i, r := range codes {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if chunks[i].mem != nil || r.code != nil || r.batch != nil && r.batch.left.codes[r.i].n != 0 {
+			t.Errorf("chunk %d, released, has its address", i)
+		}
+		for j, c := range a.chunks[:3] {
+			if past := j >= len(a.chunks); past != (c == nil) {
+				t.Errorf("%d chunks left: %p is at %d of their list", len(a.chunks), c, j)
+			}
+		}
+	}
+	a.ReleaseEmpty()
+	waitFill(t, a)
+	for _, r := range ranges {
+		if r.mem != nil {
+			t.Error("a range given back has its address")
+		}
+	}
+}

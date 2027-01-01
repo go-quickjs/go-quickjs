@@ -757,7 +757,7 @@ func (c *regCode) size() int64 {
 // are found by nothing else but what runs it (closure).
 func (m *memoryMeter) function(fd *funcData) {
 	cl := fd.closure
-	m.total += int64(funcPayloadSize) + int64(len(fd.name.s))
+	m.total += int64(funcPayloadSize) + int64(cl.captureBytes()) + int64(len(fd.name.s))
 	m.value(fd.name.v)
 	m.closure(cl)
 	if fd.realm != nil && fd.realm != m.realm {
@@ -809,6 +809,7 @@ func (m *memoryMeter) cell(u upvalue) {
 
 // walk measures the heap reachable from the runtime's roots.
 func (m *memoryMeter) walk(r *Runtime) int64 {
+	defer m.letGo()
 	m.rt = r
 	m.epoch++
 	if m.epoch == 0 || m.epoch == processMark {
@@ -866,14 +867,17 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	m.drain("a host's root")
 	m.total += int64(cap(r.keyStrings)) * int64(unsafe.Sizeof(String(0)))
 	m.dictKept()
-	// What the walk saw and its lists, empty and kept, last held must not
-	// stay alive by it, uncounted.
+	return m.total
+}
+
+// letGo empties the walk's lists as it ends, by a panic too: what they last held, and what
+// the walk saw, must not stay alive by it, uncounted.
+func (m *memoryMeter) letGo() {
 	m.seen.clear()
 	m.objects = emptied(m.objects)
 	m.strings = emptied(m.strings)
 	m.parts = emptied(m.parts)
 	m.in, m.layout, m.dictShape, m.dictRec = nil, nil, nil, nil
-	return m.total
 }
 
 // dictKept counts the layout and the record of the keys a for...in listed last
@@ -902,13 +906,13 @@ func (m *memoryMeter) ownLayout(s *shape) {
 }
 
 // emptied is list for the next walk, with nothing in it, or none where that has
-// grown past what most need.
+// grown past what most need: that is cleared too (memoryMeter.run).
 func emptied[T any](list []T) []T {
-	if cap(list) > 1<<12 {
-		return nil
-	}
 	list = list[:cap(list)]
 	clear(list)
+	if len(list) > 1<<12 {
+		return nil
+	}
 	return list[:0]
 }
 
@@ -1057,7 +1061,7 @@ const meterFew = 16
 // values visits values that lie in a row.
 func (m *memoryMeter) values(vs []Value) {
 	if len(vs) > meterFew {
-		m.parts = append(m.parts, meterPart{m.plans.value, unsafe.Pointer(unsafe.SliceData(vs)), len(vs)})
+		m.run(m.plans.value, unsafe.Pointer(unsafe.SliceData(vs)), len(vs))
 		return
 	}
 	for _, v := range vs {
@@ -1245,9 +1249,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			}
 			if jm.entriesRef != heap.RefNull {
 				m.total += int64(r.heap.AllocSize(jm.entriesRef))
-				if n := jm.entriesLen; n > 0 {
-					m.parts = append(m.parts, meterPart{m.plans.mapPair, unsafe.Pointer(r.refs.Slot(jm.entriesRef, 0)), n})
-				}
+				m.run(m.plans.mapPair, unsafe.Pointer(r.refs.Slot(jm.entriesRef, 0)), jm.entriesLen)
 			}
 		}
 	case ClassSymbolWrapper:
@@ -1282,9 +1284,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			if wm.tbl != heap.RefNull {
 				m.total += int64(r.heap.AllocSize(wm.tbl))
 				va := r.heap.ValueArrayHeader(wm.tbl)
-				if n := int(va.InitLen / 2); n > 0 {
-					m.parts = append(m.parts, meterPart{m.plans.weakPair, unsafe.Pointer(r.heap.ValueArraySlotPtr(wm.tbl, 0)), n})
-				}
+				m.run(m.plans.weakPair, unsafe.Pointer(r.heap.ValueArraySlotPtr(wm.tbl, 0)), int(va.InitLen/2))
 			}
 		}
 	default:

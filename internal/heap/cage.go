@@ -71,6 +71,8 @@ type ReserveHooks struct {
 	LiveRuntimeCount func() int64
 	// OnRelease is told of each mapping the heap gives back.
 	OnRelease func(base uintptr, size uint64)
+	// Released is told of each as the system has it back, which may be later (addrwait).
+	Released func(base uintptr, size uint64)
 	// AddressSpace is how many more bytes the process may map.
 	AddressSpace func() uint64
 	// MaxCageBytes overrides the target 64-bit cage size (or 32-bit soft cap)
@@ -138,10 +140,15 @@ func (h *ReserveHooks) system() *addrwait.System {
 			return osFence(memAt(base, size))
 		},
 		Release: func(base uintptr, size uint64) error {
+			release := osRelease
 			if h.Release != nil {
-				return h.Release(base, size)
+				release = h.Release
 			}
-			return osRelease(base, size)
+			err := release(base, size)
+			if err == nil && h.Released != nil {
+				h.Released(base, size)
+			}
+			return err
 		},
 	}
 }

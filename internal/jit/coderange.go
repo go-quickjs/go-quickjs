@@ -242,7 +242,11 @@ func (m *arenaMem) giveBack() {
 		if syncsFetch && (r.ran.all || r.ran.bits != nil) {
 			rangesRan.Store(true)
 		}
-		_ = releaseCode(r.mem)
+		// The range's record may outlast its memory, whose addresses are
+		// another's then.
+		mem := r.mem
+		r.mem = nil
+		_ = releaseCode(mem)
 	}
 	m.ranges.Store(nil)
 	m.drain = false

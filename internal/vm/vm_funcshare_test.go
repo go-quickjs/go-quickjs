@@ -1,7 +1,10 @@
 package vm
 
 import (
+	"fmt"
+	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -107,6 +110,57 @@ func TestSharedFunctionsAlloc(t *testing.T) {
 			t.Error("the shared data outlives its functions and their template")
 		}
 	})
+}
+
+// TestClosureLeavesNoPointer: a closure that is a function's own has what the function
+// captures, by the same numbers whatever is written to the bindings and whoever makes the
+// function, and no pointer into the function's object. What it has for itself is counted.
+func TestClosureLeavesNoPointer(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		if jit && !jitBuilt {
+			continue
+		}
+		t.Run(fmt.Sprintf("jit=%v", jit), func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: jit})
+			closuresLeaveNoPointer(t, r)
+		})
+	}
+}
+
+func closuresLeaveNoPointer(t *testing.T, r *Runtime) {
+	if _, err := r.Run(compileForTest(t, `
+const M = function (std, ffi, buf) { "use asm"; var h = new std.Int32Array(buf), g = 0;
+	function get(i) { i = i | 0; g = g + 1 | 0; return h[i >> 2] | 0 } function count() { return g | 0 } function none() { }
+	return { get: get, count: count, none: none } };
+const all = [];
+for (let i = 0; i < 3000; i++) M(globalThis, null, new ArrayBuffer(65536));
+for (let i = 0; i < 10; i++) { const m = M(globalThis, null, new ArrayBuffer(65536)); for (let n = 0; n < i; n++) m.get(4); m.none(); if (m.count() !== i) throw i; all.push(m) }
+globalThis.all = all`)); err != nil {
+		t.Fatal(err)
+	}
+	r.heap.CollectMajor()
+	seen, most := 0, 0
+	r.heap.EachExtern(func(ref heap.Ref, data any, size uint64) {
+		fd, ok := data.(*funcData)
+		if !ok || fd.closure == nil || fd.closure.upvalues == nil {
+			return
+		}
+		seen++
+		own, caps := fd.closure.upvalues, r.captures(Object(ref))
+		most = max(most, len(own))
+		if len(own) > len(caps) || !slices.Equal(own, caps[:len(own)]) {
+			t.Errorf("a closure has %v of a function that captures %v", own, caps)
+		}
+		in, has := unsafe.SliceData(own) == unsafe.SliceData(caps), fd.closure.captureBytes()
+		if in || has < uint64(4*len(own)) || size != funcPayloadSize+has {
+			t.Errorf("a closure's %d captures lie in its function: %v, it has %d bytes for them, and %d are counted with them", len(own), in, has, size)
+		}
+	})
+	if seen < 30 || most < 2 {
+		t.Errorf("%d functions have a closure of their own, with %d captures at most: the test shows nothing", seen, most)
+	}
 }
 
 // TestSharedFaultFinds holds the check of shared data to what it is to find.

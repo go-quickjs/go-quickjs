@@ -2044,6 +2044,11 @@ func (r *Runtime) jitFillClosures(pool *abi.ObjectPool, tmpl Value, fn *bytecode
 		pool.Count = pool.Size
 		return
 	}
+	if len(t.fn.Upvalues) != 0 && r.sharedFuncOf(t) == nil {
+		// Each has a closure of its own, with what it captures (ownCaptures),
+		// where native code does not write: Go makes each as it is asked for.
+		return
+	}
 	// Not the functions the JIT asks of: they capture nothing yet.
 	some := t.closureCode.someFn
 	defer func() { t.closureCode.someFn = some }()

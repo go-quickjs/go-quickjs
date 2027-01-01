@@ -793,17 +793,22 @@ var StampChecks, StampMismatches atomic.Int64
 // release lets go of what the compile held of its template -- the
 // template, whose functions and addresses are its runtime's, and the cold
 // code's closures -- so that a compiler a process keeps for its next
-// compile keeps no runtime alive.
+// compile keeps no runtime alive, and of the code's buffer, whose memory
+// goes back with the code while the compiler stays (CompileInto).
 func (c *Compiler) release() {
 	c.t = nil
+	c.a.LetGo()
 	clear(c.closures)
 	c.closures = c.closures[:0]
 }
 
 // Holds reports whether the compiler holds anything of a compile's
-// template, which it lets go of at the compile's end: a test's check that
-// a compiler kept between compiles keeps no runtime alive.
-func (c *Compiler) Holds() bool { return c.t != nil || len(c.closures) != 0 }
+// template or its code's buffer, which it lets go of at the compile's end: a
+// test's check that a compiler kept between compiles keeps no runtime alive,
+// and no pointer to memory that has gone back.
+func (c *Compiler) Holds() bool {
+	return c.t != nil || len(c.closures) != 0 || c.into != nil || c.a.HoldsCode()
+}
 
 // NearRetries counts the compiles made again with every jump's length
 // Finish's (Compile), which a test reads: a template's near jump that is

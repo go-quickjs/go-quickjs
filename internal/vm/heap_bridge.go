@@ -613,13 +613,14 @@ func (r *Runtime) forgetStates() {
 	for _, st := range [...]*regState{r.regFree, r.regFreeTyped} {
 		for ; st != nil; st = st.next {
 			st.regs = nil
-			if st.native == nil {
-				continue
-			}
-			for _, s := range st.native.states {
-				if s != nil {
-					s.regs = nil
-				}
+		}
+	}
+	// Those of a run that a panic left are in no list, but the run's context is.
+	for _, ctx := range r.nativeCtxs {
+		ctx.st.regs = nil
+		for _, st := range ctx.states {
+			if st != nil {
+				st.regs = nil
 			}
 		}
 	}

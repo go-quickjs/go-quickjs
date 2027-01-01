@@ -431,11 +431,20 @@ func (m *memoryMeter) look(plan *meterPlan, at unsafe.Pointer) {
 	}
 }
 
-// run lists n values of a plan's type that lie in a row.
+// run lists n values of a plan's type that lie in a row. The list grows here alone, and the
+// array that it has outgrown is cleared: Go's collector may be led to that, dead as it is,
+// when the memory of the engine's heap that it has pointers into is Go's own (package
+// addrwait).
 func (m *memoryMeter) run(plan *meterPlan, at unsafe.Pointer, n int) {
-	if n > 0 && plan.op != meterNone {
-		m.parts = append(m.parts, meterPart{plan, at, n})
+	if n <= 0 || plan.op == meterNone {
+		return
 	}
+	if has := len(m.parts); has == cap(m.parts) {
+		was := m.parts
+		m.parts = append(make([]meterPart, 0, max(16, 2*has)), was...)
+		clear(was)
+	}
+	m.parts = append(m.parts, meterPart{plan, at, n})
 }
 
 // step visits what comes next of the run listed last, up to the first that leads

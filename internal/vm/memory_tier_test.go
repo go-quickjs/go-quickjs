@@ -108,7 +108,7 @@ func TestMemoryMeasureCountsNoneOfItsOwn(t *testing.T) {
 	// No mark in steps, before which the lists have grown already.
 	r := newTestRuntime(t, Config{MemoryLimit: 64 << 20,
 		test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{}}})
-	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 2e4; i++) { const a = new Array(20).fill(i); a[0] = kept; kept = a }`)); err != nil {
+	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 4e4; i++) { const a = new Array(20).fill(i); a[0] = kept; kept = a }`)); err != nil {
 		t.Fatal(err)
 	}
 	before := r.meter.allocated(r)

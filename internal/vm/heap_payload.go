@@ -30,7 +30,7 @@ func payloadSize(d any) uint64 {
 		if p.shared {
 			return uint64(unsafe.Sizeof(sharedFunc{}))
 		}
-		return funcPayloadSize
+		return funcPayloadSize + p.closure.captureBytes()
 	case *promiseData:
 		return uint64(unsafe.Sizeof(*p)) // as below, which asks reflect
 	case *generator:

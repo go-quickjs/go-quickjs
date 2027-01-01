@@ -37,19 +37,19 @@ type rawBatch struct {
 	left *rawLeft
 }
 
-// rawLeft is what a batch's cleanup releases: its codes, each nil once
+// rawLeft is what a batch's cleanup releases: its codes, each no place once
 // Close released it. It refers to nothing of the batch's RawCodes.
 type rawLeft struct {
 	arena *Arena
-	codes [][]byte
+	codes []codePlace
 }
 
 // releaseBatch releases the codes of an abandoned batch that no Close
 // released.
 func releaseBatch(l *rawLeft) {
 	for _, code := range l.codes {
-		if code != nil {
-			_ = l.arena.release(code)
+		if code.n != 0 {
+			_ = l.arena.releaseAt(code)
 		}
 	}
 }
@@ -60,7 +60,7 @@ func newRawCode(a *Arena, placed flushed[[]byte]) *RawCode {
 	codesPlaced.Add(1)
 	code := placed.run()
 	c := &RawCode{code: code, arena: a}
-	c.cleanup = runtime.AddCleanup(c, releaseAbandoned, placedCode{a, code})
+	c.cleanup = runtime.AddCleanup(c, releaseAbandoned, placedCode{a, codeAt(code)})
 	return c
 }
 
@@ -98,12 +98,14 @@ func PlaceRawApart(a *Arena, codes ...[]byte) ([]*RawCode, error) {
 func rawCodes(a *Arena, placed flushed[[][]byte]) []*RawCode {
 	codes := placed.run()
 	codesPlaced.Add(int64(len(codes)))
-	left := &rawLeft{arena: a, codes: codes}
+	left := &rawLeft{arena: a, codes: make([]codePlace, len(codes))}
 	b := &rawBatch{left: left}
 	raws := make([]*RawCode, len(codes))
 	for i, p := range codes {
 		raws[i] = &RawCode{code: p, arena: a, batch: b, i: i}
+		left.codes[i] = codeAt(p)
 	}
+	clear(codes) // of addresses the codes alone have from here on
 	runtime.AddCleanup(b, releaseBatch, left)
 	return raws
 }
@@ -139,7 +141,7 @@ func (c *RawCode) Close() error {
 		return err
 	}
 	if c.batch != nil {
-		c.batch.left.codes[c.i] = nil
+		c.batch.left.codes[c.i] = codePlace{}
 	} else {
 		c.cleanup.Stop()
 	}

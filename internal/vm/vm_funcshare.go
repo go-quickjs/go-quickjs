@@ -2,6 +2,7 @@ package vm
 
 import (
 	"strconv"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -269,6 +270,28 @@ func (r *Runtime) newOwnFunction(f *frame, tmpl *closure, s *sharedFunc, proto O
 		r.setSome(tmpl.closureCode, o)
 	}
 	return o, fd, caps
+}
+
+// ownCaptures has the closure of o, a function with one of its own whose captures are all
+// there, have their numbers for itself, in place of a slice into the function's object: Go's
+// collector may come to a closure that is dead when the object's memory is Go's own (package
+// addrwait). The numbers stay right because a function's captures are written only as it is
+// made, before this (native code writes them later in a function that it takes from a pool,
+// which has none with a closure of its own: jitFillClosures). A binding's cell does not move, and an eval, a debugger or a frame that
+// ends writes the cell. The object has them still, for the heap's collector and for the code.
+func (r *Runtime) ownCaptures(o Object, fd *funcData) {
+	cl := fd.closure
+	cl.upvalues = append([]upvalue{}, cl.upvalues...)
+	r.heap.ObjectBarrier(heap.Ref(o))
+	r.payloadResized(o, fd)
+}
+
+// captureBytes is what cl, or nil, has for its captures beside the function's object.
+func (cl *closure) captureBytes() uint64 {
+	if cl == nil {
+		return 0
+	}
+	return uint64(cap(cl.upvalues)) * uint64(unsafe.Sizeof(upvalue(0)))
 }
 
 // setHome makes home the home object of the function o, where something may ask

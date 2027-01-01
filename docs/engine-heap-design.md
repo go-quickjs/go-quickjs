@@ -430,7 +430,15 @@ The pages of what waits go back at once. The first row is a rule for the code:
 **no structure has a pointer or a slice into a chunk or a large object.** What
 says where they are, `cageChunk`, `blockMeta`, `losEntry`, has the address as a
 number, and a pointer is made of it where it is used (`memAt`, `blockMeta.ptr`).
-Without that rule every chunk would wait for a whole mark. The second holds for
+Without that rule every chunk would wait for a whole mark. One list is excepted: what
+a measurement of the memory has yet to visit ([the memory limit](#the-memory-limit)),
+runs of values, by pointers. No memory goes back while one is under way. As it ends,
+by a panic too, the list is cleared to the end of its room (`memoryMeter.letGo`), and
+so is each array that the list has outgrown (`memoryMeter.run`, by which alone it
+grows): `append` leaves the old one as it was, dead and with its pointers, and a mark
+may be led to it by chance (`TestMeterLeavesNoPointer`). A closure that is a
+function's own has the numbers of what the function captures for itself, not a slice
+into the function (`Runtime.ownCaptures`). The second row holds for
 a runtime that is dropped and not closed too, and for one whose making failed.
 
 - *A whole mark* is needed where something dead may have the pointer still, as
@@ -462,7 +470,9 @@ a runtime that is dropped and not closed too, and for one whose making failed.
 `TestNoPointerIntoWhatIsGiven` keeps the rule. As memory goes back it has Go
 write down its whole heap (`debug.WriteHeapDump`), the variables and every
 frame with it, and looks for a pointer into that memory among all the words
-that Go's collector takes for one.
+that Go's collector takes for one. A mark notes, too, what is cleared while it
+runs, and looks that up before it ends: that no memory goes back till then is
+held by `TestGivenWhileGoMarks`.
 
 ---
 

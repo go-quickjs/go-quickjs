@@ -33,7 +33,7 @@ var vmRawPointerFields = map[string]string{
 	"jsonState.metOn":     "scoped: cycle-detection address set within JSON.stringify",
 	"addrBits.page":       "scoped: cycle-detection address set during memory measurement, a page's number",
 	"addrSet.odd":         "scoped: the same, of addresses not at a word",
-	"meterPart.at":        "scoped: what a memory measurement has yet to visit; cleared after it",
+	"meterPart.at":        "scoped: what a memory measurement has yet to visit; cleared after it, and so is each array the list has outgrown (run)",
 	"meterKnown.typ":      "none: the address of a type's description, which nothing follows",
 	"meterPlan.size":      "none: a type's size",
 	"meterField.at":       "none: a field's offset",

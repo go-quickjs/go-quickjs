@@ -364,6 +364,7 @@ func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
 		sealed   bool
 	}
 	var segs []segment
+	defer func() { clear(segs) }() // of addresses, which what is dead has too
 	// apart is where a batch may begin past c's code: the next page, which
 	// no thread runs code in -- or, where code is written in a thread's
 	// window (writeWindows), which makes no page unexecutable for the other
@@ -670,11 +671,11 @@ func (a *Arena) unmap(c *chunk) error {
 	if err := a.giveChunks(c.mem); err != nil {
 		return err
 	}
-	for i := range a.chunks {
-		if a.chunks[i] == c {
-			a.chunks = append(a.chunks[:i], a.chunks[i+1:]...)
-			break
-		}
+	// Its memory may go back to the system with the range, at the arena's end:
+	// nothing keeps the address, a chunk that is none any more neither.
+	c.mem = nil
+	if i := slices.Index(a.chunks, c); i >= 0 {
+		a.chunks = slices.Delete(a.chunks, i, i+1)
 	}
 	if a.open == c {
 		// Code goes on in the last chunk that is not a function's own.
@@ -691,24 +692,37 @@ func (a *Arena) unmap(c *chunk) error {
 
 // release gives code back. Its chunk is unmapped once nothing in it is
 // owned; if the OS refuses, the code stays owned, for a retry.
-func (a *Arena) release(code []byte) error {
+func (a *Arena) release(code []byte) error { return a.releaseAt(codeAt(code)) }
+
+// A codePlace is where code lies: as numbers, for who may outlast its memory.
+type codePlace struct {
+	at uintptr
+	n  int
+}
+
+func codeAt(code []byte) codePlace {
+	return codePlace{uintptr(unsafe.Pointer(unsafe.SliceData(code))), len(code)}
+}
+
+// releaseAt is release of the code at p.
+func (a *Arena) releaseAt(p codePlace) error {
 	a.mem.mu.Lock()
 	defer a.mem.mu.Unlock()
-	at := uintptr(unsafe.Pointer(unsafe.SliceData(code)))
+	at, n := p.at, p.n
 	for _, c := range a.chunks {
 		base := uintptr(unsafe.Pointer(unsafe.SliceData(c.mem)))
 		if at < base || at >= base+uintptr(len(c.mem)) {
 			continue
 		}
-		if c.live > len(code) || c.reserved > 0 {
-			c.live -= len(code)
+		if c.live > n || c.reserved > 0 {
+			c.live -= n
 			if a.reuse {
-				c.release(int(at-base), len(code))
+				c.release(int(at-base), n)
 			} else if releaseTraps {
-				a.ownPages(c, int(at-base), len(code), -1)
-				c.traps = append(c.traps, span{int(at - base), len(code)})
+				a.ownPages(c, int(at-base), n, -1)
+				c.traps = append(c.traps, span{int(at - base), n})
 			} else {
-				a.ownPages(c, int(at-base), len(code), -1)
+				a.ownPages(c, int(at-base), n, -1)
 				c.freed = c.pages != nil
 			}
 			return nil

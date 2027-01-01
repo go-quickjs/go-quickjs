@@ -388,6 +388,13 @@ func (a *Asm) OutgrewRoom() bool {
 	return a.z != nil && (a.outgrew || cap(a.buf) != a.given.buf || cap(a.labels) != a.given.labels || cap(a.fixups) != a.given.fixups)
 }
 
+// LetGo lets go of the last function's code, which whoever has it keeps: its
+// buffer may be the caller's (ReserveInto), and goes back when that likes.
+func (a *Asm) LetGo() { a.buf = nil }
+
+// HoldsCode reports whether the assembler has a buffer for code.
+func (a *Asm) HoldsCode() bool { return a.buf != nil }
+
 // Drop lets go of the assembler's buffers, a zone's memory given back.
 func (a *Asm) Drop() { a.buf, a.labels, a.fixups, a.z, a.outgrew = nil, nil, nil, nil, false }
 

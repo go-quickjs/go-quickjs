@@ -75,7 +75,7 @@ type codeCont struct{ off, i uint32 }
 // cleanup releases, which refers to nothing of the code's.
 type placedCode struct {
 	arena *Arena
-	code  []byte
+	code  codePlace
 }
 
 // releaseAbandoned releases the executable memory of code nothing reaches
@@ -87,7 +87,7 @@ type placedCode struct {
 // that every runtime that compiled code and was dropped without
 // ReleaseClosed stayed in memory with its stack and its heap for the life
 // of the process.
-func releaseAbandoned(p placedCode) { _ = p.arena.release(p.code) }
+func releaseAbandoned(p placedCode) { _ = p.arena.releaseAt(p.code) }
 
 // NewSSACode publishes compiled code in a, a runtime's arena (nil gives it
 // one of its own): written, then sealed executable.
@@ -117,7 +117,10 @@ func NewSSACodeApart(a *Arena, c *mir.Code) (*SSACode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return newSSACode(a, placed.run()[0], c), nil
+	codes := placed.run()
+	code := codes[0]
+	codes[0] = nil
+	return newSSACode(a, code, c), nil
 }
 
 // newSSACode is the SSACode of c, placed in a as code.
@@ -140,7 +143,7 @@ func newSSACode(a *Arena, code []byte, c *mir.Code) *SSACode {
 		s.valueSize, s.numOffset = enc.ValueSize, enc.NumOffset
 	}
 	s.footprint = footprint(len(code), cap(entries), c)
-	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, code})
+	s.cleanup = runtime.AddCleanup(s, releaseAbandoned, placedCode{a, codeAt(code)})
 	if CodePlaced != nil {
 		CodePlaced(s, c)
 	}

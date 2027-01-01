@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"fmt"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"reflect"
@@ -126,6 +128,45 @@ func TestMemoryWalkTakesLittle(t *testing.T) {
 			t.Errorf("%s: %d bytes allocated to measure %d", c.name, took, of)
 		}
 		r.Close()
+	}
+}
+
+// TestMeterLeavesNoPointer: what a measurement has yet to visit is a list of pointers into the
+// engine's heap, whose memory may be Go's own next. None is left in it as the measurement
+// ends, though by a panic, nor in what it had outgrown or was too large to keep.
+func TestMeterLeavesNoPointer(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	const deep = 6000
+	if _, err := r.Run(compileForTest(t, fmt.Sprintf(`var deep = null; for (let i = 0; i < %d; i++) deep = new Array(20).fill(deep)`, deep))); err != nil {
+		t.Fatal(err)
+	}
+	for _, stop := range []int{100, deep - 1000, math.MaxInt} {
+		m, lists := &memoryMeter{}, map[*meterPart][]meterPart{}
+		m.visit = func(Object) {
+			if list := m.parts[:cap(m.parts)]; len(list) != 0 {
+				lists[&list[0]] = list
+			}
+			if len(m.parts) >= stop {
+				panic("stopped")
+			}
+		}
+		func() {
+			defer func() { recover() }()
+			m.walk(r)
+		}()
+		longest := 0
+		for _, list := range lists {
+			longest = max(longest, len(list))
+			for i, p := range list {
+				if p != (meterPart{}) {
+					t.Fatalf("stopped with %d listed: %+v is left at %d of a list with room for %d", stop, p, i, len(list))
+				}
+			}
+		}
+		if len(lists) < 3 || longest < min(stop, deep) || len(m.parts) != 0 {
+			t.Errorf("stopped with %d listed: %d lists with room for %d at most, and %d parts after them", stop, len(lists), longest, len(m.parts))
+		}
 	}
 }
 

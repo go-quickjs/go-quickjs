@@ -115,6 +115,7 @@ func (r *Runtime) releaseLeft() {
 	}
 	r.frameDepth, r.frameHigh = 0, 0
 	r.regExtras, r.argStack = nil, nil
+	r.forgetStates()
 	r.regFree, r.regFreeTyped, r.cbFree, r.nativeCtxs = nil, nil, nil, nil
 	r.leaveJIT()
 }

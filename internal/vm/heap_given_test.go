@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/goheap"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -37,6 +39,11 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 	}{
 		{"closed", false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
 		{"closed, with the JIT", true, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
+		{"closed by its script", jitBuilt, func(r *Runtime) {
+			if _, err := entryRun(t, r, `(function () { [3, 1, 2].sort((a, b) => { measure(); close(); return a - b }) })()`); !errors.Is(err, errGivenClosed) {
+				t.Errorf("a script that closes its runtime ends with %v", err)
+			}
+		}, true},
 		{"its script unwound", false, func(r *Runtime) {
 			func() {
 				defer func() { recover() }()
@@ -51,10 +58,20 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 		}
 		t.Run(c.name, func(t *testing.T) {
 			g := &givenRanges{t: t, dead: c.dead}
-			r := newTestRuntime(t, Config{JIT: c.jit, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}})
+			r := newTestRuntime(t, Config{JIT: c.jit, MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}})
 			g.stack = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
 			r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 				r.heap.CollectAll()
+				return Undefined, nil
+			})
+			r.defMethod(r.global, "measure", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.HeapStats()
+				return Undefined, r.measureMemory(0)
+			})
+			r.defMethod(r.global, "close", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+				r.Halt(errGivenClosed)
+				r.Close()
+				r.ReleaseClosed() // as the call ends
 				return Undefined, nil
 			})
 			r.defMethod(r.global, "unwind", 1, func(*Runtime, Value, []Value) (Value, error) { panic("unwound") })
@@ -72,7 +89,28 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 				t.Fatal("no pointer into the value stack is found while the runtime has it")
 			}
 			alive, chunks := g.looks, g.chunks
-			g.ending = true
+			// What the engine has let go of on Go's heap is there until a cycle has swept it.
+			defer holdCollectorNow(t)()
+			// Each array has let go of the next as they go: a word of the stack's may keep one, and
+			// is not to keep all.
+			g.deep = true
+			if _, err := entryRun(t, r, givenDeep+`measure(); while (deep) { const a = deep; deep = a[0]; a.fill(0) } collect(); collect()`); err != nil {
+				t.Fatal(err)
+			}
+			if chunkedHeap && g.looks < alive+5 {
+				t.Errorf("the heap was dumped as %d ranges were given back that a measurement had been through, want 5 at least", g.looks-alive)
+			}
+			alive = g.looks
+			if _, err := entryRun(t, r, givenClosures+`collect(); collect()`); err != nil {
+				t.Fatal(err)
+			}
+			if g.deep = false; chunkedHeap && g.looks < alive+2 {
+				t.Errorf("the heap was dumped as %d chunks were given back that closures had been in, want 2 at least", g.looks-alive)
+			}
+			if _, err := entryRun(t, r, givenDeep+`measure()`); err != nil {
+				t.Fatal(err)
+			}
+			alive, g.ending = g.looks, true
 			c.end(r)
 			if g.looks == alive || g.stackGiven == 0 || chunkedHeap && (alive < 3 || chunks == 0) {
 				t.Errorf("the heap was dumped as %d ranges were given back while the script ran, with %d chunks given till then, and as %d were after, the value stack with %d", alive, chunks, g.looks-alive, g.stackGiven)
@@ -147,6 +185,78 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 	}
 }
 
+// TestGivenWhileGoMarks: what a mark of Go's that runs has noted, it looks up before it ends.
+// So what a measurement has cleared as it ran, and what a closure had as it was made, is
+// given back after that mark, however soon the heap lets go of the memory.
+func TestGivenWhileGoMarks(t *testing.T) {
+	// Serial: the collector's cycles.
+	if !chunkedHeap || heap.StackInGo {
+		t.Skip("the heap's memory goes back whole, after a later mark")
+	}
+	type node struct{ next *node }
+	var chain *node // a mark follows it node by node, and lasts as long
+	for range 1 << 21 {
+		chain = &node{chain}
+	}
+	defer holdCollectorNow(t)()
+	var given, early atomic.Int64 // some go on the goroutine of Go's cleanups
+	var met atomic.Bool           // the mark that runs met a measurement
+	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{Released: func(uintptr, uint64) {
+		if given.Add(1); met.Load() && gopace.Marks() {
+			early.Add(1)
+		}
+	}}})
+	r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+		r.heap.CollectAll()
+		return Undefined, nil
+	})
+	times := 0
+	for try := 0; try < 50 && times < 3; try++ {
+		if _, err := entryRun(t, r, givenDeep+givenClosures+`globalThis.buffer = new ArrayBuffer(65536)`); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { runtime.GC(); close(done) }()
+		over := false
+		for looks := 0; !gopace.Marks() && !over && looks < 1<<24; looks++ {
+			select {
+			case <-done: // between two looks
+				over = true
+			default:
+				runtime.Gosched()
+			}
+		}
+		if over || !gopace.Marks() {
+			<-done
+			continue
+		}
+		if err := r.measureMemory(0); err != nil {
+			t.Fatal(err)
+		}
+		met.Store(true)
+		before := given.Load()
+		if _, err := entryRun(t, r, `for (let i = 0; i < 500; i++) M(globalThis, null, buffer).get(4);
+			while (deep) { const a = deep; deep = a[0]; a.fill(0) } collect(); collect()`); err != nil {
+			t.Fatal(err)
+		}
+		if gopace.Marks() {
+			times++
+		}
+		<-done
+		met.Store(false)
+		for tries := 0; given.Load() == before && tries < 100; tries++ {
+			runtime.GC() // Go's goroutine for cleanups, which gives, has a turn meanwhile
+		}
+		if given.Load() == before {
+			t.Error("nothing was given back after the mark")
+		}
+	}
+	if times < 3 || early.Load() != 0 {
+		t.Errorf("a mark ran from before the measurement to after the collection %d times, want 3, and %d of %d ranges were given back while it ran", times, early.Load(), given.Load())
+	}
+	runtime.KeepAlive(chain)
+}
+
 // givenRanges looks for pointers into the ranges that a heap gives back.
 type givenRanges struct {
 	t          *testing.T
@@ -155,6 +265,7 @@ type givenRanges struct {
 	ending     bool       // the runtime is being closed
 	dead       bool       // what is dead may have a pointer to the value stack
 	all        bool       // each range is looked at
+	deep       bool       // each that may be of an array of givenDeep's is, and each chunk
 	off        bool       // none is
 	n, looks   int        // the ranges given that are no chunk, and those looked at
 	chunks     int        // those that are
@@ -190,7 +301,7 @@ func (g *givenRanges) given(base uintptr, size uint64) {
 	if chunkedHeap && size >= heap.ChunkSize { // no object of the script's is as large
 		n = &g.chunks
 	}
-	if *n++; !stack && !g.all && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
+	if *n++; !stack && !g.all && !(g.deep && (size>>14 == 1 || size >= heap.ChunkSize)) && !slices.Contains([]int{1, 2, 5, 20, 50}, *n) && !(g.ending && *n%16 == 0) {
 		return
 	}
 	if g.looks++; stack && g.dead {
@@ -216,6 +327,23 @@ func (g *givenRanges) given(base uintptr, size uint64) {
 		g.t.Errorf("the range %d of its kind, of %d bytes, is given back (closing: %v), and a pointer to its byte %d is at byte %d of the %d of %s", *n, size, g.ending, w.Value-uint64(base), w.Off, w.Size, where)
 	}
 }
+
+var errGivenClosed = errors.New("closed")
+
+// givenDeep makes arrays within each other, so deep that a list of all that a measurement of
+// the memory has yet to visit outgrows any room it has. The first ten have ranges of their
+// own, where any has.
+const givenDeep = `globalThis.deep = null; for (let i = 5000; i > 0; i--) deep = new Array(i > 10 ? 20 : 3000).fill(deep); `
+
+// givenClosures makes modules of functions, and drops them.
+const givenClosures = `
+globalThis.M = function (std, ffi, buf) { "use asm"; var h = new std.Int32Array(buf); function get(i) { i = i | 0; return h[i >> 2] | 0 } function none() { } return { get: get, none: none } };
+(function () {
+	const b = new ArrayBuffer(65536), l = [];
+	for (let i = 0; i < 40000; i++) { if (i % 1000 == 0) l.push([]); const m = M(globalThis, null, b); m.get(4); m.none(); l[l.length - 1].push(m) }
+	while (l.length) l.pop().fill(0);
+})();
+`
 
 // givenScript makes what has room of its own in the heap, drops most of it and collects,
 // from within calls of each kind: what the frames below then have is there as memory goes.
