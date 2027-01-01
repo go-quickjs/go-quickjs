@@ -101,9 +101,10 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 
 // TestMemoryMeterFunctions holds that the walk counts a function's captured
 // variables with what they hold, which nothing else may refer to, and that it
-// knows each field of what it counts of a function by name in place of by
-// reflection (memoryMeter's function): one that is new, and may refer to more
-// of the heap, is to be counted there.
+// knows each field of what it counts by name in place of by a plan of its type,
+// a function's (memoryMeter's function), its code's and a layout's and what a
+// few classes of objects have (data): one that is new, and may refer to more of
+// the heap, is to be counted there, or not to be.
 func TestMemoryMeterFunctions(t *testing.T) {
 	t.Parallel()
 	for _, src := range []string{
@@ -129,6 +130,14 @@ func TestMemoryMeterFunctions(t *testing.T) {
 		{funcData{}, "closure name realm cls ctorRoot extra regCall"},
 		{funcExtra{}, "thisAt lexThisRef rare"},
 		{closure{}, "fn upvalues closureCode realm"},
+		{closureCode{}, "names consts ic arrays regTyped made reg regCalls regEpochs fwd regSeen name ctorInit recordID codeRecordID recordRT someFn sharedFn jitCodeFields env"},
+		{shape{}, "tree parent proto more side keys key nextKey next index num recordID"},
+		{ordElems{}, "owner dense dict top ver"},
+		{jsMap{}, "rt owner entriesRef seqs index seq gen"},
+		{weakMap{}, "owner tbl"},
+		{symbolBox{}, "sym"},
+		{finalizationData{}, "cleanup cells ctx"},
+		{finalizationCell{}, "registry target held token"},
 	} {
 		typ := reflect.TypeOf(c.of)
 		for i := range typ.NumField() {

@@ -100,7 +100,7 @@ func (s *shape) traceRecord(v *heap.Visitor) {
 		}
 	}
 	if !v.SkipsAtoms() {
-		for _, k := range s.keys[own:s.n] {
+		for _, k := range s.keys[s.unvisited(v.Mark(), own):s.n] {
 			v.VisitAtom(uint32(k.key))
 		}
 	}

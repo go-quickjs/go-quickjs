@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -70,7 +69,7 @@ func (r *Runtime) checkShapeTwins() error {
 // shapeInUse says whether an object the runtime reaches has layout s.
 func (r *Runtime) shapeInUse(s *shape) (found bool) {
 	r.shapes.walks++
-	m := &memoryMeter{seen: map[unsafe.Pointer]struct{}{}, epoch: r.shapes.walks}
+	m := &memoryMeter{epoch: r.shapes.walks}
 	m.visit = func(o Object) { found = found || r.objShape(o) == s }
 	m.walk(r)
 	return found

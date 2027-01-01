@@ -255,3 +255,80 @@ func (r *Runtime) inPlace(o, other Object, v Value) {
 		p.count++
 	}
 }
+
+// layout has the keys of the one before it, and its index.
+type layout struct {
+	keys  []member
+	index *index
+	side  *payload
+	lent  bool
+}
+
+type index struct {
+	recent []Value
+	sub    index2
+}
+
+type index2 struct{ last Value }
+
+func (l *layout) TracePayload(v *Visitor) {
+	for _, m := range l.keys {
+		v.VisitValue(m.fn)
+	}
+	for _, x := range l.index.recent {
+		v.VisitValue(x)
+	}
+	v.VisitValue(l.index.sub.last)
+	v.VisitValue(l.side.one)
+}
+
+func handed(keys []member, x *index) *layout { return nil }
+func copied(keys []member, x *index) *layout { return nil }
+
+func (r *Runtime) own(s *layout, v Value) {
+	n := handed(s.keys, s.index)
+	n.lent, n.side = true, &payload{one: v}
+	n.keys = []member{{fn: v}}
+	n.index = &index{recent: []Value{v}}
+	n.side = s.side
+}
+
+func (r *Runtime) through(s *layout, v Value) {
+	n := handed(s.keys, s.index)
+	n.keys[0] = member{fn: v}              // want
+	n.keys[1].fn = v                       // want
+	copy(n.keys, []member{{fn: v}})        // want
+	copy(n.keys[1:], []member{{fn: v}})    // want
+	n.keys = append(n.keys, member{fn: v}) // want
+	n.index.recent[0] = v                  // want
+	n.index.recent = []Value{v}            // want
+	n.index.sub.last = v                   // want
+	k := n.keys
+	k[0] = member{fn: v}              // want
+	copy(k, []member{{fn: v}})        // want
+	n.keys = append(k, member{fn: v}) // want
+	m := &n.keys[0]
+	m.fn = v // want
+	x := n.index
+	x.recent[0] = v // want
+}
+
+func (r *Runtime) either(s *layout, v Value, seen bool) {
+	var n *layout
+	if seen {
+		n = handed(s.keys, s.index)
+	} else {
+		n = copied(s.keys, s.index)
+	}
+	n.lent = true
+	n.keys[0].fn = v // want
+}
+
+func (r *Runtime) copies(s *layout, v Value) {
+	n := copied(s.keys, s.index)
+	n.keys[0].fn = v
+	k := n.keys
+	k[1].fn = v
+	n.keys = append(n.keys, member{fn: v})
+	n.index.recent[0] = v // want
+}

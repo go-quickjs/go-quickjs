@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -120,7 +119,7 @@ func (r *Runtime) ApartHeap() ApartHeap {
 	m := r.meter
 	if m == nil {
 		r.shapes.walks++
-		m = &memoryMeter{seen: map[unsafe.Pointer]struct{}{}, epoch: r.shapes.walks}
+		m = &memoryMeter{epoch: r.shapes.walks}
 	}
 	m.visit = func(o Object) { // gcroot: its error is checkApart's, of text alone
 		if err := r.checkApart(o); err != nil {

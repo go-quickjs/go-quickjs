@@ -770,9 +770,8 @@ Paths are relative to this repository; `go-intl:` paths are in
   - A private name, as a symbol used as a key, has an atom for the runtime's
     life (KI-07): a class with `#p` evaluated for each request costs 117 B
     each, whatever made it.
-  - Each `delete` of a global leaves a tombstone in the global object's table,
-    29 B, which stays: a site of a global keeps its slot for good, and a name
-    added again goes last, as the standard's order has it.
+  - Each `delete` of a global leaves a mark in the global object's table, 29 B,
+    which stays (KI-120).
   - A module stays in its realm's module map for as long as the realm, as the
     standard has it, so `EvalModule` with a new name for each request grows, by
     3 KB for a line.
@@ -947,6 +946,23 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Status:** open, bounded by the sites of the functions that run. The
   caches shared by sites, which had kept the last thousand requests, let go
   of theirs (`internal/vm/realm_caches.go`).
+
+### KI-120 The global object keeps a place for each binding deleted from it
+- **Where:** `objCompact` and `objDeleteOwn` in `internal/vm/vm_object.go`.
+- **Effect:** a global that is added and deleted again, each time by another
+  name, leaves a mark in the global object's table, 29 B, for as long as the
+  realm. A script that keeps what comes and goes in globals grows with all that
+  has gone. An object of its own for it, or a `Map`, does not.
+- **Why:** the code of a site that reads or writes a global keeps the binding's
+  place, and does not compare the name there. Were the marks taken out, the
+  bindings after them would have other places. A name deleted and added again
+  goes last, as the standard's order has it, and cannot take its old place.
+- **Status:** open for the global object. Every other object had the same: as a
+  dictionary by `o[key] = value` and `delete o[key]`, it held a place for each
+  key it had ever had, and each walk through it passed them all. Its marks now go
+  once they are more than the properties left, and more than 32, by a table made
+  anew. A `var` or a function of a script cannot be deleted and leaves none.
+  `TestDeletedPropertiesLeaveTheTable` and `TestDeletedPropertiesUnderway` pin it.
 
 ## P2: wrong results
 

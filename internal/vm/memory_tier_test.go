@@ -103,16 +103,16 @@ func TestMemoryLimitRegisteredSymbols(t *testing.T) {
 }
 
 // TestMemoryMeasureCountsNoneOfItsOwn: what a measurement allocates for itself
-// is not taken for the script's, which would bring the next one about: a heap
-// that poisons what dies lists its objects for each walk, some megabytes, and
-// had the heap walked again at every check.
+// is not taken for the script's, which would bring the next one about and have
+// the heap walked again at every check. Here it lists the arrays it is in, each
+// the first element of the next, some megabytes.
 func TestMemoryMeasureCountsNoneOfItsOwn(t *testing.T) {
 	// Serial: counts the process's allocations.
 	holdCollector(t)
 	// No mark in steps, before which the lists have grown already.
 	r := newTestRuntime(t, Config{MemoryLimit: 64 << 20,
 		test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{}}})
-	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 1e5; i++) kept.push({ i })`)); err != nil {
+	if _, err := r.Run(compileForTest(t, `var kept = []; for (let i = 0; i < 2e4; i++) { const a = new Array(20).fill(i); a[0] = kept; kept = a }`)); err != nil {
 		t.Fatal(err)
 	}
 	before := r.meter.allocated(r)

@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -66,35 +67,55 @@ func TestJITContextKeepsStringShape(t *testing.T) {
 	}
 }
 
-// TestStringPrototypeKeepsItsPlaces checks that a name String.prototype had
-// keeps its place in the table for good. Its layout is its own from when the
-// realm is made, so that a deletion leaves the place empty, where one of the
-// last name of a shared layout gives the place back (dropLast): deleted from
-// the end down to charCodeAt, no name added after is where charCodeAt was.
-func TestStringPrototypeKeepsItsPlaces(t *testing.T) {
+// TestStringPrototypeMovesItsPlacesInAnotherLayout checks that a name of
+// String.prototype has another place only in another layout than the one a
+// context has with charCodeAt's place: its layout is its own from when the realm
+// is made, so that a deletion leaves the place empty, until the table is made anew
+// (objCompact). Native code calls a function that deletes charCodeAt and all after
+// it and adds the same function by another name, and asks for charCodeAt again,
+// which is gone: with so many names more before, the other name is where
+// charCodeAt was.
+func TestStringPrototypeMovesItsPlacesInAnotherLayout(t *testing.T) {
 	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	defer r.Close()
-	p, key := r.proto.str, r.atoms.intern("charCodeAt")
-	if !r.objShape(p).unique || r.objShape(p).loose {
-		t.Fatal("String.prototype's layout is not its own once the realm is made")
-	}
-	at, n := r.objFindOwn(p, key), int32(r.objValn(p))
-	if at < 0 {
-		t.Fatal("String.prototype has no charCodeAt")
-	}
-	v, err := r.Run(compileForTest(t, `
+	hit := false
+	for more := 0; more < 80 && !hit; more++ {
+		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+		r.jitStress = jitStressConfig{}
+		r.SetJITWarmUp(1, 1)
+		p := r.proto.str
+		if !r.objShape(p).unique || r.objShape(p).loose {
+			t.Fatal("String.prototype's layout is not its own once the realm is made")
+		}
+		at := r.objFindOwn(p, r.atoms.intern("charCodeAt"))
+		if at < 0 {
+			t.Fatal("String.prototype has no charCodeAt")
+		}
+		r.objSetOwnRaw(r.global, r.atoms.intern("look"), Obj(r.newNativeFunc("look", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+			return r.Call(args[0], Undefined, nil)
+		})), propDefault)
+		v, err := r.Run(compileForTest(t, fmt.Sprintf(`
+		for (var i = 0; i < %d; i++) String.prototype["more " + i] = i;
 		var was = String.prototype.charCodeAt, keys = Reflect.ownKeys(String.prototype).filter(k => k !== "length");
-		for (var i = keys.length; i-- > keys.indexOf("charCodeAt");) delete String.prototype[keys[i]];
-		String.prototype.other = was;
-		typeof "a".charCodeAt + " " + "a".other(0)`))
-	if err != nil {
-		t.Fatal(err)
+		keys = keys.slice(keys.indexOf("charCodeAt")).reverse();
+		function change() { for (var i = 0; i < keys.length; i++) delete String.prototype[keys[i]]; String.prototype.other = was }
+		function f(s, n, z) { var t = 0; for (var i = 0; i < n; i++) t += s.charCodeAt(i); if (z) look(z); return t + s.charCodeAt(n) }
+		function nothing() { return 1 }
+		for (var k = 0; k < 40; k++) f("abcd", 3, k & 1 ? nothing : null);
+		var got; try { got = f("abcd", 3, change) } catch (e) { got = e.name }
+		got + " " + "a".other(0)`, more)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.strGo(v.String()); got != "TypeError 97" {
+			t.Errorf("%d names more: got %s, want TypeError 97", more, got)
+		}
+		hit = r.objFindOwn(p, r.atoms.intern("other")) == at
+		if hit {
+			t.Logf("with %d names more", more)
+		}
+		r.Close()
 	}
-	if got := r.strGo(v.String()); got != "undefined 97" {
-		t.Errorf("got %s, want undefined 97", got)
-	}
-	if r.objShape(p).keys[at].flags&propDeleted == 0 || r.objFindOwn(p, r.atoms.intern("other")) != n {
-		t.Errorf("place %d of %d, charCodeAt's, holds %s; other is at %d", at, n, r.atoms.name(r.objShape(p).keys[at].key), r.objFindOwn(p, r.atoms.intern("other")))
+	if !hit {
+		t.Error("no name came to be where charCodeAt was")
 	}
 }

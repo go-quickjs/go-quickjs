@@ -2,7 +2,6 @@ package vm
 
 import (
 	"math/bits"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -496,7 +495,7 @@ func init() {
 			m.total += s.MemoryFootprint(m.has) // gcroot: measuring runs no script
 			return
 		}
-		m.values = append(m.values, reflect.ValueOf(d))
+		m.any(d)
 	}
 	HostCheckInterruptInside = func(r *Runtime) error { return r.checkInterruptInside() }
 	HostDebugWaits = func(r *Runtime) bool { return r.debug != nil && r.debug.hasWork.Load() }

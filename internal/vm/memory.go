@@ -40,7 +40,11 @@ import (
 // swallowed it would leave the memory held and the limit exceeded.
 var ErrMemoryLimit = errors.New("out of memory: the runtime's memory limit was exceeded")
 
-// memoryMeter measures a runtime's heap against its limit.
+// memoryMeter measures a runtime's heap against its limit. Between walks it
+// keeps what the last one marked with, for the next, which is not counted: a
+// bit for each eight bytes of the engine's heap that hold something, the parts
+// of which a walk finds unused are let go of at the walk after; the table of
+// what it met on Go's heap, let go of once it is hardly used; and short lists.
 type memoryMeter struct {
 	limit int64
 	// baseline is what the runtime's built-ins take, measured when it was
@@ -62,14 +66,21 @@ type memoryMeter struct {
 	rt       *Runtime
 	epoch    uint16
 	total    int64
-	objects  []Object
-	strings  []String
 	seenRefs refSet
-	values   []reflect.Value
-	seen     map[unsafe.Pointer]struct{}
-	// fields is fieldsOf's answers, for a walk that measures and for one
-	// that visits.
-	fields map[bool]map[reflect.Type][]int
+	// seen is what it has visited of Go's.
+	seen addrSet
+	// objects, strings and parts are what it has met and not yet gone
+	// through: objects, strings made of others, and runs of Go's values or of
+	// the engine's. A run stays until its last is reached, and what each of it
+	// leads to goes first, so that a list is as long as the heap is deep and
+	// not as it is wide.
+	objects []Object
+	strings []String
+	parts   []meterPart
+	// plans says where in each type there is something to visit, and known what
+	// it said of the types that interfaces last had.
+	plans *meterPlans
+	known [16]meterKnown
 	// suspended is what of each place generators are suspended at is live,
 	// for a walk that lets go of the rest (letGoSuspended), nil for others.
 	suspended map[suspendedAt][]uint64
@@ -80,13 +91,19 @@ type memoryMeter struct {
 	// the next most often is.
 	seenLayouts refSet
 	layout      *shape
+	// dictShape and dictRec are the layout and the record of the last keys a
+	// for...in listed (Runtime.dictKeys), until the walk meets the object that
+	// has them: what is left of them is alive by those keys alone (dictKept).
+	dictShape *shape
+	dictRec   *ordElems
 	// realm is the realm of the function the walk counted last, which that of
 	// the next most often is.
 	realm *Realm
 	// from is the root whose reach the walk is in, and in the last Go value
 	// it looked into, which checkHeld says.
-	from string
-	in   reflect.Value
+	from    string
+	in      *meterPlan
+	poisons bool // whether the heap can say so
 	// visit is what a walk made for other than the measure asks of each
 	// object, nil for none (ApartHeap).
 	visit func(Object)
@@ -101,7 +118,6 @@ func (r *Runtime) setMemoryLimit(limit int64) {
 	m := &memoryMeter{
 		limit:  limit,
 		sample: []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}},
-		seen:   map[unsafe.Pointer]struct{}{},
 	}
 	r.meter = m
 	m.baseline = m.walk(r)
@@ -146,12 +162,12 @@ func (r *Runtime) measureMemory(need int64) error {
 // measure measures the heap, and v, all of which holds held bytes, with it
 // where the walk does not reach v, and reports whether need more bytes fit
 // under the limit. Where they do not, what may be done without goes, one
-// kind at a time, and the heap is measured anew: the compiled patterns of
-// regular expressions, what the functions under way are done with, and what
-// the host has dropped its Values of, which is alive until Go's collector has
-// found that and for which it is run. What the sites' caches and the JIT hold
-// needs no letting go of: they hold it weakly, and it is not counted
-// (keptForSpeed). met says that the limit was met, and not that the script has
+// kind at a time, and the heap is measured anew: what the runtime keeps only to
+// find it again, as the compiled patterns of regular expressions (cachesLetGo),
+// what the functions under way are done with, and what the host has dropped its
+// Values of, which is alive until Go's collector has found that and for which it
+// is run. What the sites' caches and the JIT hold needs no letting go of: they
+// hold it weakly, and it is not counted (keptForSpeed). met says that the limit was met, and not that the script has
 // allocated some since the last measurement (checkMemory): a script that meets
 // it again and again with next to none of it free is stopped though need fits
 // (worn). What the host has dropped goes before such a measurement counts,
@@ -196,8 +212,7 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 		for more := false; !more; spare++ {
 			switch spare {
 			case 0:
-				more = len(r.regexpCache) > 0
-				r.regexpCache = nil
+				more = r.cachesLetGo()
 			case 1:
 				r.letGoOfDeadRegisters()
 				m.suspended = map[suspendedAt][]uint64{}
@@ -210,6 +225,28 @@ func (r *Runtime) measure(need int64, v Value, held int64, met bool) bool {
 			}
 		}
 	}
+}
+
+// cachesLetGo lets go of what the runtime keeps only to find it again, of which
+// a script can have it keep as much as it likes: the patterns it has compiled,
+// with the RegExps its literals may evaluate to next, the keys of the last
+// object a for...in listed them of, and the strings of property names. It
+// reports whether there was any.
+func (r *Runtime) cachesLetGo() bool {
+	had := len(r.regexpCache) != 0 || r.dictKeys.keys != nil || len(r.keyStrings) != 0
+	r.regexpCache = nil
+	for i := range r.regexpLits {
+		had = had || r.regexpLits[i].re != nil
+	}
+	clear(r.regexpLits[:])
+	for _, re := range r.realmTable {
+		if re != nil && !re.recordDead {
+			clear(re.regexpSpares[:])
+		}
+	}
+	r.dictKeys = dictKeys{}
+	r.keyStrings, r.keyStringsNew = nil, nil
+	return had
 }
 
 // meterRoom is the part of its limit a script is to leave free, one in so
@@ -503,7 +540,6 @@ var (
 	objectType     = reflect.TypeOf(Object(0))
 	stringType     = reflect.TypeOf(String(0))
 	valueType      = reflect.TypeOf(Value(0))
-	atomTableType  = reflect.TypeOf(atomTable{})
 	runtimePtrType = reflect.TypeOf((*Runtime)(nil))
 	meterPtrType   = reflect.TypeOf((*memoryMeter)(nil))
 	// The JIT's state, baseline code, and cache are not the script's memory:
@@ -523,7 +559,6 @@ var (
 	datePtrType         = reflect.TypeOf((*date.Date)(nil))
 	generatorPtrType    = reflect.TypeOf((*generator)(nil))
 	valueSliceType      = reflect.TypeOf([]Value(nil))
-	frameType           = reflect.TypeOf(frame{})
 	framePtrType        = reflect.TypeOf((*frame)(nil))
 	vmPackage           = reflect.TypeOf(Runtime{}).PkgPath()
 )
@@ -539,9 +574,10 @@ var (
 // bounded by the functions the script has, whose code is not counted
 // either, or is of a fixed size.
 //
-// The patterns the runtime has compiled (regexpCache) are of no such size: a
-// script makes them as long as it likes. They are measured, and let go of
-// before a script is held to be over its limit.
+// The patterns the runtime has compiled (regexpCache, regexpLits) and the keys
+// it has listed (dictKeys) are of no such size: a script makes them as long as
+// it likes. They are measured, and let go of before a script is held to be over
+// its limit (cachesLetGo).
 
 // keptForSpeed are the fields the measure leaves out so.
 var keptForSpeed = map[string]bool{
@@ -553,9 +589,8 @@ var keptForSpeed = map[string]bool{
 	"Runtime.concatMemo":       true,
 	"Runtime.caseMemo":         true,
 	"Runtime.numberStrings":    true, // numbers' strings and strings' numbers
-	"Runtime.keyStrings":       true,
-	"Runtime.regexpLits":       true,
-	"Runtime.dictKeys":         true, // the last enumeration's keys
+	"Runtime.keyStrings":       true, // property names' strings, held weakly; walk counts the list's room
+	"dictKeys.rec":             true, // counted with its object, or by dictKept
 	"Runtime.forInLast":        true, // iterators to use again
 	"Runtime.ofLast":           true,
 	"runtimeTail.genLast":      true,
@@ -575,6 +610,10 @@ var keptForSpeed = map[string]bool{
 	"Realm.spanBuf":            true,
 	"legacyRegExpStatics.bufs": true,
 }
+
+// collectorsOwn are the fields that no walk visits: the atoms' free and marks,
+// the major collection's bookkeeping, which grows as collections are made.
+var collectorsOwn = map[string]bool{"atomTable.free": true, "atomTable.marks": true}
 
 // typesForSpeed are the types of the package it leaves out wherever they are:
 // register code, what a layout has beside its keys, which all is caches, what
@@ -603,7 +642,7 @@ func (m *memoryMeter) closureCode(cc *closureCode) {
 		return
 	}
 	m.total += int64(unsafe.Sizeof(*cc)) + int64(cap(cc.names))*int64(unsafe.Sizeof(Atom(0)))
-	m.values = append(m.values, reflect.ValueOf(&cc.consts).Elem())
+	m.look(m.plans.consts, unsafe.Pointer(&cc.consts))
 	m.value(cc.name.v)
 	m.addObject(cc.env)
 	if s := cc.sharedFn; s != nil {
@@ -612,31 +651,30 @@ func (m *memoryMeter) closureCode(cc *closureCode) {
 }
 
 // function counts a script's function of data fd, a function object's own, as
-// generic would, but for what each of them has: a program makes them by the
-// hundred thousand, and by reflection, with each part looked up among what the
-// walk has seen, a measurement of a heap of closures took ten times as long.
-// What is a function's own is its object's to count, once: its closure and its
-// captures are found by nothing else but what runs it (closure).
+// a plan of its type would, but looks up none of its parts among what the walk
+// has seen: a program makes functions by the hundred thousand. What is a
+// function's own is its object's to count, once: its closure and its captures
+// are found by nothing else but what runs it (closure).
 func (m *memoryMeter) function(fd *funcData) {
 	cl := fd.closure
 	m.total += int64(funcPayloadSize) + int64(len(fd.name.s))
 	m.value(fd.name.v)
 	m.closure(cl)
 	if fd.realm != nil && fd.realm != m.realm {
-		m.values = append(m.values, reflect.ValueOf(fd.realm))
+		m.pointer(m.plans.realm, unsafe.Pointer(fd.realm))
 	}
 	if fd.cls != nil {
-		m.values = append(m.values, reflect.ValueOf(fd.cls))
+		m.pointer(m.plans.funcClass, unsafe.Pointer(fd.cls))
 	}
 	if fd.ctorRoot != nil {
 		m.addObject(fd.ctorRoot.proto) // the last construction's, which it keeps
 	}
 	if e := fd.extra; e != nil {
 		if e.lexThisRef != nil {
-			m.values = append(m.values, reflect.ValueOf(e.lexThisRef))
+			m.pointer(m.plans.thisBinding, unsafe.Pointer(e.lexThisRef))
 		}
 		if e.rare != nil {
-			m.values = append(m.values, reflect.ValueOf(e.rare))
+			m.pointer(m.plans.funcRare, unsafe.Pointer(e.rare))
 		}
 	}
 }
@@ -652,7 +690,7 @@ func (m *memoryMeter) closure(cl *closure) {
 	}
 	if cl.realm != nil && cl.realm != m.realm {
 		m.realm = cl.realm
-		m.values = append(m.values, reflect.ValueOf(cl.realm))
+		m.pointer(m.plans.realm, unsafe.Pointer(cl.realm))
 	}
 }
 
@@ -677,6 +715,11 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		m.epoch = 1
 	}
 	m.total, m.realm, m.layout = 0, nil, nil
+	m.dictShape, m.dictRec = r.dictKeys.shape, r.dictKeys.rec
+	if plans := meterPlansFor(m.visit != nil); m.plans != plans {
+		m.plans, m.known = plans, [16]meterKnown{}
+	}
+	m.poisons = r.heap.Poisons()
 	m.seenRefs.clear()
 	m.seenLayouts.clear()
 
@@ -692,35 +735,21 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 	// the frames' registers it keeps elsewhere (jitMeterValues).
 	r.jitMeterValues(m)
 	m.drain("the stack or a frame")
-	// Everything else the runtime holds: its realms, jobs, modules, atoms.
-	// Engine-heap bookkeeping tables on runtimeTail are excluded so shapes,
-	// templates, and weak caches are not double-counted. idle is no memory of the
-	// script's, and other goroutines write it (droppedAtRest, lookIdle).
-	walkStruct := func(sv reflect.Value) {
-		st := sv.Type()
-		for i := 0; i < sv.NumField(); i++ {
-			switch st.Field(i).Name {
-			case "stack", "frames", "cur", "meter", "hostJobs", "weakMaps",
-				"regFree", "regFreeTyped", "cbFree", "nativeCtxs",
-				"heap", "refs", "scratch", "heapStack", "shapeTable", "templateTable", "realmTable", "moduleTable", "codeTable",
-				"mainRealm", "realmStack", "strConsts", "weakRefs", "finalizers", "pendingCleanups", "objFinalizers", "young",
-				"hostHeld", "runtimeTail", "filled", "cachedShapes", "unboundThis", "idle":
-				continue
-			}
-			if m.visit == nil && keptForSpeed["Runtime."+st.Field(i).Name] {
-				continue
-			}
-			m.values = append(m.values, sv.Field(i))
-			m.drain(st.Field(i).Name)
-			if st.Field(i).Name == "held" {
-				// What it holds counts, the list does not: the engine's to
-				// work with, it keeps the length it has once grown to.
-				m.total -= int64(cap(r.held)) * int64(unsafe.Sizeof(heldEntry{}))
-			}
+	// Everything else the runtime holds: its realms, jobs, modules, atoms
+	// (meterRootsSkipped).
+	for _, root := range m.plans.roots {
+		base := unsafe.Pointer(r)
+		if root.tail {
+			base = unsafe.Pointer(&r.runtimeTail)
+		}
+		m.look(root.plan, unsafe.Add(base, root.at))
+		m.drain(root.name)
+		if root.name == "held" {
+			// What it holds counts, the list does not: the engine's to
+			// work with, it keeps the length it has once grown to.
+			m.total -= int64(cap(r.held)) * int64(unsafe.Sizeof(heldEntry{}))
 		}
 	}
-	walkStruct(reflect.ValueOf(r).Elem())
-	walkStruct(reflect.ValueOf(&r.runtimeTail).Elem())
 	for _, sym := range r.symbolRegistry {
 		m.value(Sym(sym)) // its key, on Go's heap, is a text of its own
 	}
@@ -735,36 +764,80 @@ func (m *memoryMeter) walk(r *Runtime) int64 {
 		})
 	}
 	m.drain("a host's root")
+	m.total += int64(cap(r.keyStrings)) * int64(unsafe.Sizeof(String(0)))
+	m.dictKept()
 	// What the walk saw and its lists, empty and kept, last held must not
 	// stay alive by it, uncounted.
-	clear(m.seen)
-	clear(m.objects[:cap(m.objects)])
-	clear(m.strings[:cap(m.strings)])
-	clear(m.values[:cap(m.values)])
-	m.in, m.layout = reflect.Value{}, nil
+	m.seen.clear()
+	m.objects = emptied(m.objects)
+	m.strings = emptied(m.strings)
+	m.parts = emptied(m.parts)
+	m.in, m.layout, m.dictShape, m.dictRec = nil, nil, nil, nil
 	return m.total
+}
+
+// dictKept counts the layout and the record of the keys a for...in listed last
+// where no object the walk has met has them: the object is gone, or has others
+// since. Their keys themselves are counted as any field's.
+func (m *memoryMeter) dictKept() {
+	if s := m.dictShape; s != nil {
+		if s.unique {
+			m.ownLayout(s)
+		} else {
+			m.layouts(s)
+		}
+	}
+	if e := m.dictRec; e != nil {
+		m.elemRecord(e)
+		m.drain("the keys a for...in listed last")
+	}
+}
+
+// ownLayout counts s, a layout of one object's own.
+func (m *memoryMeter) ownLayout(s *shape) {
+	m.total += shapeSize + int64(cap(s.keys))*propKeySize
+	if s.index != nil && !s.borrowed {
+		m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+	}
+}
+
+// emptied is list for the next walk, with nothing in it, or none where that has
+// grown past what most need.
+func emptied[T any](list []T) []T {
+	if cap(list) > 1<<12 {
+		return nil
+	}
+	list = list[:cap(list)]
+	clear(list)
+	return list[:0]
 }
 
 // drain visits what is listed and all it refers to, the first of it reached
 // from the root of r's called from.
 func (m *memoryMeter) drain(from string) {
-	r := m.rt
 	m.from = from
-	for len(m.values) > 0 || len(m.objects) > 0 || len(m.strings) > 0 {
-		switch {
-		case len(m.objects) > 0:
-			o := m.objects[len(m.objects)-1]
-			m.objects = m.objects[:len(m.objects)-1]
+	m.listed()
+	for len(m.parts) > 0 {
+		m.step()
+		m.listed()
+	}
+}
+
+// listed visits the objects and the strings that are listed, and those that
+// they lead to.
+func (m *memoryMeter) listed() {
+	r := m.rt
+	for {
+		if n := len(m.objects); n > 0 {
+			o := m.objects[n-1]
+			m.objects = m.objects[:n-1]
 			m.object(r, o)
-		case len(m.strings) > 0:
-			s := m.strings[len(m.strings)-1]
-			m.strings = m.strings[:len(m.strings)-1]
+		} else if n := len(m.strings); n > 0 {
+			s := m.strings[n-1]
+			m.strings = m.strings[:n-1]
 			m.string(r, s)
-		default:
-			v := m.values[len(m.values)-1]
-			m.values = m.values[:len(m.values)-1]
-			m.in = v
-			m.generic(v)
+		} else {
+			return
 		}
 	}
 }
@@ -773,10 +846,10 @@ func (m *memoryMeter) drain(from string) {
 // dead since: a field of the runtime's refers to it that the collector does
 // not know. Known only of a heap that poisons what dies.
 func (m *memoryMeter) checkHeld(ref heap.Ref) {
-	if m.rt.heap.Poisoned(ref) {
+	if m.poisons && m.rt.heap.Poisoned(ref) {
 		in := "value of the stack's"
-		if m.in.IsValid() {
-			in = m.in.Type().String()
+		if m.in != nil {
+			in = m.in.typ.String()
 		}
 		panic(fmt.Sprintf("vm: the memory meter reached the dead ref %#x from %s, last in a %s", ref, m.from, in))
 	}
@@ -785,22 +858,18 @@ func (m *memoryMeter) checkHeld(ref heap.Ref) {
 // frame visits what the frame f refers to, of the fields its maker wrote.
 func (m *memoryMeter) frame(f *frame) {
 	this, newTarget := f.wrote()
-	fv := reflect.ValueOf(f).Elem()
-	for i := 0; i < fv.NumField(); i++ {
+	for _, field := range m.plans.frame {
 		read := true
-		switch frameType.Field(i).Name {
+		switch field.name {
 		case "this":
 			read = this
 		case "newTarget":
 			read = newTarget
-		case "scope":
-			// withScopes has it, where the frame is in one.
-			read = false
 		case "locals", "thisRef", "evalVars", "withScopes":
 			read = f.cl != nil
 		}
 		if read {
-			m.values = append(m.values, fv.Field(i))
+			m.look(field.plan, unsafe.Add(unsafe.Pointer(f), field.at))
 		}
 	}
 }
@@ -879,6 +948,18 @@ func (m *memoryMeter) valueSlice(vs []Value, owned bool) {
 		n = cap(vs)
 	}
 	m.total += int64(n) * valueSize
+	m.values(vs)
+}
+
+// meterFew is how many values are visited at once, and not listed as a run.
+const meterFew = 16
+
+// values visits values that lie in a row.
+func (m *memoryMeter) values(vs []Value) {
+	if len(vs) > meterFew {
+		m.parts = append(m.parts, meterPart{m.plans.value, unsafe.Pointer(unsafe.SliceData(vs)), len(vs)})
+		return
+	}
 	for _, v := range vs {
 		if v.meterVisit() {
 			m.value(v)
@@ -898,10 +979,18 @@ func (m *memoryMeter) addObject(o Object) {
 	}
 }
 
+// addString lists a string made of others, and counts any other at once.
 func (m *memoryMeter) addString(s String) {
 	if s != 0 && s != emptyString && m.seenRefs.add(heap.Ref(s)) {
 		m.checkHeld(heap.Ref(s))
-		m.strings = append(m.strings, s)
+		switch m.rt.heap.Header(heap.Ref(s)).Kind {
+		case heap.KindFlatASCIIString:
+			m.total += int64(m.rt.heap.AllocSize(heap.Ref(s)))
+		case heap.KindFlatUTF8String:
+			m.string(m.rt, s)
+		default:
+			m.strings = append(m.strings, s)
+		}
 	}
 }
 
@@ -910,8 +999,14 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 	if m.visit != nil {
 		m.visit(o)
 	}
-	m.total += int64(r.heap.AllocSize(heap.Ref(o)))
-	if r.heap.Header(heap.Ref(o)).HasExtern() {
+	h := r.head(o)
+	flags := headFlags(h)
+	if h.Kind == heap.KindObject && flags&objHasExt == 0 {
+		m.total += int64(heap.ObjectAllocSize(h.InlineCap)) // what AllocSize says, for most
+	} else {
+		m.total += int64(r.heap.AllocSize(heap.Ref(o)))
+	}
+	if h.HasExtern() {
 		// Its payload has a slot of the heap's table, and the object 4 bytes
 		// of the list of its age.
 		m.total += int64(unsafe.Sizeof(heap.ExternSlot{})) + 4
@@ -919,38 +1014,38 @@ func (m *memoryMeter) object(r *Runtime, o Object) {
 	if ps := r.heap.ObjPropStoreRef(heap.Ref(o)); ps != heap.RefNull {
 		m.total += int64(r.heap.AllocSize(ps))
 	}
-	if s := r.objShape(o); s != nil && s.unique {
-		m.total += shapeSize + int64(cap(s.keys))*propKeySize
-		if s.index != nil && !s.borrowed {
-			m.total += propIndexSize + int64(cap(s.index.slots.e))*slotEntrySize
+	if s := r.headShape(h); s == nil || s.unique || s != m.layout {
+		if s != nil && s.unique {
+			if s == m.dictShape {
+				m.dictShape = nil
+			}
+			m.ownLayout(s)
+		} else {
+			m.layout = s
+			m.layouts(s)
 		}
-	} else if s != m.layout {
-		m.layout = s
-		m.layouts(s)
+		m.addObject(r.headProto(h, s))
 	}
-	m.addObject(r.objProto(o))
-	for _, v := range r.objVals(o) {
-		if v.meterVisit() {
-			m.value(v)
-		}
-	}
-	if e := r.objElemsRoom(o); cap(e) > 0 {
-		if r.objFlags(o)&objSharedElems == 0 {
-			m.total += int64(heap.ValueArrayHdrSize)
-			m.valueSlice(e, true)
-		} else if !m.has(unsafe.Pointer(unsafe.SliceData(e))) {
+	m.values(r.objVals(o))
+	if flags&objHasExt != 0 {
+		if e := r.objElemsRoom(o); cap(e) > 0 && (flags&objSharedElems == 0 || !m.has(unsafe.Pointer(unsafe.SliceData(e)))) {
 			m.total += int64(heap.ValueArrayHdrSize)
 			m.valueSlice(e, true)
 		}
 	}
-	if r.objHasRecord(o) {
+	if flags&objElemRecord != 0 {
 		if _, vals, ok := r.objRecWord(o); ok {
 			m.valueSlice(vals, true)
 		} else if e := r.objOrdElems(o); e != nil {
+			if e == m.dictRec {
+				m.dictRec = nil
+			}
 			m.elemRecord(e)
 		}
 	}
-	m.data(r, o)
+	if c := headClass(h); h.HasExtern() || c != ClassObject && c != ClassArray {
+		m.data(r, o)
+	}
 }
 
 // layouts counts the layout s, which its object shares or may come to share,
@@ -965,7 +1060,7 @@ func (m *memoryMeter) layouts(s *shape) {
 			if m.has(unsafe.Pointer(s)) {
 				return
 			}
-		} else if !m.seenLayouts.add(heap.Ref(s.recordID)) {
+		} else if !m.seenLayouts.add(heap.Ref(s.recordID) << refIdle) {
 			return
 		}
 		m.total += int64(shapeBytes)
@@ -991,11 +1086,7 @@ func (m *memoryMeter) elemRecord(e *ordElems) {
 	if !inline {
 		m.valueSlice(e.dense, true)
 	} else {
-		for _, v := range e.dense {
-			if v.meterVisit() {
-				m.value(v)
-			}
-		}
+		m.values(e.dense)
 	}
 	m.total += int64(len(e.dict)) * (valueSize + 8)
 	for _, v := range e.dict {
@@ -1019,7 +1110,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			if n := len(g.vals); n <= genValsMost {
 				m.total += int64(max((n+genValsStep-1)/genValsStep, 1)*genValsStep-n) * valueSize
 			}
-			m.values = append(m.values, reflect.ValueOf(g))
+			m.pointer(m.plans.generator, unsafe.Pointer(g))
 		}
 	case ClassCursor:
 		st := r.cursorAny(Obj(o))
@@ -1027,12 +1118,18 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			return
 		}
 		m.total += int64(unsafe.Sizeof(iterObject{})) - int64(unsafe.Sizeof(iterState{}))
-		m.values = append(m.values, reflect.ValueOf(st))
 		if st.forIn {
 			in := st.forInOf()
-			m.values = append(m.values, reflect.ValueOf(in), reflect.ValueOf(&in.keys).Elem(), reflect.ValueOf(in.keyAtoms()),
-				reflect.ValueOf(in.obj), reflect.ValueOf(r.shapeByID(in.shapeID)), reflect.ValueOf(in.rec))
+			// Its atoms before what points at the first of them.
+			if atoms := in.keyAtoms(); cap(atoms) != 0 && !m.has(unsafe.Pointer(unsafe.SliceData(atoms))) {
+				m.total += int64(cap(atoms)) * int64(unsafe.Sizeof(Atom(0)))
+			}
+			m.look(m.plans.looseValues, unsafe.Pointer(&in.keys))
+			m.addObject(in.obj)
+			m.pointer(m.plans.ordElems, unsafe.Pointer(in.rec))
+			m.pointer(m.plans.forInState, unsafe.Pointer(in))
 		}
+		m.pointer(m.plans.iterState, unsafe.Pointer(st))
 	case ClassArray:
 	case ClassMap, ClassSet:
 		if jm, ok := r.objData(o).(*jsMap); ok && jm != nil {
@@ -1045,17 +1142,8 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			}
 			if jm.entriesRef != heap.RefNull {
 				m.total += int64(r.heap.AllocSize(jm.entriesRef))
-				for i := 0; i < jm.entriesLen; i++ {
-					k := jm.entryKey(i)
-					if k.sameBits(deletedKey) {
-						continue
-					}
-					if k.meterVisit() {
-						m.value(k)
-					}
-					if v := jm.entryVal(i); v.meterVisit() {
-						m.value(v)
-					}
+				if n := jm.entriesLen; n > 0 {
+					m.parts = append(m.parts, meterPart{m.plans.mapPair, unsafe.Pointer(r.refs.Slot(jm.entriesRef, 0)), n})
 				}
 			}
 		}
@@ -1091,15 +1179,8 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			if wm.tbl != heap.RefNull {
 				m.total += int64(r.heap.AllocSize(wm.tbl))
 				va := r.heap.ValueArrayHeader(wm.tbl)
-				pairs := va.InitLen / 2
-				for i := uint32(0); i < pairs; i++ {
-					k := Value(*r.heap.ValueArraySlotPtr(wm.tbl, 2*i))
-					if k.IsHeapRef() {
-						v := Value(*r.heap.ValueArraySlotPtr(wm.tbl, 2*i+1))
-						if v.meterVisit() {
-							m.value(v)
-						}
-					}
+				if n := int(va.InitLen / 2); n > 0 {
+					m.parts = append(m.parts, meterPart{m.plans.weakPair, unsafe.Pointer(r.heap.ValueArraySlotPtr(wm.tbl, 0)), n})
 				}
 			}
 		}
@@ -1121,7 +1202,7 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 		d := r.objData(o)
 		if b, ok := d.(*arrayBufferData); ok && b.block != nil && b.block.host != nil {
 			m.total += int64(unsafe.Sizeof(*b))
-			m.values = append(m.values, reflect.ValueOf(b.block))
+			m.pointer(m.plans.block, unsafe.Pointer(b.block))
 			return
 		}
 		if d != nil {
@@ -1152,263 +1233,92 @@ func (m *memoryMeter) string(r *Runtime, s String) {
 	}
 }
 
-// generic visits anything else the engine holds, by reflection: its own
-// types, and the slices, maps and pointers that hold them. A type of another
-// package -- Intl's formatters, the compiled bytecode -- is shared or the
-// program's rather than the script's heap, and is not counted.
-func (m *memoryMeter) generic(v reflect.Value) {
-	switch v.Kind() {
-	case reflect.Uint32:
-		switch v.Type() {
-		case objectType:
-			m.addObject(Object(v.Uint()))
-		case stringType:
-			m.addString(String(v.Uint()))
-		case upvalueType:
-			m.cell(upvalue(v.Uint()))
-		}
-		return
-	case reflect.Uint64:
-		if v.Type() == valueType {
-			m.value(Value(v.Uint()))
-		}
-		return
-	case reflect.Pointer:
-		if v.IsNil() {
-			return
-		}
-		switch v.Type() {
-		case closureCodePtrType:
-			if m.visit == nil {
-				m.closureCode((*closureCode)(v.UnsafePointer()))
-				return
-			}
-		case closurePtrType:
-			if m.visit == nil {
-				if !m.has(v.UnsafePointer()) {
-					m.closure((*closure)(v.UnsafePointer()))
-				}
-				return
-			}
-		case framePtrType:
-			// The walk looks into each frame under way, by the fields its
-			// maker wrote (frame). What names one besides, as the levels of
-			// native code Go goes on with do (jitUnwind), may name one whose
-			// this is what the frame before it at its depth had.
-			if m.visit == nil {
-				return
-			}
-		case runtimePtrType, meterPtrType, jitStatePtrType, jitEntryPtrType, jitRegEntryPtrType, jitBaselinePtrType:
-			return
-		case sharedMemoryPtrType:
-			// Other agents change it as it is read, so only its size is
-			// counted, which does not move: what is reserved -- or, of
-			// memory a host owns, which reserves address space that is not
-			// memory, what is in use.
-			sm := (*SharedMemory)(v.UnsafePointer())
-			if sm.host != nil {
-				m.total += sm.length.Load()
-			} else {
-				m.total += int64(cap(sm.mem))
-			}
-			return
-		case regexpPtrType:
-			// A pattern is the regexp package's, which says what it takes:
-			// the compiled program, shared by the RegExps made from one
-			// pattern and counted once, what each holds of its own, and the
-			// pattern a RegExp was cloned from, which it keeps.
-			for re := (*regexp.Regexp)(v.UnsafePointer()); re != nil && !m.has(unsafe.Pointer(re)); {
-				prog, progBytes, own, lender := re.Footprint()
-				m.total += int64(own)
-				if prog != nil && !m.has(prog) {
-					m.total += int64(progBytes)
-				}
-				if a, ok := re.Annex().(*regexpAnnex); ok && a.r == m.rt {
-					// The text its source getter made.
-					if s, ok := m.rt.heap.ReadTracedRef(a.source); ok {
-						m.value(Value(s))
-					}
-				}
-				re = lender
-			}
-			return
-		case datePtrType:
-			// A Date's state is go-intl's, a fixed size; what it refers to
-			// is the time zone's, which every Date shares.
-			if p := v.UnsafePointer(); !m.has(p) {
-				m.total += int64(unsafe.Sizeof(date.Date{})+7) &^ 7 // as Go allocates it
-			}
-			return
-		case generatorPtrType:
-			// A generator object's, or an async function's, which the
-			// promise it waits for names.
-			if m.suspended != nil {
-				m.letGoSuspended((*generator)(v.UnsafePointer()))
-			}
-		}
-		elem := v.Type().Elem()
-		if elem.PkgPath() != vmPackage || m.visit == nil && typesForSpeed[elem.Name()] {
-			return
-		}
-		p := v.UnsafePointer()
-		if _, ok := m.seen[p]; ok {
-			return
-		}
-		m.seen[p] = struct{}{}
-		m.total += int64(elem.Size())
-		m.values = append(m.values, v.Elem())
-	case reflect.Interface:
-		if !v.IsNil() {
-			m.generic(v.Elem())
-		}
-	case reflect.Struct:
-		if v.Type().PkgPath() != vmPackage || m.visit == nil && typesForSpeed[v.Type().Name()] {
-			return
-		}
-		for _, i := range m.fieldsOf(v.Type()) {
-			m.values = append(m.values, v.Field(i))
-		}
-	case reflect.Slice:
-		if v.IsNil() {
-			return
-		}
-		if v.Type() == valueSliceType && v.CanAddr() {
-			// Among them the registers a suspended generator keeps, and a
-			// frame's window on the stack.
-			vs := *(*[]Value)(unsafe.Pointer(v.UnsafeAddr()))
-			m.total += int64(len(vs)) * valueSize
-			for _, v := range vs {
-				m.loose(v)
-			}
-			return
-		}
-		elem := v.Type().Elem()
-		// A backing array is counted once, as a pointer's target is: the
-		// closures of one function share its names, constants and caches
-		// (closure.ic), which had been counted for each.
-		if p := v.UnsafePointer(); v.Cap() > 0 {
-			if _, ok := m.seen[p]; ok {
-				return
-			}
-			m.seen[p] = struct{}{}
-		}
-		m.total += int64(v.Cap()) * int64(elem.Size())
-		if mayHoldHeap(elem.Kind()) {
-			for i := 0; i < v.Len(); i++ {
-				m.values = append(m.values, v.Index(i))
-			}
-		}
-	case reflect.Array:
-		if mayHoldHeap(v.Type().Elem().Kind()) {
-			for i := 0; i < v.Len(); i++ {
-				m.values = append(m.values, v.Index(i))
-			}
-		}
-	case reflect.Map:
-		if v.IsNil() {
-			return
-		}
-		t := v.Type()
-		m.total += int64(v.Len()) * int64(t.Key().Size()+t.Elem().Size()) * 3 / 2
-		keys, elems := mayHoldHeap(t.Key().Kind()), mayHoldHeap(t.Elem().Kind())
-		if !keys && !elems {
-			return
-		}
-		for it := v.MapRange(); it.Next(); {
-			if keys {
-				m.values = append(m.values, it.Key())
-			}
-			if elems {
-				m.values = append(m.values, it.Value())
-			}
-		}
-	case reflect.String:
-		m.total += int64(v.Len())
-	}
-}
-
-// fieldsOf is the fields of the struct type t that the walk looks into.
-func (m *memoryMeter) fieldsOf(t reflect.Type) []int {
-	all := m.visit != nil
-	if fields, ok := m.fields[all][t]; ok {
-		return fields
-	}
-	var fields []int
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		// The atoms' free and marks are the major collection's bookkeeping,
-		// which grows as collections are made.
-		if !mayHoldHeap(f.Type.Kind()) || !all && keptForSpeed[t.Name()+"."+f.Name] ||
-			t == atomTableType && (f.Name == "free" || f.Name == "marks") {
-			continue
-		}
-		fields = append(fields, i)
-	}
-	if m.fields == nil {
-		m.fields = map[bool]map[reflect.Type][]int{false: {}, true: {}}
-	}
-	m.fields[all][t] = fields
-	return fields
-}
-
-// has reports whether the walk has visited p, marking it visited.
-func (m *memoryMeter) has(p unsafe.Pointer) bool {
-	if _, ok := m.seen[p]; ok {
-		return true
-	}
-	m.seen[p] = struct{}{}
-	return false
-}
-
-// mayHoldHeap reports whether a value of a kind can refer to more of the
-// heap, and so is worth visiting.
-func mayHoldHeap(k reflect.Kind) bool {
-	switch k {
-	case reflect.Pointer, reflect.Interface, reflect.Struct, reflect.Slice,
-		reflect.Array, reflect.Map, reflect.String, reflect.Uint32, reflect.Uint64:
-		return true
-	}
-	return false
-}
-
-// refSet is a set of the engine heap's refs: a bit for each a page of the
-// heap can hold, for the pages that hold one.
+// refSet is a set of the engine heap's refs: a bit for each that the pages of
+// it that hold one can hold, 32 KB of the heap to a page. The heap's memory is
+// one stretch of addresses, or on a 32-bit system lies where Go found room for
+// it, so the pages are found by a table of tables.
 type refSet struct {
-	pages map[heap.Ref]*refPage
+	dirs []*[1 << refDirBits]*refPage
 	// last is the page asked for last, at lastAt.
 	last   *refPage
-	lastAt heap.Ref
+	lastAt uint32
 }
 
-const refPageBits = 15
+const (
+	// refIdle is the bits at a ref's low end that say nothing: one counts eight
+	// bytes, or on a 32-bit system bytes, of which each object begins at an
+	// eighth.
+	refIdle     = 3 * (1 - unsafe.Sizeof(uintptr(0))/8)
+	refPageBits = 12
+	refDirBits  = 9
+)
 
 type refPage [(1 << refPageBits) / 64]uint64
 
-func (s *refSet) clear() { *s = refSet{} }
+// clear empties the set. The pages it used it keeps, for a set that is filled
+// alike again and again, and lets go of those it did not.
+func (s *refSet) clear() {
+	for i, d := range s.dirs {
+		if d == nil {
+			continue
+		}
+		used := false
+		for j, p := range d {
+			if p == nil {
+				continue
+			}
+			if *p == (refPage{}) {
+				d[j] = nil
+				continue
+			}
+			*p, used = refPage{}, true
+		}
+		if !used {
+			s.dirs[i] = nil
+		}
+	}
+	s.last = nil
+}
 
 func (s *refSet) has(ref heap.Ref) bool {
-	p := s.pages[ref>>refPageBits]
-	i := ref & (1<<refPageBits - 1)
+	n := uint32(ref) >> refIdle
+	at, i := n>>refPageBits, n&(1<<refPageBits-1)
+	if int(at>>refDirBits) >= len(s.dirs) || s.dirs[at>>refDirBits] == nil {
+		return false
+	}
+	p := s.dirs[at>>refDirBits][at&(1<<refDirBits-1)]
 	return p != nil && p[i/64]&(1<<(i%64)) != 0
 }
 
 // add adds ref, reporting whether it was not there.
 func (s *refSet) add(ref heap.Ref) bool {
+	n := uint32(ref) >> refIdle
 	p := s.last
-	if at := ref >> refPageBits; p == nil || at != s.lastAt {
-		if p = s.pages[at]; p == nil {
-			if s.pages == nil {
-				s.pages = map[heap.Ref]*refPage{}
-			}
-			p = new(refPage)
-			s.pages[at] = p
-		}
+	if at := n >> refPageBits; p == nil || at != s.lastAt {
+		p = s.page(at)
 		s.last, s.lastAt = p, at
 	}
-	i := ref & (1<<refPageBits - 1)
+	i := n & (1<<refPageBits - 1)
 	if p[i/64]&(1<<(i%64)) != 0 {
 		return false
 	}
 	p[i/64] |= 1 << (i % 64)
 	return true
+}
+
+func (s *refSet) page(at uint32) *refPage {
+	if n := int(at>>refDirBits) + 1; n > len(s.dirs) {
+		s.dirs = append(s.dirs, make([]*[1 << refDirBits]*refPage, n-len(s.dirs))...)
+	}
+	d := s.dirs[at>>refDirBits]
+	if d == nil {
+		d = new([1 << refDirBits]*refPage)
+		s.dirs[at>>refDirBits] = d
+	}
+	p := d[at&(1<<refDirBits-1)]
+	if p == nil {
+		p = new(refPage)
+		d[at&(1<<refDirBits-1)] = p
+	}
+	return p
 }

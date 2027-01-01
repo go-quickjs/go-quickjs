@@ -3277,6 +3277,17 @@ the next safepoint makes.
   one that it does not know would let a script hold more than its limit.
   `TestMemoryMeterReachesWhatTheCollectorDoes` holds the walk to the
   collector's, over an object of each kind and class that the sources declare.
+- **What a Go structure refers to it learns from its type,** once a process: a
+  plan of each of the engine's own types says at which offsets there is what
+  to visit ([memory_plan.go](../internal/vm/memory_plan.go)), so that a new
+  field is visited with nothing said of it. Of a type the walk knows by itself a
+  new field fails `TestMemoryMeterFunctions`, and one of a type that has no
+  name `TestMeterPlansLeaveNothingOutUnsaid`.
+- **It takes little itself:** it goes to the end of what each object leads to
+  before the next, so that its lists are as long as the heap is deep and not
+  as it is wide, and marks what it has met by a bit for each eight bytes, a
+  64th of the heap (`TestMemoryWalkTakesLittle`). It keeps the marks' memory
+  for the next walk, but for what the last found no use for.
 - **A layout is counted by the objects that have it,** once, with the layouts it
   grew from, their keys and their index. The tree of layouts is not looked into:
   what it holds until it is swept, and lets go of then, is not the script's, and
@@ -3287,7 +3298,10 @@ the next safepoint makes.
   gathers is charged as it grows (`heldMeter`), so that one fails before the
   system runs out of memory or a 32-bit process of addresses.
 - **Before it finds a script over its limit,** the measure lets go of what the
-  engine can do without: compiled patterns, the registers of the functions
+  engine can do without: what it keeps only to find it again, which is counted
+  as long as it is kept -- compiled patterns, a literal's among them, and the
+  keys the last `for...in` listed (`cachesLetGo`;
+  `TestMemoryMeterCountsWhatIsKeptToFindAgain`) --, the registers of the functions
   under way that none of them reads again (`letGoOfDeadRegisters`, by
   `bytecode.RegCode.LiveRegs`; `TestMemoryLimitDeadRegisters`), and what the
   host has dropped, for which Go collects

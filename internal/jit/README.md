@@ -3823,11 +3823,13 @@ run, a module namespace, a typed array, a string wrapper, a mapped arguments
 object, a key that is an object, a base that is no object, and in strict
 code a property that cannot be deleted, which throws, Go refuses, having
 changed nothing: the code leaves for Go to make it there, and goes on after
-it. The call clears the deleted property's cell, so the analyses take it for
-a store of any key (`ssa`'s allocOnly): a value read from that property and
-used after it is kept where it is read (`keepAcrossStores`), as across a
-call of a function; and every property operation after it checks the
-object's shape again.
+it. The call clears the deleted property's cell, and moves the others where it
+makes the object's table anew without the deleted ones (the VM's objCompact),
+so the analyses take it for a store of any key (`ssa`'s goCalls): a value read
+from a property and used after it is kept where it is read
+(`keepAcrossStores`), as across a call of a function; and every property
+operation after it checks the object's shape again, which is another one
+wherever a property has moved.
 
 **Globals and bindings.** A script's globals and its top-level lexical
 bindings are read and assigned where they are (`ssa.OpGlobalCell`,

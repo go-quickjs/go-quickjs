@@ -192,6 +192,31 @@ func (h *Heap) ObjReserveProps(obj Ref, needCap uint32) error {
 	return nil
 }
 
+// ObjShrinkProps gives obj's table of properties back where it is apart and has
+// room for four times what is in it, for one of twice that. Without the memory for
+// another the table stays.
+func (h *Heap) ObjShrinkProps(obj Ref) {
+	if h.ObjectHeader(obj).Valn != 255 {
+		return
+	}
+	n := h.ObjValsLen(obj)
+	room := max(2*n, 4)
+	if h.ObjValsCap(obj) < 2*room {
+		return
+	}
+	store, err := h.AllocValueArray(KindPropStore, room)
+	if err != nil {
+		return
+	}
+	va, old := h.ValueArrayHeader(store), h.ObjPropStoreRef(obj)
+	dst := unsafe.Slice((*Value)(unsafe.Add(h.cage.ptrAt(store), ValueArrayHdrSize)), int(va.AllocCap))
+	copy(dst[:n], unsafe.Slice((*Value)(unsafe.Add(h.cage.ptrAt(old), ValueArrayHdrSize)), int(n)))
+	clear(dst[n:])
+	va.InitLen = n
+	h.ValueArrayHeader(old).InitLen = 0 // as in ObjReserveProps
+	h.SetObjectPropStore(obj, store)
+}
+
 // ObjAppendInlineFast appends val to an inline property slot of obj and
 // updates its shapeID in one header lookup. Returns (newValn, true) on the
 // inline fast path, or (0, false) if obj lacks inline room.

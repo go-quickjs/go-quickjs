@@ -60,7 +60,7 @@ func (r *Runtime) regexpDataOf(this Value, name string) (*regexpData, error) {
 func (r *Runtime) newRegExp(source, flags string) (Value, error) {
 	re, err := r.compileRegExp(source, flags)
 	if err != nil {
-		return Undefined, r.throwSyntaxError("%s", err.Error())
+		return Undefined, err
 	}
 	return r.newRegExpObject(re), nil
 }
@@ -93,7 +93,7 @@ func (r *Runtime) newRegExpLiteral(c *bytecode.Constant) (Value, error) {
 	if e.c != c {
 		re, err := r.compileRegExp(c.Str, c.Flags)
 		if err != nil {
-			return Undefined, r.throwSyntaxError("%s", err.Error())
+			return Undefined, err
 		}
 		*e = regexpLiteral{c: c, re: re}
 		// The spare of the literal the entry held goes with it: kept, it
@@ -251,6 +251,9 @@ const maxRegExpCache = 256
 // What it returns is the cache's: each RegExp is given a clone, which shares
 // the compiled program and borrows the cached pattern's matcher while that
 // one stays small (see regexp.Regexp.CloneInto).
+//
+// A pattern that does not parse is a SyntaxError. One compiled is charged to the
+// memory limit at once, before the runtime keeps it.
 func (r *Runtime) compileRegExp(source, flags string) (*regexp.Regexp, error) {
 	key := regexpKey{source, flags}
 	if re, ok := r.regexpCache[key]; ok {
@@ -265,7 +268,13 @@ func (r *Runtime) compileRegExp(source, flags string) (*regexp.Regexp, error) {
 	}
 	re, err := compile(source, flags)
 	if err != nil {
-		return nil, err
+		return nil, r.throwSyntaxError("%s", err.Error())
+	}
+	if r.meter != nil {
+		_, prog, own, _ := re.Footprint()
+		if err := r.reserveMemory(prog + own); err != nil {
+			return nil, err
+		}
 	}
 	if jitBuilt && r.jitOn() {
 		r.jitRegExpNative(re)

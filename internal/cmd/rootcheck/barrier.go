@@ -40,6 +40,11 @@ type barrierRules struct {
 	// makers are the functions whose results are a new object and its new
 	// payload.
 	makers map[string]bool
+	// shares are the fields of what a maker gives in which it has what its caller
+	// gave it, and that others may have: for a write into one of these, by what
+	// path ever, nothing is new. To give the new object another is a write of its
+	// own.
+	shares map[string][]string
 	// writers are the functions that write into a payload they are given,
 	// for which each of their callers tells the barrier.
 	writers map[string]bool
@@ -485,6 +490,55 @@ func (c *barrierChecker) makes(e ast.Expr) bool {
 	return o != nil && c.makers[o.Name()]
 }
 
+// sharing are the fields of what the maker that e calls gives that are not new.
+func (c *barrierChecker) sharing(e ast.Expr) []string {
+	if x, ok := unparen(e).(*ast.CallExpr); ok {
+		if o := c.object(x.Fun); o != nil {
+			return c.shares[o.Name()]
+		}
+	}
+	return nil
+}
+
+// shared reports whether e reaches what it names by one of the fields that shares
+// has of the variable that begins it, or by a variable that names a part of one
+// (its field there is ""): the field itself, or something in it. With
+// into, the field itself does not count, which is the variable's own.
+func (c *barrierChecker) shared(e ast.Expr, shares map[types.Object][]string, into bool) bool {
+	for out := into; ; out = false {
+		switch x := unparen(e).(type) {
+		case *ast.SelectorExpr:
+			if id, ok := unparen(x.X).(*ast.Ident); ok && slices.Contains(shares[c.object(id)], x.Sel.Name) {
+				return !out
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.SliceExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.UnaryExpr:
+			e = x.X
+		case *ast.Ident:
+			return slices.Contains(shares[c.object(x)], "")
+		default:
+			return false
+		}
+	}
+}
+
+// grows reports whether e appends to one of the fields that shares has: where
+// there is room, that writes into what others have.
+func (c *barrierChecker) grows(e ast.Expr, shares map[types.Object][]string) bool {
+	x, ok := unparen(e).(*ast.CallExpr)
+	if !ok || len(x.Args) == 0 {
+		return false
+	}
+	id, ok := unparen(x.Fun).(*ast.Ident)
+	return ok && id.Name == "append" && c.info.Types[id].IsBuiltin() && c.shared(x.Args[0], shares, false)
+}
+
 // local reports whether e is a part of a local variable itself, and not of
 // what one points to.
 func (c *barrierChecker) local(e ast.Expr) bool {
@@ -533,14 +587,16 @@ func fresh(e ast.Expr) bool {
 func (c *barrierChecker) checkFn(f *fn) []unbarred {
 	c.in = f.name
 	type write struct {
-		pos   token.Pos
-		field *types.Var
-		root  types.Object
+		pos    token.Pos
+		field  *types.Var
+		root   types.Object
+		shared bool // it goes into what a new object has of others
 	}
 	var (
 		aliases            = map[types.Object]*types.Var{}
 		made               = map[types.Object]token.Pos{}    // where the function makes a payload; NoPos where it has it from elsewhere
 		from               = map[types.Object]types.Object{} // what the variable an alias names a part of
+		shares             = map[types.Object][]string{}     // of what a maker gave, what is not new
 		given              = map[types.Object]token.Pos{}    // the first call it gives one to
 		writes             []write
 		barriers, collects []token.Pos
@@ -570,6 +626,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 			return
 		}
 		if fresh(r) || c.makes(r) {
+			shares[o] = append(shares[o], c.sharing(r)...)
 			if _, ok := made[o]; !ok {
 				made[o] = id.Pos()
 			}
@@ -591,7 +648,9 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		if v, root := c.field(r, aliases); v != nil && aliases[o] == nil {
 			aliases[o] = v
 			from[o] = root
-			if at := made[root]; at.IsValid() {
+			if c.shared(r, shares, false) {
+				shares[o] = append(shares[o], "")
+			} else if at := made[root]; at.IsValid() {
 				made[o] = at
 			}
 		}
@@ -606,6 +665,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					made[o] = token.NoPos
 					if c.makes(x.Rhs[0]) {
 						made[o] = l.Pos()
+						shares[o] = append(shares[o], c.sharing(x.Rhs[0])...)
 					}
 				}
 			}
@@ -646,7 +706,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		case *ast.AssignStmt:
 			for i, l := range x.Lhs {
 				if s, ok := unparen(l).(*ast.SelectorExpr); ok && s.Sel.Name == c.current && typeName(c.info.Types[s.X].Type) == "Runtime" {
-					writes = append(writes, write{l.Pos(), c.info.Uses[s.Sel].(*types.Var), nil})
+					writes = append(writes, write{l.Pos(), c.info.Uses[s.Sel].(*types.Var), nil, false})
 					continue
 				}
 				if _, ok := unparen(l).(*ast.Ident); ok || !c.holds(c.info.Types[l].Type) && !c.number(l) || c.local(l) {
@@ -667,12 +727,13 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil || c.info.Types[x.Rhs[i]].IsNil()) {
 					continue
 				}
-				writes = append(writes, write{l.Pos(), v, root})
+				in := c.shared(l, shares, true) || len(x.Lhs) == len(x.Rhs) && c.grows(x.Rhs[i], shares)
+				writes = append(writes, write{l.Pos(), v, root, in})
 			}
 		case *ast.CallExpr:
 			if id, ok := unparen(x.Fun).(*ast.Ident); ok && id.Name == "copy" && c.info.Types[id].IsBuiltin() {
 				if v, root := c.field(x.Args[0], aliases); v != nil && c.holds(c.info.Types[x.Args[0]].Type) {
-					writes = append(writes, write{x.Pos(), v, root})
+					writes = append(writes, write{x.Pos(), v, root, c.shared(x.Args[0], shares, false)})
 				}
 			}
 			if o, ok := c.object(x.Fun).(*types.Func); ok && c.byObj[o.Origin()] != nil && c.writers[c.byObj[o.Origin()].name] {
@@ -689,7 +750,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					if _, ok := c.info.Types[into].Type.Underlying().(*types.Slice); ok && v == nil {
 						break // no payload's
 					}
-					writes = append(writes, write{x.End(), v, root})
+					writes = append(writes, write{x.End(), v, root, c.shared(into, shares, false)})
 				}
 			}
 			if !c.leftOut(x) && c.among(x, c.lists) {
@@ -725,7 +786,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		if w.root != nil && c.isRoot(w.root, from) {
 			continue
 		}
-		if at := made[w.root]; at.IsValid() {
+		if at := made[w.root]; at.IsValid() && !w.shared {
 			if g := given[w.root]; !g.IsValid() || g > w.pos || between(at, w.pos) == "" {
 				continue
 			}
@@ -891,7 +952,10 @@ func vmBarrierRules() barrierRules {
 		// The runtime's fields, and what is held until it closes: the
 		// WebAssembly namespace's state and a client's session.
 		roots:  set("Runtime", "installation", "api", "session"),
-		makers: set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newMemberCtor"),
+		makers: set("newSlabFuncObject", "genAlloc", "genAllocShaped", "newRecordRoom", "newUniqueShape", "newUniqueShapeOn", "newMemberCtor"),
+		// The array of keys and the index are the layout's that the object leaves,
+		// where an open mark may have been.
+		shares: map[string][]string{"newUniqueShapeOn": {"keys", "index"}, "newUniqueShape": {"index"}},
 		writers: set("Runtime.addDisposableResource", "Runtime.addDisposeCallback", "generator.keep", "generator.saveWith",
 			"Runtime.suspendGenUpvalues", "regCopyWindow", "forInAgain", "ordElems.toDict", "ordElems.maybeDense", "ordElems.copyFrom",
 			"funcData.setHomeObject", "funcData.setCtorShape", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",

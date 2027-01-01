@@ -107,17 +107,7 @@ func kindName(kinds map[int64]string, k int64) string {
 func meterReach(r *Runtime, made map[heap.Kind]int) (missed []string) {
 	m := r.meter
 	m.walk(r)
-	var met []heap.Ref
-	for at, p := range m.seenRefs.pages {
-		for i, w := range p {
-			for b := range 64 {
-				if w&(1<<b) != 0 {
-					met = append(met, at<<refPageBits|heap.Ref(i*64+b))
-				}
-			}
-		}
-	}
-	slices.Sort(met)
+	met := m.seenRefs.refs()
 	var (
 		owner heap.Ref
 		walk  *heap.Walk

@@ -3,7 +3,6 @@ package vm
 import (
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -342,7 +341,7 @@ func TestWeakMapValuesAreMetered(t *testing.T) {
 	r.objSetOwnRaw(r.global, r.atoms.intern("s"), Sym(sym), propWritable)
 	r.objSetOwnRaw(r.global, r.atoms.intern("m"), Obj(mo), propWritable)
 
-	meter := &memoryMeter{seen: map[unsafe.Pointer]struct{}{}}
+	meter := &memoryMeter{}
 	before := meter.walk(r)
 	m.set(r, Obj(obj), big)
 	if got := meter.walk(r) - before; got < 1<<20 {

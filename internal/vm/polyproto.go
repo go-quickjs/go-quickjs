@@ -124,11 +124,12 @@ func (r *Runtime) depolyOne(o Object) {
 	p := r.objProto(o)
 	s := r.objShape(o)
 	s.protoChanged()
-	keys := s.keys[:s.n]
-	if !s.unique {
-		keys = append([]propKey(nil), keys...)
+	var ns *shape
+	if s.unique {
+		ns = newUniqueShapeOn(s.tree, p, s.keys[:s.n], s.index)
+	} else {
+		ns = newUniqueShape(s.tree, p, append([]propKey(nil), s.keys[:s.n]...), s.index)
 	}
-	ns := newUniqueShape(s.tree, p, keys, s.index)
 	ns.borrowed = s.borrowed || !s.unique && s.index != nil
 	if s.unique {
 		passSide[struct{}](ns, s)

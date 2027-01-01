@@ -296,6 +296,15 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 				for _, u := range found {
 					t.Error(u.String(p))
 				}
+				if c.dir == "internal/vm" {
+					for f, fields := range r.shares {
+						for _, name := range fields {
+							if !r.makers[f] || !givesField(p, f, name) {
+								t.Errorf("no maker %s gives something with a field %s", f, name)
+							}
+						}
+					}
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				for f := range need {
@@ -309,6 +318,27 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 			t.Errorf("%s needs no exception (%s)", f, why)
 		}
 	}
+}
+
+// givesField reports whether p has a function name whose result is a pointer to a
+// struct with the field.
+func givesField(p *pkgInfo, name, field string) bool {
+	for _, o := range p.info.Defs {
+		f, ok := o.(*types.Func)
+		if !ok || f.Name() != name || f.Type().(*types.Signature).Results().Len() == 0 {
+			continue
+		}
+		if t, ok := f.Type().(*types.Signature).Results().At(0).Type().Underlying().(*types.Pointer); ok {
+			if st, ok := t.Elem().Underlying().(*types.Struct); ok {
+				for i := range st.NumFields() {
+					if st.Field(i).Name() == field {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // TestEveryNameTheJITKeepsIsTold fails where package vm gives what the JIT keeps --
@@ -557,7 +587,8 @@ func TestBarrierSample(t *testing.T) {
 	r := barrierRules{
 		rules:   rules{refs: set("Value", "Object"), sinks: set("Runtime.collect")},
 		tracers: set("TracePayload", "TraceRecord"), barriers: set("barrier", "touch", "attach"), records: set("Realm"),
-		swept: set("site"), roots: set("Runtime"), makers: set("made"), writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
+		swept: set("site"), roots: set("Runtime"), makers: set("made", "handed", "copied"),
+		shares: map[string][]string{"handed": {"keys", "index"}, "copied": {"index"}}, writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
 		except: map[string]string{"Runtime.known, payload.TracePayload: one": "a sample's"},
 	}
 	var wants, got []string

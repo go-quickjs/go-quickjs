@@ -109,6 +109,11 @@ type testConfig struct {
 	// (checkInterruptNow).
 	regexpStop  int
 	regexpArmed bool
+	// keepDeleted has the marks of deleted properties stay in their tables
+	// (objCompact), to compare with.
+	keepDeleted bool
+	// compacted counts the tables they were taken out of.
+	compacted int
 	// gcYieldRead, gcYieldSleep and gcYieldClock, if set, are what
 	// Config.GCYieldMode's waits read the collector's cycles and the P's
 	// free time by, sleep by and are measured by, in place of gcReader,

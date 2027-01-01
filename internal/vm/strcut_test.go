@@ -322,13 +322,13 @@ func TestMemoryWalkKeepsNothing(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{MemoryLimit: 1 << 30})
 	defer r.Close()
-	if _, err := r.Run(compileForTest(t, `var keep = [{a: new Map([[1, "x".repeat(99)]])}]`)); err != nil {
+	if _, err := r.Run(compileForTest(t, `var keep = [{a: new Map([[1, "x".repeat(9999)]])}]; keep.push(keep[0].a.get(1) + "y")`)); err != nil {
 		t.Fatal(err)
 	}
 	m := r.meter
 	m.walk(r)
-	if len(m.seen) != 0 || cap(m.objects) == 0 || cap(m.strings) == 0 {
-		t.Fatalf("seen %d, lists %d, %d", len(m.seen), cap(m.objects), cap(m.strings))
+	if m.seen.n != 0 || cap(m.objects) == 0 || cap(m.strings) == 0 || cap(m.parts) == 0 {
+		t.Fatalf("seen %d, lists %d, %d, %d", m.seen.n, cap(m.objects), cap(m.strings), cap(m.parts))
 	}
 	for _, o := range m.objects[:cap(m.objects)] {
 		if o != 0 {
@@ -340,9 +340,9 @@ func TestMemoryWalkKeepsNothing(t *testing.T) {
 			t.Fatal("the strings' list holds a string")
 		}
 	}
-	for _, v := range m.values[:cap(m.values)] {
-		if v.IsValid() {
-			t.Fatal("the values' list holds a value")
+	for _, p := range m.parts[:cap(m.parts)] {
+		if p.at != nil {
+			t.Fatal("the runs' list holds a run")
 		}
 	}
 }

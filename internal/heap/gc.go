@@ -109,6 +109,16 @@ func (v *Visitor) Skips(table RecordTable, id uint32) bool {
 // A heap that is checked is told of them all the same, and finds a dead one.
 func (v *Visitor) SkipsAtoms() bool { return v.skipsOld }
 
+// Mark tells the major collections' marks apart, so that what several records
+// share need be visited once a mark. It is 0 for a visitor that marks nothing, or
+// for a minor collection alone, which is to be given everything.
+func (v *Visitor) Mark() uint32 {
+	if !v.isMajor || v.onVisitRef != nil || v.onRecord != nil {
+		return 0
+	}
+	return v.h.recordMarkGen
+}
+
 // VisitAtom marks a dynamic atom ID during collections.
 func (v *Visitor) VisitAtom(id uint32) {
 	if v.h.OnVisitAtom != nil && (!v.skipsOld || v.notes) {

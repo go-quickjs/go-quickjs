@@ -3,10 +3,8 @@ package vm
 import (
 	"errors"
 	"fmt"
-	"math/bits"
 	"strings"
 	"testing"
-	"unsafe"
 )
 
 // layoutPrograms each say how to build an object of keep's, by the names it has.
@@ -33,9 +31,6 @@ func TestMemoryLimitCountsLayouts(t *testing.T) {
 		if !errors.Is(err, ErrMemoryLimit) {
 			t.Fatalf("%s: %v, want %v", c.name, err, ErrMemoryLimit)
 		}
-		// Without the lists the walk keeps for its next, which are not the
-		// script's.
-		r.meter = nil
 		held := liveBytes(r) - at
 		t.Logf("%s: %.1f MB held", c.name, float64(held)/(1<<20))
 		if held > limit*7/4 {
@@ -63,20 +58,13 @@ func TestMemoryMeterCountsLayoutsByTheirObjects(t *testing.T) {
 	}
 
 	r := newTestRuntime(t, Config{MemoryLimit: 1 << 40})
-	counted := func(src string) (layouts int) {
+	counted := func(src string) int {
 		t.Helper()
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}
 		r.meter.walk(r)
-		for _, p := range r.meter.seenLayouts.pages {
-			if p != nil {
-				for _, w := range p {
-					layouts += bits.OnesCount64(w)
-				}
-			}
-		}
-		return layouts
+		return len(r.meter.seenLayouts.refs())
 	}
 	at := counted(`var keep = new Array(8).fill(0), names = Array.from({ length: 10 }, (_, i) => "n" + i)
 		function make(n) { const o = {}; for (let i = 0; i < n; i++) o[names[i]] = i; return o }`)
@@ -121,7 +109,7 @@ func TestMemoryMeterCountsLayoutsAlikeInEachTier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := &memoryMeter{rt: r, seen: map[unsafe.Pointer]struct{}{}}
+			m := &memoryMeter{rt: r}
 			for _, v := range r.objElems(kept.Object()) {
 				m.layouts(r.objShape(v.Object()))
 			}
