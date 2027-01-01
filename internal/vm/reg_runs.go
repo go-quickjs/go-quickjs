@@ -138,10 +138,7 @@ func (r *Runtime) regCompare(op bytecode.Op, a, b Value) (bool, error) {
 // regStep is ++ or -- of a value that is not a number.
 func (r *Runtime) regStep(a Value, delta float64) (Value, error) {
 	if a.IsBigInt() {
-		if v, ok := r.shortArith(bytecode.OpAdd, a, r.shortBig(int64(delta))); ok {
-			return v, nil
-		}
-		return r.bigOp(bytecode.OpAdd, a, r.shortBig(int64(delta)))
+		return r.bigOp(bytecode.OpAdd, a, shortBigConst(int64(delta)))
 	}
 	n, err := r.toNumeric(a)
 	if err != nil {

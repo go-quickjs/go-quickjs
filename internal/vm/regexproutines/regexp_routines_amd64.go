@@ -5,10 +5,10 @@
 package regexproutines
 
 // size is the routines' code length in bytes, off each routine's offset.
-const size = 41564
+const size = 41939
 
 var off = [...]uint32{
-	0, 16, 10288, 21264, 25312, 29088, 10304,
+	0, 16, 10544, 21520, 25568, 29344, 10560,
 }
 
 // code is the routines' machine code (regexp_routines_amd64.s), never called directly.

@@ -859,6 +859,200 @@ func (e *emitter) emitFillLoopSetup() {
 	m.Bind(setupDone)
 }
 
+// emitFillASCII fills arr.Elems from the captures of an ASCII subject, after
+// emitFillLoopSetup, and goes to done. What the loop reads at every group stays
+// in registers, a piece of up to 16 bytes is copied in place, and the array's
+// write barrier runs once, at the end: an allocation never collects, not even
+// Go's of a piece with no room for it (heap's askIfDue). If one ever does, the
+// barrier has to run before each call of allocStrSub here too.
+//
+//	r4 = lo, r0 = hi, then the length     r6 = the subject's bytes
+//	r7 = &elems[i]                        r9 = rx.heapBump
+//	r10 = &caps[2*i], r11 = past the last
+func (e *emitter) emitFillASCII(done label) {
+	m := e.m
+	reload, loop, next := m.NewLabel(), m.NewLabel(), m.NewLabel()
+	undef, small, empty, whole := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
+	noRoom, long, eight, copied := m.NewLabel(), m.NewLabel(), m.NewLabel(), m.NewLabel()
+
+	// From rx.saveIdx on: 0, or the group after one with no room.
+	m.Bind(reload)
+	m.Load(r0, rRX, e.offRxSaveIdx)
+	m.Load(r10, rRX, e.offRxSaveCaps)
+	m.Load(r11, rRX, e.offRxSaveN)
+	m.ShiftImm(shiftLeft, r11, 4, true)
+	m.Op(aluAdd, r11, r10, true)
+	m.Load(r7, rRX, e.offRxSaveRunAt)
+	m.MovRR(r1, r0)
+	m.ShiftImm(shiftLeft, r1, 3, true)
+	m.Op(aluAdd, r7, r1, true)
+	m.ShiftImm(shiftLeft, r0, 4, true)
+	m.Op(aluAdd, r10, r0, true)
+	m.Load(r6, rRX, e.offRxSaveStrs)
+	m.Load(r9, rRX, e.offRxHeapBump)
+	finish := m.NewLabel()
+	m.Op(aluCmp, r10, r11, true)
+	m.Jcc(condAE, finish)
+
+	e.loop(loop)
+	m.Load(r4, r10, 0)
+	m.Load(r0, r10, 8)
+	m.MovRR(r1, r4)
+	m.Op(aluOr, r1, r0, true)
+	m.Op(aluTest, r1, r1, true)
+	m.Jcc(condS, undef)
+	m.Op(aluSub, r0, r4, true)
+	m.OpImm(aluCmp, r0, 1, true)
+	m.Jcc(condBE, small)
+	m.Load(r1, rRX, e.offRxSaveOutLen)
+	m.Op(aluCmp, r0, r1, true)
+	m.Jcc(condE, whole)
+
+	// Room for the header and the bytes, from the heap's cursor.
+	m.OpImm(aluCmp, r0, e.heapMaxImmixObj-e.heapStringHdrSize, true)
+	m.Jcc(condA, noRoom)
+	m.Lea(r1, r0, e.heapStringHdrSize+7)
+	m.OpImm(aluAnd, r1, -8, true)
+	m.Load(r5, r9, 0)
+	m.Load(r3, r9, 8)
+	m.Op(aluAdd, r1, r5, true)
+	m.Op(aluCmp, r1, r3, true)
+	m.Jcc(condA, noRoom)
+	m.Store(r9, 0, r1)
+	m.MovImm(r3, e.heapFlatASCIIHdr0)
+	m.Store(r5, 0, r3)
+	m.Store32(r5, e.offStrHdrLength, r0)
+	m.Store32(r5, e.offStrHdrByteLen, r0)
+
+	// The bytes: the first and the last 8 or 4 of them, which may meet, or a
+	// call for more than 16.
+	m.Op(aluAdd, r4, r6, true)
+	m.OpImm(aluCmp, r0, 16, true)
+	m.Jcc(condA, long)
+	m.OpImm(aluCmp, r0, 8, true)
+	m.Jcc(condAE, eight)
+	short := m.NewLabel()
+	m.OpImm(aluCmp, r0, 4, true)
+	m.Jcc(condB, short)
+	m.LoadU32(r1, r4, 0)
+	m.Store32(r5, e.heapStringHdrSize, r1)
+	m.Op(aluAdd, r4, r0, true)
+	m.LoadU32(r1, r4, -4)
+	m.Op(aluAdd, r0, r5, true)
+	m.Store32(r0, e.heapStringHdrSize-4, r1)
+	m.Bind(copied)
+
+	// Its reference, tagged.
+	m.Load(r1, rRX, e.offRxCageBase)
+	m.Op(aluSub, r5, r1, true)
+	m.ShiftImm(shiftRight, r5, 3, true)
+	m.MovImm(r1, e.stringBits)
+	m.Op(aluOr, r5, r1, true)
+	m.Store(r7, 0, r5)
+	m.Bind(next)
+	m.OpImm(aluAdd, r7, 8, true)
+	m.OpImm(aluAdd, r10, 16, true)
+	m.Op(aluCmp, r10, r11, true)
+	m.Jcc(condB, loop)
+
+	m.Bind(finish)
+	m.Load(r9, rRX, e.offRxSaveP)
+	m.Load(r10, rRX, e.offRxSaveRunAt)
+	m.OpImm(aluSub, r10, e.heapValArrayHdr, true)
+	e.emitUncardedElemBarrier(r9, r10)
+	m.Jmp(done)
+
+	m.Bind(eight)
+	m.Load(r1, r4, 0)
+	m.Store(r5, e.heapStringHdrSize, r1)
+	m.Op(aluAdd, r4, r0, true)
+	m.Load(r1, r4, -8)
+	m.Op(aluAdd, r0, r5, true)
+	m.Store(r0, e.heapStringHdrSize-8, r1)
+	m.Jmp(copied)
+
+	m.Bind(short) // 2 or 3
+	m.LoadU16(r1, r4, 0)
+	m.Store16(r5, e.heapStringHdrSize, r1)
+	m.Op(aluAdd, r4, r0, true)
+	m.LoadU8(r1, r4, -1)
+	m.Op(aluAdd, r0, r5, true)
+	m.Store8(r0, e.heapStringHdrSize-1, r1)
+	m.Jmp(copied)
+
+	m.Bind(long)
+	m.MovRR(r1, r4)
+	m.MovRR(r2, r0)
+	m.Lea(r0, r5, e.heapStringHdrSize)
+	m.LeaLabel(r8, copied)
+	m.Jmp(e.copyBytesSub)
+
+	// A piece of one byte is one of the 256 strings kept, one of none the
+	// empty string: neither is young, nor any store's concern.
+	m.Bind(small)
+	m.Op(aluTest, r0, r0, true)
+	m.Jcc(condE, empty)
+	m.LoadIdx8(r0, r6, r4)
+	m.Load(r2, rRX, e.offRxCharStrs)
+	m.LoadIdx64(r0, r2, r0)
+	m.Store(r7, 0, r0)
+	m.Jmp(next)
+	m.Bind(empty)
+	m.Load(r0, rRX, e.offRxEmptyStr)
+	m.MovImm(r1, e.stringBits)
+	m.Op(aluOr, r0, r1, true)
+	m.Store(r7, 0, r0)
+	m.Jmp(next)
+	m.Bind(undef)
+	m.MovImm(r0, e.undefBits)
+	m.Store(r7, 0, r0)
+	m.Jmp(next)
+	m.Bind(whole)
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	m.MovImm(r1, e.stringBits)
+	m.Op(aluOr, r0, r1, true)
+	m.Store(r7, 0, r0)
+	m.Jmp(next)
+
+	e.rare(func() {
+		m.Bind(noRoom)
+		m.Store(rRX, e.offRxSliceLo, r4)
+		m.Store(rRX, e.offRxSliceHi, r0)
+		m.Load(r1, rRX, e.offRxSaveCaps)
+		m.Op(aluSub, r10, r1, true)
+		m.ShiftImm(shiftRight, r10, 4, true)
+		m.Store(rRX, e.offRxSaveIdx, r10)
+		back := m.NewLabel()
+		m.LeaLabel(r8, back)
+		m.Jmp(e.allocStrSub)
+		m.Bind(back)
+		m.MovRR(r9, r0) // the string's reference
+		m.Load(r2, rRX, e.offRxSliceHi)
+		e.emitRefToPtr(r5, r9, r1)
+		m.Store32(r5, e.offStrHdrLength, r2)
+		m.Store32(r5, e.offStrHdrByteLen, r2)
+		m.Load(r1, rRX, e.offRxSaveStrs)
+		m.Load(r0, rRX, e.offRxSliceLo)
+		m.Op(aluAdd, r1, r0, true)
+		m.Lea(r0, r5, e.heapStringHdrSize)
+		copiedLong := m.NewLabel()
+		m.LeaLabel(r8, copiedLong)
+		m.Jmp(e.copyBytesSub)
+		m.Bind(copiedLong)
+		m.Load(r6, rRX, e.offRxSaveIdx)
+		m.Load(r8, rRX, e.offRxSaveRunAt)
+		m.MovRR(r3, r6)
+		m.ShiftImm(shiftLeft, r3, 3, true)
+		m.Op(aluAdd, r8, r3, true)
+		m.MovImm(r0, e.stringBits)
+		m.Op(aluOr, r9, r0, true)
+		m.Store(r8, 0, r9)
+		m.OpImm(aluAdd, r6, 1, true)
+		m.Store(rRX, e.offRxSaveIdx, r6)
+		m.Jmp(reload)
+	})
+}
+
 // emitFillASCIIPiece fills arr.Elems[i] with the proper ASCII substring
 // [lo, hi) (r4=lo, r5=hi, r8=&elems[i], r6=i, 0 < hi-lo < subjLen) and jumps
 // to fillNext. Uses the immortal 1-char table for len==1, inline strPools[0]
@@ -2588,6 +2782,12 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitFillLoopSetup()
 	fillLoop := m.NewLabel()
 	fillDone := m.NewLabel()
+	wideFill := m.NewLabel()
+	m.Load(r0, rRX, e.offRxSaveFlag)
+	m.OpImm(aluTest, r0, flagWide, false)
+	m.Jcc(condNE, wideFill)
+	e.emitFillASCII(fillDone)
+	m.Bind(wideFill)
 	fillNext := m.NewLabel()
 	e.loop(fillLoop)
 	m.Load(r6, rRX, e.offRxSaveIdx) // r6 = i
@@ -2648,15 +2848,8 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	e.emitUncardedElemBarrier(r9, r10)
 	m.Jmp(fillNext)
 
-	// Case 4: proper substring [lo, hi) -> 1-char / FlatASCIIString (or UTF-16 slice).
+	// Case 4: proper substring [lo, hi), a slice of the UTF-16 subject.
 	m.Bind(sliceCap)
-	wideSliceCap := m.NewLabel()
-	m.Load(r0, rRX, e.offRxSaveFlag)
-	m.OpImm(aluTest, r0, flagWide, false)
-	m.Jcc(condNE, wideSliceCap)
-	e.emitFillASCIIPiece(fillNext)
-
-	m.Bind(wideSliceCap)
 	e.emitFillUTF16Slice(fillNext)
 
 	m.Bind(fillNext)

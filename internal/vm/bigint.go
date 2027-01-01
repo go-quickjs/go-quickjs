@@ -32,14 +32,15 @@ func (r *Runtime) shortBigMag(neg bool, mag uint64) Value {
 
 // bigWordMade is a BigInt a value does not hold, of a magnitude of 64 bits.
 func (r *Runtime) bigWordMade(neg bool, mag uint64) Value {
-	var ref heap.Ref
-	var err error
-	if bits.UintSize == 64 {
-		ref, err = r.heap.AllocHeapBigIntWord(neg, mag)
-	} else {
-		var buf bigScratch
-		ref, err = r.heap.AllocHeapBigIntUint(neg, wordsOfUint64(mag, &buf))
+	if bits.UintSize != 64 {
+		return r.bigWordsMade(neg, mag)
 	}
+	return heapBig(BigInt(r.heap.AllocHeapBigIntWord(neg, mag)))
+}
+
+func (r *Runtime) bigWordsMade(neg bool, mag uint64) Value {
+	var buf bigScratch
+	ref, err := r.heap.AllocHeapBigIntUint(neg, wordsOfUint64(mag, &buf))
 	if err != nil {
 		panic(err)
 	}
@@ -289,13 +290,19 @@ const bigRoomKept = 1 << 12
 const bigWordsNear = maxBigIntBits/bits.UintSize - 1
 
 func (r *Runtime) bigOp(op bytecode.Op, a, b Value) (Value, error) {
-	if bits.UintSize == 64 && !r.bigIsLong(a) {
-		if an, x, ok := r.bigWord(a); ok {
-			if bn, y, ok := r.bigWord(b); ok {
-				if v, ok := r.wordOp(op, an, x, bn, y); ok {
-					return v, nil
-				}
-			}
+	if !r.bigIsLong(a) {
+		if v, ok := r.wordOp(op, a, b); ok {
+			return v, nil
+		}
+	}
+	return r.bigRest(op, a, b)
+}
+
+// bigRest is bigOp for what wordOp leaves: on a 32-bit machine everything.
+func (r *Runtime) bigRest(op bytecode.Op, a, b Value) (Value, error) {
+	if (bits.UintSize != 64 || op == bytecode.OpPow) && a.isShortBig() && b.isShortBig() {
+		if v, ok := r.shortArith(op, a, b); ok {
+			return v, nil
 		}
 	}
 	var ba, bb bigScratch
@@ -501,44 +508,101 @@ func (r *Runtime) bigBits(op bytecode.Op, a, b Value) (Value, error) {
 	return Undefined, r.throwTypeError("unsupported BigInt operation")
 }
 
+// shortPow is a to the power of b, both held in their values.
+func (r *Runtime) shortPow(a, b Value) (Value, error) {
+	p, ok := int64Arith(bytecode.OpPow, a.int64Big(), b.int64Big())
+	if !ok {
+		return r.bigRest(bytecode.OpPow, a, b)
+	}
+	if v, ok := tryShortBig(p); ok {
+		return v, nil
+	}
+	return heapBig(r.newBigInt(p)), nil
+}
+
 // wordOp is the arithmetic of two BigInts of a word at most, by their signs
-// and magnitudes; it reports false for what it leaves to bigOp: a power, and
-// a division by zero.
-func (r *Runtime) wordOp(op bytecode.Op, an bool, x uint64, bn bool, y uint64) (Value, bool) {
+// and magnitudes, on a 64-bit machine; it reports false for what it leaves to
+// bigRest: a longer one, a power, and a division by zero.
+//
+// Programs that compute with 64-bit integers -- hashes, random numbers -- have
+// as many of the heap's as a value holds. So what each is read by and the
+// result is made by stands here, and no call is made but the allocation's.
+func (r *Runtime) wordOp(op bytecode.Op, a, b Value) (Value, bool) {
+	if bits.UintSize != 64 {
+		return Undefined, false
+	}
+	var an, bn, neg bool
+	var x, y, z uint64
+	if a.isShortBig() {
+		i := a.int64Big()
+		if x = uint64(i); i < 0 {
+			an, x = true, -x
+		}
+	} else if ref := heap.Ref(a.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if o.Aux32 != 1 {
+			return Undefined, false
+		}
+		an, x = o.Aux16&heap.BigNeg != 0, o.Word()
+	}
+	if b.isShortBig() {
+		i := b.int64Big()
+		if y = uint64(i); i < 0 {
+			bn, y = true, -y
+		}
+	} else if ref := heap.Ref(b.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if o.Aux32 != 1 {
+			return Undefined, false
+		}
+		bn, y = o.Aux16&heap.BigNeg != 0, o.Word()
+	}
 	switch op {
 	case bytecode.OpSub:
 		bn = !bn
 		fallthrough
 	case bytecode.OpAdd:
-		if an == bn {
-			s, c := bits.Add64(x, y, 0)
-			if c != 0 {
-				return r.bigTwoWords(an, s, 1), true
+		if an != bn {
+			if neg, z = an, x-y; x < y {
+				neg, z = bn, y-x
 			}
-			return r.shortBigMag(an, s), true
+			break
 		}
-		if x >= y {
-			return r.shortBigMag(an, x-y), true
+		s, c := bits.Add64(x, y, 0)
+		if c != 0 {
+			return r.bigTwoWords(an, s, 1), true
 		}
-		return r.shortBigMag(bn, y-x), true
+		neg, z = an, s
 	case bytecode.OpMul:
 		hi, lo := bits.Mul64(x, y)
 		if hi != 0 {
 			return r.bigTwoWords(an != bn, lo, hi), true
 		}
-		return r.shortBigMag(an != bn, lo), true
+		neg, z = an != bn, lo
 	case bytecode.OpDiv:
 		if y == 0 {
 			return Undefined, false
 		}
-		return r.shortBigMag(an != bn, x/y), true
+		neg, z = an != bn, x/y
 	case bytecode.OpMod:
 		if y == 0 {
 			return Undefined, false
 		}
-		return r.shortBigMag(an, x%y), true
+		neg, z = an, x%y
+	default:
+		return Undefined, false
 	}
-	return Undefined, false
+	if z >= uint64(-shortBigMin) {
+		if neg && z == uint64(-shortBigMin) {
+			return shortBigConst(shortBigMin), true
+		}
+		return r.bigWordMade(neg, z), true
+	}
+	i := int64(z)
+	if neg {
+		i = -i
+	}
+	return shortBigConst(i), true
 }
 
 // wordBits is the bitwise operator of two BigInts of a word at most, by
@@ -610,23 +674,37 @@ func (r *Runtime) bigTwos(v Value) (h, l uint64, ok bool) {
 	if bits.UintSize != 64 {
 		return 0, 0, false
 	}
-	b := (*heap.HeapBigIntObj)(r.refs.Ptr(heap.Ref(v.heapBigInt())))
-	l = *(*uint64)(b.Words())
-	if b.Aux16&heap.BigNeg != 0 {
-		h, l = ^uint64(0), -l
-	}
-	return h, l, b.Aux32 == 1
+	o := r.bigObj(heap.Ref(v.heapBigInt()))
+	h, l = twosOf(o)
+	return h, l, o.Aux32 == 1
 }
 
 // twosBits is bitwise's for two BigInts of a word each, as most 64-bit
 // arithmetic has: past 50 bits each is an object of the heap's, and what
-// becomes of it here is made in one step. It leaves a shift to the left, and
-// one by more than the word, to bigBits.
+// becomes of it here is made in one step, with no call but the allocation's
+// (wordOp). It leaves a shift by less than none or by more than the word, and one
+// whose result is longer, to bigBits.
 func (r *Runtime) twosBits(op bytecode.Op, a, b Value) (Value, bool) {
-	ah, al, ok := r.bigTwos(a)
-	bh, bl, ok2 := r.bigTwos(b)
-	if !ok || !ok2 {
-		return Undefined, false
+	var ah, al, bh, bl uint64
+	if a.isShortBig() {
+		i := a.int64Big()
+		ah, al = uint64(i>>63), uint64(i)
+	} else if ref := heap.Ref(a.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if bits.UintSize != 64 || o.Aux32 != 1 {
+			return Undefined, false
+		}
+		ah, al = twosOf(o)
+	}
+	if b.isShortBig() {
+		i := b.int64Big()
+		bh, bl = uint64(i>>63), uint64(i)
+	} else if ref := heap.Ref(b.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if bits.UintSize != 64 || o.Aux32 != 1 {
+			return Undefined, false
+		}
+		bh, bl = twosOf(o)
 	}
 	switch op {
 	case bytecode.OpBitAnd:
@@ -640,10 +718,36 @@ func (r *Runtime) twosBits(op bytecode.Op, a, b Value) (Value, bool) {
 			return Undefined, false
 		}
 		al = al>>bl | ah<<(64-bl)
+	case bytecode.OpShl:
+		if bh != 0 || bl >= 64 {
+			return Undefined, false
+		}
+		if ah, al = ah<<bl|al>>(64-bl), al<<bl; ah+1 > 1 {
+			return Undefined, false
+		}
 	default:
 		return Undefined, false
 	}
-	return r.shortOfTwos(ah, al), true
+	if i := int64(al); uint64(i>>63) == ah && i >= shortBigMin && i <= shortBigMax {
+		return shortBigConst(i), true
+	}
+	if ah != 0 {
+		if al == 0 {
+			if bits.UintSize != 64 {
+				return Undefined, false // bigTwoWords' are of 64 bits
+			}
+			return r.bigTwoWords(true, 0, 1), true
+		}
+		al = -al
+	}
+	return r.bigWordMade(ah != 0, al), true
+}
+
+// twosOf is the word of o, a BigInt of one, in two's complement, and its sign
+// in every bit of h.
+func twosOf(o *heap.HeapBigIntObj) (h, l uint64) {
+	h = -uint64(o.Aux16 & heap.BigNeg)
+	return h, (o.Word() ^ h) - h
 }
 
 // shortOfTwos is the BigInt of two words in two's complement.
@@ -695,50 +799,65 @@ func (r *Runtime) wrapShort(signed bool, w Value, op bytecode.Op, a, b Value) (V
 	if !(n >= 0 && n <= 64) || n != float64(uint(n)) {
 		return Undefined, false
 	}
-	ah, x, ok := r.bigTwos(a)
-	bh, y, ok2 := r.bigTwos(b)
-	if !ok || !ok2 {
-		return Undefined, false
+	// As in twosBits, with no call but the allocation's.
+	var ah, x, bh, y, u uint64
+	if a.isShortBig() {
+		i := a.int64Big()
+		ah, x = uint64(i>>63), uint64(i)
+	} else if ref := heap.Ref(a.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if bits.UintSize != 64 || o.Aux32 != 1 {
+			return Undefined, false
+		}
+		ah, x = twosOf(o)
 	}
-	u, ok := wrapLow(op, ah, x, bh, y)
-	if !ok {
+	if b.isShortBig() {
+		i := b.int64Big()
+		bh, y = uint64(i>>63), uint64(i)
+	} else if ref := heap.Ref(b.heapBigInt()); ref != heap.RefNull {
+		o := r.bigObj(ref)
+		if bits.UintSize != 64 || o.Aux32 != 1 {
+			return Undefined, false
+		}
+		bh, y = twosOf(o)
+	}
+	switch op {
+	case bytecode.OpMul:
+		u = x * y
+	case bytecode.OpAdd:
+		u = x + y
+	case bytecode.OpSub:
+		u = x - y
+	case bytecode.OpBitAnd:
+		u = x & y
+	case bytecode.OpBitOr:
+		u = x | y
+	case bytecode.OpBitXor:
+		u = x ^ y
+	case bytecode.OpShl, bytecode.OpShr:
+		y = (y ^ bh) - bh
+		if y >= 64 {
+			return Undefined, false
+		}
+		if (op == bytecode.OpShl) != (bh != 0) {
+			u = x << y
+		} else {
+			u = x>>y | ah<<(64-y)
+		}
+	default:
 		return Undefined, false
 	}
 	if n == 0 {
 		return shortBigConst(0), true
 	}
-	return r.asN64(u, uint(n), signed), true
-}
-
-// wrapLow is the low 64 bits of the operator op of two BigInts, as bigTwos has
-// them: h and yh their signs, x and y their low words.
-func wrapLow(op bytecode.Op, h, x, yh, y uint64) (uint64, bool) {
-	switch op {
-	case bytecode.OpAdd:
-		return x + y, true
-	case bytecode.OpSub:
-		return x - y, true
-	case bytecode.OpMul:
-		return x * y, true
-	case bytecode.OpBitAnd:
-		return x & y, true
-	case bytecode.OpBitOr:
-		return x | y, true
-	case bytecode.OpBitXor:
-		return x ^ y, true
-	case bytecode.OpShl, bytecode.OpShr:
-		if yh != 0 {
-			y = -y
-		}
-		if y >= 64 {
-			return 0, false
-		}
-		if (op == bytecode.OpShl) != (yh != 0) {
-			return x << y, true
-		}
-		return x>>y | h<<(64-y), true
+	up := 64 - uint(n)
+	if signed {
+		return r.shortBig(int64(u<<up) >> up), true
 	}
-	return 0, false
+	if u = u << up >> up; u <= uint64(shortBigMax) {
+		return shortBigConst(int64(u)), true
+	}
+	return r.bigWordMade(false, u), true
 }
 
 func (r *Runtime) asN64(u uint64, bits uint, signed bool) Value {

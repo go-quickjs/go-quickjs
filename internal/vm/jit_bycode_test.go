@@ -513,6 +513,9 @@ func byCodeRun(t *testing.T, cfg Config, src string, then func(r *Runtime, got s
 // all -- is called as the interpreter calls it, in tail position too.
 func TestJITCallsCompareOneClosure(t *testing.T) {
 	t.Parallel()
+	// With a check due at every call a leaf is given a frame, whose runs count: it
+	// has code of its own before the site has met a second closure of it.
+	collectWhenDue(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

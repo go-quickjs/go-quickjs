@@ -1149,14 +1149,22 @@ func (r *Runtime) add(a, b Value) (Value, error) {
 	if a.IsNumber() && b.IsString() && r.strLen(b.String()) == 0 && r.meter == nil {
 		return Str(r.numberString(a.Number())), nil
 	}
+	// Two BigInts, which convert to themselves. Two that a value holds, as most
+	// are, have a call of their own, which they come to with no jump taken.
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := r.shortArith(bytecode.OpAdd, a, b); ok {
-			return v, nil
+		v, ok := r.wordOp(bytecode.OpAdd, a, b)
+		if !ok {
+			return r.bigRest(bytecode.OpAdd, a, b)
 		}
+		return v, nil
 	}
 	if a.IsBigInt() && b.IsBigInt() {
-		// Two BigInts, which convert to themselves.
-		return r.bigOp(bytecode.OpAdd, a, b)
+		if !r.bigIsLong(a) {
+			if v, ok := r.wordOp(bytecode.OpAdd, a, b); ok {
+				return v, nil
+			}
+		}
+		return r.bigRest(bytecode.OpAdd, a, b)
 	}
 	if a.IsString() && b.IsString() {
 		// Two strings, as most string building is: what toPrimitive and
@@ -1272,14 +1280,25 @@ func (r *Runtime) concatInt(s String, f float64, numFirst bool) (String, bool) {
 
 // arith implements the arithmetic operators other than +.
 func (r *Runtime) arith(op bytecode.Op, a, b Value) (Value, error) {
+	// Two BigInts, which convert to themselves. Two that a value holds, as most
+	// are, have a call of their own, which they come to with no jump taken.
 	if a.isShortBig() && b.isShortBig() {
-		if v, ok := r.shortArith(op, a, b); ok {
-			return v, nil
+		if op == bytecode.OpPow {
+			return r.shortPow(a, b)
 		}
+		v, ok := r.wordOp(op, a, b)
+		if !ok {
+			return r.bigRest(op, a, b)
+		}
+		return v, nil
 	}
 	if a.IsBigInt() && b.IsBigInt() {
-		// Two BigInts, which convert to themselves.
-		return r.bigOp(op, a, b)
+		if !r.bigIsLong(a) {
+			if v, ok := r.wordOp(op, a, b); ok {
+				return v, nil
+			}
+		}
+		return r.bigRest(op, a, b)
 	}
 	if op != bytecode.OpAdd {
 		// Numbers and strings, as most operands that are no two numbers
@@ -1343,15 +1362,11 @@ func int32Op(op bytecode.Op, x, y float64) Value {
 func (r *Runtime) bitwise(op bytecode.Op, a, b Value) (Value, error) {
 	if a.IsBigInt() && b.IsBigInt() && op != bytecode.OpUShr {
 		// Two BigInts, which convert to themselves.
-		if v, ok := r.twosBits(op, a, b); ok {
-			return v, nil
+		v, ok := r.twosBits(op, a, b)
+		if !ok {
+			return r.bitsRest(op, a, b)
 		}
-		if a.isShortBig() && b.isShortBig() {
-			if v, ok := r.shortBitwise(op, a, b); ok {
-				return v, nil
-			}
-		}
-		return r.bigBits(op, a, b)
+		return v, nil
 	}
 	if x, ok := r.numericOperand(a); ok {
 		if y, ok := r.numericOperand(b); ok {
@@ -1372,6 +1387,16 @@ func (r *Runtime) bitwise(op bytecode.Op, a, b Value) (Value, error) {
 		return v, err
 	}
 	return int32Op(op, na.Number(), nb.Number()), nil
+}
+
+// bitsRest is bitwise's for two BigInts and what twosBits leaves.
+func (r *Runtime) bitsRest(op bytecode.Op, a, b Value) (Value, error) {
+	if a.isShortBig() && b.isShortBig() {
+		if v, ok := r.shortBitwise(op, a, b); ok {
+			return v, nil
+		}
+	}
+	return r.bigBits(op, a, b)
 }
 
 // binImm is OpBinImm for a left operand that is not a number: what the

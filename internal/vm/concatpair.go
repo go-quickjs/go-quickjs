@@ -2,6 +2,7 @@ package vm
 
 import (
 	"encoding/binary"
+	"math/bits"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -153,36 +154,97 @@ func memoHash(s string) uint64 {
 }
 
 func repeatMemoized[_ any](r *Runtime, s String, n int) String {
-	g, joins := r.refs.FlatASCII(heap.Ref(s)), false
-	if g == "" {
-		g, joins = r.strFlatView(s), r.strEndsHigh(s) && r.strStartsLow(s)
-	}
-	size := len(g) * n
-	if size >= ropeThreshold || joins || r.meter != nil {
-		return r.repeatFlatString(s, g, n)
+	// A short text is its string's first word: hashed and compared as one,
+	// where a view of it took a turn of a loop a byte and a call.
+	word, short := r.refs.FlatASCIIWord(heap.Ref(s))
+	var g string
+	var joins bool
+	size := short * n
+	if uint(short-1) < 8 {
+		word = firstBytes(word, short)
+	} else {
+		short = 0
+		if g = r.refs.FlatASCII(heap.Ref(s)); g == "" {
+			g, joins = r.strFlatView(s), r.strEndsHigh(s) && r.strStartsLow(s)
+		}
+		size = len(g) * n
 	}
 	m := r.concats
-	if m == nil {
-		if r.concatCount < pairMemoAfter {
-			r.concatCount++
+	if size >= ropeThreshold || joins || r.meter != nil || m == nil || m.repeatGate.skip > 0 {
+		if m = r.repeatMemo(size, joins); m == nil {
+			if short != 0 {
+				g = r.refs.FlatASCII(heap.Ref(s))
+			}
 			return r.repeatFlatString(s, g, n)
 		}
-		m = new(pairMemo)
-		r.concats = m
 	}
-	if m.repeatGate.skip > 0 {
-		m.repeatGate.skip--
-		return r.repeatFlatString(s, g, n)
-	}
-	at := (n + int(memoHash(g))) & (len(m.repeats) - 1)
-	if out := m.repeats[at]; out != 0 {
-		if view := r.refs.FlatText(heap.Ref(out)); len(view) == size && int(m.periods[at]) == len(g) && view[:len(g)] == g {
-			m.repeatGate.hits++
-			return out
+	var at int
+	if short != 0 {
+		at = (n + int(memoHashWord(word, short))) & (len(m.repeats) - 1)
+		if out := m.repeats[at]; out != 0 && int(m.periods[at]) == short {
+			if w, k := r.refs.FlatASCIIWord(heap.Ref(out)); k == size && firstBytes(w, short) == word {
+				m.repeatGate.hits++
+				return out
+			}
+		}
+		g = r.refs.FlatASCII(heap.Ref(s))
+	} else {
+		at = (n + int(memoHash(g))) & (len(m.repeats) - 1)
+		if out := m.repeats[at]; out != 0 {
+			if view := r.refs.FlatText(heap.Ref(out)); len(view) == size && int(m.periods[at]) == len(g) && view[:len(g)] == g {
+				m.repeatGate.hits++
+				return out
+			}
 		}
 	}
 	m.repeatGate.miss()
 	out := r.repeatFlatString(s, g, n)
 	m.repeats[at], m.periods[at] = out, uint8(len(g))
 	return out
+}
+
+// repeatMemo is the memo a repeat of size bytes is looked for in, or nil
+// where it is made anew: where it is long, joins surrogates at its seams or
+// is metered, before the runtime has made pairMemoAfter such strings, and
+// while the memo's hits do not pay for it.
+//
+//go:noinline
+func (r *Runtime) repeatMemo(size int, joins bool) *pairMemo {
+	if size >= ropeThreshold || joins || r.meter != nil {
+		return nil
+	}
+	m := r.concats
+	if m == nil {
+		if r.concatCount < pairMemoAfter {
+			r.concatCount++
+			return nil
+		}
+		m = new(pairMemo)
+		r.concats = m
+	}
+	if m.repeatGate.skip > 0 {
+		m.repeatGate.skip--
+		return nil
+	}
+	return m
+}
+
+// firstBytes is the first n bytes, 1 to 8, of the text whose first eight
+// bytes in memory are word (heap.Refs' FlatASCIIWord), as memoHash reads
+// them: the first in the low byte.
+func firstBytes(word uint64, n int) uint64 {
+	if heap.BigEndian {
+		word = bits.ReverseBytes64(word)
+	}
+	past := uint(64-8*n) & 63
+	return word << past >> past
+}
+
+// memoHashWord is memoHash of the text of n bytes, 1 to 8, that word is
+// (firstBytes).
+func memoHashWord(word uint64, n int) uint64 {
+	h := (memoSalt ^ uint64(n) ^ word) * 0x9e3779b97f4a7c15
+	h ^= h >> 29
+	h *= 0xbf58476d1ce4e5b9
+	return h ^ h>>32
 }

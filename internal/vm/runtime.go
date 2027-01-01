@@ -1936,6 +1936,18 @@ func (r *Runtime) checkInterruptWithin() error {
 	return err
 }
 
+// checkDue reports whether a call of c is to be made with a frame because the
+// next call counted checks for an interrupt, and makes what collection the heap
+// asked for. The evaluators that answer a call without a frame (regLeafRun,
+// pureCallAt, leafCall) count nothing, and the call handlers leave every call
+// to Go while a check is due: answered without a frame there, each later call
+// of a loop went to Go as well, until one with a frame came. Where a frame
+// would overflow the stack the call has none all the same: whether a script
+// comes to the RangeError is no matter of the counter.
+func (r *Runtime) checkDue(c *regCode) bool {
+	return r.interruptCounter <= 1 && r.frameDepth < r.maxFrames && r.stackTop+2+int(c.numRegs) <= len(r.stack)
+}
+
 // checkInterruptNow performs the actual check and rearms the counter.
 //
 // It is separate from the decrement so that the interpreter can inline the

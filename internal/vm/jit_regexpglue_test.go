@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/regexpgen"
 	"github.com/go-quickjs/go-quickjs/internal/vm/regexproutines"
 )
@@ -2154,5 +2155,89 @@ func TestJITRegExpArrayPoolSizes(t *testing.T) {
 				t.Errorf("%d elements: pooled array %d has cap %d, want %d", idx+1, i, cap(r.objElemsRoom(a)), idx+1)
 			}
 		}
+	}
+}
+
+// TestJITRegExpFillsCaptures has exec's routine fill its result with pieces of
+// each length, from none to 40 bytes and past what a block takes, beside groups
+// that take no part, empty ones and the whole subject. A result again() reads is
+// made in the array of the last (RMarkReuse), an old one by then, and its strings
+// are young: the array's one write barrier, after the last of them, is all that
+// tells of them, which the heap's check asks before each small collection.
+func TestJITRegExpFillsCaptures(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		var text = '';
+		for (var i = 0; i < 120; i++) text += String.fromCharCode(97 + i % 23);
+		var long = text; while (long.length < 30000) long += long;
+		var re = /^([a-z]*);([A-Z]+)?([a-z]*);()([a-z]*)$/, all = /^([a-z]*)$/, pad;
+		function churn(n) { [1, 2].forEach(function (i) { for (; i < n + 2; i++) pad = {i: i, s: 'churn ' + i}; }); }
+		function exec(s, a, b, c) {
+			var m = re.exec(s);
+			churn(3);
+			return m[0] === s && m[1] === a && m[2] === undefined && m[3] === b && m[4] === '' && m[5] === c && m.length === 6;
+		}
+		function whole(s) { var m = all.exec(s); churn(3); return m[0] === s && m[1] === s; }
+		function again(s, a, b, c) {
+			var m, ok = 0;
+			for (var i = 0; i < 6; i++) {
+				m = re.exec(s);
+				if (m[0].length === s.length && m[1].length === a && !m[2] && m[3].length === b && !m[4] && m[5].length === c) ok++;
+			}
+			return ok === 6;
+		}
+		function hot(text, at, n, k, l) {
+			var a = text.substr(at, n), b = text.substr(at + 7, k), c = text.substr(at + 50, l), bad = '';
+			for (var i = 0; i < 4; i++) {
+				if (!exec(a + ';' + b + ';' + c, a, b, c)) bad += 'exec ';
+				if (!whole(a)) bad += 'whole ';
+				if (!again(a + ';' + b + ';' + c, a.length, b.length, c.length)) bad += 'again ';
+			}
+			return bad;
+		}`
+	var calls []string
+	for n := range 41 {
+		calls = append(calls, fmt.Sprintf("hot(text, %d, %d, %d, %d)", n%3, n, 40-n, n/2))
+	}
+	for _, n := range []int{8175, 8176, 8177, 9000} {
+		calls = append(calls, fmt.Sprintf("hot(long, 1, %d, 5, %d)", n, n), fmt.Sprintf("hot(long, 2, 30, %d, 9)", n))
+	}
+	for name, c := range map[string]*testConfig{
+		"small collections": {heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 1, Remembered: 1}},
+		"a mark held open": {
+			heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 1, Remembered: 1},
+			heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: 50, Hold: 3},
+		},
+		"Go's collector marking": {
+			heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 1, Remembered: 1},
+			jit:        jitTestConfig{marking: &[]uint8{1}[0]},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := jitRuntimeForTest(t, Config{JIT: true, test: c})
+			r.SetJITWarmUp(1, 1)
+			if _, err := r.Run(compileForTest(t, src)); err != nil {
+				t.Fatal(err)
+			}
+			for _, call := range calls {
+				v, err := r.Run(compileForTest(t, call))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := r.strGo(v.String()); got != "" {
+					t.Fatalf("%s: wrong in %s", call, got)
+				}
+				if l := r.heap.Unremembered(); len(l) != 0 {
+					t.Fatalf("%s: not told of %q", call, l)
+				}
+			}
+			if r.jit.rxNative == 0 {
+				t.Error("no call made by a native routine")
+			}
+		})
 	}
 }

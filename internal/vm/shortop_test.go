@@ -61,12 +61,12 @@ func TestShortOps(t *testing.T) {
 				{bytecode.OpMod, "%", func() *big.Int { return new(big.Int).Rem(x, y) }},
 			} {
 				if y.Sign() == 0 && (op.op == bytecode.OpDiv || op.op == bytecode.OpMod) {
-					if _, ok := wordOf(rt, rt.wordOp, op.op, a, b); ok {
+					if _, ok := rt.wordOp(op.op, a, b); ok {
 						t.Fatalf("%v %s 0 made", x, op.name)
 					}
 					continue
 				}
-				v, ok := wordOf(rt, rt.wordOp, op.op, a, b)
+				v, ok := rt.wordOp(op.op, a, b)
 				if !ok {
 					t.Fatalf("%v %s %v not made", x, op.name, y)
 				}
@@ -120,7 +120,7 @@ func TestShortOps(t *testing.T) {
 	}
 }
 
-// wordOf is f, an operator of signs and magnitudes, of a and b.
+// wordOf is f, a bitwise operator of signs and magnitudes, of a and b.
 func wordOf(r *Runtime, f func(bytecode.Op, bool, uint64, bool, uint64) (Value, bool), op bytecode.Op, a, b Value) (Value, bool) {
 	an, x, _ := r.bigWord(a)
 	bn, y, _ := r.bigWord(b)

@@ -1180,8 +1180,15 @@ straight code to its first return of at most 12 operations, runs as its
 register code with no frame (`regLeafCode`, `regLeafRun`), its stores to
 upvalues held until it returns so that what it cannot answer gives up
 having changed nothing; a getter of a captured binding is answered from the
-callee's closure (`leafUp`). A frameless run gives up while an interrupt is
-due, which its frame then counts. These are the cases a frame costs more
+callee's closure (`leafUp`). Go's frameless evaluators (`regLeafRun`,
+`pureCallAt`, `leafCall`) give up while a check is due (`checkDue`): the
+call handlers leave every call to Go until the counter is filled again,
+which only the check of a counted call does, so the call is made with a
+frame, which counts it, makes the check and is a safepoint
+(`TestDueCallIsCounted`) -- but where the frame would overflow the stack
+(`TestDueCallAtTheFrameLimit`). A collection that the heap asks for so costs one
+back edge's poll and one call through Go, or one poll of the JIT's code
+(`TestRequestCostsOnePoll`). These are the cases a frame costs more
 than the body, and each is answered alike by every entry -- a call site, a
 built-in's callback, natively -- so that no path is slower for having
 skipped another's check.

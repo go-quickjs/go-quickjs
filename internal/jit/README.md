@@ -821,7 +821,11 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
 - the operators that met BigInts at a guard's failure or a generic one's
   host exit (`BigInt`, `BigIntWide`, `jitRegBigIntSeen`,
   `jitRegBigIntExit`, `jitBigIntNote`), which the next
-  compiles make natively or call Go for (see [BigInts](#bigints)); and,
+  compiles make natively or call Go for (see [BigInts](#bigints)). The
+  operands are read as the exit left them (`jitRegOperand`): a captured
+  variable that a comparison reads from its cell, and one the program had in
+  a scratch slot, which no exit writes back, is not known, and taken for a
+  BigInt where the other is one. And,
   for the first compile, those the register interpreter made in Go -- its
   slow paths', which make every operator on BigInts the native handlers
   do not: division, remainder, powers, shifts, bitwise operators, those
@@ -9680,7 +9684,12 @@ than to Go. Then it writes `lastIndex` and the realm's legacy statics
 (`legacyRegExp`), and makes the result: exec's array with `index`,
 `input` and `groups` from the realm's pools of match blocks (one to four
 captures; more, one allocation each) and its groups objects (a layout
-shared by up to eight names, `groupsLayout`), match's and split's
+shared by up to eight names, `groupsLayout`). An ASCII subject's pieces go
+into exec's array in one loop, which copies up to 16 bytes in place and
+tells of the array once, after the last of them: an allocation never
+collects, so that no collection comes between two pieces, and only an
+array made again (`RMarkReuse`) is old
+(`TestJITRegExpFillsCaptures`). It makes match's and split's
 arrays from pools of plain arrays (one to eight elements), replace's
 string from pooled blocks of 32, 80, 144, 272, 520 or 1024 bytes or one
 allocation, the pieces a template's `$$`, `$&`, `` $` ``, `$'`, `$n`,

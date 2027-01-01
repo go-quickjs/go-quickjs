@@ -23,7 +23,7 @@ func leafKind(cl *closure) bytecode.LeafKind {
 // usual. A body that only writes answers undefined.
 func (r *Runtime) leafCall(cl *closure, o Object, args []Value) (Value, bool) {
 	c := cl.reg
-	if c == nil {
+	if c == nil || r.checkDue(c) {
 		return Undefined, false
 	}
 	switch c.rc.Leaf {

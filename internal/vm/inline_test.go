@@ -56,6 +56,7 @@ var intendedInlining = []string{
 	"ownOf",
 	"megaSet",
 	"(*Runtime).tick",
+	"(*Runtime).checkDue",
 	"(*Runtime).countWalk",
 	"copyJoinPart",
 	"(*Runtime).intString",

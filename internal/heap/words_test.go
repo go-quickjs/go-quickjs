@@ -29,10 +29,7 @@ func TestHeaderWords(t *testing.T) {
 	}
 	defer hp.Close()
 	const w = 0x123456789abcdef0
-	ref, err := hp.AllocHeapBigIntWord(false, w)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ref := hp.AllocHeapBigIntWord(false, w)
 	_, words := hp.HeapBigIntUintParts(ref)
 	var got uint64
 	for i, x := range words {

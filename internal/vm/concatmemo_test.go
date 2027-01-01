@@ -232,6 +232,15 @@ func TestMemoHashFixed(t *testing.T) {
 			t.Errorf("memoHash(%q) = %#x, want %#x", c.s, got, c.h)
 		}
 	}
+	r := newTestRuntime(t, Config{})
+	for n := 1; n <= 8; n++ {
+		// What follows a short text in its string's first word is no part of it.
+		text := "zyxwvuts"[:n]
+		word, k := r.refs.FlatASCIIWord(heap.Ref(r.newString(text)))
+		if k != n || memoHashWord(firstBytes(word|^firstBytes(^uint64(0), n), n), n) != memoHash(text) {
+			t.Errorf("memoHashWord and memoHash differ on %q", text)
+		}
+	}
 	var b [ropeThreshold]byte
 	const text = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+_"
 	for n := 1; n < ropeThreshold; n++ {

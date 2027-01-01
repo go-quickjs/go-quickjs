@@ -1980,7 +1980,7 @@ func (h *Heap) FinishHeapBigIntUint(ref Ref, neg bool, nUintWords int) {
 
 // AllocHeapBigIntWord allocates a BigInt of one word that is not zero, on a
 // 64-bit machine.
-func (h *Heap) AllocHeapBigIntWord(neg bool, w uint64) (Ref, error) {
+func (h *Heap) AllocHeapBigIntWord(neg bool, w uint64) Ref {
 	const size = HeapBigIntHdrSize + 8
 	var ref Ref
 	if size <= h.limit-h.cursor {
@@ -1989,17 +1989,18 @@ func (h *Heap) AllocHeapBigIntWord(neg bool, w uint64) (Ref, error) {
 	} else {
 		var err error
 		if ref, err = h.slowAlloc(size, KindHeapBigInt); err != nil {
-			return RefNull, err
+			panic(err)
 		}
 	}
-	b := h.HeapBigInt(ref)
-	b.Header = Header{Kind: KindHeapBigInt, Flags: ColorYoung | FlagLogged, Aux32: 1}
+	sign := uint16(0)
 	if neg {
-		b.Aux16 = BigNeg
+		sign = BigNeg
 	}
+	b := h.HeapBigInt(ref)
+	*(*uint64)(unsafe.Pointer(b)) = youngWord(KindHeapBigInt, sign, 1)
 	b.Pad = 1
 	b.SetWord(w)
-	return ref, nil
+	return ref
 }
 
 // HeapBigInt is ref's header, its words behind it.

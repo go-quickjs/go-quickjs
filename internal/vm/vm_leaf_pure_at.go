@@ -23,7 +23,7 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 	}
 	// An arrow is marked pure by the compiler only where its body never
 	// reads this, so the this it is called with does not matter.
-	if c == nil || c.rc.Leaf != bytecode.LeafPure || cl.pureMiss >= pureMissLimit || len(fd.extra.with()) > 0 || fd.extra.evalVars() != 0 {
+	if c == nil || depth == 0 && r.checkDue(c) || c.rc.Leaf != bytecode.LeafPure || cl.pureMiss >= pureMissLimit || len(fd.extra.with()) > 0 || fd.extra.evalVars() != 0 {
 		return Undefined, false
 	}
 	if cl.fn.CoerceThis && !this.IsObject() {

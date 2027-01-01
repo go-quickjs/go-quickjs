@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"math/bits"
 	"sync/atomic"
 
@@ -128,9 +129,7 @@ func (r *Runtime) jitRegBigIntSeen(f *frame, e *jitRegEntry, wb, site int) bool 
 		return false
 	}
 	l := r.jitRegLearnedFor(f, e)
-	// What the interpreter marked of it too (regBigSeen).
-	big, wide, _ := regBigSeen(f.cl, e.rc, int(p.Origin[site]))
-	ok := r.jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, big, wide)
+	ok := r.jitBigIntNote(l, int32(p.Origin[site]), p.Code[site], func(o ir.Operand) (Value, bool) { return r.jitRegOperand(e.rc, p, wb, site, o) })
 	// A compile due again (its reopt), the code's entry word with it.
 	r.jit.jitBridgeWordOf(l)
 	return ok
@@ -160,30 +159,56 @@ func (r *Runtime) jitRegBigIntExit(f *frame, e *jitRegEntry, wb, site int) bool 
 	}
 	l := r.jitRegLearnedFor(f, e)
 	key := int32(p.Origin[site])
-	if in.Left.Slot < 0 || right.Slot < 0 || !r.jitRegOperand(p, wb, in.Left).IsBigInt() || !r.jitRegOperand(p, wb, right).IsBigInt() ||
+	if in.Left.Slot < 0 || right.Slot < 0 {
+		return false
+	}
+	a, aok := r.jitRegOperand(e.rc, p, wb, site, in.Left)
+	b, bok := r.jitRegOperand(e.rc, p, wb, site, right)
+	if !jitBothBig(a, aok, b, bok) ||
 		!jitHintHas(l.failed, key, &l.hintSteps) || jitHintHas(l.bigints, key, &l.hintSteps) {
 		return false
 	}
-	r.jitBigIntNote(l, key, in, func(o ir.Operand) Value { return r.jitRegOperand(p, wb, o) }, false, false)
+	r.jitBigIntNote(l, key, in, func(o ir.Operand) (Value, bool) { return r.jitRegOperand(e.rc, p, wb, site, o) })
 	r.jit.jitBridgeWordOf(l)
 	return jitHintHas(l.bigints, key, &l.hintSteps)
 }
 
-// jitRegOperand is operand o of p's instruction, register code's run in
-// the window at wb, as an exit left it: a register's value, in the window;
-// a constant's; undefined for a scratch slot, which holds no operand an
-// exit reads here.
-func (r *Runtime) jitRegOperand(p *ir.Program, wb int, o ir.Operand) Value {
+// jitRegOperand is operand o of p's instruction site, the register code rc
+// run in the window at wb, as an exit left it, and whether that is known: a
+// register's value, in the window; a constant's; the captured variable that a
+// comparison reads (jle_upval), from its cell. The program has the last in a
+// scratch slot, which no exit writes back: what else such a slot held -- the
+// property or the element that o.k += v adds to -- is not known.
+func (r *Runtime) jitRegOperand(rc *bytecode.RegCode, p *ir.Program, wb, site int, o ir.Operand) (Value, bool) {
 	switch {
 	case o.Slot < 0:
 		if o.Literal.Kind == ir.String {
-			return Str(emptyString)
+			return Str(emptyString), true
 		}
-		return Undefined
+		return Undefined, true
 	case o.Slot < p.Regs && wb+o.Slot < len(r.stack):
-		return r.stack[wb+o.Slot]
+		return r.stack[wb+o.Slot], true
 	}
-	return Undefined
+	w := rc.Code[p.Origin[site]]
+	if regJumpCmp[w.Op()].upval {
+		return r.regCompareRight(w, r.stack[wb:], r.stack[wb].Object())
+	}
+	if verifyWindows {
+		switch w.Op() {
+		case bytecode.RAddProp, bytecode.RAddPropI, bytecode.RAddIndex, bytecode.RAddIndexK, bytecode.RAddIndexI:
+		default:
+			panic(fmt.Sprintf("vm: %v left at an operand in a scratch slot, which no exit writes back: nothing is learned of it (jitRegOperand)", w.Op()))
+		}
+	}
+	return Undefined, false
+}
+
+// jitBothBig reports whether an operator's operands a and b, each known or
+// not, are to be taken for two BigInts: where one is known to be one the other
+// is, since nothing else but a string can be added to it, and a comparison's
+// are both known.
+func jitBothBig(a Value, aok bool, b Value, bok bool) bool {
+	return (a.IsBigInt() || !aok) && (b.IsBigInt() || !bok) && (aok || bok)
 }
 
 // bigRelease gives back a's and b's blocks, those of a and b that flags

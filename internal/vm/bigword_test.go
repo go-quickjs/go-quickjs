@@ -1,7 +1,9 @@
 package vm
 
 import (
+	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -85,20 +87,25 @@ func TestBigWordOperators(t *testing.T) {
 				if want == nil {
 					continue
 				}
-				f := r.bigOp
+				fs := []func(op bytecode.Op, a, b Value) (Value, error){r.bigOp, r.arith}
 				if o.bits {
-					f = r.bigBits
+					fs = []func(op bytecode.Op, a, b Value) (Value, error){r.bigBits, r.bitwise}
+				}
+				if o.op == bytecode.OpAdd {
+					fs = append(fs, func(_ bytecode.Op, a, b Value) (Value, error) { return r.add(a, b) })
 				}
 				a, b := value(x), value(y)
-				v, err := f(o.op, a, b)
-				if err != nil {
-					t.Fatalf("%v %s %v: %v", x, o.name, y, err)
-				}
-				if got := bigValOf(r, v); got.Cmp(want) != 0 {
-					t.Errorf("%v %s %v = %v, want %v", x, o.name, y, got, want)
-				}
-				if short := want.IsInt64() && want.Int64() >= -1<<49 && want.Int64() < 1<<49; v.isShortBig() != short {
-					t.Errorf("%v %s %v: held in its value %v, want %v", x, o.name, y, v.isShortBig(), short)
+				for i, f := range fs {
+					v, err := f(o.op, a, b)
+					if err != nil {
+						t.Fatalf("%v %s %v: %v", x, o.name, y, err)
+					}
+					if got := bigValOf(r, v); got.Cmp(want) != 0 {
+						t.Errorf("%v %s %v = %v by function %d, want %v", x, o.name, y, got, i, want)
+					}
+					if short := want.IsInt64() && want.Int64() >= -1<<49 && want.Int64() < 1<<49; v.isShortBig() != short {
+						t.Errorf("%v %s %v by function %d: held in its value %v, want %v", x, o.name, y, i, v.isShortBig(), short)
+					}
 				}
 				for _, n := range []uint{0, 1, 8, 32, 49, 50, 51, 63, 64} {
 					for _, signed := range []bool{false, true} {
@@ -125,5 +132,50 @@ func TestBigWordOperators(t *testing.T) {
 	}
 	if wrapped < 10000 {
 		t.Errorf("%d operators made at a width: the test tests little", wrapped)
+	}
+}
+
+// A BigInt a value holds, one of a word and longer ones throw the same errors,
+// whichever stands on which side: with a number, by a division by zero, by a
+// negative power and by >>>.
+func TestBigIntOperatorErrors(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{true, false} {
+		r := newTestRuntime(t, Config{}.withNative(native))
+		const mix, zero = "TypeError: cannot mix BigInt and other types", "RangeError: division by zero"
+		var src, want strings.Builder
+		src.WriteString("function t(f) { try { return String(f()) } catch (e) { return String(e) } }\n[")
+		ask := func(expr, answer string) {
+			fmt.Fprintf(&src, "t((a, b) => %s), ", expr)
+			want.WriteString(answer + "|")
+		}
+		bigs := []string{"3n", "-562949953421312n", "562949953421312n", "-18446744073709551615n", "18446744073709551616n", "-340282366920938463463374607431768211456n"}
+		for _, a := range bigs {
+			for _, op := range []string{"+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>"} {
+				ask(fmt.Sprintf("(%s) %s 2", a, op), mix)
+				if op != "**" {
+					ask(fmt.Sprintf("2.5 %s %s", op, a), mix)
+				}
+			}
+			ask(fmt.Sprintf("(%s) / 0n", a), zero)
+			ask(fmt.Sprintf("(%s) %% 0n", a), zero)
+			ask(fmt.Sprintf("(%s) ** -1n", a), "RangeError: a BigInt cannot be raised to a negative power")
+			ask(fmt.Sprintf("(%s) >>> 1n", a), "TypeError: BigInt has no unsigned right shift")
+		}
+		src.WriteString("''].join('|')")
+		v, err := r.Run(compileForTest(t, src.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, wants := strings.Split(r.strGo(v.String()), "|"), strings.Split(want.String(), "|")
+		asked := strings.Split(src.String(), "), t(")
+		for i := range min(len(got), len(wants)) {
+			if got[i] != wants[i] {
+				t.Errorf("native %v: %.80s: %s, want %s", native, asked[min(i, len(asked)-1)], got[i], wants[i])
+			}
+		}
+		if len(got) != len(wants) {
+			t.Errorf("%d answers, want %d", len(got), len(wants))
+		}
 	}
 }

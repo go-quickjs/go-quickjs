@@ -113,6 +113,24 @@ func TestRepeatMemo(t *testing.T) {
 	if got := r.strGo(repeatMemoized[struct{}](r, r.newString("aba"), 4)); got != "abaabaabaaba" {
 		t.Fatal(got)
 	}
+	// Texts around the eight bytes that are hashed and compared as one word,
+	// each in the slot of the one before, whose repeat has as many bytes or
+	// begins with the same: "aaa" twice and "aa" three times are one text.
+	for n := 1; n <= 9; n++ {
+		for _, text := range []string{strings.Repeat("a", n), strings.Repeat("a", n-1) + "b", "b" + strings.Repeat("a", n-1)} {
+			for count := 2; n*count < ropeThreshold; count++ {
+				want := strings.Repeat(text, count)
+				s := r.newString(text)
+				first := repeatMemoized[struct{}](r, s, count)
+				if got := r.strGo(first); got != want {
+					t.Fatalf("%q repeated %d times: %q", text, count, got)
+				}
+				if again := repeatMemoized[struct{}](r, s, count); again != first {
+					t.Fatalf("%q repeated %d times is made again", text, count)
+				}
+			}
+		}
+	}
 	// Each interior high/low pair becomes a single four-byte rune.
 	s := r.newString("\xed\xb0\x80\xed\xa0\x80")
 	if got := r.strGo(repeatMemoized[struct{}](r, s, 2)); got != "\xed\xb0\x80\U00010000\xed\xa0\x80" {

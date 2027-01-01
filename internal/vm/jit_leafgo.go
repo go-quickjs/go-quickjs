@@ -44,7 +44,17 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		if form.method {
 			this = jitGoArg(ctx, 1)
 		}
-		args := r.jitLeafArgs(ctx, form.first, form.argc)
+		var args []Value
+		// jitLeafArgs is a call, which most need not make.
+		if n := form.argc; uint(n) <= 1 {
+			args = jitGoArgsView(ctx, form.first)[:n]
+		} else if n == 2 {
+			out, from := &r.jit.leafArgs, (*[2]abi.GoArg)(ctx.GoArgs[form.first:])
+			out[0], out[1] = from[0].Num, from[1].Num
+			args = (*[2]Value)(unsafe.Pointer(out))[:]
+		} else {
+			args = r.jitLeafArgs(ctx, form.first, n)
+		}
 		var v Value
 		ok := false
 		if form.plain {

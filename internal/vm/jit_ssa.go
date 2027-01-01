@@ -6296,9 +6296,11 @@ func (l *jitLowering) footprint() int {
 
 // jitBigIntNote is jitRegBigIntSeen's learning: in, the instruction whose
 // guard failed or which is generic, at key, its register pc, in e, its
-// operands read by operand, treeBig and treeWide what the interpreter saw
-// of it (bigSeenMarks).
-func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Operand) Value, treeBig, treeWide bool) bool {
+// operands read by operand. What the interpreter saw of it (regBigSeen) is not
+// asked: code compiled before it saw BigInts fails at the first as well, and
+// taken for code compiled for them it had the site made generic. Asked so, a
+// site fails once more at most before it is.
+func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, operand func(ir.Operand) (Value, bool)) bool {
 	generic := jitHintHas(e.failed, key, &e.hintSteps)
 	native := false
 	switch {
@@ -6325,15 +6327,19 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 	if in.Left.Slot < 0 || right.Slot < 0 {
 		return false
 	}
-	a, b := operand(in.Left), operand(right)
-	if !a.IsBigInt() || !b.IsBigInt() {
+	a, aok := operand(in.Left)
+	b, bok := operand(right)
+	if !jitBothBig(a, aok, b, bok) {
 		return false
 	}
+	// Of one not known the range is not: it is taken for as good as the other,
+	// and the next failure of the code's guard tells.
+	unsigned := func(v Value, known bool) bool { return !known || r.jitBigUnsigned(v) }
 	learned := jitHintHas(e.bigints, key, &e.hintSteps)
-	if learned || treeBig {
-		// Its speculation, learned or the interpreter's, failed: made as one
-		// of BigInts from 0 to 2^64-1 where they are, once.
-		if !native || jitHintHas(e.bigwide, key, &e.hintSteps) || treeWide || !r.jitBigUnsigned(a) || !r.jitBigUnsigned(b) {
+	if learned {
+		// Its speculation failed: made as one of BigInts from 0 to 2^64-1
+		// where they are, once.
+		if !native || jitHintHas(e.bigwide, key, &e.hintSteps) || !unsigned(a, aok) || !unsigned(b, bok) {
 			return false
 		}
 		jitHintInsert(&e.bigwide, key, &e.hintSteps)
@@ -6349,14 +6355,29 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 	}
 	x, ax := r.bigInt64Val(a)
 	y, by := r.bigInt64Val(b)
-	if !ax || !by {
-		if r.jitBigUnsigned(a) && r.jitBigUnsigned(b) {
+	if aok && !ax || bok && !by {
+		if unsigned(a, aok) && unsigned(b, bok) {
 			jitHintInsert(&e.bigwide, key, &e.hintSteps)
 			return true
 		}
 		return false
 	}
-	switch in.Operator {
+	switch {
+	case !aok || !bok || jitBigFits(in.Operator, x, y):
+		return true
+	case (in.Operator == ir.Add || in.Operator == ir.Mul) && unsigned(a, aok) && unsigned(b, bok):
+		// Grown past the int64 range.
+		jitHintInsert(&e.bigwide, key, &e.hintSteps)
+		return true
+	}
+	return false
+}
+
+// jitBigFits reports whether the operator op of x and y, two BigInts an int64
+// holds, is one native code makes of int64s: its result one holds too, and
+// nothing thrown.
+func jitBigFits(op ir.Operator, x, y int64) bool {
+	switch op {
 	case ir.Neg:
 		return x != math.MinInt64
 	case ir.Add:
