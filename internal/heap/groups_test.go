@@ -69,6 +69,16 @@ func (g *groupedHost) left(what string, want int) {
 	}
 }
 
+// cycles has cycles go by until want values are held: a word left in a register may hold one
+// or a group for some.
+func (g *groupedHost) cycles(what string, want int) {
+	g.t.Helper()
+	for n := 0; n < 10 && g.h.HostRootsLiveCount() > want; n++ {
+		g.cycle()
+	}
+	g.left(what, want)
+}
+
 // count is how many values are held, and how many are in groups or have a weak pointer.
 func (g *groupedHost) count() (held, in int) {
 	in = g.h.hostRoots.groups.single
@@ -145,28 +155,124 @@ func holdsForGood(t *testing.T) string {
 
 // TestReleaseLeavesTheGroup: a value let go of by hand leaves its group: a copy of it that
 // the host keeps holds none of the others, whose slots are free after one cycle, and its
-// own may have been given again before.
+// own may have been given again before. The group's first stays in it, and holds them until
+// that is broken up.
 func TestReleaseLeavesTheGroup(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
+	for _, at := range []int{0, 1, 3, groupMost - 1} {
+		g := newGroupedHost(t)
+		g.give(groupFirst + 2*groupFirst + 4*groupFirst) // the next group is of the most
+		cells := g.give(groupMost)
+		released := cells[at]
+		g.h.ReleaseHostRoot(released)
+		again := g.give(1)[0] // in the slot of released, and another group
+		if again.Slot() != released.Slot() {
+			t.Fatalf("slot %d was given again, want %d", again.Slot(), released.Slot())
+		}
+		cells = nil
+		g.cycle()
+		if at == 0 {
+			g.cycle()
+		}
+		g.left(fmt.Sprintf("number %d let go of, after a cycle", at), 1)
+		if _, ok := g.h.ReadHostRoot(again); !ok {
+			t.Errorf("number %d let go of: the value in the slot given again is gone", at)
+		}
+		g.h.ReleaseHostRoot(released)
+		g.left(fmt.Sprintf("number %d let go of again", at), 1)
+		runtime.KeepAlive(released)
+		runtime.KeepAlive(again)
+	}
+}
+
+// TestReleasedOfAGroupHoldNothing: what is left of a group, of which more and more are let
+// go of by hand, is kept as it was, whichever of them go and in whatever order, and goes
+// with the last.
+func TestReleasedOfAGroupHoldNothing(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, step := range []int{1, 3, 7, 11} { // through all of a group: none divides 32
+		g := newGroupedHost(t)
+		g.give(groupFirst + 2*groupFirst + 4*groupFirst)
+		g.cycle()
+		cells := g.give(groupMost)
+		for i := range groupMost - 1 {
+			at := (i*step + step) % groupMost
+			g.h.ReleaseHostRoot(cells[at])
+			cells[at] = nil
+			if i%8 == 0 {
+				g.h.SweepDroppedSinceCycle()
+			}
+			for k, c := range cells {
+				if c == nil {
+					continue
+				}
+				if _, ok := g.h.ReadHostRoot(c); !ok {
+					t.Fatalf("by steps of %d: number %d is gone with number %d", step, k, at)
+				}
+			}
+			g.left("some let go of", groupMost-1-i)
+		}
+		g.cycle()
+		g.cycles("one kept", 1)
+		if n := g.h.hostRoots.singles.n; n != 1 {
+			t.Errorf("by steps of %d: %d cells are in no group, want 1", step, n)
+		}
+		runtime.KeepAlive(cells)
+	}
+}
+
+// TestLookBegunAnew: a look at the cells in no group that ends before the last of them, for
+// another that begins with the first, has each there once, and none that was let go of.
+func TestLookBegunAnew(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	const n = 2*lookEach + 5*singlesEach
 	g := newGroupedHost(t)
-	g.give(groupFirst + 2*groupFirst + 4*groupFirst) // the next group is of the most
-	cells := g.give(groupMost)
-	first := cells[3]
-	g.h.ReleaseHostRoot(first)
-	again := g.give(1)[0] // in the slot of first, and another group
-	if again.Slot() != first.Slot() {
-		t.Fatalf("slot %d was given again, want %d", again.Slot(), first.Slot())
+	h, table := g.h, &g.h.hostRoots
+	cells := g.give(n)
+	g.cycle()
+	if table.singles.n != n {
+		t.Fatalf("%d cells are in no group, want %d", table.singles.n, n)
+	}
+	kept := cellList(n / 3)
+	for i, c := range cells {
+		if i%3 == 0 {
+			kept = append(kept, c)
+		} else if i%3 == 1 {
+			h.ReleaseHostRoot(c)
+		}
 	}
 	cells = nil
-	g.cycle()
-	g.left("after a cycle", 1)
-	if _, ok := g.h.ReadHostRoot(again); !ok {
-		t.Error("the value in the slot given again is gone")
+	runtime.GC()
+	table.beginLook()
+	if _, all := h.freeDropped(lookEach); all {
+		t.Fatal("a part of a look has looked at all")
 	}
-	g.h.ReleaseHostRoot(first)
-	g.left("after it was let go of again", 1)
-	runtime.KeepAlive(first)
-	runtime.KeepAlive(again)
+	clear(kept[len(kept)-1000:]) // whom that part has looked at: the youngest are first
+	kept = kept[:len(kept)-1000]
+	runtime.GC()
+	h.SweepDroppedSinceCycle() // from the first again
+	if held := h.HostRootsLiveCount(); held > len(kept)+10 {
+		t.Errorf("%d values are held, want %d and hardly more: the part before is not looked at again", held, len(kept))
+	}
+	more := g.give(1)
+	g.cycle()
+	g.cycles("after a look begun anew", len(kept)+len(more))
+	if held := table.singles.n; held != len(kept)+len(more) {
+		t.Errorf("%d cells are in no group, want %d", held, len(kept)+len(more))
+	}
+	if held, want := len(table.singles.parts), (len(kept)+len(more)+singlesEach-1)/singlesEach; held != want {
+		t.Errorf("they have %d parts of %d, want %d", held, singlesEach, want)
+	}
+	seen := map[uint32]bool{}
+	for i := range table.singles.n {
+		if e := table.singles.at(i); table.single(e) == nil || seen[e.idx] {
+			t.Fatalf("the entry %d is of slot %d, which is free, given again or there twice", i, e.idx)
+		} else {
+			seen[e.idx] = true
+		}
+	}
+	runtime.KeepAlive(kept)
+	runtime.KeepAlive(more)
 }
 
 // TestLargeValuesHaveNoNeighbours: a value of more than groupBytes is held by none that is

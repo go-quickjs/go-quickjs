@@ -9,14 +9,14 @@ import (
 
 // To ask Go's collector whether something is still referred to costs several times what
 // giving a value does otherwise (weak.Make), and most values are dropped soon. So the
-// cells of those given one after another share the question: each names its group, the
-// group its cells, and one weak pointer the group. It is found dead once none of them is
-// kept. One found alive is broken up: its cells have a weak pointer each from then on, and
-// name it no more, so that a value the host keeps holds those given beside it for one
-// cycle of Go's, and none for good.
+// cells of those given one after another share the question: they are linked in a ring,
+// and one weak pointer names the first. It is found dead once none of them is kept. A
+// ring found alive is broken up: its cells have a weak pointer each from then on, and name
+// no other, so that a value the host keeps holds those given beside it for one cycle of
+// Go's, and none for good.
 //
-// Only who has the runtime touches a cell's group and what a group names. The host's
-// goroutines have cells alone.
+// Only who has the runtime touches what a cell names. The host's goroutines have cells
+// alone.
 
 const (
 	// groupMost is how many cells a group has at the most. A runtime's first have
@@ -28,17 +28,14 @@ const (
 	groupBytes = 256 << 10
 )
 
-// rootGroup is what the weak pointer of a group names.
-type rootGroup struct{ cells []*RootCell }
-
 // groupEntry is a group as its table has it. The slots of its cells are those of slots,
 // up to n, that are in use and grouped still, for a value numbered first to last: one let
 // go of by hand may have been given again.
 type groupEntry struct {
-	group       weak.Pointer[rootGroup]
-	first, last uint32 // hostRootSlot.no
+	group       weak.Pointer[RootCell] // its first cell
+	first, last uint32                 // hostRootSlot.no
 	n           uint32
-	slots       [groupMost]uint32
+	slots       []uint32
 }
 
 // rootGroups are the groups of a heap's cells, in the order they were begun.
@@ -58,42 +55,53 @@ type rootGroups struct {
 	sawN     uint64
 }
 
-// join is the group for a cell that is made now for the slot idx, which its caller is to
-// add to the group's.
-func (h *Heap) join(idx uint32) *rootGroup {
+// join has cell, made now for the slot idx, join a group.
+func (h *Heap) join(idx uint32, cell *RootCell) {
 	t := &h.hostRoots
 	g := &t.groups
 	marks := h.GoMarks != nil && h.GoMarks()
 	made := h.madeAll()
-	var group *rootGroup
+	var first *RootCell
 	if g.filling {
 		// Read while Go marks the group would live for that cycle: one that was begun in
 		// this mark does so anyway.
 		if e := &g.list[len(g.list)-1]; made-g.from < groupBytes && (!marks || g.inMark && g.passed == gopace.Passed()) {
-			if group = e.group.Value(); group != nil && int(e.n) == cap(group.cells) {
-				group = nil
-			}
+			first = e.group.Value()
 		}
 	}
-	if group == nil {
+	if first == nil {
 		if g.size == 0 {
 			g.size = groupFirst
 		}
-		group = &rootGroup{cells: make([]*RootCell, 0, g.size)}
+		first = cell
+		cell.next = cell
+		t.at(idx).first = true
+		g.list = append(g.list, groupEntry{group: weak.Make(cell), first: uint32(t.made - 1), slots: make([]uint32, g.size)})
 		g.size = min(2*g.size, groupMost)
-		g.list = append(g.list, groupEntry{group: weak.Make(group), first: uint32(t.made - 1)})
 		g.filling, g.from, g.inMark = true, made, marks
 		if marks {
 			g.passed = gopace.Passed()
 		}
+	} else {
+		cell.next, first.next = first.next, cell
 	}
 	e := &g.list[len(g.list)-1]
 	e.slots[e.n], e.last = idx, uint32(t.made-1)
 	e.n++
-	if e.n == groupMost {
+	if int(e.n) == len(e.slots) {
 		g.filling = false
 	}
-	return group
+}
+
+// leave takes cell, which the host lets go of by hand, out of its group: a copy of the value
+// would else hold all the others. The group's first stays in it: it is what the weak pointer
+// names.
+func (c *RootCell) leave() {
+	p := c
+	for p.next != c {
+		p = p.next
+	}
+	p.next, c.next = c.next, nil
 }
 
 // Joins reports whether the next value the host is given joins one given before, with
@@ -187,8 +195,8 @@ func (h *Heap) breakUp(e *groupEntry) {
 	if e.n == 0 {
 		return
 	}
-	group := e.group.Value()
-	if group == nil {
+	first := e.group.Value()
+	if first == nil {
 		return // it has died since: the next look lets go of its slots
 	}
 	if t.groups.filling && e == &t.groups.list[len(t.groups.list)-1] {
@@ -197,21 +205,16 @@ func (h *Heap) breakUp(e *groupEntry) {
 	no := uint32(t.made)
 	t.made++
 	t.broke = true
-	for i := int(e.n) - 1; i >= 0; i-- {
-		cell := group.cells[i]
-		if s := t.slotOf(e, uint32(i)); s != nil && s.gen == cell.gen {
-			c := &t.chunks[e.slots[i]>>rootShift]
-			if n := len(c.slots); len(c.cells) < n {
-				c.cells = append(c.cells, make([]weak.Pointer[RootCell], n-len(c.cells))...)
-			}
-			c.cells[e.slots[i]%rootSlots] = weak.Make(cell)
+	for cell := first.next; cell != nil; { // the last one given first, and the first at the end
+		if s := t.at(cell.slot); s != nil && s.inUse && s.grouped && s.gen == cell.gen {
+			t.singles.add(singleCell{cell: weak.Make(cell), idx: cell.slot, gen: s.gen})
 			s.grouped, s.no = false, no
 			t.groups.single++
 		}
-		cell.group, group.cells[i] = nil, nil
+		cell.next, cell = nil, cell.next
 	}
 	*e = groupEntry{}
-	runtime.KeepAlive(group)
+	runtime.KeepAlive(first)
 }
 
 // BreakGroups breaks up all groups at once, for a caller that is to have Go's collector run

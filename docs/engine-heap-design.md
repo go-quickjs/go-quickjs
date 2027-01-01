@@ -3315,19 +3315,24 @@ drops each result would keep them all. So the engine looks after it:
    To register a weak pointer costs several times what giving a value does otherwise, and
    most values are dropped soon. So the cells of up to 32 values given one after another,
    with no more than 256 KB allocated between the first and the last, are a **group**
-   ([groups.go](../internal/heap/groups.go)): each cell names it, it names the cells, and
-   the one weak pointer names the group, also while it is being filled. Dead, it has none
-   that is kept, and all its slots are freed. Alive after a whole mark of Go's it is
-   broken up: each of its cells has a weak pointer of its own from then on, and names it no
-   more. So one value that is kept holds those given beside it for a few of Go's cycles, and
-   none for good (`TestGroupsHoldNothingForGood`). A value of more than 256 KB has no
+   ([groups.go](../internal/heap/groups.go)): each cell names the next, the last the
+   first, and the one weak pointer names the first, also while the ring is being filled.
+   Dead, it has none that is kept, and all the group's slots are freed. Alive after a whole
+   mark of Go's it is broken up: each of its cells has a weak pointer of its own from then
+   on, and names no other. So one value that is kept holds those given beside it for a few
+   of Go's cycles, and none for good (`TestGroupsHoldNothingForGood`). A value let go of by
+   hand leaves the ring, so that a copy of it holds no other, but for the first, which the
+   weak pointer names (`TestReleaseLeavesTheGroup`, `TestReleasedOfAGroupHoldNothing`).
+   A value of more than 256 KB has no
    neighbours (`TestLargeValuesHaveNoNeighbours`). The groups are broken up in parts, one
    as each value is given, four at a safepoint, those an earlier look has left first: more
    are broken up than are made (`TestGroupsAreBrokenUpAsTheHostGoesOn`,
    `TestOlderGroupsAreBrokenUpToo`). All are before a limit's error is told
    (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is closed. What was broken out
    of a group counts as given just then: what it holds is
-   not known to be kept (`TestBrokenUpIsNotKnownToBeKept`).
+   not known to be kept (`TestBrokenUpIsNotKnownToBeKept`). The cells in no group are in a
+   list of their own, which a look goes through, and so costs by how many those are and not
+   by how many slots there are (`TestLookBegunAnew`).
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the
