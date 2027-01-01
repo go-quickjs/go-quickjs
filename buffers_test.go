@@ -1,11 +1,16 @@
 package quickjs_test
 
 import (
+	"encoding/binary"
 	"errors"
 	"testing"
+	"unsafe"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 )
+
+// littleEndian is whether the machine has a word's low byte first.
+var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
 
 // TestNewArrayBuffer pins what each mode makes of a Go slice: a copy the
 // script and the host change apart; shared memory, which each sees the other
@@ -210,5 +215,98 @@ func TestValueBytes(t *testing.T) {
 	copy(b, "hi")
 	if got, err := rt.Eval(`String(new Uint8Array(kept.buffer))`); err != nil || got.String() != "0,104,105,0" {
 		t.Errorf("written through Bytes: %v, %v", got, err)
+	}
+}
+
+// TestTransferMemory pins that memory handed over is the script's own: the slice
+// itself, with nothing copied, which the script may write, detach, and transfer to
+// a worker, whose memory it then is.
+func TestTransferMemory(t *testing.T) {
+	t.Parallel()
+	rt, worker := quickjs.New(), quickjs.New()
+	defer rt.Close()
+	defer worker.Close()
+	at := func(v quickjs.Value) *byte {
+		t.Helper()
+		b, ok := v.Bytes()
+		if !ok {
+			t.Fatalf("%v has no bytes", v)
+		}
+		return unsafe.SliceData(b)
+	}
+	eval := func(rt *quickjs.Runtime, src string, args ...any) quickjs.Value {
+		t.Helper()
+		fn, err := rt.Eval(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := fn.Call(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	floats := []float64{1.5, 2}
+	view, err := quickjs.NewTypedArray(rt, floats, quickjs.TransferMemory)
+	if !littleEndian {
+		if err == nil {
+			t.Error("wide elements were handed over on a big-endian machine")
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	} else if first := (*byte)(unsafe.Pointer(&floats[0])); at(view) != first {
+		t.Error("the elements handed over were copied")
+	}
+
+	data := []byte{1, 2, 3}
+	first := &data[0]
+	buf := rt.NewArrayBuffer(data, quickjs.TransferMemory)
+	if at(buf) != first {
+		t.Error("the bytes handed over were copied")
+	}
+	if got := eval(rt, `b => { new Uint8Array(b)[0] = 9; return [b.byteLength, b.resizable, b.immutable].join(" ") }`, buf).String(); got != "3 false false" {
+		t.Errorf("the buffer is %s", got)
+	}
+	msg, err := rt.Serialize(buf, &quickjs.CloneOptions{Transfer: []quickjs.Value{buf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eval(rt, `b => b.detached + " " + b.byteLength`, buf).String(); got != "true 0" {
+		t.Errorf("once transferred the buffer is %s", got)
+	}
+	got, err := worker.Deserialize(msg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at(got) != first {
+		t.Error("the transfer to the worker copied the bytes")
+	}
+	if s := eval(worker, `b => new Uint8Array(b).join()`, got).String(); s != "9,2,3" {
+		t.Errorf("the worker reads %s", s)
+	}
+}
+
+// TestTransferMemoryCounts pins that the memory limit counts what is handed
+// over, and what is shared, up to the slice's capacity, all of which the script
+// then keeps alive.
+func TestTransferMemoryCounts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		mode quickjs.BufferMode
+		want error
+	}{
+		{"a copy of the byte", quickjs.CopyMemory, nil},
+		{"the host's, shared", quickjs.ShareMemory, quickjs.ErrMemoryLimit},
+		{"handed over", quickjs.TransferMemory, quickjs.ErrMemoryLimit},
+	} {
+		rt := quickjs.New(quickjs.WithMemoryLimit(16 << 20))
+		defer rt.Close()
+		if err := rt.Set("held", rt.NewArrayBuffer(make([]byte, 1, 32<<20), c.mode)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.Eval(`"x".repeat(12 << 20).length`); !errors.Is(err, c.want) {
+			t.Errorf("%s: a script that takes 12 MB of its 16 ended with %v, want %v", c.name, err, c.want)
+		}
 	}
 }

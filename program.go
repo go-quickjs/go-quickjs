@@ -46,6 +46,9 @@ type CompileOption func(*compileConfig)
 
 type compileConfig struct {
 	strict bool
+	// hidden compiles for a runtime with a debugger as for any other
+	// (WithoutDebugger).
+	hidden bool
 	// line and column place the source within the file it is named for.
 	line, column int
 	// functionBody says that the source is a function put together around a
@@ -67,6 +70,17 @@ func WithOffset(line, column int) CompileOption {
 // with "use strict".
 func WithStrict() CompileOption {
 	return func(c *compileConfig) { c.strict = true }
+}
+
+// WithoutDebugger keeps the program out of a debugger's sight: a runtime made
+// WithDebugger runs it as fast as one without, does not list it among its
+// scripts and stops nowhere in it, neither at a debugger statement nor at an
+// exception it throws; in a runtime without a debugger it changes nothing. It is
+// for a host's own code, the part of a console or of a module loader that is
+// written in JavaScript. What such code compiles as it runs, with eval or the
+// Function constructor, is the runtime's as ever, and the debugger's.
+func WithoutDebugger() CompileOption {
+	return func(c *compileConfig) { c.hidden = true }
 }
 
 // Compile parses and compiles a script, to run with RunProgram. The name is
@@ -116,11 +130,14 @@ func (r *Runtime) Compile(name, src string, opts ...CompileOption) (*Program, er
 // as eval is refused.
 func (r *Runtime) CodeGenerationAllowed() bool { return !r.noCodeGeneration }
 
+// debugged reports whether the runtime has a debugger that sees the program.
+func (p *Program) debugged(r *Runtime) bool { return r.debug && !p.hidden }
+
 // code is the program as the runtime compiles source: WithNodeQuirks parses
 // and compiles some code as V8 does, which the program is then compiled for
 // too, once, however many runtimes run it.
 func (p *Program) code(r *Runtime) (*bytecodeFunc, error) {
-	if r.debug {
+	if p.debugged(r) {
 		// Code compiled for a debugger is the runtime's own, so the
 		// program is compiled for it each time it runs.
 		return compileScript(p.src, p.name, p.compileConfig, r.nodeQuirks, true)
@@ -156,6 +173,6 @@ func (r *Runtime) RunProgramContext(ctx context.Context, p *Program) (Value, err
 		if err != nil {
 			return Value{}, err
 		}
-		return r.runCode(ctx, nil, fn, !r.debug)
+		return r.runCode(ctx, nil, fn, !p.debugged(r))
 	})
 }

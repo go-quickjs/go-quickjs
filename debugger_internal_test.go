@@ -723,3 +723,78 @@ func TestDebuggerAssignsCaptured(t *testing.T) {
 		r.Close()
 	}
 }
+
+// TestWithoutDebugger pins that a program compiled so runs in a runtime with a
+// debugger as in any other: it is not listed, a debugger statement and an exception
+// in it stop nothing, a step does not go into it, and its code is the one every
+// runtime shares.
+func TestWithoutDebugger(t *testing.T) {
+	t.Parallel()
+	const src = `function hidden(f) { debugger; try { throw 1 } catch (e) { return f ? f() : "ran" } } hidden()`
+	for name, compile := range map[string]func(r *Runtime, name string, opts ...CompileOption) (*Program, error){
+		"Compile": func(_ *Runtime, name string, opts ...CompileOption) (*Program, error) {
+			return Compile(name, src, opts...)
+		},
+		"Runtime.Compile": func(r *Runtime, name string, opts ...CompileOption) (*Program, error) {
+			return r.Compile(name, src, opts...)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newDebugged(t)
+			r.rt.SetPauseOnExceptions(vm.PauseOnAllExceptions)
+			hidden, err := compile(r, "hidden.js", WithoutDebugger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, err := compile(r, "seen.js")
+			if err != nil {
+				t.Fatal(err)
+			}
+			re, err := r.NewRealm()
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := func(want string, run func(*Program) (Value, error), p *Program) {
+				t.Helper()
+				if v, err := run(p); err != nil || v.String() != "ran" {
+					t.Fatalf("the program gave %v, %v", v, err)
+				}
+				if got := strings.Join(append(h.scripts, h.pauses...), "\n"); got != want {
+					t.Errorf("the debugger was told of\n%s\nwant\n%s", got, want)
+				}
+				h.scripts, h.pauses = nil, nil
+			}
+			run("", re.RunProgram, hidden)
+			run("", r.RunProgram, hidden)
+			code, err := hidden.code(r)
+			if shared := hidden.forms[0].fn; err != nil || code != shared {
+				t.Errorf("the program runs code of the runtime's own (%v)", err)
+			}
+
+			// A step over the call of it, from a script that is seen, ends in that
+			// one, and so does a step into what calls back.
+			h.then = func(*vm.DebugPause) vm.StepAction { return vm.StepInto }
+			if _, err := r.EvalFile("main.js", "debugger;\nhidden(() => {\n0;\n});\n1;"); err != nil {
+				t.Fatal(err)
+			}
+			h.then = nil
+			for _, p := range h.pauses {
+				if strings.Contains(p, "hidden.js") {
+					t.Errorf("stepping came to %s", p)
+				}
+			}
+			if len(h.scripts) != 1 || len(h.pauses) < 3 {
+				t.Errorf("the script that is seen: %q, pauses %q", h.scripts, h.pauses)
+			}
+			h.scripts, h.pauses = nil, nil
+
+			if v, err := r.RunProgram(seen); err != nil || v.String() != "ran" {
+				t.Fatalf("the program gave %v, %v", v, err)
+			}
+			if len(h.scripts) != 1 || len(h.pauses) != 2 {
+				t.Errorf("without the option: scripts %q, pauses %q; want one, and two", h.scripts, h.pauses)
+			}
+		})
+	}
+}

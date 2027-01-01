@@ -43,6 +43,7 @@ func TestHeapAuditedHostEntries(t *testing.T) {
 		"Runtime.NewError":          true,
 		"Runtime.NewRealm":          true,
 		"Runtime.DetachArrayBuffer": true,
+		"Runtime.ReserveMemory":     true,
 		"Value.Get":                 true,
 		"Value.Set":                 true,
 		"Value.Index":               true,

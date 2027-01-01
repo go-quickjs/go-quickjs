@@ -10,8 +10,8 @@ import (
 )
 
 // BufferMode says whether an ArrayBuffer made from Go memory holds a copy of
-// it or the memory itself. NewArrayBuffer and NewTypedArray take one, so that
-// every call says which it is.
+// it or the memory itself, and whose the memory then is. NewArrayBuffer and
+// NewTypedArray take one, so that every call says which it is.
 type BufferMode int
 
 const (
@@ -38,21 +38,41 @@ const (
 	// host must not change it either while the script can see it, which is
 	// what an immutable buffer promises.
 	ShareMemoryReadOnly
+
+	// TransferMemory gives the script the slice's memory for good, with
+	// nothing copied: the buffer is one the script could have made itself,
+	// which it may write, detach, and transfer to a worker. The host must not
+	// touch the memory again, nor give it to another buffer, since it may by
+	// then be another goroutine's. It is for bytes made to be handed over, a
+	// file's or a response's.
+	//
+	// The memory counts as the script's, up to the slice's capacity: what lies
+	// past its length goes with it, though no script can see it. A slice of a
+	// larger one keeps all of the larger one alive, of which only its own part
+	// is counted; copy a small part of a large one. Runtime.ReserveMemory says
+	// whether there is room for the bytes before they are made.
+	TransferMemory
 )
 
-// NewArrayBuffer returns an ArrayBuffer of b's bytes, copied or shared as
-// mode says.
+// external reports whether the memory stays the host's.
+func (m BufferMode) external() bool { return m == ShareMemory || m == ShareMemoryReadOnly }
+
+// copies reports whether the buffer has bytes of its own, as it does for a mode
+// that is none of the above.
+func (m BufferMode) copies() bool { return !m.external() && m != TransferMemory }
+
+// NewArrayBuffer returns an ArrayBuffer of b's bytes, copied, shared or
+// handed over as mode says.
 func (r *Runtime) NewArrayBuffer(b []byte, mode BufferMode) Value {
 	g, ok := r.enterHost(false)
 	if !ok {
 		return Value{}
 	}
 	defer g.Exit()
-	shared := mode == ShareMemory || mode == ShareMemoryReadOnly
-	if !shared {
+	if mode.copies() {
 		b = bytes.Clone(b)
 	}
-	v := wrapValue(r.rt, r.rt.NewArrayBufferOf(b, shared, mode == ShareMemoryReadOnly))
+	v := wrapValue(r.rt, r.rt.NewArrayBufferOf(b, mode.external(), mode == ShareMemoryReadOnly))
 	g.Complete()
 	return v
 }
@@ -66,8 +86,8 @@ type TypedArrayElement interface {
 	~int8 | ~uint8 | ~int16 | ~uint16 | ~int32 | ~uint32 | ~int64 | ~uint64 | ~float32 | ~float64
 }
 
-// errSharedBigEndian is why a typed array cannot share wide elements on a
-// big-endian machine.
+// errSharedBigEndian is why a typed array cannot be made over wide elements on
+// a big-endian machine.
 var errSharedBigEndian = errors.New("quickjs: a typed array cannot share the memory of elements wider than a byte on a big-endian machine, as it reads them little-endian")
 
 // littleEndian is whether the machine stores a word's low byte first, which
@@ -75,11 +95,12 @@ var errSharedBigEndian = errors.New("quickjs: a typed array cannot share the mem
 var littleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
 
 // NewTypedArray returns the typed array of s's element type -- a Float64Array
-// for a []float64 -- over s's elements, copied or shared as mode says.
+// for a []float64 -- over s's elements, copied, shared or handed over as mode
+// says.
 //
 // A typed array reads its elements little-endian. On a big-endian machine a
-// copy is put in that order, and memory of elements wider than a byte cannot
-// be shared: that is an error.
+// copy is put in that order, and memory of elements wider than a byte can be
+// neither shared nor handed over: that is an error.
 func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (_ Value, err error) {
 	g, ok := r.enterHost(false)
 	if !ok {
@@ -90,14 +111,17 @@ func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (_ V
 	size := int(unsafe.Sizeof(zero))
 	var b []byte
 	if len(s) > 0 {
-		b = unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(s))), len(s)*size)
+		n := len(s)
+		if mode == TransferMemory {
+			n = cap(s) // which the script then holds
+		}
+		b = unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(s))), n*size)[:len(s)*size]
 	}
-	shared := mode == ShareMemory || mode == ShareMemoryReadOnly
 	switch {
-	case shared && size > 1 && !littleEndian:
+	case !mode.copies() && size > 1 && !littleEndian:
 		g.Complete()
 		return Value{}, errSharedBigEndian
-	case !shared:
+	case mode.copies():
 		b = bytes.Clone(b)
 		if size > 1 && !littleEndian {
 			for i := 0; i < len(b); i += size {
@@ -105,7 +129,7 @@ func NewTypedArray[T TypedArrayElement](r *Runtime, s []T, mode BufferMode) (_ V
 			}
 		}
 	}
-	buf := r.rt.NewArrayBufferOf(b, shared, mode == ShareMemoryReadOnly)
+	buf := r.rt.NewArrayBufferOf(b, mode.external(), mode == ShareMemoryReadOnly)
 	v, err := r.rt.NewTypedArrayOf(typedArrayName(reflect.TypeFor[T]().Kind()), buf)
 	if err != nil {
 		g.Complete()

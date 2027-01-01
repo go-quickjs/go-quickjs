@@ -737,6 +737,37 @@ func (r *Runtime) GC() {
 	g.Complete()
 }
 
+// ReserveMemory asks for room for n bytes that the host is about to make for the
+// script, before they are made: the contents of a file, an answer's body, a
+// result whose size the script chose. Where they would take the script past the
+// runtime's limit (WithMemoryLimit), counted anew if need be, it returns
+// ErrMemoryLimit, and the script that is running is stopped, as by an allocation
+// of its own: it cannot catch it, whatever the Go function it called returns.
+// Where no script is running nothing is stopped, and the error is all there is.
+//
+// The n bytes count until the script's memory is next measured, and no longer:
+// from then on what the host has given the script counts, and nothing for what
+// it has not, so that there is nothing to give back. Memory that the host keeps
+// for itself is not the limit's to count.
+//
+// It returns nil in a runtime without a limit, and where n is 0 or less, for
+// which nothing is counted. In any case it returns ErrClosed once the runtime is
+// closed, and what New had no memory for where there is no runtime to use, so that
+// ReserveMemory(0) asks whether there is one.
+func (r *Runtime) ReserveMemory(n int64) (err error) {
+	g, ok := r.enterHost(false)
+	if !ok {
+		return r.closedOrInitErr()
+	}
+	defer g.ExitTo(&err)
+	err = vm.HostChargeMemory(r.rt, n)
+	if err != nil && !r.rt.Running() {
+		r.rt.EndNestedStop()
+	}
+	g.Complete()
+	return err
+}
+
 // OnClose has fn run when the runtime is closed, which is where a host
 // releases what it holds for the script: a file, a connection, a goroutine
 // to wait for. Close runs the hooks on its own goroutine before it returns,

@@ -345,6 +345,42 @@ func TestHeapReleasedValueNoAlias(t *testing.T) {
 	}
 }
 
+// TestHeapAwaitGetterClosesRuntime verifies that awaiting a thenable whose
+// then getter calls Runtime.Close returns ErrClosed and releases the heap
+// exactly once, while ordinary thenables and throwing getters still behave as
+// expected.
+func TestHeapAwaitGetterClosesRuntime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Thenable whose getter closes the runtime.
+	r := quickjs.New()
+	vmRT := hostaccess.VM(r)
+	if err := r.Set("stop", func() { _ = r.Close() }); err != nil {
+		t.Fatal(err)
+	}
+	v := mustEval(t, r, "({ get then() { stop(); } })")
+	if _, err := v.Await(ctx); !errors.Is(err, quickjs.ErrClosed) {
+		t.Fatalf("Await after Close: got %v, want ErrClosed", err)
+	}
+	if n := vmRT.HeapUnmapCount(); n != 1 {
+		t.Fatalf("HeapUnmapCount = %d, want 1", n)
+	}
+
+	// Ordinary thenable and throwing getter.
+	r2 := quickjs.New()
+	defer r2.Close()
+	okThen := mustEval(t, r2, "({ then(res) { res(7); } })")
+	got, err := okThen.Await(ctx)
+	if err != nil || got.Float() != 7 {
+		t.Fatalf("ordinary thenable: got %v, %v; want 7, nil", got, err)
+	}
+	badThen := mustEval(t, r2, `({ get then() { throw new TypeError("boom"); } })`)
+	if _, err := badThen.Await(ctx); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("throwing then getter: got %v, want TypeError boom", err)
+	}
+}
+
 // TestHeapModuleErrorKept imports a module that failed to link again and
 // again: it throws the error it failed with, which the module alone has.
 func TestHeapModuleErrorKept(t *testing.T) {

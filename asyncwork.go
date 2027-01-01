@@ -275,15 +275,40 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	// The promise is kept by what the host has of it, which has to last
 	// while the jobs run.
 	defer runtime.KeepAlive(v)
-	pv := v.v
-	if _, _, _, ok := host.rt.PromiseResult(pv); !ok {
-		// What await does with a value: resolve a promise with it.
-		p := host.NewPromise()
-		defer runtime.KeepAlive(p)
-		p.p.Resolve(pv)
-		pv = p.p.Value()
+	var p *Promise
+	pv, err := func() (pv vm.Value, err error) {
+		g, ok := host.enterHost(false)
+		if !ok {
+			return vm.Undefined, ErrClosed
+		}
+		defer g.ExitTo(&err)
+		pv = v.v
+		if _, _, _, ok := host.rt.PromiseResult(pv); !ok {
+			// What await does with a value: resolve a promise with it.
+			hp := host.rt.NewHostPromise()
+			if hp == nil {
+				g.Complete()
+				return vm.Undefined, ErrClosed
+			}
+			p = &Promise{rt: host, p: hp}
+			hp.Resolve(pv)
+			if host.closed || host.rt == nil {
+				g.Complete()
+				return vm.Undefined, ErrClosed
+			}
+			pv = hp.Value()
+		}
+		g.Complete()
+		return pv, nil
+	}()
+	if err != nil {
+		return Value{}, err
 	}
+	defer runtime.KeepAlive(p)
 	for {
+		if host.closed || host.rt == nil {
+			return Value{}, ErrClosed
+		}
 		res, settled, rejected, _ := host.rt.PromiseResult(pv)
 		if settled {
 			if rejected {
@@ -302,7 +327,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 		case <-ctx.Done():
 			return Value{}, ctx.Err()
 		}
-		if host.closed {
+		if host.closed || host.rt == nil {
 			return Value{}, ErrClosed
 		}
 	}

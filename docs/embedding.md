@@ -336,6 +336,9 @@ func serve(req Request) (string, error) {
 - `quickjs.WithOffset(line, column)` places the source within a larger file,
   such as a script in an HTML page, so that stack traces and syntax errors
   give positions in the whole file.
+- `quickjs.WithoutDebugger()` keeps a program of the host's own out of a
+  debugger's sight: a runtime made `WithDebugger` neither lists it nor stops in
+  it, and runs it as fast as a runtime without one.
 - A program is compiled as the standard has it. A runtime `WithNodeQuirks`
   compiles it once more, the first time one runs it, so that it runs as that
   runtime would compile it. `rt.Compile` compiles as that runtime parses, so
@@ -436,12 +439,13 @@ subclass's resolve or reject when a `then` settles the subclass's promise.
 `NewArrayBuffer` makes an `ArrayBuffer` of a `[]byte`, and `NewTypedArray` the
 typed array of a slice's element type -- a `Float64Array` of a `[]float64`, a
 `BigInt64Array` of a `[]int64`. Each takes a `BufferMode`, so that every call
-says whether the memory is copied or shared:
+says whether the memory is copied, shared or handed over:
 
 ```go
 pixels := rt.NewArrayBuffer(frame, quickjs.CopyMemory)             // the script's own copy
 samples, err := quickjs.NewTypedArray(rt, buf, quickjs.ShareMemory) // the slice itself
 table, err := quickjs.NewTypedArray(rt, lut, quickjs.ShareMemoryReadOnly)
+body, err := quickjs.NewTypedArray(rt, read, quickjs.TransferMemory) // the slice, given away
 ```
 
 `ShareMemory` copies nothing, however large the slice: what the script writes,
@@ -453,8 +457,17 @@ another goroutine -- and a clone of it is a copy. `ShareMemoryReadOnly` shares
 it as an immutable `ArrayBuffer`, which the script cannot write, detach or
 transfer.
 
+`TransferMemory` copies nothing either, and gives the memory away: the buffer
+is the script's as if it had made it, to write, to detach and to send to a
+worker, and the host must not touch the slice again, nor hand it over twice. It
+is for bytes made for the script, a file's contents or an answer's body. The
+memory limit counts them as the script's, up to the slice's capacity;
+`ReserveMemory` asks for the room [before they are
+made](sandboxing.md#what-a-host-makes-for-a-script).
+
 A typed array reads its elements little-endian: on a big-endian machine a copy
-is put in that order, and sharing elements wider than a byte is an error.
+is put in that order, and sharing or handing over elements wider than a byte is
+an error.
 
 Built with Go 1.27 or later, which has generic methods, `NewTypedArray` is a
 method too: `rt.NewTypedArray(samples, quickjs.ShareMemory)`.

@@ -3,6 +3,7 @@ package quickjs_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -226,5 +227,87 @@ func TestNoMemoryLimit(t *testing.T) {
 	defer rt.Close()
 	if v, err := rt.Eval(`new ArrayBuffer(64 << 20).byteLength`); err != nil || v.Int() != 64<<20 {
 		t.Errorf("= %v, %v", v, err)
+	}
+}
+
+// TestReserveMemory pins what a host that asks for room is told, and what becomes
+// of the script it asks for.
+func TestReserveMemory(t *testing.T) {
+	t.Parallel()
+	const limit = 16 << 20
+	rt := quickjs.New(quickjs.WithMemoryLimit(limit))
+	defer rt.Close()
+	var got []error
+	if err := rt.Set("reserve", func(n float64) {
+		got = append(got, rt.ReserveMemory(int64(n))) // and says nothing of it
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Set("caught", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// More than there is stops the script, whatever the function returns, and
+	// the script cannot catch it.
+	for _, n := range []string{"2 ** 25", "2 ** 52"} {
+		got = nil
+		_, err := rt.Eval(`try { reserve(` + n + `); for (;;) {} } catch { caught = true } finally { caught = true }`)
+		if !errors.Is(err, quickjs.ErrMemoryLimit) || len(got) != 1 || !errors.Is(got[0], quickjs.ErrMemoryLimit) {
+			t.Fatalf("a reserve of %s gave %v, and the script ended with %v; want ErrMemoryLimit twice", n, got, err)
+		}
+		if v, err := rt.Eval("caught"); err != nil || v.Bool() {
+			t.Fatalf("a reserve of %s: caught is %v, %v", n, v, err)
+		}
+	}
+
+	// What was reserved and never made counts until the next measurement
+	// alone: twenty times three quarters of the limit fit one after another.
+	got = nil
+	if _, err := rt.Eval(`for (let i = 0; i < 20; i++) reserve(12 * 2 ** 20)`); err != nil {
+		t.Fatal(err)
+	}
+	for i, err := range got {
+		if err != nil {
+			t.Fatalf("reserve %d of what fits: %v", i, err)
+		}
+	}
+	// What the script does hold counts with it.
+	if _, err := rt.Eval(`var held = new Uint8Array(8 * 2 ** 20); reserve(12 * 2 ** 20)`); !errors.Is(err, quickjs.ErrMemoryLimit) {
+		t.Fatalf("a reserve past what the script leaves free ended it with %v", err)
+	}
+
+	// Outside a script there is none to stop: a job the host has queued runs.
+	p := rt.NewPromise()
+	if err := rt.Set("p", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval(`var ran = 0; p.then(v => { ran = v }); 0`); err != nil {
+		t.Fatal(err)
+	}
+	p.Resolve(7)
+	if err := rt.ReserveMemory(limit); !errors.Is(err, quickjs.ErrMemoryLimit) {
+		t.Fatalf("a reserve of the whole limit outside a script gave %v", err)
+	}
+	if err := rt.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := rt.Eval("ran"); err != nil || v.Int() != 7 {
+		t.Fatalf("the job queued before the reserve: ran is %v, %v", v, err)
+	}
+
+	for _, n := range []int64{0, -1, math.MinInt64} {
+		if err := rt.ReserveMemory(n); err != nil {
+			t.Errorf("a reserve of %d gave %v", n, err)
+		}
+	}
+	free := quickjs.New()
+	if err := free.ReserveMemory(math.MaxInt64); err != nil {
+		t.Errorf("a reserve without a limit gave %v", err)
+	}
+	free.Close()
+	for _, n := range []int64{0, 1} {
+		if err := free.ReserveMemory(n); !errors.Is(err, quickjs.ErrClosed) {
+			t.Errorf("a reserve of %d in a closed runtime gave %v", n, err)
+		}
 	}
 }

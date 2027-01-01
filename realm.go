@@ -100,7 +100,7 @@ func (re *Realm) RunProgramContext(ctx context.Context, p *Program) (Value, erro
 		if err != nil {
 			return Value{}, err
 		}
-		return r.runCode(ctx, re.realm, fn, !r.debug)
+		return r.runCode(ctx, re.realm, fn, !p.debugged(r))
 	})
 }
 
