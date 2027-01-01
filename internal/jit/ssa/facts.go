@@ -1098,8 +1098,9 @@ func cellReads(v *Value, fixed func(c int32), keyed func(key [2]uint64)) bool {
 		if readsCases(v) {
 			n += len(v.IC.Cases)
 		}
+		first := firstCase(v)
 		for i := range n {
-			c := caseOf(v, i)
+			c := caseOf(v, &first, i)
 			keyed(shapeKey(uint64(c.Shape)))
 			last := Holder{Shape: c.Shape}
 			h := HolderChain{Holders: c.Holders, More: c.More}
@@ -2099,20 +2100,25 @@ func readsCases(v *Value) bool {
 	return ic != nil && len(ic.Cases) != 0 && ic.Add == nil && len(ic.Adds) == 0 && !ic.Mega && !ic.Scan && !ic.Try
 }
 
-// caseOf is the i'th of v's cases (readsCases), its own first.
-func caseOf(v *Value, i int) PropertyCase {
-	if i == 0 {
-		c := PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index)}
-		if h := v.Holders(); h != nil {
-			c.Holders, c.More, c.Table, c.Method = h.Holders, h.More, h.Table, h.Method
-		}
-		return c
+// firstCase gathers the first case from the read itself. The others
+// already have PropertyCase records. Walk them in place.
+func firstCase(v *Value) PropertyCase {
+	c := PropertyCase{Shape: uintptr(v.Const.Bits), Index: int32(v.Index)}
+	if h := v.Holders(); h != nil {
+		c.Holders, c.More, c.Table, c.Method = h.Holders, h.More, h.Table, h.Method
 	}
-	return v.IC.Cases[i-1]
+	return c
+}
+
+func caseOf(v *Value, first *PropertyCase, i int) *PropertyCase {
+	if i == 0 {
+		return first
+	}
+	return &v.IC.Cases[i-1]
 }
 
 // sameCase reports whether two cases are one: a shape, an index, holders.
-func sameCase(a, b PropertyCase) bool {
+func sameCase(a, b *PropertyCase) bool {
 	return a.Shape == b.Shape && a.Index == b.Index && a.Holders == b.Holders && slices.Equal(a.More, b.More)
 }
 
@@ -2124,9 +2130,10 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 		return -1
 	}
 	n := 1 + len(v.IC.Cases)
+	first := firstCase(v)
 	h := uint64(n)
 	for i := range n {
-		c := caseOf(v, i)
+		c := caseOf(v, &first, i)
 		h = (h ^ uint64(c.Shape) ^ uint64(uint32(c.Index))<<40 ^ uint64(c.Holders[0].Shape)) * 0x9e3779b97f4a7c15
 	}
 	key := [2]uint64{tagElements, h}
@@ -2137,11 +2144,11 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 		if 1+len(pi.rest) != n {
 			return -1
 		}
-		if !sameCase(pi.first, caseOf(v, 0)) {
+		if !sameCase(&pi.first, &first) {
 			return -1
 		}
 		for i := 1; i < n; i++ {
-			if !sameCase(pi.rest[i-1], caseOf(v, i)) {
+			if !sameCase(&pi.rest[i-1], &v.IC.Cases[i-1]) {
 				return -1
 			}
 		}
@@ -2153,9 +2160,9 @@ func (k *factScratch) polyOf(v *Value, make bool) int {
 	id := len(k.polys)
 	k.polyKeys.put(at, key, int32(id))
 	cls, cell := k.intern([2]uint64{tagPolys, uint64(id) << 1}), k.intern([2]uint64{tagPolys, uint64(id)<<1 | 1})
-	k.polys = append(k.polys, polyInfo{first: caseOf(v, 0), rest: v.IC.Cases, cls: cls, cell: cell})
+	k.polys = append(k.polys, polyInfo{first: first, rest: v.IC.Cases, cls: cls, cell: cell})
 	for i := range n {
-		c := caseOf(v, i)
+		c := caseOf(v, &first, i)
 		k.alias(k.class(uint64(c.Shape)), cls)
 		last := Holder{Shape: c.Shape}
 		h := HolderChain{Holders: c.Holders, More: c.More}
@@ -2240,8 +2247,9 @@ func (k *factScratch) casesRead(v *Value) {
 		// The object's concrete shape is already known: narrow this
 		// polymorphic read to the matching case so it checks no shape
 		// and participates in monomorphic load/store forwarding.
+		first := firstCase(v)
 		for i := range 1 + len(v.IC.Cases) {
-			c := caseOf(v, i)
+			c := caseOf(v, &first, i)
 			if uint64(c.Shape) != s {
 				continue
 			}
@@ -2633,8 +2641,9 @@ func (k *factScratch) methodEdge(c *Value) {
 		return
 	}
 	var shape uint64
+	first := firstCase(cell)
 	for i := range 1 + len(cell.IC.Cases) {
-		x := caseOf(cell, i)
+		x := caseOf(cell, &first, i)
 		if x.Method == 0 || x.Holders[0].Cell == 0 || x.Table == 0 {
 			return
 		}
