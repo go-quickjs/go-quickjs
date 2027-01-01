@@ -861,6 +861,7 @@ windows/amd64, and no CI job runs it. It reports, plain against tagged:
 | `regRunFD`'s place | 192 bytes, as `regCallSlow` and `regCallThrough` are longer | v0.47.0 |
 | `regColdWrap`'s place | 320 bytes, as `regNewObjectLit` is longer | v0.49.0 |
 | `bigInPlace`'s place | 224 bytes: `bigUint64Val`, which only the JIT calls, lies before it | after v0.50.1 |
+| `resume`'s place | 96 bytes: `generatorNext`, which lies after it and before `iterResult`'s anchor, calls `calledOpen`, which plain inlines | after v0.50.1 |
 
 With the JIT built in and off, an entry from Go into native code runs 27
 instructions more than in a plain build: 21 in `nativeLoop` and the
