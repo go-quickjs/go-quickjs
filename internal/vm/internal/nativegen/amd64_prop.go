@@ -121,8 +121,8 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 	// Store 8-byte value at Vals[Valn], bump Valn, set Aux32 = next.recordID.
 	a.Load(R8, RDX, 0) // val in R8
 	a.LoadU32(RDX, RSI, offObjVals)
-	a.Load(RAX, RDI, ncCageBase)
-	a.LeaIdx(RDX, RAX, RDX, 8, 0)
+	base := g.cage(RAX)
+	a.LeaIdx(RDX, base, RDX, 8, 0)
 	a.StoreIdx(RDX, R9, 8, 0, R8)
 	a.OpImm(Add, R9, 1, false)
 	a.Store8(RSI, offObjValn, R9)
@@ -140,8 +140,8 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 		a.LoadU32(RAX, RSI, offObjVals)
 		a.Op(Test, RAX, RAX, false)
 		a.Jcc(CondE, g.exit)
-		a.Load(R9, RDI, ncCageBase)
-		a.LeaIdx(RAX, R9, RAX, 8, -heapValueArrayHdrSize) // vaPtr in RAX
+		base := g.cage(R9)
+		a.LeaIdx(RAX, base, RAX, 8, -heapValueArrayHdrSize) // vaPtr in RAX
 		a.LoadU32(R9, RAX, offVAInitLen)
 		a.CmpMem(R9, RAX, offVAAllocCap, false)
 		a.Jcc(CondAE, g.exit)
@@ -165,7 +165,7 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 		a.Store(RDI, scr(sKind), R9)
 		a.Store(RDI, scr(sV1), R8)
 		a.MovRR(RCX, RSI)
-		a.OpMem(Sub, RCX, RDI, ncCageBase, true)
+		g.lessCage(RCX)
 		a.ShiftImm(Shr, RCX, 3, true)
 		back := a.NewLabel()
 		g.callRememberObj(RCX, back)
@@ -292,8 +292,8 @@ func (g *nativeGen) arrayLength(start, other Label) {
 	a.LoadU32(RDX, RSI, offArrElems)
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, setLen)
-	a.Load(RCX, RDI, ncCageBase)
-	a.LeaIdx(RCX, RCX, RDX, 8, 0) // elemsPtr in RCX
+	base := g.cage(RCX)
+	a.LeaIdx(RCX, base, RDX, 8, 0) // elemsPtr in RCX
 	a.LoadU32(R8, RCX, -heapValueArrayHdrSize+offVAInitLen)
 	a.Op(Cmp, R9, R8, false)
 	a.Jcc(CondAE, setLen)

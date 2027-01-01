@@ -14,6 +14,7 @@ func (c *Compiler) toHandler(pc int, w bytecode.RInstr) {
 	a := &c.a
 	a.MovAddr(RBX, uint64(c.t.CodeAddr)+uint64(pc)*8)
 	a.MovAddr(RAX, uint64(w))
+	c.leave()
 	if op := w.Op(); c.t.Plain && c.l.Plain[op] != 0 {
 		a.JmpLabelMem(c.plainAddr(op))
 		return
@@ -41,8 +42,14 @@ func (c *Compiler) toExit(pc int, w bytecode.RInstr) {
 	a := &c.a
 	a.MovAddr(RBX, uint64(c.t.CodeAddr)+uint64(pc)*8)
 	a.MovAddr(RAX, uint64(w))
+	c.leave()
 	a.JmpMem(R13, c.l.ExitSlot)
 }
+
+// leave sets the register the handlers have the cage's base in, R14 (vm's
+// nativegen's cageReg), for a jump into one of them: the code here has its
+// routines' way back there.
+func (c *Compiler) leave() { c.a.Load(R14, RDI, c.l.CtxCageBase) }
 
 // layStub lays s's code, s the compile's own entry of its stubs, read in
 // place. Where a stub's routine is reached through the context's word,
@@ -154,6 +161,7 @@ func (c *Compiler) laySpillRoutine(k *coldItem) {
 		// A miss of a site's entries, at a step of MegaOps'.
 		c.megaTails(RDX)
 	}
+	c.leave()
 	if plain {
 		// The instruction's plain handler, by its operation, as
 		// the plain dispatcher dispatches it.
@@ -229,6 +237,7 @@ func (c *Compiler) megaStep(i int, handler Label) {
 		a.OpImm(And, RDX, 0xffff<<3, true)
 		a.Op(Add, RDX, R12, true)
 	}
+	c.leave()
 	a.Load(RCX, RDI, c.l.CtxPlainTable)
 	a.JmpMem(RCX, c.l.PlainMegaSlot+8*int32(i))
 	a.Bind(notObject)

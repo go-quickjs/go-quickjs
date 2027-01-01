@@ -47,8 +47,8 @@ func (g *nativeGen) initValCap(dst, obj, tmp Reg, fail Label) {
 	a.LoadU32(tmp, obj, offObjVals)
 	a.Op(Test, tmp, tmp, false)
 	a.Jcc(CondE, fail)
-	a.Load(dst, RDI, ncCageBase)
-	a.LeaIdx(tmp, dst, tmp, 8, -heapValueArrayHdrSize)
+	base := g.cage(dst)
+	a.LeaIdx(tmp, base, tmp, 8, -heapValueArrayHdrSize)
 	a.LoadU32(dst, tmp, offVAAllocCap)
 	a.Bind(done)
 }
@@ -65,8 +65,8 @@ func (g *nativeGen) initValLen(dst, obj, tmp Reg, fail Label) {
 	a.LoadU32(tmp, obj, offObjVals)
 	a.Op(Test, tmp, tmp, false)
 	a.Jcc(CondE, fail)
-	a.Load(dst, RDI, ncCageBase)
-	a.LeaIdx(tmp, dst, tmp, 8, -heapValueArrayHdrSize)
+	base := g.cage(dst)
+	a.LeaIdx(tmp, base, tmp, 8, -heapValueArrayHdrSize)
 	a.LoadU32(dst, tmp, offVAInitLen)
 	a.Bind(done)
 }
@@ -293,8 +293,8 @@ func (g *nativeGen) initRun() {
 	a.MovRR32(R8, RSI)
 	a.Load(RSI, RDI, scr(sKa))
 	a.LoadU32(RCX, RSI, offObjVals)
-	a.Load(RAX, RDI, ncCageBase)
-	a.LeaIdx(RCX, RAX, RCX, 8, 0)
+	base := g.cage(RAX)
+	a.LeaIdx(RCX, base, RCX, 8, 0)
 	a.StoreIdx(RCX, R8, 8, 0, R9)
 	g.propBarrier(RSI, R8, R9, RCX, nextStore)
 	a.Bind(nextStore)
@@ -317,8 +317,8 @@ func (g *nativeGen) initRun() {
 	a.Jmp(okSetShape)
 	a.Bind(okOOL)
 	a.LoadU32(RAX, RSI, offObjVals)
-	a.Load(R9, RDI, ncCageBase)
-	a.LeaIdx(RAX, R9, RAX, 8, -heapValueArrayHdrSize)
+	base = g.cage(R9)
+	a.LeaIdx(RAX, base, RAX, 8, -heapValueArrayHdrSize)
 	a.Store32(RAX, offVAInitLen, RDX)
 	a.Bind(okSetShape)
 	a.Store32(RSI, offHdrAux32, R8)
@@ -357,9 +357,9 @@ func (g *nativeGen) initShortStores(done, slow Label) {
 	a.Jcc(CondA, slow)
 	a.MovRR(RDX, R9)
 	a.LoadU32(R8, RSI, offObjVals)
-	a.Load(RSI, RDI, ncCageBase)
-	a.LeaIdx(RSI, RSI, R8, 8, 0) // valsBase in RSI
-	a.Load(RCX, RDI, scr(sI))    // argsBase in RCX
+	base := g.cage(RSI)
+	a.LeaIdx(RSI, base, R8, 8, 0) // valsBase in RSI
+	a.Load(RCX, RDI, scr(sI))     // argsBase in RCX
 	for i := 0; i < 4; i++ {
 		if i != 0 {
 			a.Load(R9, RDI, scr(sSaved))

@@ -808,9 +808,17 @@ grows. The placement comparisons can still vary their alignment modulo 64.
 registers, `R13` the dispatch table, `R15` the closure's caches, `R11` the
 back-edge budget, `R10` the least tag, `RDI` the context; `RAX` holds the
 instruction word, and `RCX`, `RDX`, `RSI`, `R8`, `R9` and three SSE
-registers are a handler's scratch. The base of the engine's heap, which a
-reference is an offset from, is read from the context. `R10` also holds the
-flag of Go's write barrier
+registers are a handler's scratch. `R14` has the base of the engine's heap,
+which a reference is an offset from. Go keeps its goroutine there, and sets it
+again wherever native code calls Go or returns to it; so each way into the
+handlers loads the base anew: `nativeEnter`, the returns of the assembly
+routines that call Go, a level of optimized code that ends (`contIn`), and
+baseline code that goes on in a handler (its `leave`), whose routines' way back
+the register is. The calls baseline code makes itself, by the `owned`
+dispatcher, have that way back in `R14` too (`blCont`), and read the base from
+the context. With `QJS_TEST_CAGEBASE=1` internal/vm's tests, in a build with
+the JIT, ask at each dispatch whether the register holds the base
+(`TestNativeCageBase`). `R10` also holds the flag of Go's write barrier
 in its low bit (see the marking rule below), and the context's
 `tagBase` the same word: each refresh of the flag -- `nativeEnter`, the
 return of a Go handler's call (`nativeCallH`), `nativeStoreRef`, the
@@ -821,8 +829,7 @@ every store before it, reached the cache. No Value's word is
 `tagBase` itself -- every tag is at least `tagBase+1`, every number
 below `tagBase` -- so a comparison with the threshold answers the same
 with the bit set, and the exact tag checks compare the bits from 16 up
-alone. No handler uses `R14`, in which baseline code calls a routine of the
-block's (`blCont`); the feedback dispatcher's operand lattice is reached
+alone. The feedback dispatcher's operand lattice is reached
 through the frame's closure code (below), since a vector pinned in a register
 would have plain's calls and returns switch it. On arm64 the pinned registers are `R19` to `R25` in
 that order, with `R7` the write barrier's flag as Go last left it, `R14` the

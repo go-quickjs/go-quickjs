@@ -190,8 +190,8 @@ func (g *nativeGen) bigBoxA() {
 	a.Op(Xor, RDX, RDX, false)
 	a.Store(RCX, 8, RDX) // Pad
 	a.Store(RCX, heap.HeapBigIntHdrSize, R9)
-	a.Load(RDX, RDI, ncCageBase)
-	a.Op(Sub, RCX, RDX, true)
+	base := g.cage(RDX)
+	a.Op(Sub, RCX, base, true)
 	a.ShiftImm(Shr, RCX, 3, true)
 	a.Load(R9, RDI, ncHeapBigBits)
 	a.Op(Or, R9, RCX, true)

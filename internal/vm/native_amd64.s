@@ -9,8 +9,10 @@
 // package's own, so that the handlers need no JIT. Every entry and return
 // from Go refreshes the barrier flag in the tag threshold's low byte,
 // writing the whole word (tagHi with the flag), in R10 and in the
-// context, where the handlers reload it from. R14 keeps Go's goroutine
-// pointer.
+// context, where the handlers reload it from. R14, where Go keeps its
+// goroutine's pointer, has the cage's base in the handlers (nativegen's
+// cageReg): each entry and return sets that, and each call of Go sets Go's
+// again. So does the entry's return, to a caller by the ABI of assembly.
 
 // nativeEnter enters the code at code, or, where the context's enterAt
 // is set, at that address, cleared, the pinned registers loaded as the
@@ -22,6 +24,7 @@ TEXT ·nativeEnter(SB), NOSPLIT|NOFRAME, $0-16
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
 	MOVQ R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_cageBase(DI), R14
 	MOVQ nativeCtx_enterAt(DI), CX
 	TESTQ CX, CX
 	JNE at
@@ -65,6 +68,7 @@ TEXT ·nativeStoreRef(SB), NOSPLIT|NOFRAME, $0-0
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
 	MOVQ R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_cageBase(DI), R14
 	JMP AX
 
 TEXT ·nativeStoreRefAddr(SB), NOSPLIT, $0-8
@@ -143,6 +147,7 @@ TEXT ·nativeCallH(SB), NOSPLIT|NOFRAME, $0-0
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
 	MOVQ R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_cageBase(DI), R14
 	JMP nativeCtx_after(DI)
 
 #ifndef GOOS_windows
@@ -193,6 +198,7 @@ TEXT ·nativeRememberObj(SB), NOSPLIT|NOFRAME, $0-0
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
 	MOVQ R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_cageBase(DI), R14
 	JMP AX
 
 TEXT ·nativeRememberObjAddr(SB), NOSPLIT, $0-8
@@ -231,6 +237,7 @@ TEXT ·nativeElemBarrier(SB), NOSPLIT|NOFRAME, $0-0
 	MOVBLZX (R10), R10
 	ORQ nativeCtx_tagHi(DI), R10
 	MOVQ R10, nativeCtx_tagBase(DI)
+	MOVQ nativeCtx_cageBase(DI), R14
 	JMP AX
 
 TEXT ·nativeElemBarrierAddr(SB), NOSPLIT, $0-8

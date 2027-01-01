@@ -216,8 +216,8 @@ func (g *nativeGen) megaRead(miss, ret, indexed, name Label) {
 	a.Op(Test, R8, R8, false)
 	a.Jcc(CondS, g.exit)
 	a.LoadU32(R9, RSI, offObjVals)
-	a.Load(RCX, RDI, ncCageBase)
-	a.LeaIdx(RCX, RCX, R9, 8, 0)
+	base := g.cage(RCX)
+	a.LeaIdx(RCX, base, R9, 8, 0)
 	a.LeaIdx(RCX, RCX, R8, 8, 0)
 	a.Jmp(ret)
 	// None for the shape and the key: the object's own plain data

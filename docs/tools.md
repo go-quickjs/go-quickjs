@@ -995,6 +995,10 @@ figure of memory: such a heap lists its objects, in Go's.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check
 it: two of internal/vm's tests, which count what a collection looks at, stand
 aside then.
+`QJS_TEST_CAGEBASE=1` has internal/vm's tests, in a build with the JIT on
+amd64, ask at each dispatch of a native handler whether the register pinned to
+the base of the engine's heap holds it, and stop the process where it does not
+(docs/register-interpreter.md).
 `QJS_TEST_CHECKRUNS=1` has the test programs of the root package,
 internal/vm, conformance and wasm/wasmjs print as they end what they are
 built of ("test program: ...": the commit, where the build sets

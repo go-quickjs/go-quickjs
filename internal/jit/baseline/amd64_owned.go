@@ -69,6 +69,7 @@ func (c *Compiler) layOwnedCont(k *coldItem) {
 func (c *Compiler) throwPrefix(cont Label) {
 	a := &c.a
 	start := a.Len()
+	c.leave()
 	a.JmpMem(R13, c.l.ExitSlot)
 	a.Nop(throwAt - (a.Len() - start))
 	a.Bind(cont)

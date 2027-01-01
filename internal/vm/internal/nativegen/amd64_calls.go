@@ -128,8 +128,8 @@ func (g *nativeGen) call(method bool) {
 			a.Jcc(CondE, builtinSlow)
 			a.Store(RDI, scr(sE), R8) // arrRef
 			a.Store(RDI, scr(sWin), RSI)
-			a.Load(RCX, RDI, ncCageBase)
-			a.LeaIdx(RSI, RCX, R8, 8, 0) // arrPtr in RSI
+			base := g.cage(RCX)
+			a.LeaIdx(RSI, base, R8, 8, 0) // arrPtr in RSI
 			a.LoadU8(R9, RSI, offHdrKind)
 			a.OpImm(Cmp, R9, int32(ClassArray), false)
 			a.Jcc(CondNE, builtinSlow)
@@ -154,8 +154,8 @@ func (g *nativeGen) call(method bool) {
 			a.LoadU32(R9, RDX, offShapeProto)
 			a.Op(Test, R9, R9, false)
 			a.Jcc(CondE, pDone)
-			a.Load(RAX, RDI, ncCageBase)
-			a.LeaIdx(RCX, RAX, R9, 8, 0)
+			base = g.cage(RAX)
+			a.LeaIdx(RCX, base, R9, 8, 0)
 			a.LoadU8(R9, RCX, offHdrKind)
 			pKindOK := a.NewLabel()
 			a.OpImm(Cmp, R9, int32(ClassObject), false)
@@ -202,8 +202,8 @@ func (g *nativeGen) call(method bool) {
 			a.Op(Test, RDX, RDX, false)
 			a.Jcc(CondE, pushAlloc)
 			a.LoadU32(R8, RSI, offArrLen)
-			a.Load(RCX, RDI, ncCageBase)
-			a.LeaIdx(RCX, RCX, RDX, 8, -heapValueArrayHdrSize) // storePtr in RCX
+			base = g.cage(RCX)
+			a.LeaIdx(RCX, base, RDX, 8, -heapValueArrayHdrSize) // storePtr in RCX
 			a.CmpMem(R8, RCX, offVAAllocCap, false)
 			a.Jcc(CondAE, pushSlow)
 			a.Load(RAX, RDI, scr(sWin))
@@ -248,8 +248,8 @@ func (g *nativeGen) call(method bool) {
 			a.Store(RDX, 0, RAX)
 			// vaRef = (cur - cageBase) >> 3 in RDX.
 			a.MovRR(RDX, RCX)
-			a.Load(RAX, RDI, ncCageBase)
-			a.Op(Sub, RDX, RAX, true)
+			base = g.cage(RAX)
+			a.Op(Sub, RDX, base, true)
 			a.ShiftImm(Shr, RDX, 3, true)
 			vaHdr0 := uint64(heapKindValueArray) | uint64(heapColorYoung|heapFlagLogged)<<8
 			a.MovImm(RAX, vaHdr0)
@@ -298,8 +298,8 @@ func (g *nativeGen) call(method bool) {
 			a.Jcc(CondNE, builtinSlow)
 			a.Op(Test, R8, R8, false)
 			a.Jcc(CondE, builtinSlow)
-			a.Load(RCX, RDI, ncCageBase)
-			a.LeaIdx(RSI, RCX, R8, 8, 0)
+			base = g.cage(RCX)
+			a.LeaIdx(RSI, base, R8, 8, 0)
 			a.LoadU8(R9, RSI, offHdrKind)
 			a.OpImm(Cmp, R9, int32(ClassArray), false)
 			a.Jcc(CondNE, builtinSlow)
@@ -316,7 +316,7 @@ func (g *nativeGen) call(method bool) {
 			a.Op(Test, R8, R8, false)
 			a.Jcc(CondE, builtinSlow)
 			a.OpImm(Sub, R8, 1, false)
-			a.LeaIdx(RCX, RCX, RDX, 8, 0)
+			a.LeaIdx(RCX, base, RDX, 8, 0)
 			a.LoadIdx(R9, RCX, R8, 8, 0)
 			a.CmpMem(R9, RDI, ncHole, true)
 			a.Jcc(CondE, builtinSlow)
@@ -1175,7 +1175,8 @@ func (g *nativeGen) ret(undef bool) {
 // level's context (0 when returning from an interpreter frame). When after !=
 // nil and R9 != 0, it hands off to nativeCtx.levelEnd to pop the bridge entry
 // before continuing at *after (or at state if the bridged level was framed).
-// Preserves R14 (blCont's return address).
+// Preserves R14 (blCont's return address), or has it hold the cage's base
+// (cageReg) where the variant is not the owned one.
 func (g *nativeGen) contIn(after *Label) {
 	a := g.a
 	in := func() {
@@ -1198,9 +1199,22 @@ func (g *nativeGen) contIn(after *Label) {
 		a.MovRR(RDX, R9)
 		a.Load(RDI, RDX, abi.OffNative)
 		in()
-		a.LeaLabel(RCX, state)
+		at := func(l Label) Label { return l }
+		if !g.owned {
+			// The level's code leaves cageReg as Go does.
+			at = func(l Label) Label {
+				from := a.NewLabel()
+				g.outOfLine(func() {
+					a.Bind(from)
+					a.Load(cageReg, RDI, ncCageBase)
+					a.Jmp(l)
+				})
+				return from
+			}
+		}
+		a.LeaLabel(RCX, at(state))
 		a.Store(RDI, scr(sI), RCX)
-		a.LeaLabel(R9, back)
+		a.LeaLabel(R9, at(back))
 		a.JmpMem(RDI, off("nativeCtx.levelEnd"))
 	})
 }
@@ -1399,12 +1413,12 @@ func (g *nativeGen) newW() {
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, slowNew)
 	a.LoadU32(R8, RCX, offECallee)
-	a.Load(RAX, RDI, ncCageBase)
-	a.LeaIdx(R8, RAX, R8, 8, 0)
+	base := g.cage(RAX)
+	a.LeaIdx(R8, base, R8, 8, 0)
 	a.CmpMem(RDX, R8, offHdrAux32, false)
 	a.Jcc(CondNE, slowNew)
 	a.LoadU32(RDX, R8, offObjVals)
-	a.LeaIdx(R8, RAX, RDX, 8, 0)
+	a.LeaIdx(R8, base, RDX, 8, 0)
 	a.LoadS32(RDX, RCX, offEProtoIdx)
 	a.LoadIdx(RDX, R8, RDX, 8, 0)
 	a.LoadU32(R8, R9, offCFProto)
@@ -1450,8 +1464,8 @@ func (g *nativeGen) newW() {
 	a.Store(RSI, 0, RAX)
 	// ref = (cur - cageBase) >> 3 in RSI.
 	a.MovRR(RSI, RCX)
-	a.Load(RAX, RDI, ncCageBase)
-	a.Op(Sub, RSI, RAX, true)
+	base = g.cage(RAX)
+	a.Op(Sub, RSI, base, true)
 	a.ShiftImm(Shr, RSI, 3, true)
 	hdrLo := uint64(heapKindObject) | uint64(heapColorYoung|heapFlagLogged)<<8 | uint64(objExtensible|objInlineProps)<<16
 	a.ShiftImm(Shl, R9, 32, true)
@@ -1513,8 +1527,8 @@ func (g *nativeGen) newW() {
 			a.LoadU32(R9, R9, offShapeRecordID)
 			a.Op(Test, R9, R9, false)
 			a.Jcc(CondE, slowNew)
-			a.Load(RAX, RDI, ncCageBase)
-			a.LeaIdx(RAX, RAX, RDX, 8, 0)
+			base := g.cage(RAX)
+			a.LeaIdx(RAX, base, RDX, 8, 0)
 			a.CmpMem(R9, RAX, offHdrAux32, false)
 			a.Jcc(CondNE, slowNew)
 			a.Bind(skip)
@@ -1629,8 +1643,8 @@ func (g *nativeGen) newW() {
 		a.MovRR(RCX, R9)
 		a.ShiftImm(Shr, RCX, 32, true)
 		a.Jcc(CondNE, slowNew)
-		a.Load(RCX, RDI, ncCageBase)
-		a.LeaIdx(R9, RCX, R9, 8, 0)
+		base := g.cage(RCX)
+		a.LeaIdx(R9, base, R9, 8, 0)
 		a.LoadU16(R9, R9, offHdrAux16)
 		a.Load(RCX, RDI, scr(sV0))
 		a.OpImm(And, R9, int32(objHTMLDDA), false)
@@ -1658,8 +1672,8 @@ func (g *nativeGen) newW() {
 		a.Store(RSI, 0, RAX)
 		// ref = (cur - cageBase) >> 3 in RSI.
 		a.MovRR(RSI, RCX)
-		a.Load(RAX, RDI, ncCageBase)
-		a.Op(Sub, RSI, RAX, true)
+		base = g.cage(RAX)
+		a.Op(Sub, RSI, base, true)
 		a.ShiftImm(Shr, RSI, 3, true)
 		a.ShiftImm(Shl, R9, 32, true)
 		a.MovImm(RAX, hdrLo)

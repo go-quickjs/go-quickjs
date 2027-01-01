@@ -66,6 +66,7 @@ func (g *nativeGen) throwPrefix(cont Label) {
 
 func (g *nativeGen) dispatch() {
 	a := g.a
+	g.leaveOwned()
 	a.Load(RAX, RBX, 0)
 	a.MovZX8(RCX, RAX)
 	a.JmpIdx(R13, RCX, 8, 0)
@@ -290,10 +291,44 @@ func (g *nativeGen) toInt32(dst Reg, x XReg) {
 	a.Jcc(CondE, g.exit)
 }
 
+// cageReg holds the cage's base in every handler but the owned variant's, which
+// have baseline code's way back there (blCont). What enters the handlers from
+// elsewhere sets it: the entry, each return of Go, and baseline code that goes
+// on in a handler. Go has its goroutine's pointer in the register, which every
+// call of Go sets again, as it does after nativeEnter.
+const cageReg = R14
+
+// cage is a register with the cage's base: cageReg, or tmp, which it is loaded
+// into where the code has something else there.
+func (g *nativeGen) cage(tmp Reg) Reg {
+	if !g.owned {
+		return cageReg
+	}
+	g.a.Load(tmp, RDI, ncCageBase)
+	return tmp
+}
+
+// lessCage takes the cage's base off the address in r.
+func (g *nativeGen) lessCage(r Reg) {
+	if g.owned {
+		g.a.OpMem(Sub, r, RDI, ncCageBase, true)
+		return
+	}
+	g.a.Op(Sub, r, cageReg, true)
+}
+
+// leaveOwned loads cageReg, RDI the native context, where the owned variant's
+// code goes on in a handler, which has the base there.
+func (g *nativeGen) leaveOwned() {
+	if g.owned {
+		g.a.Load(cageReg, RDI, ncCageBase)
+	}
+}
+
 // refToPtr converts a zero-extended uint32 heap.Ref in ref into a pointer in dst.
 // tmp must differ from ref.
 func (g *nativeGen) refToPtr(dst, ref, tmp Reg) {
-	g.refToPtrCtx(RDI, dst, ref, tmp)
+	g.a.LeaIdx(dst, g.cage(tmp), ref, 8, 0)
 }
 
 // refToPtrCtx is refToPtr with nativeCtx in ctx.
@@ -327,8 +362,8 @@ func (g *nativeGen) objectOr(ptrDst, refDst, off, tmp Reg, miss Label) {
 	a.OpImm(Cmp, tmp, objTagHigh, false)
 	a.Jcc(CondNE, miss)
 	a.LoadU32Idx(refDst, R12, off, 0)
-	a.Load(ptrDst, RDI, ncCageBase)
-	a.LeaIdx(ptrDst, ptrDst, refDst, 8, 0)
+	base := g.cage(ptrDst)
+	a.LeaIdx(ptrDst, base, refDst, 8, 0)
 }
 
 // objTagHigh is an object Value's high half, its tag; the low half is its
@@ -347,8 +382,8 @@ func (g *nativeGen) objectFromVal(ptrDst, refDst, val Reg, miss Label) {
 	a.OpImm(Cmp, ptrDst, objTagHigh, false)
 	a.Jcc(CondNE, miss)
 	a.MovRR32(refDst, val)
-	a.Load(ptrDst, RDI, ncCageBase)
-	a.LeaIdx(ptrDst, ptrDst, refDst, 8, 0)
+	base := g.cage(ptrDst)
+	a.LeaIdx(ptrDst, base, refDst, 8, 0)
 }
 
 // ptrStore stores Go pointer in RCX into Go-heap slot at RAX with Go's write barrier.
@@ -453,7 +488,7 @@ func (g *nativeGen) layoutBarrier(objPtr, objRef Reg, done Label) {
 	g.late = append(g.late, func() {
 		a.Bind(slow)
 		if objRef == objPtr {
-			a.OpMem(Sub, objRef, RDI, ncCageBase, true)
+			g.lessCage(objRef)
 			a.ShiftImm(Shr, objRef, 3, true)
 		}
 		g.callRememberObj(objRef, done)
@@ -482,7 +517,7 @@ func (g *nativeGen) propBarrier(objPtr, idx, val, tmp Reg, done Label) {
 		a.OpImm(Cmp, tmp, int32(heapRefPrefix), false)
 		a.Jcc(CondNE, done)
 		a.MovRR(tmp, objPtr)
-		a.OpMem(Sub, tmp, RDI, ncCageBase, true)
+		g.lessCage(tmp)
 		a.ShiftImm(Shr, tmp, 3, true)
 		g.callRememberObj(tmp, done)
 		a.Bind(ool)
@@ -502,7 +537,7 @@ func (g *nativeGen) propBarrier(objPtr, idx, val, tmp Reg, done Label) {
 		a.TestMem8(objPtr, offHdrFlags, heapFlagLogged)
 		a.Jcc(CondNE, done)
 		a.MovRR(tmp, objPtr)
-		a.OpMem(Sub, tmp, RDI, ncCageBase, true)
+		g.lessCage(tmp)
 		a.ShiftImm(Shr, tmp, 3, true)
 		g.callRememberObj(tmp, done)
 		a.Bind(carded)
@@ -545,17 +580,17 @@ func (g *nativeGen) elemBarrier(storePtr, storeRef, idx, val, tmp Reg, done Labe
 func (g *nativeGen) upvalSlot(slotDst, cellPtrDst, cellRefDst, idx Reg) {
 	a := g.a
 	a.LoadU32(cellPtrDst, R12, 0)
-	a.Load(slotDst, RDI, ncCageBase)
-	a.LeaIdx(cellPtrDst, slotDst, cellPtrDst, 8, 0)
+	base := g.cage(slotDst)
+	a.LeaIdx(cellPtrDst, base, cellPtrDst, 8, 0)
 	a.LeaIdx(cellPtrDst, cellPtrDst, idx, 4, heap.FunctionHdrSize)
 	a.LoadU32(cellRefDst, cellPtrDst, 0)
 	a.Op(Test, cellRefDst, cellRefDst, false)
 	a.Jcc(CondE, g.exit)
-	a.LeaIdx(cellPtrDst, slotDst, cellRefDst, 8, 0)
+	a.LeaIdx(cellPtrDst, base, cellRefDst, 8, 0)
 	a.LoadU32(slotDst, cellPtrDst, offHdrAux32)
-	a.Load(cellPtrDst, RDI, ncCageBase)
-	a.LeaIdx(slotDst, cellPtrDst, slotDst, 8, 0)
-	a.LeaIdx(cellPtrDst, cellPtrDst, cellRefDst, 8, 0)
+	base = g.cage(cellPtrDst)
+	a.LeaIdx(slotDst, base, slotDst, 8, 0)
+	a.LeaIdx(cellPtrDst, base, cellRefDst, 8, 0)
 }
 
 // site puts &ic[C] in dst. Code that has a site runs with its function's
@@ -579,9 +614,9 @@ func (g *nativeGen) ownSlot(slotDst, objPtr Reg, miss Label) {
 	a.Jcc(CondNE, miss)
 	a.LoadU32(R8, objPtr, offObjVals)
 	a.LoadS32(R9, RCX, offPCIdx)
-	a.Load(slotDst, RDI, ncCageBase)
+	base := g.cage(slotDst)
 	a.Op(Add, R8, R9, true)
-	a.LeaIdx(slotDst, slotDst, R8, 8, 0)
+	a.LeaIdx(slotDst, base, R8, 8, 0)
 }
 
 // readSlot resolves a property read at site RCX on objPtr (RSI), putting the
@@ -608,9 +643,9 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 	a.Jcc(CondNE, miss)
 	a.LoadU32(R8, objPtr, offObjVals)
 	a.LoadS32(R9, RCX, offPCIdx)
-	a.Load(RCX, RDI, ncCageBase)
+	base := g.cage(RCX)
 	a.Op(Add, R8, R9, true)
-	a.LeaIdx(RCX, RCX, R8, 8, 0)
+	a.LeaIdx(RCX, base, R8, 8, 0)
 
 	g.late = append(g.late, func() {
 		// Check primary entry (may be prototype read) or poly entries.
@@ -708,8 +743,8 @@ func (g *nativeGen) readSlotOr(objPtr Reg, onMiss Label) {
 		a.Op(Test, R9, R9, false)
 		a.Jcc(CondS, onMiss)
 		a.LoadU32(R8, RDX, offObjVals)
-		a.Load(RCX, RDI, ncCageBase)
-		a.LeaIdx(RCX, RCX, R8, 8, 0)
+		base := g.cage(RCX)
+		a.LeaIdx(RCX, base, R8, 8, 0)
 		a.LeaIdx(RCX, RCX, R9, 8, 0)
 		a.Jmp(hit)
 	})
@@ -993,15 +1028,15 @@ func (g *nativeGen) stepCmp(kind int, cond Cond, dec bool) {
 		g.decB(RCX)
 		a.ShiftImm(Shr, RCX, 3, true)
 		a.LoadU32(R8, R12, 0)
-		a.Load(RSI, RDI, ncCageBase)
-		a.LeaIdx(R8, RSI, R8, 8, 0)
+		base := g.cage(RSI)
+		a.LeaIdx(R8, base, R8, 8, 0)
 		a.LeaIdx(R8, R8, RCX, 4, heap.FunctionHdrSize)
 		a.LoadU32(R9, R8, 0)
 		a.Op(Test, R9, R9, false)
 		a.Jcc(CondE, partner)
-		a.LeaIdx(R8, RSI, R9, 8, 0)
+		a.LeaIdx(R8, base, R9, 8, 0)
 		a.LoadU32(R9, R8, offHdrAux32)
-		a.LeaIdx(RSI, RSI, R9, 8, 0)
+		a.LeaIdx(RSI, base, R9, 8, 0)
 		a.Load(R9, RSI, 0)
 		a.Op(Cmp, R9, R10, true)
 		a.Jcc(CondAE, partner)
@@ -1081,9 +1116,9 @@ func (g *nativeGen) strictEq(jumpIfEq bool) {
 	a.Bind(strCmp)
 	a.MovRR32(R9, R9)
 	a.MovRR32(R8, R8)
-	a.Load(RCX, RDI, ncCageBase)
-	a.LeaIdx(R9, RCX, R9, 8, 0)
-	a.LeaIdx(R8, RCX, R8, 8, 0)
+	base := g.cage(RCX)
+	a.LeaIdx(R9, base, R9, 8, 0)
+	a.LeaIdx(R8, base, R8, 8, 0)
 	a.LoadU32(RCX, R9, offStrLength)
 	a.CmpMem(RCX, R8, offStrLength, false)
 	a.Jcc(CondNE, ne)

@@ -80,8 +80,8 @@ func (g *nativeGen) keyedStore() {
 	a.LoadIdx(R9, R12, RDX, 1, 0) // val in R9
 	a.LoadS32(R8, RCX, offPCIdx)  // idx in R8
 	a.LoadU32(RCX, RSI, offObjVals)
-	a.Load(RAX, RDI, ncCageBase)
-	a.LeaIdx(RCX, RAX, RCX, 8, 0)
+	base := g.cage(RAX)
+	a.LeaIdx(RCX, base, RCX, 8, 0)
 	a.StoreIdx(RCX, R8, 8, 0, R9)
 	g.propBarrier(RSI, R8, R9, RCX, done)
 	a.Bind(done)
@@ -158,8 +158,8 @@ func (g *nativeGen) inIndex() {
 	a.CmpMem(R8, RSI, offArrLen, false)
 	a.Jcc(CondAE, noElems)
 	a.LoadU32(R9, RSI, offArrElems)
-	a.Load(RDX, RDI, ncCageBase)
-	a.LeaIdx(RDX, RDX, R9, 8, 0)
+	base := g.cage(RDX)
+	a.LeaIdx(RDX, base, R9, 8, 0)
 	a.LoadIdx(R9, RDX, R8, 8, 0)
 	a.CmpMem(R9, RDI, ncHole, true)
 	a.Jcc(CondNE, yes)

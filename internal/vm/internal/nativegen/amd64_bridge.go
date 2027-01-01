@@ -907,6 +907,7 @@ func (g *nativeGen) levelFrame(failEarly Label) {
 	// RDI the native context, R10 the barrier's flag, as ptrTo takes them.
 	a.MovRR(RDI, R10)
 	g.tagRefresh()
+	a.Load(cageReg, RDI, ncCageBase)
 	// The frame's closure, the level's: its callee's, the window's
 	// register 0, which a construction's or a level that keeps its
 	// arguments never gives up (bridgeIn's TailFrame).
@@ -1595,6 +1596,7 @@ func (g *nativeGen) jitSetUp() {
 	a.Store(RDI, ncBudget, R11)
 	a.Load(R13, RDI, ncTable)
 	g.tagRefresh()
+	a.Load(cageReg, RDI, ncCageBase)
 }
 
 // jitRestore puts back what jitSetUp raised and kept, RDI the native
