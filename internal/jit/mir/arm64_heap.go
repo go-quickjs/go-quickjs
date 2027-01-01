@@ -1167,25 +1167,26 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 	default:
 		mono := fixedPropertyWrite(v)
 		inside := mono && c.insideDep(uintptr(v.Const.Bits))
+		var base arm64.Reg
 		var disp int32
 		if v.Type == ssa.Bool {
-			disp = c.property(v, a64GuardLabel(c, miss))
+			base, disp = c.property(v, a64GuardLabel(c, miss))
 		} else {
-			disp = c.property(v, guard)
+			base, disp = c.property(v, guard)
 		}
 		storeAt := func(w arm64.Reg) {
 			if disp == 0 || (disp > 0 && disp <= 32760 && disp%8 == 0) {
-				c.a.Store(a64A, disp, w)
+				c.a.Store(base, disp, w)
 				return
 			}
-			c.a.AddImm(a64B, a64A, int64(disp), true)
+			c.a.AddImm(a64B, base, int64(disp), true)
 			c.a.Store(a64B, 0, w)
 		}
 		// Store the integer's double straight from the FP register.
 		if noRef && !c.enc.CheckRefs && c.isLazy(x) && disp >= 0 && disp <= 32760 && disp%8 == 0 {
 			if n := i32Boxed(x); n != nil {
 				c.a.Scvtf(a64F1, c.gpr(n, a64C), false)
-				c.a.StoreF(a64A, disp, a64F1)
+				c.a.StoreF(base, disp, a64F1)
 				break
 			}
 		}
@@ -1196,15 +1197,15 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			break
 		}
 		if inside {
-			// property() left ownerPtr in a64A and disp = ObjectRoom + slot*8.
+			// The base is the owner and disp = ObjectRoom + slot*8.
 			storeAt(w)
 			tell, done := c.a.NewLabel(), c.a.NewLabel()
 			// A young or already remembered owner needs no barrier,
 			// whatever word the store put in it.
-			c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
+			c.a.LoadU8(a64B, base, c.enc.HeaderFlags)
 			c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
 			c.a.BCond(arm64.EQ, tell)
-			c.addCold(a64Cold{kind: a64ColdInlineBarrier, r: w, l0: tell, l1: done})
+			c.addCold(a64Cold{kind: a64ColdInlineBarrier, r: w, i0: int32(base), l0: tell, l1: done})
 			c.a.Bind(done)
 			break
 		}
@@ -1215,7 +1216,12 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
 			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
 			c.a.BCond(arm64.NE, done)
-			c.heapPropBarrierNoTag(c.gpr(v.Args[0], a64D), int32(v.Index), arm64.ZR)
+			owner := c.gpr(v.Args[0], a64D)
+			if v.Args[0].Op == ssa.OpObjectOf && c.useFlags[v.Args[0].ID]&receiverAddr != 0 {
+				c.ptrToRef(a64D, owner)
+				owner = a64D
+			}
+			c.heapPropBarrierNoTag(owner, int32(v.Index), arm64.ZR)
 			c.a.Bind(done)
 			break
 		}

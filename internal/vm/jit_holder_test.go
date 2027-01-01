@@ -695,3 +695,28 @@ func TestJITReceiverSlots(t *testing.T) {
 	jitCallForTest(t, both.jit, "update(1, a, b).n + a.n", 4010)
 	jitCallForTest(t, both.jit, "a.more = 1; update(1, a, {n: 11}).n + a.n", 4016)
 }
+
+// The same store updates an existing slot and adds it to a fresh
+// object. The transition needs the receiver's Ref even when a read
+// just used the address of the object.
+func TestJITReceiverTransition(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, `
+		const old = {n: 5, added: null}, x = {n: 7}
+		function work(n) {
+			let sum = 0
+			for (let i = 0; i < n; i++) {
+				let o = i & 1 ? old : {n: 3}
+				let a = o.n
+				o.added = x
+				sum += a + o.added.n
+			}
+			return sum
+		}
+	`)
+	both.agree(t, "work(2000)", "work(2000)")
+	jitNativeForTest(t, both.jit, "work")
+	jitCallForTest(t, both.jit, "work(6)", 66)
+	jitCallForTest(t, both.jit, "delete old.added; work(6)", 66)
+}

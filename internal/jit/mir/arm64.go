@@ -52,6 +52,7 @@ type a64Compiler struct {
 	// popEmpty and popEmptyUsed are amd64's.
 	popEmpty     arm64.Label
 	popEmptyUsed bool
+	pairBase     arm64.Reg // base of the last paired property load
 	// consts are the words every context holds (abi.Context's Consts).
 	consts  [abi.NumConsts]uint64
 	labels  []arm64.Label // by block ID
@@ -1045,7 +1046,11 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf:
 		base, off := c.slotAddr(v.Args[0].Aux, dst)
 		c.a.Load(dst, base, off)
-		c.a.AndImm(dst, dst, 0xFFFFFFFF, true)
+		if c.useFlags[v.ID]&receiverAddr != 0 {
+			c.refToPtr(dst, dst)
+		} else {
+			c.a.AndImm(dst, dst, 0xFFFFFFFF, true)
+		}
 	case ssa.OpConstCell:
 		c.movImm(dst, v.Const.Bits)
 	case ssa.OpLocalCell:
@@ -1504,7 +1509,7 @@ func (c *a64Compiler) returnFast(x *ssa.Value) bool {
 	if paired {
 		// Both paths need the value.
 		off = c.pairAt
-		c.a.Load(a64RetNum, a64A, off+c.enc.NumOffset)
+		c.a.Load(a64RetNum, c.pairBase, off+c.enc.NumOffset)
 		if tail := x.Block.Values; tail[len(tail)-1].Op == ssa.OpCheckInit {
 			check := tail[len(tail)-1]
 			c.movImm(a64B, c.enc.Uninitialized)
@@ -1900,7 +1905,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.FMovToF(a64F2, tw)
 		c.typedWrite(it.v, it.l1, it.l2, again, true, false, false)
 	case a64ColdInlineBarrier:
-		// The owner in a64A was not logged. Only a reference
+		// The owner in i0 was not logged. Only a reference
 		// stored in it needs the collector told of the owner.
 		c.a.Bind(it.l0)
 		// Sign-extend the prefix so the comparison with 0xfff9
@@ -1908,7 +1913,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.ShiftImm(arm64.Asr, a64B, it.r, 48, true)
 		c.a.CmpImm(a64B, int64(int16(c.enc.HeapRefPrefix)), true)
 		c.a.BCond(arm64.NE, it.l1)
-		c.ptrToRef(a64C, a64A)
+		c.ptrToRef(a64C, arm64.Reg(it.i0))
 		c.heapRememberObjTo(it.l1)
 	case a64ColdElemStoreBarrier:
 		// As amd64's: the element's address in a64A.
@@ -4277,13 +4282,15 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 
 func (c *a64Compiler) objectOf(v *ssa.Value, dst arm64.Reg, guard a64Guard) bool {
 	w := c.gpr(v.Args[0], a64A)
-	if v.Known || c.useFlags[v.ID]&knownTag != 0 {
-		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
-		return true
+	if !v.Known && c.useFlags[v.ID]&knownTag == 0 {
+		c.heapCmpTag(w, a64B, c.enc.TagObject)
+		guard.jump(arm64.NE)
 	}
-	c.heapCmpTag(w, a64B, c.enc.TagObject)
-	guard.jump(arm64.NE)
-	c.a.AndImm(dst, w, 0xFFFFFFFF, true)
+	if c.useFlags[v.ID]&receiverAddr != 0 {
+		c.refToPtr(dst, w)
+	} else {
+		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
+	}
 	return true
 }
 
@@ -5503,27 +5510,36 @@ func (c *a64Compiler) clearWords(base arm64.Reg, off, n int32) {
 	}
 }
 
-// property finds the property a property operation names and leaves the
-// address of its value in A, as amd64's does: any other shape searched at
-// a megamorphic site, failing at any other. It uses B, C and D.
-// Its result is the displacement of the slot from A.
-func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
+// propertyBase returns the address of a property's receiver. A
+// receiver used only by fixed property accesses can keep it from
+// its object guard. Other uses need the compressed Ref.
+func (c *a64Compiler) propertyBase(obj *ssa.Value, scratch arm64.Reg) arm64.Reg {
+	p := c.gpr(obj, scratch)
+	if c.useFlags[obj.ID]&receiverAddr != 0 && obj.Op == ssa.OpObjectOf {
+		return p
+	}
+	c.refToPtr(scratch, p)
+	return scratch
+}
+
+// property returns the base register and displacement of the slot.
+// An own slot in the object uses the receiver's register directly.
+// An unpaired cell or a search leaves the whole address in a64A.
+func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) (arm64.Reg, int32) {
 	if v.Holders() != nil || len(v.Cases()) != 0 {
 		index, disp := c.holderSlot(v)
 		c.holder(v, index, guard)
-		return disp
+		return a64A, disp
 	}
 	found := c.a.NewLabel()
 	if v.Const.Bits != 0 {
-		// As amd64's: the shape the site knows inline, unless an earlier
-		// operation checked it (ssa.Value's Known); any other out of line.
+		base := a64A
 		if c.useFlags[v.Args[0].ID]&directReceiver == 0 {
-			p := c.gpr(v.Args[0], a64A)
-			c.refToPtr(a64A, p)
+			base = c.propertyBase(v.Args[0], a64A)
 		}
 		if !v.Known {
 			scan := c.a.NewLabel()
-			c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
+			c.a.LoadU32(a64B, base, c.enc.HeaderAux32)
 			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
 				c.a.CmpImm(a64B, int64(id), false)
 				if !v.Megamorphic() {
@@ -5556,29 +5572,29 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
 			if slot {
 				c.a.Bind(found)
-				return at
+				return base, at
 			}
-			c.a.AddImm(a64A, a64A, int64(at), true)
+			c.a.AddImm(a64A, base, int64(at), true)
 			c.a.Bind(found)
-			return 0
+			return a64A, 0
 		}
-		c.heapObjPropsPtr(a64A, a64A)
+		c.heapObjPropsPtr(a64A, base)
 		if slot {
 			c.a.Bind(found)
-			return int32(v.Index) * c.enc.ValueSize
+			return a64A, int32(v.Index) * c.enc.ValueSize
 		}
 		if v.Index != 0 {
 			c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
 		}
 		c.a.Bind(found)
-		return 0
+		return a64A, 0
 	}
 	if !v.Megamorphic() && !v.Scans() {
 		// As amd64's: every receiver fails.
 		c.a.Cmp(a64B, a64B, true)
 		guard.jump(arm64.EQ)
 		c.a.Bind(found)
-		return 0
+		return a64A, 0
 	}
 	if c.looksForNames(v) {
 		// As amd64's: a function's own name inline.
@@ -5590,7 +5606,7 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 		c.scan(v, guard, found, 0)
 	}
 	c.a.Bind(found)
-	return 0
+	return a64A, 0
 }
 
 // ownName is amd64's: the name's address in A. It uses B, C and D.
@@ -12948,9 +12964,8 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 			guard.jump(arm64.NE)
 		}
 	}
-	p := c.gpr(v.Args[0], a64A)
-	c.refToPtr(a64D, p)
-	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
+	receiver := c.propertyBase(v.Args[0], a64D)
+	c.a.LoadU32(a64B, receiver, c.enc.HeaderAux32)
 	var prevSlot uint64
 	for i := 0; i <= len(cases); i++ {
 		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table, Method: first.Method}
@@ -13020,9 +13035,9 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 		}
 		if k.Holders[0].Object == 0 {
 			if c.insideDep(k.Shape) {
-				c.a.AddImm(a64A, a64D, int64(c.enc.ObjectRoom+k.Index*c.enc.ValueSize), true)
+				c.a.AddImm(a64A, receiver, int64(c.enc.ObjectRoom+k.Index*c.enc.ValueSize), true)
 			} else {
-				c.heapObjPropsPtr(a64A, a64D)
+				c.heapObjPropsPtr(a64A, receiver)
 				if k.Index != 0 {
 					c.a.AddImm(a64A, a64A, int64(k.Index*c.enc.ValueSize), true)
 				}
@@ -14960,7 +14975,7 @@ func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, in
 // object at D, as amd64's does.
 func (c *a64Compiler) stringPropAt(v *ssa.Value) {
 	c.heapObjPropsPtr(a64A, a64D)
-	c.pairAt = int32(v.Index) * c.enc.ValueSize
+	c.pairBase, c.pairAt = a64A, int32(v.Index)*c.enc.ValueSize
 	if !c.pairedCell(v) {
 		c.a.AddImm(a64A, a64A, int64(c.pairAt), true)
 		c.setG(v, a64A)
@@ -15058,9 +15073,9 @@ func (c *a64Compiler) freshCell(array *ssa.Value, fail a64Guard) {
 	c.a.AddLsl(a64A, a64B, a64A, 3)
 }
 
-// numberCell checks the word at A's cell is a number, into B.
-func (c *a64Compiler) numberCell(guard a64Guard, disp int32) {
-	c.a.Load(a64B, a64A, disp+c.enc.NumOffset)
+// numberCell loads the word into B and checks that it is a number.
+func (c *a64Compiler) numberCell(guard a64Guard, base arm64.Reg, disp int32) {
+	c.a.Load(a64B, base, disp+c.enc.NumOffset)
 	c.movImm(a64C, abi.NumberLimit)
 	c.a.Cmp(a64B, a64C, true)
 	guard.jump(arm64.HS)
@@ -15551,8 +15566,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.Cmp(a64C, a64B, true)
 		guard.jump(arm64.NE)
 	case ssa.OpPropRead:
-		disp := c.property(v, c.guardFor(v))
-		c.numberCell(guard, disp)
+		base, disp := c.property(v, c.guardFor(v))
+		c.numberCell(guard, base, disp)
 		d := c.fdst(v)
 		c.a.FMovToF(d, a64B)
 		c.setF(v, d)
@@ -15580,7 +15595,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(a64Cold{kind: a64ColdPropNone, l0: none, l1: found})
 			break
 		}
-		c.pairAt = c.property(v, c.guardFor(v))
+		c.pairBase, c.pairAt = c.property(v, c.guardFor(v))
 		if !c.pairedCell(v) {
 			c.setG(v, a64A)
 		}
@@ -15796,7 +15811,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			} else if c.useFlags[cell.ID]&indexedTable != 0 {
 				c.a.LoadIdx(d, a64Cage, a64A, true)
 			} else {
-				c.a.Load(d, a64A, c.pairAt+c.enc.NumOffset)
+				c.a.Load(d, c.pairBase, c.pairAt+c.enc.NumOffset)
 			}
 			c.setG(v, d)
 			break

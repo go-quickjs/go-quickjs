@@ -76,7 +76,7 @@ type core struct {
 	// original frame slot.
 	useFlags []byte
 	// pairAt is where the value of the property whose guard was emitted last
-	// lies from scratch register A (pairedCell).
+	// lies from pairBase (pairedCell).
 	pairAt int32
 	// intOther counts uses that cannot run a conversion in scratch.
 	intOther []int32
@@ -2088,6 +2088,12 @@ const afterAddition = indexedTable
 // readSlot marks an ElemWrite whose read already checked the slot.
 const readSlot = indexedTable
 
+// needsRef marks an ObjectOf with a use other than a receiver of
+// a fixed property access. receiverAddr marks the ones arm64 can
+// keep as addresses. Both bits are otherwise used on property cells.
+const needsRef = indexedTable
+const receiverAddr = methodWord
+
 // findLazy marks values that need no location of their own.
 //
 // Count ordinary uses exactly. Each test below asks whether a particular
@@ -2166,6 +2172,10 @@ func (c *core) findLazy() error {
 					if flags[id]&lazyUsed != 0 {
 						flags[id] |= reusedLoad
 					}
+				case ssa.OpObjectOf:
+					if !c.localAMD64 && !addressUse(v, a) {
+						flags[id] |= needsRef
+					}
 				case ssa.OpLoadSlot:
 					// An unbox in the entry block or its chain before
 					// the first frame write reads the slot directly.
@@ -2198,6 +2208,9 @@ func (c *core) findLazy() error {
 			uses[cid]++
 			if b.Kind != ssa.BlockReturn {
 				flags[cid] |= lazyUsed
+			}
+			if b.Control.Op == ssa.OpObjectOf {
+				flags[cid] |= needsRef
 			}
 			if b.Control.Op == ssa.OpLoadCell {
 				flags[cid] |= reusedLoad
@@ -2281,6 +2294,9 @@ func (c *core) findLazy() error {
 							flags[v.ID] |= knownTag
 						}
 					}
+				}
+				if !c.localAMD64 && uses[v.ID] > 1 && v.Index == 0 && flags[v.ID]&needsRef == 0 {
+					flags[v.ID] |= receiverAddr
 				}
 				// Which object it is asks its value's word alone.
 				if v.Index == 0 && uses[v.ID] == 1 && i+1 < len(b.Values) && c.enc.TagObject != 0 {
@@ -2491,6 +2507,20 @@ func tableCases(v *ssa.Value, tag uint64) byte {
 	return indexedTable
 }
 
+// addressUse reports whether v takes obj through propertyBase.
+// A miss that searches the object, a transition and a call to Go
+// can all need the original Ref.
+func addressUse(v, obj *ssa.Value) bool {
+	switch v.Op {
+	case ssa.OpPropCell, ssa.OpPropRead:
+		return v.Args[0] == obj && v.Const.Bits != 0 && !v.Tries() && !v.Megamorphic()
+	case ssa.OpPropWrite:
+		return v.Args[0] == obj && !v.Global && !v.Upvalue &&
+			v.Add() == nil && len(v.Adds()) == 0 && fixedPropertyWrite(v)
+	}
+	return false
+}
+
 // fixedPropertyWrite reports whether the store and its barrier know the
 // slot. Operands after the receiver and value are live cells a store
 // may overwrite. They say nothing about the receiver's shape.
@@ -2512,7 +2542,7 @@ func (c *core) holderSlot(v *ssa.Value) (index, disp int32) {
 }
 
 // pairedCell reports whether a property's guard leaves its cell to the load
-// that follows it: where the value is, from scratch register A, is pairAt.
+// that follows it, at pairAt from pairBase.
 func (c *core) pairedCell(cell *ssa.Value) bool {
 	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpHolderCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
 }
@@ -9062,7 +9092,7 @@ func (c *core) goArgOf(x *ssa.Value) (abi.GoCallArg, bool) {
 }
 
 // isRawHeapRef reports whether v is a guarded object, which a register or a
-// spill slot holds without a tag: its Ref, or on amd64 its address
+// spill slot holds without a tag: its Ref or its address
 // (heapObject). Any other ssa.Ptr is typed code's heap's base or length.
 func isRawHeapRef(v *ssa.Value) bool {
 	if v == nil || v.Type != ssa.Ptr {
