@@ -15,7 +15,10 @@
 // (Intel's LBR, AMD's from Zen 4 on). The addresses are those of -at's
 // symbols, which may be a Windows build of the same sources: its pads differ,
 // its code does not. The count tells loops that fit from loops that do not; by
-// how much more a loop decodes it does not say.
+// how much more a loop decodes it does not say. Nor does a loop that fits take
+// the same time everywhere: generator_next, with the same instructions, was 22
+// and 9 % slower at two placements where sets of its were overfull; at two where
+// none was it was level at one, and still 7 % slower at the other.
 //
 //	go build -o /tmp/v8bench ./internal/cmd/v8bench
 //	GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench

@@ -816,6 +816,14 @@ change is to overfill a set; its `-pads`, which nops would empty the ones
 there are, worth putting in only for code that is final. nativegen's
 `linesBefore` has those in use.
 
+`-native` leaves out a loop that runs Go code for more than a tenth of its
+instructions, and such a loop can suffer as much. Ask for it by name (`-rows`)
+when it is slower with no more instructions, at the addresses of the files that
+were timed. generator_next was 22 and 9 % slower at two placements where its
+loop had overfull sets, and with nops that emptied them level at one and 7 %
+slower at the other: the sets were the larger part of it, and what the rest is
+they do not say.
+
 ## Builds and the machine
 
 - **Build both sides in the same checkout.** A base built in another

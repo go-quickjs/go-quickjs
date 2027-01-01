@@ -25,6 +25,11 @@ import (
 // that can hold a name. It does not see
 //   - a write through a pointer to a plain value or word (*p = v), which has no field;
 //   - whether what is told is what was written to, and not another of its kind;
+//   - a name left in what died together with the object it names: it was written, and
+//     told of, while both lived, and no sweep of the holder comes after. A template so
+//     kept a dead function (someFn). A record clears such a field as it dies
+//     (templateRecord's KillRecord), and a checked heap panics where a dead template is
+//     given a record again (checkRevived);
 //   - what native code writes. Of that, what goes into a pool is listed here with how
 //     it is told, by the functions that emit it (nativePools, held by
 //     TestNativeCodesPools): a routine or a lowering that gives an object back goes

@@ -1804,6 +1804,14 @@ Go's `ObjectBarrier` and `ElementBarrier`
 ([barrier.go](../internal/heap/barrier.go)), the handlers' and the compilers'
 follow these listings, and there are no others (`TestHeapElementBarrierCards`).
 
+Beside a heap of Go's, whose barrier is one test of a flag that all stores
+share, the interpreter's store of an object takes 0.7 instructions more into a
+property (43.9 for 43.2, `prop_write_object`) and 2.3 more into an array's
+element (54.5 for 52.2, `array_write_object`), and in each one jump more is
+taken, to the test of the owner's bit. Only a store of a reference to the heap
+pays that: 37 % of the values stored in properties by Web Tooling, 24 % by the
+V8 suite and 11 % by Octane.
+
 1. **No safepoint lies between a store and its barrier.**
 2. **The object that holds the slot is logged.** A named or symbol property, a
    new `vals` or `elems`, a prototype or a payload: the object. An indexed
@@ -1952,6 +1960,38 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   system take pages and give them back.
 
 (`TestHeapCollectionTriggers`)
+
+**What that comes to**, in the peak of the Web Tooling Benchmark without the
+JIT, marked in steps, five runs of each tool in a process of four CPUs on
+linux/amd64, against the engine at `6bca8126b`, whose objects were Go's. Each
+tool alone peaks 10 to 27% lower; only all 18 in turn, in one runtime, peak 2 to
+6% higher, by the blocks kept empty for the next round of allocation:
+
+| Peak, resident MB (medians) | Go's objects | This heap |
+|---|---:|---:|
+| typescript alone, the largest | 516 | 467 |
+| jshint alone | 516 | 435 |
+| acorn alone | 526 | 434 |
+| all 18 in turn | 660 | 673 |
+
+What the last row is made of, each line a median of its own over six runs:
+
+| At the peak, MB | Go's objects | This heap |
+|---|---:|---:|
+| Go's heap, alive at its last cycle | 292 | 204 |
+| allocated there since, or dead | 261 | 112 |
+| free there, in spans and in pages | 72 | 81 |
+| lines with something alive | | 90 |
+| the free parts of the blocks those are in | | 60 |
+| blocks kept empty | | 67 |
+| large objects | | 13 |
+| large memory kept for the next | | 14 |
+
+Most rounds use all but some megabytes of the empty blocks again before the next
+major collection. The last ones, where the peak lies, collect for Go's heap and
+use hardly any; but to keep no more than the last two rounds took, and to give the
+rest back block by block, lowered the peak by 3 MB of 625, less than it differs
+from run to run.
 
 ### What a heap keeps when nobody calls it
 
@@ -2715,6 +2755,27 @@ longer drives. Four things go by its cycles all the same, and package
   It asks for the cycle as it ends, before more dies. So one heap collects for
   a cycle, of however many; an idle or a small one never does, and with
   `GOGC=off` none (`TestMajorBeforeGoCycle`, `TestMajorsForGo`).
+
+  Octane's CodeLoad pays for it most: it evaluates two programs a run, so that
+  Go's collector runs often and a collection of this heap with it. 300 runs with the
+  JIT on a Threadripper PRO 9985WX, ms a run, medians of 9:
+
+  | | wall | CPU | peak | majors | Go's cycles |
+  |---|---|---|---|---|---|
+  | the engine on Go's heap | 4.74 | 6.34 | 615 MB | 0 | 12 |
+  | now | 5.33 | 7.39 | 314 MB | 18 | 25 |
+  | without these collections | 5.14 | 6.51 | 408 MB | 15 | 16 |
+
+  On a Ryzen 5 3600, 100 runs take 7.86 ms each on Go's heap and 8.96 now, with
+  363 and 198 MB at the peak. On the script's thread the difference is the
+  collections and little else, 2.6 of 28.2 M cycles a run, and no part of them
+  stands out: tracing the templates takes 0.24, the sweep of their caches 0.15,
+  the look ahead 0.36, letting go of the trees 0.13, minor collections 0.74. Tried,
+  and of no use there: records that count once towards a minor collection, not
+  twice (a tenth fewer instructions in the collections and as many cycles); a growth
+  of an eighth or a quarter of what Go has alive, not a sixteenth (as many
+  collections); the trees let go of as a cycle comes near and the collection later
+  (265 MB, 4% more CPU time, the wall time the same).
 - **Runtimes dropped without `Close`.** One has a few hundred KB on Go's heap,
   however much its own holds, so that Go's goal may be hundreds of them away.
   What the engine heaps have come to hold since Go's last cycle -- blocks that
