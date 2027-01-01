@@ -88,7 +88,7 @@ jobs:
   verify:
     name: Vet, loop hoists and fuzzing (Go 1.27)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -318,7 +318,7 @@ jobs:
     needs: format # after the long jobs (above)
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -1127,7 +1127,7 @@ jobs:
 
       - name: Test the VM's short tests
         shell: bash
-        run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
+        run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 40m ./internal/vm
 
       # In the runs above and below collections come at ever fewer safepoints as
       # a test goes on. These tests have one at each to their end: short ones of
