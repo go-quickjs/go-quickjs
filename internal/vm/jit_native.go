@@ -6770,7 +6770,7 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 		err = r.linkClass(a, b)
 	} else if w.Op() == bytecode.RIterClose {
 		method := r.jitIterReturn(a)
-		err = r.closeCursor(a)
+		err = r.closeCursor(a, r.cursorOf(a))
 		if err == nil && method.IsObject() && !run.e.invalid {
 			r.jitRegCallSeen(f, run.c, run.e, rpc, method)
 		}

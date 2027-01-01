@@ -125,3 +125,73 @@ func TestTreeMapIterAsInterpreter(t *testing.T) {
 		r.Close()
 	}
 }
+
+// cursorOf, which asks for an object's class and not for its payload's type,
+// finds the state that the type says, in each cursor there is: over an array, a
+// generator, a Map's iterator and any other, of a loop over keys, and in one
+// released. What is no cursor has none, and neither has an object's element
+// record, which is of the class: cursorOf tells it by its value's tag, cursorAny
+// by its payload.
+func TestCursorOfEveryKind(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	sc := r.heap.OpenHandleScope()
+	defer r.heap.CloseHandleScope(sc)
+	run := func(src string) Value {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if v.IsHeapRef() {
+			r.heap.PinValue(v.HeapValue())
+		}
+		return v
+	}
+	for _, tt := range []struct {
+		src   string
+		start func(Value) (Value, error)
+		forIn bool
+	}{
+		{`[1, 2]`, r.startForOf, false},
+		{`(function* () { yield 1 })()`, r.startForOf, false},
+		{`new Map([[1, 2]])`, r.startForOf, false},
+		{`({ [Symbol.iterator]() { return { next() { return { done: true } } } } })`, r.startForOf, false},
+		{`'ab'`, r.startForOf, false},
+		{`({ a: 1, b: 2 })`, r.startForIn, true},
+		{`[1, 2]`, r.startForIn, true},
+		{`null`, r.startForIn, true},
+	} {
+		cur, err := tt.start(run(tt.src))
+		if err != nil {
+			t.Fatalf("%s: %v", tt.src, err)
+		}
+		r.heap.PinValue(cur.HeapValue())
+		for _, released := range []bool{false, true} {
+			if released {
+				r.loopEnded(cur)
+			}
+			st := r.cursorOf(cur)
+			if st == nil || st != r.cursorAny(cur) || st.forIn != tt.forIn || st.released != released {
+				t.Errorf("a cursor of %s, released %v: %p, its payload's type says %p", tt.src, released, st, r.cursorAny(cur))
+			}
+		}
+	}
+	for _, src := range []string{`1`, `'a'`, `undefined`, `({})`, `[1]`, `new Map`, `[1][Symbol.iterator]()`, `(function* () {})()`, `new Uint8Array(1)`, `(() => 1)`} {
+		if st := r.cursorOf(run(src)); st != nil {
+			t.Errorf("%s has a cursor's state", src)
+		}
+	}
+	o := run(`({ 3: 'a', 70: 'b', 1000: 'c' })`).Object()
+	box, _ := r.recordRefOf(o)
+	if r.ordElemsOfRef(box) == nil || r.objClass(Object(box)) != ClassCursor {
+		t.Fatal("the object's element record is no object of a cursor's class")
+	}
+	if st := r.cursorOf(elemsRecordValue(box)); st != nil {
+		t.Error("an element record, as its slot has it, has a cursor's state")
+	}
+	if st := r.cursorAny(Obj(Object(box))); st != nil {
+		t.Error("an element record's reference has a cursor's state")
+	}
+}

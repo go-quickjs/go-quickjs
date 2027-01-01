@@ -166,6 +166,22 @@ func (b *Refs) Payload(oh *ObjectHeader) any {
 	return nil
 }
 
+// PayloadAddr is the pointer that Payload's value is, with no look at its type,
+// of an object that has one. Where a class has payloads of more than one type,
+// what the caller takes it for must be what each of them begins with.
+func (b *Refs) PayloadAddr(oh *ObjectHeader) unsafe.Pointer {
+	return (*eface)(unsafe.Pointer(slotAt(&(*ExoticHeader)(unsafe.Pointer(oh)).Extern))).data
+}
+
+// eface is how an interface lies in memory: its type and its pointer.
+type eface struct {
+	_    unsafe.Pointer
+	data unsafe.Pointer
+}
+
+// A slot begins with its payload (PayloadAddr).
+var _ [0]struct{} = [unsafe.Offsetof(ExternSlot{}.Data)]struct{}{}
+
 // A function's payload is where an exotic object's is.
 var _ [unsafe.Offsetof(FunctionHeader{}.Extern) - unsafe.Offsetof(ExoticHeader{}.Extern)]struct{} = [0]struct{}{}
 

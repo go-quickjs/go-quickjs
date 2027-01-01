@@ -43,6 +43,7 @@ var intendedInlining = []string{
 	// object more than one thing.
 	"(*Runtime).head",
 	"(*Runtime).iterCursor",
+	"(*Runtime).cursorOf",
 	"(*Runtime).headShape",
 	"(*Runtime).headVal",
 	"(*Runtime).headSlot",

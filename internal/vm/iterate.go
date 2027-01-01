@@ -216,7 +216,8 @@ func (st *iterState) forInOf() *forInState {
 }
 
 // cursorAny is the state of the cursor v, read or not after its release, for
-// who counts memory: nil if v is none.
+// who counts memory: nil if v is none. It asks for the payload's type, so that
+// v may be made of any reference there is, an element record's too (cursorOf).
 func (r *Runtime) cursorAny(v Value) *iterState {
 	if h := r.head(v.Object()); headClass(h) == ClassCursor {
 		switch d := r.refs.Payload(h).(type) {
@@ -229,22 +230,30 @@ func (r *Runtime) cursorAny(v Value) *iterState {
 	return nil
 }
 
+// cursorOf is the state of the cursor v, a register's, or nil if v is none. It
+// is inlined in each instruction that reads a cursor, destructuring's one for
+// every value among them, so it asks for the class alone and not for the type of
+// the payload, which is one of three. A for...in's begins with what any other
+// cursor's is. An object's element record (allocOrdElemsBox) does not, and is told
+// by its value, whose tag is no object's (elemsRecordValue): v must be a value
+// that a register or a slot has, never one made of a bare reference, for which
+// there is cursorAny. A cursor that its loop or pattern has given back stops the
+// run (cursorGone).
 func (r *Runtime) cursorOf(v Value) *iterState {
 	if v.IsObject() {
-		if h := r.head(v.Object()); headClass(h) == ClassCursor {
-			switch d := r.refs.Payload(h).(type) {
-			case *iterObject:
-				if d.st.idx == goneCursor {
-					panic("vm: a cursor is read after its loop or pattern gave it back")
-				}
-				return &d.st
-			case *forInObject:
-				return &d.st
+		if h := r.refs.Object(heap.Ref(v)); headClass(h) == ClassCursor {
+			st := &(*iterObject)(r.refs.PayloadAddr(h)).st
+			if st.idx == goneCursor {
+				panic("vm: a cursor is read after its loop or pattern gave it back")
 			}
+			return st
 		}
 	}
 	return nil
 }
+
+// What cursorOf takes a for...in's cursor for.
+var _ [0]struct{} = [unsafe.Offsetof(forInObject{}.iterObject)]struct{}{}
 
 // iterCursor is the cursor object o is of a loop over an iterable, a pattern or
 // a delegation, or nil for anything else, a for...in's cursor among them: what
@@ -1827,8 +1836,11 @@ func (r *Runtime) iterRest(cursor Value) (Value, error) {
 // failure in the return method is the result. So is a return method that hands
 // back something other than an object, which is the one place the protocol
 // checks that.
-func (r *Runtime) iterCloseNormal(cursor Value) error {
-	st := r.cursorOf(cursor)
+//
+// st is cursor's state, as cursorOf has just given it to the instruction that
+// closes: cursorOf is what finds a cursor that was given back, and no script has
+// run since that could have given this one back.
+func (r *Runtime) iterCloseNormal(cursor Value, st *iterState) error {
 	if st == nil || st.forIn || st.done || st.arr != 0 && !r.unwalkToClose(cursor, st) {
 		return nil
 	}
@@ -1843,7 +1855,7 @@ func (r *Runtime) iterCloseNormal(cursor Value) error {
 	if ret.IsUndefined() || ret.IsNull() {
 		return nil
 	}
-	if !r.isCallable(ret) {
+	if !ret.isObjPtr(r.genReturnFn) && !r.isCallable(ret) {
 		return r.throwTypeError("the iterator's return method is not callable")
 	}
 	obj, err := r.iterReturn(ret, st.iter)
@@ -1863,10 +1875,10 @@ func (r *Runtime) throwReturnResult() error {
 }
 
 // closeCursor closes the cursor v, a loop's or a pattern's left before its
-// end (iterCloseNormal), which is then the next cursor's to take.
-func (r *Runtime) closeCursor(v Value) error {
-	cur := r.cursorOf(v)
-	err := r.iterCloseNormal(v)
+// end, which is then the next cursor's to take. cur is v's state, of cursorOf and
+// of this instruction, as iterCloseNormal's is.
+func (r *Runtime) closeCursor(v Value, cur *iterState) error {
+	err := r.iterCloseNormal(v, cur)
 	if cur != nil && err == nil {
 		cur.released = true
 	}

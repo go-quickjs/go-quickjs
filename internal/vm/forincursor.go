@@ -135,7 +135,10 @@ func lastGenCursor[_ any](r *Runtime, o, next Object) Value {
 		// The rest of the state is as it was made: a generator's steps leave it.
 		io.st.iter, io.st.next = Obj(o), Obj(next)
 		io.st.delegation, io.st.done, io.st.released = false, false, false
-		r.heap.ObjectBarrier(heap.Ref(io.obj))
+		if co := heap.Ref(io.obj); r.heap.Header(co).Flags&heap.FlagLogged == 0 {
+			// ObjectBarrier's test, in place.
+			r.heap.RememberOwner(co)
+		}
 		return Obj(io.obj)
 	}
 	v := r.newIterObject(iterState{iter: Obj(o), next: Obj(next)})

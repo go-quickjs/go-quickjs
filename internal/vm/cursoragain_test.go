@@ -401,7 +401,7 @@ func TestCursorReadAfterReleasePanics(t *testing.T) {
 	for name, read := range map[string]func(r *Runtime, cursor Value) error{
 		"step":  func(r *Runtime, c Value) error { _, _, err := r.iterNext(c); return err },
 		"rest":  func(r *Runtime, c Value) error { _, err := r.iterRest(c); return err },
-		"close": func(r *Runtime, c Value) error { return r.iterCloseNormal(c) },
+		"close": func(r *Runtime, c Value) error { return r.iterCloseNormal(c, r.cursorOf(c)) },
 	} {
 		for _, src := range []string{`[1]`, `(function* () { yield 1 })()`} {
 			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
