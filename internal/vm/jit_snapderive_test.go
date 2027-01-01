@@ -555,7 +555,7 @@ func TestJITSnapshotComparisonFinds(t *testing.T) {
 					return false
 				}
 				// As if it had been taken, its derivations not run (take).
-				s.root.walk.lookup(v.r0[1].Late.(*jitLateCallee).cl).decided = true
+				s.root.walk.lookup(v.r0[1].Late.(*jitLateCallee).cl).s.d.decided = true
 				return true
 			})
 		}},

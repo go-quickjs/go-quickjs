@@ -28,6 +28,10 @@ import (
 // the global alone, every construction of RayTrace's had been learned at a
 // call of Go, one compile at a time.
 func (f *jitRegFeedback) regDefined(rpc, reg int) (Value, bool) {
+	if c := f.captured; c != nil && !slices.Contains(*c, int32(rpc)) &&
+		rpc >= 1 && rpc <= len(f.rc.Code) && int(f.rc.Code[rpc-1].A()) == reg && jitRegReadsCapture(f.rc, rpc) {
+		*c = append(*c, int32(rpc))
+	}
 	return f.regChainValue(rpc, reg, jitChainReads)
 }
 
@@ -66,7 +70,7 @@ func (f *jitRegFeedback) regChainValue(rpc, reg, n int) (Value, bool) {
 		return f.fb.r.jitGlobalValue(cl, name)
 	case bytecode.RGetUpval, bytecode.RGetUpvalCheck:
 		k := int(w.BC())
-		caps := f.fb.r.someCaptures(cl)
+		caps := f.fb.r.jitCaptures(cl, f.fb.callee)
 		if k >= len(caps) || caps[k] == 0 {
 			return Undefined, false
 		}
@@ -77,12 +81,31 @@ func (f *jitRegFeedback) regChainValue(rpc, reg, n int) (Value, bool) {
 	return Undefined, false
 }
 
+// jitRegReadsCapture reports whether the value regDefined finds at register
+// pc rpc of rc comes of a captured binding: the first of the reads before it
+// that follow one another reads one.
+func jitRegReadsCapture(rc *bytecode.RegCode, rpc int) bool {
+	for n := 1; n <= jitChainReads && rpc-n >= 0; n++ {
+		switch rc.Code[rpc-n].Op() {
+		case bytecode.RGetProp, bytecode.RGetPropNext:
+			continue
+		case bytecode.RGetUpval, bytecode.RGetUpvalCheck:
+			return true
+		}
+		break
+	}
+	return false
+}
+
 // InstanceOf is ssa.InstanceOfFeedback's: the instanceof at the program's
 // instruction pc (instanceof's Window Host), of the constructor the
-// register instruction before it reads (regDefined), or, where that is
-// none, of the layouts of the constructors its site has met
-// (instanceOfLayouts), made natively along the value's prototypes: checked
-// to have that constructor, or one of those layouts, its
+// register instruction before it reads (regDefined) -- a captured binding's
+// only where every function that may run the code captures the same
+// (jitApart): is(K), function (o) { return o instanceof K }, made for two
+// constructors and compiled for one of them left native code at each call of
+// the other -- or, where that is none, of the layouts of the constructors
+// its site has met (instanceOfLayouts), made natively along the value's
+// prototypes: checked to have that constructor, or one of those layouts, its
 // Symbol.hasInstance the realm's.
 func (f *jitRegFeedback) InstanceOf(pc int) (ssa.InstanceOfSite, bool) {
 	w, op, ok := f.at(pc)
@@ -99,10 +122,11 @@ func (f *jitRegFeedback) instanceOfAt(rpc int, w bytecode.RInstr) (ssa.InstanceO
 	if w.Op() != bytecode.RInstanceOf && w.Op() != bytecode.RInstanceOfNext || f.fb.r.hasInstanceFn == 0 {
 		return ssa.InstanceOfSite{}, false
 	}
-	if v, ok := f.regDefined(rpc, int(w.C())); ok && v.IsObject() {
+	cl := f.fb.cl
+	if v, ok := f.regDefined(rpc, int(w.C())); ok && v.IsObject() &&
+		(f.fb.callee != 0 || !jitApart(cl) || !jitRegReadsCapture(f.rc, rpc)) {
 		return f.fb.instanceOfSite(v.Object())
 	}
-	cl := f.fb.cl
 	if cl == nil || rpc >= len(f.rc.Aux) || int(f.rc.Aux[rpc]) >= len(cl.ic) {
 		return ssa.InstanceOfSite{}, false
 	}

@@ -233,7 +233,9 @@ const (
 // meets clears them, the byte's bits then those above: the type matters
 // only to a typed read. Where it met several, no type is recorded, and
 // native code learns each it meets (ssa.GoTypedSeen), the code compiled
-// again for each.
+// again for each. An update of an element in one instruction, whose read no
+// handler of the feedback dispatcher records, has a byte of this form too,
+// of the BigInt types alone, which Go writes as it makes the update.
 const (
 	ElemSeenKindShift          = 2
 	ElemSeenKindMask  ElemSeen = 0x3C

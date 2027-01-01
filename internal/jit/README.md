@@ -659,21 +659,37 @@ first compile, a leaf's (`Leaf`) included.
 `instanceof`'s site is its read of the constructor's `Symbol.hasInstance`,
 and `InstanceOf` answers from it as `Property` does from a read's, where no
 global or captured binding names the constructor (`regDefined`): a
-parameter's, as in the `_classCallCheck` of a class compiled to a function.
-It gives the layouts the site has met, up to `jitPropertyCases`
-(`instanceOfLayouts`), each of a constructor with a plain `prototype` of its
-own and the realm's `Symbol.hasInstance` found on its prototypes. The code
-checks the constructor has one of them and is a function not bound
-(`OpUnbound`, which no layout says: an object made on `Function.prototype`
-and a bound function may be laid out as a function is), that the function
-found is still the realm's, reads the prototype property anew, and walks the
-value's prototypes. A check that fails deoptimizes, as a property read's of
-its receiver's layout does (`jitRegInstanceOp`): the site learns the layout,
-or, past `jitPropertyCases` of them, for a layout it had, or for a
-constructor that is no function or is bound, is Go's, called from native
-code, from the next compile on. A site compiled before it met anything is
-Go's too, and compiled again once its cache holds a layout it answers for
+parameter's, as in the `_classCallCheck` of a class compiled to a function,
+or a captured binding's in code that several functions of one template run,
+which each captured their own (`jitApart`). It gives the layouts the site
+has met, up to `jitPropertyCases` (`instanceOfLayouts`), each of a
+constructor with a plain `prototype` of its own and the realm's
+`Symbol.hasInstance` found on its prototypes. The code checks the
+constructor has one of them and is a function not bound (`OpUnbound`, which
+no layout says: an object made on `Function.prototype` and a bound function
+may be laid out as a function is), that the function found is still the
+realm's, reads the prototype property anew, and walks the value's
+prototypes. A check that fails deoptimizes, as a property read's of its
+receiver's layout does (`jitRegInstanceOp`): the site learns the layout, or,
+past `jitPropertyCases` of them, for a layout it had, or for a constructor
+that is no function or is bound, is Go's, called from native code, from the
+next compile on. A site compiled before it met anything is Go's too, and
+compiled again once its cache holds a layout it answers for
 (`jitInstanceOfLearned`).
+
+**What a function captured.** The functions of a template share their
+closure and their feedback, but each has captured bindings of its own. An
+answer read from one -- an `instanceof`'s constructor, a construction's or a
+`G.call`'s function, the receiver of a read not yet run, a typed array's
+element type -- is of the function the inlined call checks it calls
+(`jitFeedback`'s `callee`, `jitCaptures`), so that two of a template's
+functions inlined in one caller are each compiled for what it captured
+(`TestJITFunctionsOfOneTemplateApart`). Where no call says which function
+runs -- a function's own code, a callee known by its code -- it is of the one
+that ran last as the code was asked for (`someCaptures`): a guess, which the
+code checks. A constructor, a function or a receiver's layout that is another
+leaves native code or takes the call's next case, and an element of another
+type is read as its array's type says or by Go.
 
 **Call caches across turns.** A call site's cache holds its callee strongly,
 and so a turn's end, and the first back-edge check after each of the
@@ -1086,7 +1102,9 @@ what it says (`jitElemReadOf`): a typed array's element where the site
 met typed arrays, Arrays besides (`TypedRead`); a string's character
 where it met strings alone (`StringRead`, the lowering's `StringReads`);
 a property by its key, Go's from native code, where it met ordinary
-objects, or Arrays by strings (`KeyedRead`, `ElementReads`). These had
+objects, or Arrays by strings (`KeyedRead`, `ElementReads`); and a BigInt,
+where the typed arrays were BigInt64Arrays alone or BigUint64Arrays alone
+(`TypedBigRead`, `ElementReads`). These had
 been learned only at a host exit at the site (`jitRegIndexSeen`), and
 read so only once the function had spent a budget more: Octane's
 Gameboy, Typescript and PdfJS left native code at such sites some
@@ -1094,6 +1112,18 @@ thousand to two thousand times a run, at small functions' reads of typed
 arrays, strings and objects by key, each finished in the interpreter. A
 site that met anything else, or a string or a typed array beside other
 kinds, still learns at its exits. `TestJITElemLatticeFirstCompile`.
+An update in one register instruction, `a[i] += v` or `a[i]++`, has no
+feedback handler; Go makes every one of a BigInt for the interpreter, and
+writes the BigInt type into the instruction's byte (`jitElemUpdateSeen`),
+from which the read and the store of the update take it. What an exit
+taught of a site goes before its byte, and an exit marks a site known by
+its byte as learned of that type (`jitRegBigReadLatticed`), so that one odd
+receiver is no more than one exit (`TestJITBigElementOddReceiver`). So a
+loop over a BigInt typed array is compiled for its elements at the first,
+where it had learned one site a turn: ten reads left the code 640 times and
+had it compiled ten times more, and a loop of updates compiled in the
+background was judged slow before its second compile, the interpreter's for
+good. `TestJITBigElementsFirstRuns`.
 After a dense element misses, `indexData` walks ordinary objects and
 arrays for an index that fits an atom. It checks each record or array
 before the property table and skips tables whose shared shape rules
@@ -1472,8 +1502,12 @@ resume and failed-entry positions and after cached recursive calls,
 with unlisted positions inside the register code answered false,
 of the function and of the callees it may inline, each a snapshot of
 its own, kept once a compile by what its answers depend on -- its closure,
-which all the functions of a template share, its function and, of a
-forwarder inlined with its call's arguments, the constructor the call
+which all the functions of a template share, its function, the function
+object called where the template made several that capture something --
+which share a snapshot where what was asked of one's bindings the other's
+answer alike (`jitWalkNode`'s `alike`;
+`TestJITFunctionsAlikeShareASnapshot`) -- and,
+of a forwarder inlined with its call's arguments, the constructor the call
 constructs with and its count of arguments (`jitSnapCallee`;
 `TestJITBackgroundInlinesAsOnTheSpot`) -- to `jitSnapDepth`, nothing of a
 callee no site inlines whatever its feedback (`ssa.NeverInlined`: too long,

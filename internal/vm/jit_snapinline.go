@@ -56,13 +56,14 @@ type jitInlineSrc interface {
 	// inlinedOf is how many bytes cl's code now inlines (jitRegInlinedOf),
 	// which an inline site prices it with (ssa.InlineSite's Inlined).
 	inlinedOf(cl *closure) int
-	// calleeOf is the feedback of cl's code lowered as p, inlined, its
+	// calleeOf is the feedback of cl's code lowered as p, inlined where it
+	// calls callee (jitFeedback's), 0 where that is not known, its
 	// forwarding frame fwd where it is a forwarder inlined with its
 	// call's arguments (jitRegCalleeOf); madeOf, of cl's code rc lowered
 	// as p, a loop's callback or a closure the function makes, inlined, a
 	// feedback of its own.
-	calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback
-	madeOf(cl *closure, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback
+	calleeOf(cl *closure, callee Object, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback
+	madeOf(cl *closure, callee Object, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback
 	// siteAtTop is jitRegSiteAtTop's answer at register pc rpc of the
 	// function's learning; loopKind jitLoopKind's of o; typedProto the
 	// index of proto among the realm's typed arrays' prototypes, -1 for
@@ -132,12 +133,12 @@ func (l jitInlineLive) seenInlined(cl *closure) { l.f.fb.r.jitRegSeenInlined(l.f
 
 func (l jitInlineLive) inlinedOf(cl *closure) int { return l.f.fb.r.jitRegInlinedOf(cl) }
 
-func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback {
+func (l jitInlineLive) calleeOf(cl *closure, callee Object, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback {
 	r, k := l.f.fb.r, l.f.fb.keep()
 	if fwd == nil {
-		return r.jitRegCalleeOf(k, cl, p)
+		return r.jitRegCalleeOf(k, cl, callee, p)
 	}
-	fb := r.jitCalleeFeedback(k, cl)
+	fb := r.jitCalleeFeedback(k, cl, callee)
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
 		pair.fb = fb
@@ -149,9 +150,9 @@ func (l jitInlineLive) calleeOf(cl *closure, p *ir.Program, fwd *jitForwardFrame
 	return c
 }
 
-func (l jitInlineLive) madeOf(cl *closure, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback {
+func (l jitInlineLive) madeOf(cl *closure, callee Object, rc *bytecode.RegCode, p *ir.Program) ssa.Feedback {
 	r, k := l.f.fb.r, l.f.fb.keep()
-	fb := r.jitCalleeFeedback(k, cl)
+	fb := r.jitCalleeFeedback(k, cl, callee)
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
 		pair.fb = fb
@@ -489,12 +490,17 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 			fwd.ctor = o
 		}
 	}
+	of := o
+	if site.ByCode != 0 {
+		// Whichever function of its code the call finds.
+		of = 0
+	}
 	var late *jitLateCallee
 	if sc != nil {
 		late = sc.newLateCallee()
-		*late = jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}
+		*late = jitLateCallee{src: src, cl: cl, callee: of, p: p, fwd: fwd}
 	} else {
-		late = &jitLateCallee{src: src, cl: cl, p: p, fwd: fwd}
+		late = &jitLateCallee{src: src, cl: cl, callee: of, p: p, fwd: fwd}
 	}
 	in := ssa.InlineSite{
 		Program: p, Size: p.Size, Inlined: src.inlinedOf(cl), Late: late, Callee: site.Callee, Closure: site.Closure,
@@ -584,7 +590,8 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 
 // jitLateCallee is an inline site's callee whose feedback is made once
 // the build inlines it (ssa.InlineSite's Late), of src, the source the
-// site's answer was found of: cl's program p, its forwarding frame fwd
+// site's answer was found of: cl's program p, callee the function the
+// call checks it calls, 0 for any of cl's code, its forwarding frame fwd
 // where it is a forwarder inlined with its call's arguments. A build
 // orders every call it may inline by its callee's size and frequency and
 // inlines what its budget admits; the feedback of every callee it was
@@ -595,19 +602,20 @@ func jitInlineSiteOf(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre) (ssa.Inl
 // lasts as long as the compile.
 type jitLateCallee struct {
 	// Nothing compares one: no equality function is made for it.
-	_   [0]func()
-	src jitInlineSrc
-	cl  *closure
-	p   *ir.Program
-	fwd *jitForwardFrame
-	fb  ssa.Feedback
+	_      [0]func()
+	src    jitInlineSrc
+	cl     *closure
+	callee Object
+	p      *ir.Program
+	fwd    *jitForwardFrame
+	fb     ssa.Feedback
 }
 
 // Resolve is ssa.LateSite's: the callee's feedback, made at the first
 // ask (calleeOf).
 func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
 	if c.fb == nil {
-		c.fb = c.src.calleeOf(c.cl, c.p, c.fwd)
+		c.fb = c.src.calleeOf(c.cl, c.callee, c.p, c.fwd)
 	}
 	// None where a snapshot's walk did not gather the callee: not inlined
 	// (jitInlineSnap's take).
@@ -800,8 +808,12 @@ func (q *jitCallCtx) callbackInline(src jitInlineSrc, i int, x *jitInline, cl *c
 	}
 	src.seenInlined(cl)
 	k := q.src.keep()
+	of := o
+	if byCode {
+		of = 0
+	}
 	in := ssa.InlineSite{
-		Program: p, Feedback: src.madeOf(cl, src.code(cl.fn), p), Inlined: src.inlinedOf(cl), Callee: site.Callee, Closure: site.Closure,
+		Program: p, Feedback: src.madeOf(cl, of, src.code(cl.fn), p), Inlined: src.inlinedOf(cl), Callee: site.Callee, Closure: site.Closure,
 		Argc: argc, Method: true, Params: 2 + int(reg.params), ThisSlot: -1, Window: true,
 		Coerce: site.Coerce, Upvalues: jitUpvalueCells(o, cl), ReadsArguments: reads,
 	}
@@ -984,7 +996,7 @@ func (q *jitCallCtx) madeInline(src jitInlineSrc, t *closure) (ssa.InlineSite, b
 	}
 	k := q.src.keep()
 	in := ssa.InlineSite{
-		Program: p, Feedback: src.madeOf(t, rc, p),
+		Program: p, Feedback: src.madeOf(t, 0, rc, p),
 		Closure: uintptr(unsafe.Pointer(t)), Params: 2 + rc.Params, ThisSlot: -1, Window: true, ReadsArguments: reads,
 	}
 	switch {

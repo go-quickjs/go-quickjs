@@ -611,6 +611,43 @@ func (r *Runtime) jitElemWroteSeen(cl *closure, rpc int, o, k, v Value) {
 	}
 }
 
+// jitElemUpdates reports whether op updates an element, o[k] += v or o[k]++,
+// in one register instruction, whose read no feedback handler records: the
+// lattice byte of one has the BigInt types its read met (jitElemUpdateSeen).
+func jitElemUpdates(op bytecode.ROp) bool {
+	return op == bytecode.RAddIndex || op == bytecode.RAddIndexI || op == bytecode.RAddIndexK
+}
+
+// jitElemUpdateSeen records, in the lattice byte of the update of an element
+// at register pc rpc of cl's code, the element type of o where it is a BigInt
+// type's typed array, as a read's feedback handler records its receiver's
+// (abi.ElemSeenKinded): one type, or that it met both. Every update of a
+// BigInt the interpreter makes in Go, which tells it here. The function's
+// first compile then reads and stores the element as its type's word: learned
+// at the code's exits alone, one site at each turn, a loop's code was judged
+// slow before it was compiled again, and in the background never was.
+func (r *Runtime) jitElemUpdateSeen(cl *closure, rpc int, o Value) {
+	if uint(rpc) >= uint(len(cl.jitRegOps)) || abi.ElemSeen(cl.jitRegOps[rpc])&abi.ElemSeenSeveral != 0 {
+		return
+	}
+	k := abi.ElemSeenKinded | abi.ElemSeenTyped
+	switch r.jitBigTyped(o) {
+	case 0:
+		return
+	case jitBigRead:
+		k |= (abi.ElemBigInt64 + 1) << abi.ElemSeenKindShift
+	default:
+		k |= (abi.ElemBigUint64 + 1) << abi.ElemSeenKindShift
+	}
+	switch b := &cl.jitRegOps[rpc]; abi.ElemSeen(*b) {
+	case 0:
+		*b = uint8(k)
+	case k:
+	default:
+		*b = uint8(abi.ElemSeenKinded | abi.ElemSeenTyped | abi.ElemSeenSeveral)
+	}
+}
+
 // jitRegTypedReadSeen learns, at a deoptimization at register pc rpc of c,
 // an element read whose guard took Arrays alone (jitNativeData's
 // arrayElements) and met a typed array of numbers: read as either from the
@@ -714,6 +751,28 @@ func (r *Runtime) jitRegIndexSeen(l *jitEntry, rpc int, o, k Value, reference bo
 		return false
 	}
 	return true
+}
+
+// jitRegBigReadLatticed marks in l the element read at register pc rpc of
+// cl's code, which left native code, as learned of the BigInt type its
+// lattice byte says, from which the code read it as such (typedBigRead):
+// what it left for is then met at a site learned of another kind, as where
+// an exit taught that kind. Unmarked, one object read there would have had Go
+// make every element's read.
+func jitRegBigReadLatticed(l *jitEntry, cl *closure, rpc int) {
+	pc, steps := int32(rpc), &l.hintSteps
+	if uint(rpc) >= uint(len(cl.jitRegOps)) || cl.reg == nil || rpc >= len(cl.reg.rc.Code) {
+		return
+	}
+	k := jitElemReadOf(cl.reg.rc.Code[rpc].Op(), abi.ElemSeen(cl.jitRegOps[rpc]))
+	if k != jitElemBig && k != jitElemBigUnsigned || jitBigReadAt(l.typedReads, rpc, steps) != 0 ||
+		jitHintHas(l.typedReads, pc, steps) || jitHintHas(l.keyedReads, pc, steps) {
+		return
+	}
+	if pc |= jitBigRead; k == jitElemBigUnsigned {
+		pc |= jitBigReadUnsigned
+	}
+	jitHintInsert(&l.typedReads, pc, steps)
 }
 
 // jitKeyedGetter reports whether o's property named by k, a string, is a
@@ -925,16 +984,19 @@ func (f *jitRegFeedback) KeyedRead(pc int) bool {
 // jitElemRead is how the JIT reads what an element read's lattice byte
 // (abi.ElemSeen) says its site met: none of what follows, read as the
 // site's exits teach (jitRegIndexSeen); a typed array's number, Arrays'
-// besides (TypedRead); a string's character (StringRead); or a property by
-// its key, an ordinary object's or an Array's by a string, Go's from
-// native code (KeyedRead) -- as jitRegIndexSeen learns each at an exit.
-// A receiver of any other kind, or met beside a string or a typed array,
-// is left to the exits.
+// besides (TypedRead); a BigInt of BigInt64Arrays alone, or of
+// BigUint64Arrays alone, with no Array besides (TypedBigRead); a string's
+// character (StringRead); or a property by its key, an ordinary object's or
+// an Array's by a string, Go's from native code (KeyedRead) -- as
+// jitRegIndexSeen learns each at an exit. A receiver of any other kind, or
+// met beside a string or a typed array, is left to the exits.
 type jitElemRead uint8
 
 const (
 	jitElemNone jitElemRead = iota
 	jitElemTyped
+	jitElemBig
+	jitElemBigUnsigned
 	jitElemString
 	jitElemKeyed
 )
@@ -942,9 +1004,10 @@ const (
 // jitElemReadOf is what k, the lattice byte of op, an element read
 // (bytecode's ElemLattice), says (jitElemRead).
 func jitElemReadOf(op bytecode.ROp, k abi.ElemSeen) jitElemRead {
-	if op.ElemLattice() == bytecode.ElemNone {
+	if op.ElemLattice() == bytecode.ElemNone && !jitElemUpdates(op) {
 		return jitElemNone
 	}
+	all := k
 	k = k.Kinds()
 	recv, keyString := k&^abi.ElemSeenKeyString, k&abi.ElemSeenKeyString != 0
 	switch {
@@ -956,6 +1019,18 @@ func jitElemReadOf(op bytecode.ROp, k abi.ElemSeen) jitElemRead {
 		return jitElemNone
 	case recv&abi.ElemSeenTyped != 0:
 		if recv&^(abi.ElemSeenTyped|abi.ElemSeenArray) != 0 || keyString {
+			return jitElemNone
+		}
+		if kind, ok := all.TypedKind(); ok && recv == abi.ElemSeenTyped {
+			switch kind {
+			case abi.ElemBigInt64:
+				return jitElemBig
+			case abi.ElemBigUint64:
+				return jitElemBigUnsigned
+			}
+		}
+		if jitElemUpdates(op) {
+			// One that met both BigInt types learns at its exits.
 			return jitElemNone
 		}
 		return jitElemTyped
@@ -978,7 +1053,7 @@ func (f *jitRegFeedback) UpvalueTyped(pc int) (uint8, bool) {
 	if !ok {
 		return 0, false
 	}
-	return f.fb.r.jitUpvalueKind(f.fb.cl, k)
+	return f.fb.r.jitUpvalueKind(f.fb.cl, f.fb.callee, k)
 }
 
 // jitRegCtxEntry is the register code a call of Go was made from, with ctx:

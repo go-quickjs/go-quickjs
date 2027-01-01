@@ -50,8 +50,10 @@ type jitSnapData struct {
 	// derived where a derivation first takes it to inline (calleeOf), not
 	// in derive's order; ran, a snapshot whose derivations have run;
 	// dropped, a node whose callee the asking on the runtime's goroutine
-	// asked of anew (nestReg), which nothing derives or finishes.
-	node, ran, dropped bool
+	// asked of anew (nestReg), which nothing derives or finishes; decided,
+	// one a derivation has taken (calleeOf), whose questions it asked or
+	// left unasked, as nestReg decides it.
+	node, ran, dropped, decided bool
 	// asked is the runtime's test hook of the questions a snapshot asks
 	// (jitTestConfig's snapAsked), which a derivation calls as an asker
 	// does (heard): the gather's copy of it, of a runtime's fixed

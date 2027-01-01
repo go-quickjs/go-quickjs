@@ -424,14 +424,17 @@ type jitSnapCallee struct {
 	fn   *bytecode.Function
 	root *jitFeedback
 	ctor Object
-	args int32
+	// callee is the function inlined, where it may capture other bindings
+	// than another of its closure (jitFeedback's callee).
+	callee Object
+	args   int
 }
 
 // jitSnapCalleeOf is f's callee's.
 func jitSnapCalleeOf(f *jitRegFeedback) jitSnapCallee {
-	k := jitSnapCallee{cl: f.fb.cl, fn: f.fb.fn, root: f.fb.root}
+	k := jitSnapCallee{cl: f.fb.cl, fn: f.fb.fn, root: f.fb.root, callee: f.fb.callee}
 	if f.fwd != nil {
-		k.ctor, k.args = f.fwd.ctor, int32(f.fwd.argc)+1
+		k.ctor, k.args = f.fwd.ctor, f.fwd.argc+1
 	}
 	return k
 }

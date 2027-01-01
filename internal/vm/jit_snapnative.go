@@ -476,7 +476,11 @@ func (d *jitNativeData) stringRead(pc int) bool {
 }
 
 func (d *jitNativeData) typedRead(pc int) bool {
-	return d.elemIn(pc, ir.ArrayRead, d.typedReads) || d.elemLattice(pc) == jitElemTyped
+	if d.elemIn(pc, ir.ArrayRead, d.typedReads) {
+		return true
+	}
+	k := d.elemLattice(pc)
+	return k == jitElemTyped || k == jitElemBig || k == jitElemBigUnsigned
 }
 
 func (d *jitNativeData) keyedRead(pc int) bool {
@@ -537,14 +541,27 @@ func (d *jitNativeData) elemIn(pc int, op ir.Op, list []int32) bool {
 	return ok && jitHintHas(list, rpc, &d.steps)
 }
 
-// typedBigRead is TypedBigRead's answer.
+// typedBigRead is TypedBigRead's answer: the BigInt type the site learned at
+// its exits, or, where they taught it nothing, the one its lattice byte says
+// it met alone.
 func (d *jitNativeData) typedBigRead(pc int) (unsigned, ok bool) {
 	rpc, ok := d.elemPC(pc, ir.ArrayRead)
 	if !ok {
 		return false, false
 	}
-	m := jitBigReadAt(d.typedReads, int(rpc), &d.steps)
-	return m&jitBigReadUnsigned != 0, m != 0
+	if m := jitBigReadAt(d.typedReads, int(rpc), &d.steps); m != 0 {
+		return m&jitBigReadUnsigned != 0, true
+	}
+	k := d.elemLattice(pc)
+	if k != jitElemBig && k != jitElemBigUnsigned {
+		return false, false
+	}
+	for _, m := range [2]int32{0, jitArgsRead} {
+		if jitHintHas(d.typedReads, rpc|m, &d.steps) {
+			return false, false
+		}
+	}
+	return k == jitElemBigUnsigned, !jitHintHas(d.keyedReads, rpc, &d.steps) && !jitHintHas(d.stringReads, rpc, &d.steps)
 }
 
 // callShape is CallShape's answer.

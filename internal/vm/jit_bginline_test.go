@@ -95,6 +95,48 @@ func jitInlineAnswersForTest(t *testing.T, j *jitRegJob, fb ssa.Feedback) (inlin
 	return slices.Clone(f.Inlined), refused, listing
 }
 
+// jitModeRan is what a run's JIT did, in one of its modes.
+type jitModeRan struct {
+	refused        map[string]uint64
+	guards, exits  uint64
+	inlined, again uint64
+}
+
+// jitModeForTest runs src and then call 40 times, whose answer is want, in
+// a runtime that compiles in the background or on the spot. In the
+// background each compile is waited for where the test says so (bgDone).
+func jitModeForTest(t *testing.T, background bool, src, call string, want float64) (*Runtime, jitModeRan) {
+	t.Helper()
+	r := newTestRuntime(t, Config{JIT: true})
+	jitDefaultsForTest(r)
+	r.SetJITBackground(background)
+	r.SetJITReport(true)
+	jitRunForTest(t, r, src)
+	for range 40 {
+		jitCallForTest(t, r, call, want)
+	}
+	st, rs := r.JITStats(), r.RegNativeStats()
+	return r, jitModeRan{rs.InlineRefused, rs.Guards, rs.Hosts, st.Inlined, st.Reoptimized}
+}
+
+// jitBuildsSameForTest compiles r's global function name of one state both
+// ways, from a snapshot and from the live feedback, fails where they inline,
+// refuse or build differently, and returns how many callees it inlines.
+func jitBuildsSameForTest(t *testing.T, r *Runtime, name string) int {
+	t.Helper()
+	cl := jitGlobalClosureForTest(r, name)
+	j := jitRegJobForTest(t, r, cl)
+	defer jit.PutWorkspace(j.w)
+	in, no, listing := jitInlineAnswersForTest(t, j, j.snap)
+	liveIn, liveNo, live := jitInlineAnswersForTest(t, j, r.jitRegFeedbackFor(cl, j.p))
+	if !slices.Equal(in, liveIn) || !slices.Equal(no, liveNo) {
+		t.Errorf("from the snapshot %d callees inlined, refused %v; from the feedback %d, refused %v", len(in), no, len(liveIn), liveNo)
+	} else if listing != live {
+		t.Errorf("built from the snapshot:\n%s\nfrom the feedback:\n%s", listing, live)
+	}
+	return len(liveIn)
+}
+
 // TestJITBackgroundInlinesAsOnTheSpot holds a compile in the background to
 // inline and to refuse what one on the spot does, for one state of the
 // program and over a run. A callee's answers are asked once a compile and kept
@@ -112,40 +154,12 @@ func TestJITBackgroundInlinesAsOnTheSpot(t *testing.T) {
 	for _, p := range jitForwarderPrograms {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
-			type ran struct {
-				refused        map[string]uint64
-				guards, exits  uint64
-				inlined, again uint64
-			}
-			run := func(background bool) (*Runtime, ran) {
-				r := newTestRuntime(t, Config{JIT: true})
-				jitDefaultsForTest(r)
-				r.SetJITBackground(background)
-				r.SetJITReport(true)
-				jitRunForTest(t, r, p.src)
-				for range 40 {
-					jitCallForTest(t, r, `f(2000), f(100)`, p.want)
-				}
-				st, rs := r.JITStats(), r.RegNativeStats()
-				return r, ran{rs.InlineRefused, rs.Guards, rs.Hosts, st.Inlined, st.Reoptimized}
-			}
-			r, spot := run(false)
-			// One state, its compile both ways.
-			cl := jitGlobalClosureForTest(r, "f")
-			j := jitRegJobForTest(t, r, cl)
-			defer jit.PutWorkspace(j.w)
-			in, no, listing := jitInlineAnswersForTest(t, j, j.snap)
-			liveIn, liveNo, live := jitInlineAnswersForTest(t, j, r.jitRegFeedbackFor(cl, j.p))
-			if len(liveIn) == 0 {
+			r, spot := jitModeForTest(t, false, p.src, `f(2000), f(100)`, p.want)
+			if jitBuildsSameForTest(t, r, "f") == 0 {
 				t.Error("nothing inlined on the spot: the program shows nothing")
 			}
-			if !slices.Equal(in, liveIn) || !slices.Equal(no, liveNo) {
-				t.Errorf("from the snapshot %d callees inlined, refused %v; from the feedback %d, refused %v", len(in), no, len(liveIn), liveNo)
-			} else if listing != live {
-				t.Errorf("built from the snapshot:\n%s\nfrom the feedback:\n%s", listing, live)
-			}
 			// And whole runs, which compile at other times.
-			_, bg := run(true)
+			_, bg := jitModeForTest(t, true, p.src, `f(2000), f(100)`, p.want)
 			t.Logf("on the spot %+v, in the background %+v", spot, bg)
 			if bg.inlined == 0 {
 				t.Error("nothing inlined in the background")

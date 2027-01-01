@@ -198,7 +198,7 @@ func TestJITInlinedTypedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inlined := r.jitRegCalleeOf(&jitFeedback{r: r}, rdCl, p)
+	inlined := r.jitRegCalleeOf(&jitFeedback{r: r}, rdCl, 0, p)
 	rpc, found := typed[0], false
 	for pc := range p.Code {
 		if p.Code[pc].Op == ir.ArrayRead && int32(p.Origin[pc]) == rpc {

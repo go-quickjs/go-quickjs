@@ -1586,6 +1586,7 @@ func (r *Runtime) regAddIndex(f *frame, c *regCode, pc int, obj, key, b Value, u
 			b = cur // a step's
 		}
 		r.regBigOf(c, pc, cur, b, sum)
+		r.jitElemUpdateSeen(f.cl, pc, obj)
 	}
 	f.pc = c.rc.Aux[pc] + 1
 	return r.setIndexed(obj, key, sum, f.cl.fn.Strict)

@@ -118,7 +118,7 @@ func (r *Runtime) jitRegForwardTarget(cl *closure, ctor Object, rpc, argc int) O
 		}
 	}
 	if t == 0 && ctor != 0 {
-		t = r.jitRegForwardGuess(cl, rpc)
+		t = r.jitRegForwardGuess(cl, ctor, rpc)
 	}
 	if t == 0 || !r.jitNativeTargetOf(r.objFn(t), cl, false) {
 		return 0
@@ -202,7 +202,7 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 	r.jitRegSeenInlined(fb.keep(), tc)
 	k := fb.keep()
 	sc := k.scratch
-	cfb := r.jitCalleeFeedback(k, tc)
+	cfb := r.jitCalleeFeedback(k, tc, t)
 	var callee *jitRegFeedback
 	if sc != nil {
 		pair := sc.newCalleePair()
@@ -319,10 +319,10 @@ func jitInlineArgsAt(stack []Value, wb int, args uint64) []Value {
 
 // jitRegForwardGuess is f of the apply_args at register pc rpc of cl's
 // code, f.apply(x, arguments), as the read of f just before it finds it now
-// -- a global's, a captured binding's: what a forwarding construction
-// inlined hands its arguments to, its call inlined, which checks it is. Or
-// nil.
-func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) Object {
+// -- a global's, a captured binding's of the constructor ctor: what a
+// forwarding construction inlined hands its arguments to, its call inlined,
+// which checks it is. Or nil.
+func (r *Runtime) jitRegForwardGuess(cl *closure, ctor Object, rpc int) Object {
 	rc := cl.reg.rc
 	if rpc < 3 {
 		return 0
@@ -350,7 +350,7 @@ func (r *Runtime) jitRegForwardGuess(cl *closure, rpc int) Object {
 		}
 	case bytecode.RGetUpval, bytecode.RGetUpvalCheck:
 		k := int(get.BC())
-		caps := r.someCaptures(cl)
+		caps := r.jitCaptures(cl, ctor)
 		if k >= len(caps) || caps[k] == 0 {
 			return 0
 		}

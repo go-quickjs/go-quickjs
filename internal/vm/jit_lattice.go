@@ -227,7 +227,7 @@ func jitLatticeHints(h *jitcompile.Hints, rc *bytecode.RegCode, ops []uint8, ste
 			switch jitElemReadOf(rc.Code[rpc].Op(), abi.ElemSeen(k)) {
 			case jitElemString:
 				jitHintAppend(&h.StringReads, &seenStrReads, n, int32(rpc), steps)
-			case jitElemKeyed:
+			case jitElemKeyed, jitElemBig, jitElemBigUnsigned:
 				jitHintAppend(&h.ElementReads, &seenElemReads, n, int32(rpc), steps)
 			}
 			if rc.Code[rpc].Op().ElemWriteLattice() && k&(abi.ElemWroteKeyed|abi.ElemWroteName) != 0 && k&abi.ElemWroteTyped == 0 {

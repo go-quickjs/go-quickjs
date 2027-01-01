@@ -341,7 +341,7 @@ func TestJITTypedUpvalueOfTheFunctionThatRuns(t *testing.T) {
 	}
 	e := jitNativeForTest(t, r, "sum")
 	cl := r.objFn(globalObject(r, "sum")).closure
-	if kind, ok := r.jitUpvalueKind(cl, 0); !ok || kind != uint8(abi.ElemInt32)+1 {
+	if kind, ok := r.jitUpvalueKind(cl, 0, 0); !ok || kind != uint8(abi.ElemInt32)+1 {
 		t.Errorf("the binding sum captured holds a typed array of kind %d, %v: want Int32's", kind, ok)
 	}
 	if kinds, _ := typedKindCells(t, r, "sum"); kinds&^(1<<abi.ElemInt32) != 0 || e.reopts != 0 {

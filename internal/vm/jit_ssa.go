@@ -2314,6 +2314,11 @@ type jitFeedback struct {
 	fn     *bytecode.Function
 	cl     *closure
 	shapes []*shape
+	// callee is, of an inlined callee's, the function the code checks it
+	// calls, whose captured bindings the answers are of (jitCaptures),
+	// where another of its template may hold others (jitApart); 0 where any
+	// function of cl's code may run.
+	callee Object
 	// holders are the prototypes the code compares receivers' with
 	// (ssa.Holder), held by address, which the entry keeps alive.
 	cellSlab []Value

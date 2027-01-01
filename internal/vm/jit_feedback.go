@@ -74,6 +74,10 @@ type jitRegFeedback struct {
 	// live is the source its property questions read the live caches
 	// through (propLive).
 	live jitPropLive
+	// captured are the register pcs whose regDefined came of a captured
+	// binding of its callee's, for a snapshot's (gatherNode); nil where
+	// nobody asks.
+	captured *[]int32
 	// sites holds the inline sites Inline found (newSite) where f has no
 	// compile scratch, whose slab holds them otherwise.
 	sites []ssa.InlineSite
@@ -921,7 +925,7 @@ func (f *jitRegFeedback) accessorInline(callee Object, cl *closure, write bool) 
 	k.holders = append(k.holders, callee)
 	k.inlined = append(k.inlined, cl)
 	return ssa.InlineSite{
-		Program: p, Feedback: r.jitRegCalleeOf(k, cl, p), Inlined: r.jitRegInlinedOf(cl),
+		Program: p, Feedback: r.jitRegCalleeOf(k, cl, callee, p), Inlined: r.jitRegInlinedOf(cl),
 		Callee: uintptr(callee), Closure: uintptr(unsafe.Pointer(cl)),
 		Argc: argc, Method: true, Params: 2 + int(cl.reg.params), ThisSlot: -1, Window: true,
 		Upvalues: jitUpvalueCells(callee, cl), FunctionCell: uintptr(unsafe.Pointer(cell)),
@@ -1264,19 +1268,23 @@ func (f *jitRegFeedback) askedOf(pc int) *jitRegAsked {
 // jitRegCalleeOf is the feedback of cl's register code lowered as p for a
 // callee that the compile whose root's feedback is k asks to inline: one
 // for all of its calls the compile asks of (k's regCallees), as its
-// answers are its code's and its caches', the same at each -- but a
+// answers are its code's, its caches' and those of what callee, the function
+// called, captures (jitFeedback's callee), the same at each -- but a
 // forwarding callee's, whose frame is its call's (jitRegFeedback's fwd).
 // Made at each ask, they had been most of what the asks allocated, a
 // large function asking of every call it makes, and inlining a few. Each
 // is made in the compile scratch where k has one (jitCalleePair), the
 // compile's alone.
-func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, p *ir.Program) *jitRegFeedback {
+func (r *Runtime) jitRegCalleeOf(k *jitFeedback, cl *closure, callee Object, p *ir.Program) *jitRegFeedback {
+	if !jitApart(cl) {
+		callee = 0
+	}
 	for _, c := range k.regCallees {
-		if c.fb.cl == cl && c.p == p {
+		if c.fb.cl == cl && c.fb.callee == callee && c.p == p {
 			return c
 		}
 	}
-	fb := r.jitCalleeFeedback(k, cl)
+	fb := r.jitCalleeFeedback(k, cl, callee)
 	var c *jitRegFeedback
 	if sc := k.scratch; sc != nil {
 		pair := sc.newCalleePair()
@@ -1305,10 +1313,14 @@ func (r *Runtime) jitCalleeLearned(cl *closure) *jitEntry {
 }
 
 // jitCalleeFeedback is the feedback of cl's code for the compile whose
-// root's is k, which inlines it: every callee's is made here, so that none
-// is asked while its code is parked (jitCalleeLearned).
-func (r *Runtime) jitCalleeFeedback(k *jitFeedback, cl *closure) jitFeedback {
-	return jitFeedback{r: r, fn: cl.fn, cl: cl, e: r.jitCalleeLearned(cl), root: k}
+// root's is k, which inlines it where it calls callee, 0 where it is not
+// known by its object: every callee's is made here, so that none is asked
+// while its code is parked (jitCalleeLearned).
+func (r *Runtime) jitCalleeFeedback(k *jitFeedback, cl *closure, callee Object) jitFeedback {
+	if !jitApart(cl) {
+		callee = 0
+	}
+	return jitFeedback{callee: callee, r: r, fn: cl.fn, cl: cl, e: r.jitCalleeLearned(cl), root: k}
 }
 
 // inline is Inline's answer, found, of the live state (jitInlineOf).
@@ -2544,7 +2556,7 @@ func (f *jitRegFeedback) elemWrote(rpc int) (int, bool) {
 func (f *jitRegFeedback) elemReadKind(rpc int) (int, bool) {
 	cl := f.fb.cl
 	if cl == nil || cl.reg == nil || cl.reg.rc != f.rc || rpc < 0 || rpc >= len(f.rc.Code) || rpc >= len(cl.jitRegOps) ||
-		f.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone {
+		f.rc.Code[rpc].Op().ElemLattice() == bytecode.ElemNone && !jitElemUpdates(f.rc.Code[rpc].Op()) {
 		return 0, false
 	}
 	return abi.ElemSeen(cl.jitRegOps[rpc]).TypedKind()

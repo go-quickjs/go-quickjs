@@ -111,7 +111,7 @@ func TestJITSnapshotWalkSkipsRefusedCallees(t *testing.T) {
 		if n.inl != ir.LoopTooLarge || n.level != 0 {
 			t.Fatalf("looping: inlineability %d, level %d; want %d, 0", n.inl, n.level, ir.LoopTooLarge)
 		}
-		if n.decided {
+		if n.decided() {
 			t.Fatal("looping's feedback made, its code refusing it")
 		}
 		if m := w.lookup(innerCl); m != nil {
@@ -212,7 +212,7 @@ func TestJITSnapshotWalkMissesNothing(t *testing.T) {
 			if n.level > 0 {
 				full++
 			}
-			if n.decided {
+			if n.decided() {
 				taken++
 			}
 		}

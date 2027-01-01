@@ -2339,7 +2339,9 @@ func (r *Runtime) jitRegHostSeen(f *frame, c *regCode, wb, rpc int) jitRegWrite 
 		// An element's read or write native code left to Go: what it met,
 		// read or stored natively, or by Go from native code, once
 		// compiled again (jitRegElemSeen).
-		return jitRegWrite{elem: r.jitRegElemSeen(r.jit.regLearnedOf(r.jitRegKeyOf(f.cl)), c, wb, rpc, true)}
+		l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
+		jitRegBigReadLatticed(l, f.cl, rpc)
+		return jitRegWrite{elem: r.jitRegElemSeen(l, c, wb, rpc, true)}
 	}
 	if op.write {
 		x := jitRegWrite{op: op, write: true}

@@ -469,6 +469,8 @@ func (*Runtime) jitShapeTableGrew() {}
 
 func (*Runtime) jitElemWroteSeen(*closure, int, Value, Value, Value) {}
 
+func (*Runtime) jitElemUpdateSeen(*closure, int, Value) {}
+
 // randomCell is nothing without the JIT: no code draws from Math.random's
 // cache itself.
 type randomCell struct{}

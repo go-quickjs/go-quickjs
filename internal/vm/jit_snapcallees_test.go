@@ -144,7 +144,7 @@ func TestJITSnapshotCalleeWalk(t *testing.T) {
 		}()
 		walked += len(w.order)
 		for _, n := range w.order {
-			if n.decided {
+			if n.decided() {
 				taken++
 			}
 		}

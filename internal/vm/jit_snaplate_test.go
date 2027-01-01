@@ -89,7 +89,7 @@ func TestJITInlineFeedbackOnlyWhereInlined(t *testing.T) {
 	}
 	derived := 0
 	for _, x := range w.order {
-		if x.decided {
+		if x.decided() {
 			derived++
 		}
 	}

@@ -288,7 +288,7 @@ func (s *jitSnapshot) nestReg(site ssa.InlineSite) ssa.InlineSite {
 	if site.Arguments {
 		kind = jitLowerForward
 	}
-	root.walk.askedAnew(f.fb.cl, c, site.Program, kind)
+	root.walk.askedAnew(f.fb.cl, f.fb.callee, c, site.Program, kind)
 	if c.depth < jitSnapDepth() && site.Program != nil && !ssa.NeverInlined(site.Program) {
 		// Not a callee no site inlines (ssa.NeverInlined), whose feedback
 		// the build never asks: every callee the root met had been asked

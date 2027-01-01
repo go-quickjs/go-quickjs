@@ -4266,14 +4266,20 @@ func (j *jitRegJob) collectRefs() {
 					for _, fa := range n.notForwarded {
 						addObj(fa.ctor)
 					}
-					addSnapNode(n.s)
+					n.callees(func(x *jitWalkCallee) {
+						addObj(x.callee)
+						addSnapNode(x.s)
+					})
 				}
 				for _, n := range sn.walk.order {
 					if n == nil {
 						continue
 					}
 					addClosure(n.cl)
-					addSnapNode(n.s)
+					n.callees(func(x *jitWalkCallee) {
+						addObj(x.callee)
+						addSnapNode(x.s)
+					})
 				}
 				for cl := range sn.walk.counts {
 					addClosure(cl)
@@ -4286,6 +4292,7 @@ func (j *jitRegJob) collectRefs() {
 			for k, c := range sn.callees {
 				addClosure(k.cl)
 				addObj(k.ctor)
+				addObj(k.callee)
 				addSnapNode(c)
 			}
 		}

@@ -180,6 +180,8 @@ func (r *Runtime) sweepSomeFns(isLive func(heap.Ref) bool) {
 // good a guess as any at what those of the function that runs hold: its own
 // where cl is one function's, else those of the function of its template that
 // ran last where it might be compiled (runsSome), or was made last, or none.
+// What is compiled of a guess is checked as it runs; of a function known,
+// jitCaptures answers.
 func (r *Runtime) someCaptures(cl *closure) []upvalue {
 	if cl == nil || cl.upvalues != nil || cl.closureCode == nil {
 		if cl == nil {
@@ -189,6 +191,23 @@ func (r *Runtime) someCaptures(cl *closure) []upvalue {
 	}
 	caps := r.captures(cl.closureCode.someFn)
 	return caps[:min(len(caps), len(cl.fn.Upvalues))]
+}
+
+// jitCaptures are the captured bindings' cells of the function callee, or, of
+// 0, of some function of closure cl (someCaptures).
+func (r *Runtime) jitCaptures(cl *closure, callee Object) []upvalue {
+	if callee == 0 || cl == nil || cl.upvalues != nil {
+		return r.someCaptures(cl)
+	}
+	caps := r.captures(callee)
+	return caps[:min(len(caps), len(cl.fn.Upvalues))]
+}
+
+// jitApart reports whether the functions of closure cl may capture different
+// bindings, so that what the JIT asks of one is not what it asks of another:
+// more than one was made, sharing the closure, and they capture something.
+func jitApart(cl *closure) bool {
+	return cl != nil && cl.upvalues == nil && cl.closureCode != nil && len(cl.fn.Upvalues) != 0 && cl.made.Load() >= 2
 }
 
 // newOwnFunction is newFunction's of a function with data of its own, its

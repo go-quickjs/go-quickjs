@@ -161,10 +161,10 @@ func jitUpvalueReadAt(p *ir.Program, pc int) (int, bool) {
 	return int(p.Code[pc].Key), true
 }
 
-// jitUpvalueKind is the kind of the typed array the captured binding k of a
-// function of cl holds now (someCaptures), or false.
-func (r *Runtime) jitUpvalueKind(cl *closure, k int) (uint8, bool) {
-	caps := r.someCaptures(cl)
+// jitUpvalueKind is the kind of the typed array the captured binding k of
+// callee, or, of 0, of a function of cl, holds now (jitCaptures), or false.
+func (r *Runtime) jitUpvalueKind(cl *closure, callee Object, k int) (uint8, bool) {
+	caps := r.jitCaptures(cl, callee)
 	if k >= len(caps) || caps[k] == 0 {
 		return 0, false
 	}
@@ -238,7 +238,7 @@ func gatherConst(s *jitSnapshot, fb *jitRegFeedback) {
 	}
 	d.templates = fb.fb.r.templateObjects(cl)
 	for k := range cl.fn.Upvalues {
-		if kind, ok := r.jitUpvalueKind(cl, k); ok {
+		if kind, ok := r.jitUpvalueKind(cl, fb.fb.callee, k); ok {
 			if d.upvalues == nil {
 				d.upvalues = make([]uint8, len(cl.fn.Upvalues))
 			}
