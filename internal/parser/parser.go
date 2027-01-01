@@ -140,6 +140,16 @@ type parser struct {
 	// an early error even in a generator or an async function: the parameters
 	// are evaluated as part of the call, before the body can suspend.
 	inParams bool
+	// suspends says that an await or a yield expression, or the name await,
+	// has been read in the code being read, not counting the functions in it:
+	// what an async arrow's parameters may not have, which the parenthesis
+	// after async is found to be only once it is read (tryParseAsyncParenArrow).
+	suspends bool
+	// argsComma says that the argument list read last ended with a comma.
+	argsComma bool
+	// asyncArgs are the arguments of the call of a function named async whose
+	// callee is about to be read, nil at any other time.
+	asyncArgs *readArgs
 
 	// noArrow marks a position where an arrow function may not begin. An arrow
 	// is an AssignmentExpression, so it cannot be an operand: `1 + () => {}`
@@ -279,6 +289,10 @@ func (p *parser) tooDeep() {
 // the few one-token lookaheads that the cover grammar cannot express, such as
 // telling `get x() {}` from a property literally named `get`.
 type parserMark struct {
+	// Nothing compares marks: comparable, the type had an equality
+	// function, which the compiler lays out among the code.
+	_ [0]func()
+
 	pos       int
 	line      int
 	lineStart int
@@ -309,10 +323,23 @@ func (p *parser) mark() parserMark {
 	}
 }
 
-func (p *parser) reset(m parserMark) {
+// readArgs is an argument list read before the callee it follows, and the
+// position after it.
+type readArgs struct {
+	open  int // where its parenthesis opens
+	args  []ast.Expr
+	after parserMark
+}
+
+// seek moves the parser to a position it marked and keeps what it has built.
+func (p *parser) seek(m *parserMark) {
 	p.lex.Seek(m.pos, m.line, m.lineStart)
 	p.prevEnd = m.prevEnd
 	p.tok = m.tok
+}
+
+func (p *parser) reset(m parserMark) {
+	p.seek(&m)
 	p.nodes.exprs.truncate(m.exprs)
 	p.nodes.stmts.truncate(m.stmts)
 	p.nodes.decls.truncate(m.decls)
@@ -646,8 +673,11 @@ func (p *parser) checkIdentReference(name string, tok *lexer.Token) {
 	if p.allowYield && name == "yield" {
 		p.errorAt(tok, "\"yield\" is reserved inside a generator")
 	}
-	if (p.module || p.allowAwait || p.noAwaitIdent) && name == "await" {
-		p.errorAt(tok, "\"await\" is reserved here")
+	if name == "await" {
+		if p.module || p.allowAwait || p.noAwaitIdent {
+			p.errorAt(tok, "\"await\" is reserved here")
+		}
+		p.suspends = true
 	}
 }
 
@@ -686,6 +716,9 @@ func (p *parser) checkBindingName(name string, tok *lexer.Token) {
 		// in their own statements: a function written inside one -- an arrow
 		// included -- may bind the name like any other.
 		p.errorAt(tok, "cannot bind \"await\" here")
+	}
+	if name == "await" {
+		p.suspends = true
 	}
 }
 

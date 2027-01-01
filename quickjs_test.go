@@ -4835,6 +4835,10 @@ func TestForOfAsyncHead(t *testing.T) {
 	for _, src := range []string{
 		`for ((async) of [1]) {}`,
 		`for (async.x of [1]) {}`,
+		`for (async of => {};;) break`,
+		`async function f() { for await (async of []) {} }`,
+		`for (async (a = 1 in {}) => 1;;) break`,
+		`for (async(async(await, 1)) in {}) {}`,
 		`for (var async of [1]) {}`,
 		`var async; for (async in {a: 1}) {}`,
 		`for (x of [1]) {}`,

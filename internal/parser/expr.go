@@ -153,6 +153,7 @@ func (p *parser) parseAssign() ast.Expr {
 		if p.inParams {
 			p.errorf("\"yield\" is not allowed in a parameter list")
 		}
+		p.suspends = true
 		res = p.parseYield()
 	// An arrow function with a single unparenthesized parameter is the one form
 	// that cannot be recognized from a cover grammar, because `x` alone is a
@@ -480,6 +481,7 @@ func (p *parser) parseUnary() ast.Expr {
 		if p.inParams {
 			p.errorf("\"await\" is not allowed in a parameter list")
 		}
+		p.suspends = true
 		p.next()
 		return &ast.Await{Arg: p.parseUnaryOperand(), Start: start}
 	}
@@ -763,6 +765,12 @@ func (p *parser) parseCallTail(expr ast.Expr, allowCall bool) ast.Expr {
 
 // parseArguments parses a parenthesized argument list.
 func (p *parser) parseArguments() []ast.Expr {
+	if read := p.asyncArgs; read != nil && read.open == p.tok.Pos {
+		// Read already, to see whether an arrow follows it.
+		p.asyncArgs = nil
+		p.seek(&read.after)
+		return read.args
+	}
 	p.expect(lexer.TokLParen, "(")
 	if p.tok.Code == lexer.TokRParen {
 		p.next()
@@ -771,6 +779,7 @@ func (p *parser) parseArguments() []ast.Expr {
 	saved := p.noIn
 	p.noIn = false
 
+	comma := false
 	mark := p.nodes.exprs.begin()
 	for p.tok.Code != lexer.TokRParen {
 		if p.tok.Code == lexer.TokEllipsis {
@@ -780,10 +789,11 @@ func (p *parser) parseArguments() []ast.Expr {
 		} else {
 			p.nodes.exprs.add(p.parseAssign())
 		}
-		if !p.eat(lexer.TokComma) {
+		if comma = p.eat(lexer.TokComma); !comma {
 			break
 		}
 	}
+	p.argsComma = comma
 	p.noIn = saved
 	args := p.nodes.exprs.finish(mark)
 	p.expect(lexer.TokRParen, ")")
@@ -868,13 +878,16 @@ func (p *parser) parsePrimary() ast.Expr {
 					p.errorf("\"yield\" is reserved inside a generator")
 				}
 			}
-			if (p.module || p.allowAwait || p.noAwaitIdent) && name == "await" {
-				// Reached only where `await` was not consumed as an operator, which
-				// means it was written as a name -- with escapes, most likely,
-				// since the operator form is consumed before this point. There is
-				// no position inside an async function, a module, or a class
-				// static block where that is an identifier.
-				p.errorf("\"await\" is reserved here")
+			if name == "await" {
+				if p.module || p.allowAwait || p.noAwaitIdent {
+					// Reached only where `await` was not consumed as an operator,
+					// which means it was written as a name -- with escapes, most
+					// likely, since the operator form is consumed before this
+					// point. There is no position inside an async function, a
+					// module, or a class static block where that is an identifier.
+					p.errorf("\"await\" is reserved here")
+				}
+				p.suspends = true
 			}
 		}
 		if p.tok.Escaped && lexer.IsReservedWord(name) {

@@ -31,7 +31,7 @@ func (p *parser) parseFunctionRest(start int, kind ast.FuncKind, async, generato
 			fn.Name = p.parseBindingIdent()
 		} else {
 			outerYield, outerAwait := p.allowYield, p.allowAwait
-			outerAwaitIdent := p.noAwaitIdent
+			outerAwaitIdent, suspends := p.noAwaitIdent, p.suspends
 			p.allowYield, p.allowAwait = generator, async
 			// The name is the new function's, so a class body's reserved
 			// `await` does not reach it: `(function await() {})` written in a
@@ -39,7 +39,7 @@ func (p *parser) parseFunctionRest(start int, kind ast.FuncKind, async, generato
 			p.noAwaitIdent = false
 			fn.Name = p.parseBindingIdent()
 			p.allowYield, p.allowAwait = outerYield, outerAwait
-			p.noAwaitIdent = outerAwaitIdent
+			p.noAwaitIdent, p.suspends = outerAwaitIdent, suspends
 		}
 	} else if isDecl {
 		p.errorf("a function declaration requires a name")
@@ -55,7 +55,7 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 	if p.skip != nil && p.skipBody(fn) {
 		return
 	}
-	ctx := p.saveContext()
+	ctx, suspends := p.saveContext(), p.suspends
 
 	p.inFunc = true
 	p.inLoop = false
@@ -91,6 +91,7 @@ func (p *parser) parseFunctionParamsAndBody(fn *ast.FuncLit) {
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
 	p.restoreContext(ctx)
+	p.suspends = suspends
 }
 
 // checkParamNames rejects a parameter list that binds a name twice.
@@ -430,7 +431,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 		}
 	}
 
-	ctx := p.saveContext()
+	ctx, suspends := p.saveContext(), p.suspends
 
 	p.inFunc = true
 	p.inLoop = false
@@ -470,6 +471,7 @@ func (p *parser) parseArrowBody(params []ast.Expr, start int, async bool) ast.Ex
 	fn.Strict = p.strict
 	p.checkParamNames(fn)
 	p.restoreContext(ctx)
+	p.suspends = suspends
 	p.arrowEnd = fn.End
 	return fn
 }
@@ -636,68 +638,79 @@ func (p *parser) tryParseAsyncFunction() ast.Expr {
 	case p.isPunct("("):
 		// `async (...) => ...`, or a call to a function named `async`. Parsing
 		// the parenthesized list settles it.
-		if arrow := p.tryParseAsyncParenArrow(start); arrow != nil {
-			return arrow
-		}
-		p.reset(m)
-		return nil
+		return p.tryParseAsyncParenArrow(&m)
 	}
 
 	p.reset(m)
 	return nil
 }
 
-// tryParseAsyncParenArrow parses `(...)` after `async` and returns an arrow
-// function if `=>` follows, or nil if the parentheses were a call's arguments.
-func (p *parser) tryParseAsyncParenArrow(start int) ast.Expr {
-	m := p.mark()
-	// Parsing the list can fail for input that is a valid call but not a valid
-	// parameter list, such as `async(1 + 2)`. Recover and let the caller retry
-	// as a call.
-	//
-	// The list is parsed as an async arrow's parameters are, [+Await]: an
-	// await expression or an `await` named in it is an error there, which
-	// fails the parse, and the parentheses are retried as a call's
-	// arguments, where `async(await)` is a call in a script.
-	var items []ast.Expr
-	ok := func() (ok bool) {
-		savedAwait, savedParams := p.allowAwait, p.inParams
-		savedDepth, savedPeak := p.depth, p.peak
-		p.allowAwait, p.inParams = true, true
-		defer func() {
-			p.allowAwait, p.inParams = savedAwait, savedParams
-			if r := recover(); r != nil {
-				if _, isSyntax := r.(*Error); isSyntax {
-					// The parse is retried from here (enter).
-					p.depth, p.peak = savedDepth, savedPeak
-					ok = false
-					return
-				}
-				panic(r)
-			}
-		}()
-		p.expectPunct("(")
-		for !p.isPunct(")") {
-			if p.isPunct("...") {
-				restStart := p.tok.Pos
-				p.next()
-				items = append(items, &ast.RestElement{Arg: p.parseBindingTarget(), Start: restStart})
-				break
-			}
-			items = append(items, p.parseAssign())
-			if !p.eatPunct(",") {
-				break
-			}
-		}
-		p.expectPunct(")")
-		return true
-	}()
-
-	if !ok || !p.isPunct("=>") || p.tok.NewlineBefore || p.noArrow {
-		p.reset(m)
+// tryParseAsyncParenArrow parses `(...)` after the `async` at m and returns an
+// arrow function if `=>` follows, or nil if the parentheses were a call's
+// arguments.
+//
+// Which they are is known only at their end, and they are read once, as
+// arguments, of which an arrow's parameters are made. A list that is none --
+// with an await or a yield in it, or a spread that is no rest parameter --
+// stays a call's. The arguments of a call are kept for the one that reads
+// the callee, `async`, next, and the list from there (parseArguments); asked
+// of the same list again before that, the answer is the same.
+func (p *parser) tryParseAsyncParenArrow(m *parserMark) ast.Expr {
+	start, open := m.tok.Pos, p.tok.Pos
+	if read := p.asyncArgs; read != nil && read.open == open {
+		p.seek(m)
 		return nil
 	}
-	return p.parseArrowBody(p.paramsFromCover(items), start, true)
+	outer := p.suspends
+	p.suspends = false
+	args := p.parseArguments()
+	suspends := p.suspends
+	p.suspends = outer || suspends
+
+	if p.tok.Code == lexer.TokArrow && !p.tok.NewlineBefore && !p.noArrow &&
+		!suspends && p.restFromSpread(args) {
+		return p.parseArrowBody(p.paramsFromCover(args), start, true)
+	}
+	p.asyncArgs = &readArgs{open: open, args: args, after: p.mark()}
+	p.seek(m)
+	return nil
+}
+
+// restFromSpread makes an arrow's rest parameter of the spread that ends an
+// argument list just read, if one does. It reports false where the list has a
+// spread that is no rest parameter: before another argument or a comma, or of
+// what cannot be bound.
+func (p *parser) restFromSpread(args []ast.Expr) (ok bool) {
+	for i, arg := range args {
+		spread, is := arg.(*ast.Spread)
+		if !is {
+			continue
+		}
+		if i != len(args)-1 || p.argsComma {
+			return false
+		}
+		switch n := spread.Arg.(type) {
+		case *ast.Ident:
+			ok = !n.Paren()
+		case *ast.ArrayLit:
+			ok = !n.Paren
+		case *ast.ObjectLit:
+			ok = !n.Paren
+		}
+		if !ok {
+			return false
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				if _, isSyntax := r.(*Error); !isSyntax {
+					panic(r)
+				}
+				ok = false
+			}
+		}()
+		args[i] = &ast.RestElement{Arg: p.toPattern(spread.Arg, true), Start: spread.Start}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -896,7 +909,7 @@ func (p *parser) parseClassMember(cls *ast.ClassLit, sawConstructor *bool, priva
 	if p.eatPunct("=") {
 		// A field initializer runs with the instance as `this` and may use
 		// super properties, but it is not a function body for break/continue.
-		ctx := p.saveContext()
+		ctx, suspends := p.saveContext(), p.suspends
 		p.inFunc = true
 		p.allowSuperProp = true
 		p.allowSuperCall = false
@@ -918,6 +931,7 @@ func (p *parser) parseClassMember(cls *ast.ClassLit, sawConstructor *bool, priva
 		field.Value = p.parseAssign()
 		p.nodes.endOwnBlocks(around)
 		p.restoreContext(ctx)
+		p.suspends = suspends
 	}
 	p.semicolon()
 	cls.Fields = append(cls.Fields, field)
@@ -925,7 +939,7 @@ func (p *parser) parseClassMember(cls *ast.ClassLit, sawConstructor *bool, priva
 
 // parseStaticBlock parses a `static { ... }` initializer block.
 func (p *parser) parseStaticBlock() []ast.Stmt {
-	ctx := p.saveContext()
+	ctx, suspends := p.saveContext(), p.suspends
 	defer p.restoreContext(ctx)
 
 	// A static block is a body of statements, but not a function body: nothing
@@ -951,6 +965,7 @@ func (p *parser) parseStaticBlock() []ast.Stmt {
 	body := p.parseStatements(endRBrace)
 	p.nodes.endOwnBlocks(around)
 	p.expect(lexer.TokRBrace, "}")
+	p.suspends = suspends
 	return body
 }
 
