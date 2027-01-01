@@ -160,7 +160,9 @@ var jitEncoding = abi.Encoding{
 	EnumKeys:           int32(unsafe.Offsetof(forInKeys{}.keys)),
 	EnumAtoms:          int32(unsafe.Offsetof(forInKeys{}.atoms)),
 	ForInAtoms:         int32(unsafe.Offsetof(forInState{}.atoms)),
+	EdgeClock:          abi.EdgeClockCounter,
 	HostForInLast:      int32(unsafe.Offsetof(Runtime{}.forInLast)),
+	ForInSpare:         uint16(unsafe.Offsetof(forInObject{}.spare)),
 	HostDictKeys:       int32(unsafe.Offsetof(Runtime{}.dictKeys)),
 	DictShape:          int32(unsafe.Offsetof(dictKeys{}.shape)),
 	DictKeys:           int32(unsafe.Offsetof(dictKeys{}.keys)),
@@ -3337,7 +3339,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoPoll:
 		// A debugger's interrupt may stop and show the frames, which the
 		// exit makes; stress (QJS_JIT_STRESS's budget) wants the exits.
-		s := r.jit
+		s, stamp := r.jit, r.edgeStamp
 		if r.debug != nil || r.jitStress.budget != 0 {
 			return false
 		}
@@ -3388,6 +3390,9 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		// run script.
 		if jitPollCheck != nil {
 			jitPollCheck(r, ctx)
+		}
+		if jitEdgesSpared[struct{}](r) {
+			r.edgeStamp = stamp
 		}
 		return true
 	case ssa.GoRandom:
@@ -6343,12 +6348,12 @@ func (r *Runtime) jitBigIntNote(e *jitEntry, key int32, in ir.Instruction, opera
 			return false
 		}
 		jitHintInsert(&e.bigwide, key, &e.hintSteps)
-		e.reopt = true
+		e.reopt, r.edgeStamp = true, 0
 		e.reoptAsks++
 		return true
 	}
 	jitHintInsert(&e.bigints, key, &e.hintSteps)
-	e.reopt = true
+	e.reopt, r.edgeStamp = true, 0
 	e.reoptAsks++
 	if !native {
 		return false
@@ -8092,6 +8097,25 @@ func jitForgetHighSeen(r *Runtime) {
 // code's close writes it (abi.IterReleased).
 var _ [unsafe.Offsetof(iterState{}.released) - unsafe.Offsetof(iterState{}.done) - abi.IterReleased]struct{}
 var _ [abi.IterReleased - (unsafe.Offsetof(iterState{}.released) - unsafe.Offsetof(iterState{}.done))]struct{}
+
+// The polls' stamp and the clock's credit are where native code finds them by the
+// counter (abi.EdgeStampDisp).
+var _ [unsafe.Offsetof(Runtime{}.edgeCredit) - unsafe.Offsetof(Runtime{}.backEdges) - abi.EdgeCreditDisp]struct{}
+var _ [abi.EdgeCreditDisp - (unsafe.Offsetof(Runtime{}.edgeCredit) - unsafe.Offsetof(Runtime{}.backEdges))]struct{}
+var _ [unsafe.Offsetof(Runtime{}.backEdges) - unsafe.Offsetof(Runtime{}.edgeStamp) - -abi.EdgeStampDisp]struct{}
+var _ [-abi.EdgeStampDisp - (unsafe.Offsetof(Runtime{}.backEdges) - unsafe.Offsetof(Runtime{}.edgeStamp))]struct{}
+
+// jitEdgesSpared reports whether the poll just made leaves native code to give
+// itself budgets for a while (Runtime.edgeStamp): nothing is due, as a budget of 1 says;
+// the memory limit, which only the checks see passed, is not set; and no test
+// counts the polls or has work at each, as a heap has whose collections or
+// marks are forced (heap.Heap.Forced). Whether the collector marks it does not
+// ask: native code calls Go no more often for that.
+func jitEdgesSpared[_ any](r *Runtime) bool {
+	s, t := r.jit, &r.jitTest
+	return r.backEdges > 1 && r.edgesHeld == 0 && r.stopped == nil && r.meter == nil &&
+		s.stressBudget == 0 && t.goCallWork == nil && t.breaks == nil && !r.heap.Forced()
+}
 
 // makeClosure builds a closure from a nested function template
 // (newClosure), and plans its calls (planCall) where its function's

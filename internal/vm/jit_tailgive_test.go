@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // tailGiveSrc has two strict functions call each other in tail position
@@ -898,6 +899,7 @@ function run(name, k, n) { var f = globalThis[name], s = ""; for (var j = 0; j <
 				// Serial: the write-barrier flag.
 				jitTestSwitch(t, func(jc *jitTestConfig) {
 					jc.noBaseline = true
+					jc.edgeClock = abi.EdgeClockStopped // a poll, and a safepoint, at every budget
 					jc.noInline = func(fn *bytecode.Function) bool { return !strings.HasPrefix(fn.Name, "sum") }
 				})
 				rts := regNativeRuntimes(t, src)

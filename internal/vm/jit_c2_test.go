@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 )
 
@@ -162,6 +163,8 @@ func jitC2Counts(t *testing.T, noC2, marking bool, script string) (reads []int, 
 			jc.noC2 = switchOn
 		}
 		jc.codeHook = func(_ JITFunction, _ []byte, c *mir.Code) { loops += c.C2Loops }
+		// Every budget a poll, warmed with the hook below or without.
+		jc.edgeClock = abi.EdgeClockStopped
 	})
 	if marking {
 		jitMarkingForTest(t)

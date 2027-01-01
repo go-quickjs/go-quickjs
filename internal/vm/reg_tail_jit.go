@@ -31,6 +31,7 @@ func (r *Runtime) jitRegTailExitSeen(cl *closure, c *regCode, e *jitRegEntry, rp
 					return
 				}
 			}
+			l.took()
 			l.viaLeaves = append(l.viaLeaves[:len(l.viaLeaves):len(l.viaLeaves)], jitViaLeaf{pc: int32(rpc), obj: recv.Object()})
 			r.jitRegReopt(cl, e)
 			return

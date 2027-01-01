@@ -468,6 +468,14 @@ func (c *compiler) c2Cold(it *amd64Cold) {
 		c.a.Jcc(amd64.CondLE, spent)
 		c.c2DueAt(it.l1)
 		c.a.Bind(spent)
+		c.edgeSpare(func(poll amd64.Label) {
+			// Spent by its turns, to nothing: cut, it is below.
+			c.a.CmpMemImm8(scratchB, 0, 0)
+			c.a.Jcc(amd64.CondNE, poll)
+		}, func() {
+			c.a.StoreImm(scratchB, 0, abi.EdgeBudget)
+			c.c2DueAt(it.l1)
+		})
 		stub := c.stubLabel(to.Header, abi.ExitPoll)
 		if c.enc.CallGo != 0 {
 			c.goCalling(c.pollState(to, uint8(regLocals), uint8(regStack)), &stub)

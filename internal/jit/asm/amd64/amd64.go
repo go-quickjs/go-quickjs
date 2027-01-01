@@ -2019,6 +2019,10 @@ func (a *Asm) DecMem(base Reg, disp int32) {
 	a.noteFuse(n)
 }
 
+// Rdtsc reads the time-stamp counter, its low half into EAX and its high into
+// EDX. It waits for nothing before it.
+func (a *Asm) Rdtsc() { a.buf = append(a.buf, 0x0F, 0x31) }
+
 // ALU is a two-register integer operation.
 type ALU uint8
 

@@ -11,6 +11,10 @@ import (
 // over each element's props: 15% of the bytes the SSR benchmark's render
 // allocates. So the runtime keeps the last cursor it made
 // (Runtime.forInLast), and the next loop takes it if its loop has finished.
+// It keeps the one before too (forInObject's spare), which the next loop
+// takes where the last's loop is still running, as the loop around it is:
+// that one is the last then, and the other its spare. A loop inside a loop
+// had made a cursor at each turn of the outer one's own loop.
 //
 // A cursor's done is set at its last step, by iterNext or native code's
 // forInStep, and, in register code, by the iter_close that a break, a
@@ -38,13 +42,12 @@ import (
 // its loop's first step, which a statement's debugger pause may come ahead
 // of. One whose loop was left by a throw is not done, and is the collector's; the next cursor takes its place.
 //
-// The cursor holds the object its loop walked, so the runtime lets it go
+// The cursor holds the object its loop walked, so the runtime lets both go
 // each time the collector has run and when its turn ends
 // (clearReturnedFrames), as it does a stale slot's value. While it is the
 // runtime's, a collection visits it (traceHeapRoots), and native code's start
 // needs no barrier for what it writes there: the barrier is run as the
-// runtime lets go of it or takes another, for a loop still under way
-// (forInLeave).
+// runtime lets go of it, for a loop still under way (forInLeave).
 //
 // The code here is generic, instantiated with struct{}, laid out after
 // every function and closure of the package, and newForInObject checks
@@ -60,7 +63,12 @@ func forInCursor[_ any](r *Runtime, in *forInState, done bool) Value {
 	o := r.newStateWith(ClassCursor, 0, fo, unsafe.Sizeof(*fo))
 	fo.obj = o
 	if !done {
-		forInLeave[struct{}](r)
+		if last := r.forInLast; last != nil {
+			// Under way, as is its spare, if it has one: the runtime keeps
+			// the last beside the new one, and no more.
+			forInLeave[struct{}](r, last.spare)
+			fo.spare, last.spare = last, fo
+		}
 		r.forInLast = fo
 	}
 	return Obj(o)
@@ -71,16 +79,25 @@ func forInAgain[_ any](fo *forInObject, in *forInState) { fo.in = *in }
 
 //go:noinline
 func forInLetGo[_ any](r *Runtime) {
-	forInLeave[struct{}](r)
+	if fo := r.forInLast; fo != nil {
+		forInLeave[struct{}](r, fo.spare)
+		forInLeave[struct{}](r, fo)
+	}
 	r.forInLast, r.ofLast, r.genLast, r.dictKeys = nil, nil, nil, dictKeys{}
 }
 
-// forInLeave has the next minor collection look at the runtime's last cursor,
-// which is to be its last no more.
+// forInLeave has the next minor collection look at the cursor fo, if any,
+// which the runtime keeps no longer, and parts it from its spare: a loop
+// under way for long, a generator's, would keep every cursor made after its
+// own, each the next one's spare.
 //
 //go:noinline
-func forInLeave[_ any](r *Runtime) {
-	if fo := r.forInLast; fo != nil && !r.heapClosed {
+func forInLeave[_ any](r *Runtime, fo *forInObject) {
+	if fo == nil {
+		return
+	}
+	fo.spare = nil
+	if !r.heapClosed {
 		r.heap.ObjectBarrier(heap.Ref(fo.obj))
 	}
 }

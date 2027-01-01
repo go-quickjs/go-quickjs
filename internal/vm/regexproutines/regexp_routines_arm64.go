@@ -5,7 +5,7 @@
 package regexproutines
 
 // size is the routines' code length in bytes, off each routine's offset.
-const size = 37196
+const size = 37216
 
 var off = [...]uint32{
 	0, 16, 10224, 20096, 23824, 27152, 10240,

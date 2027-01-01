@@ -1546,6 +1546,63 @@ func (c *a64Compiler) budgetLoad(r arm64.Reg) {
 	c.a.Load(r, r, 0)
 }
 
+// edgeSpare is amd64's, by the virtual counter, whose frequency says the while
+// (abi.EdgeTickShift): 0 on a machine that does not give it, and no budget.
+func (c *a64Compiler) edgeSpare(spent func(poll arm64.Label), give func()) {
+	if c.enc.EdgeClock == abi.EdgeClockNone || c.enc.CallGo == 0 {
+		return
+	}
+	poll, stamp := c.a.NewLabel(), c.a.NewLabel()
+	spent(poll)
+	switch c.enc.EdgeClock {
+	case abi.EdgeClockStopped:
+		c.movImm(a64A, 1<<20)
+	case abi.EdgeClockCredit:
+		c.a.LoadU32(a64A, a64B, abi.EdgeCreditDisp)
+		c.a.ShiftImm(arm64.Lsl, a64A, a64A, abi.EdgeCreditShift, false)
+	default:
+		c.a.CounterTicks(a64A)
+		if c.enc.EdgeClock == abi.EdgeClockCoarse {
+			c.a.ShiftImm(arm64.Lsr, a64A, a64A, 20, true)
+			c.a.ShiftImm(arm64.Lsl, a64A, a64A, 20, true)
+		}
+	}
+	c.movImm(a64C, 1)
+	c.a.Op(arm64.Orr, a64A, a64A, a64C, false)
+	c.a.LoadU32(a64C, a64B, abi.EdgeStampDisp)
+	c.a.Cbz(a64C, stamp, false)
+	c.a.Op(arm64.Sub, a64C, a64A, a64C, false)
+	c.a.AddImm(a64C, a64C, -abi.EdgeTickLeast, false)
+	if c.enc.EdgeClock == abi.EdgeClockCredit {
+		c.movImm(a64D, abi.EdgeTicks)
+	} else {
+		c.a.CounterFreq(a64D)
+		c.a.ShiftImm(arm64.Lsr, a64D, a64D, abi.EdgeTickShift, true)
+	}
+	c.a.Op(arm64.Subs, arm64.ZR, a64C, a64D, false)
+	c.a.BCond(arm64.HS, stamp)
+	c.a.Load(a64A, a64B, abi.EdgeCreditDisp)
+	c.a.AddImm(a64A, a64A, abi.EdgeBudget, true)
+	c.a.Store(a64B, abi.EdgeCreditDisp, a64A)
+	give()
+	c.a.Bind(stamp)
+	c.a.Store32(a64B, abi.EdgeStampDisp, a64A)
+	c.a.Bind(poll)
+}
+
+// memorySpare is amd64's.
+func (c *a64Compiler) memorySpare(on arm64.Label) {
+	c.edgeSpare(func(poll arm64.Label) {
+		c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
+		c.a.Load(a64A, a64B, 0)
+		c.a.Cbnz(a64A, poll, true)
+	}, func() {
+		c.movImm(a64A, abi.EdgeBudget)
+		c.a.Store(a64B, 0, a64A)
+		c.a.B(on)
+	})
+}
+
 // budgetStart and budgetFlush are amd64's.
 func (c *a64Compiler) budgetStart(r arm64.Reg) { c.a.MovRR(r, arm64.ZR) }
 
@@ -1832,7 +1889,8 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.LoadU32(arm64.X27, a64B, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
 		c.a.Cmp(a64A, arm64.X27, false)
 		fail.jump(arm64.HS)
-		c.a.AddImm(arm64.X27, a64A, 1, false)
+		c.a.LoadU32(arm64.X27, a64C, c.enc.ArrLen) // not the index (amd64's appendCellAt)
+		c.a.AddImm(arm64.X27, arm64.X27, 1, false)
 		c.a.Store32(a64C, c.enc.ArrLen, arm64.X27)
 		c.a.Store32(a64C, c.enc.ArrArrayLen, arm64.X27)
 		c.a.Store32(a64B, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, arm64.X27)
@@ -1887,6 +1945,7 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdEntryPoll:
 		state := it.v.State
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			stub := c.stubLabel(state, abi.ExitPoll)
 			c.goSaving(uint64(ssa.GoPoll), &stub)
@@ -1910,6 +1969,16 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.CmpImm(r, 0, true)
 		c.a.BCond(arm64.GT, it.l1)
 		c.a.Bind(exhausted)
+		c.edgeSpare(func(poll arm64.Label) {
+			c.a.Cbnz(r, poll, true)
+			c.a.Load(a64B, a64Ctx, abi.OffBackEdges)
+			c.a.Load(a64A, a64B, 0)
+			c.a.CmpImm(a64A, 0, true)
+			c.a.BCond(arm64.LE, poll)
+		}, func() {
+			c.movImm(r, abi.EdgeBudget)
+			c.a.B(it.l1)
+		})
 		c.budgetStore(r)
 		c.setCtx(-1)
 		if c.enc.CallGo != 0 {
@@ -1926,6 +1995,7 @@ func (c *a64Compiler) runCold(i int) {
 		to := it.b
 		header := to.Header
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			// Go gives the loop another budget (ssa.GoPoll).
 			stub := c.stubLabel(header, abi.ExitPoll)
@@ -9060,6 +9130,8 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	x := v.Args[0]
 	in := c.enc.IterState + c.enc.ForInState
 	keep := c.keepDisp(v.Index)
+	again, taken := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(again)
 	w := c.gpr(x, a64A)
 	c.heapExtractRef(a64B, w, a64C, c.enc.TagObject, slow)
 	c.refToPtr(a64D, a64B)
@@ -9087,18 +9159,33 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.a.Load(a64A, a64A, c.enc.HostForInLast)
 	c.a.Cbz(a64A, slow, true)
 	c.a.LoadU8(a64C, a64A, c.enc.IterState+c.enc.IterDone)
-	c.a.Cbz(a64C, slow, false)
+	busy := c.a.NewLabel()
+	c.a.Cbz(a64C, busy, false)
+	c.addColdFunc(func() {
+		// Its loop runs still: its spare, as amd64's forInSpare. D and F0
+		// stay as they are.
+		c.a.Bind(busy)
+		c.a.Load(a64C, a64A, int32(c.enc.ForInSpare))
+		c.a.Cbz(a64C, slow, true)
+		c.a.LoadU8(a64B, a64C, c.enc.IterState+c.enc.IterDone)
+		c.a.Cbz(a64B, slow, false)
+		marked := c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		c.a.Load(a64B, a64Ctx, abi.OffHost)
+		c.a.Store(a64B, c.enc.HostForInLast, a64C)
+		c.a.MovRR(a64A, a64C)
+		c.a.B(taken)
+		c.a.Bind(marked)
+		c.a.Load(a64A, a64Ctx, abi.OffHost)
+		c.a.AddImm(a64A, a64A, int64(c.enc.HostForInLast), true)
+		c.ptrStore(true)
+		c.a.B(again)
+	})
+	c.a.Bind(taken)
 	c.a.Store8(a64A, c.enc.IterState+c.enc.IterDone, arm64.ZR)
 	c.a.Store(a64A, c.enc.IterState+c.enc.IterIdx, arm64.ZR)
-	c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
-	c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
-	for _, word := range []int32{8, 16} {
-		c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
-		c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
-		if word == 8 {
-			c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
-		}
-	}
 	c.a.FMovFromF(a64B, a64F0)
 	c.a.Store32(a64A, in+c.enc.ForInObj, a64B)
 	c.refToPtr(a64B, a64B)
@@ -9109,17 +9196,35 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
-	// Fast path when not marking: a64D holds SideForIn, a64A holds HostForInLast.
-	marked := c.a.NewLabel()
-	c.movImm(a64B, c.enc.WriteBarrier)
-	c.a.LoadU8(a64B, a64B, 0)
-	c.a.Cbnz(a64B, marked, false)
+	// As amd64's: the keys the last loop left, or others, out of line.
+	other := c.a.NewLabel()
 	c.a.Load(a64C, a64D, c.enc.EnumKeys)
-	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
-	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
-	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+	c.a.Cbz(a64C, other, true)
+	c.a.Load(a64B, a64A, in+c.enc.ForInKeys)
+	c.a.Cmp(a64C, a64B, true)
+	c.a.BCond(arm64.NE, other)
 	c.a.B(join)
 	c.addColdFunc(func() {
+		c.a.Bind(other)
+		c.a.Store(a64A, in+c.enc.ForInIndexKeys, arm64.ZR)
+		c.a.Store(a64A, in+c.enc.ForInRecKeys, arm64.ZR)
+		for _, word := range []int32{8, 16} {
+			c.a.Load(a64C, a64D, c.enc.EnumKeys+word)
+			c.a.Store(a64A, in+c.enc.ForInKeys+word, a64C)
+			if word == 8 {
+				c.a.Store(a64A, in+c.enc.ForInLayoutEnd, a64C)
+			}
+		}
+		// Not marking: D holds the keys (SideForIn), A the cursor.
+		marked := c.a.NewLabel()
+		c.movImm(a64B, c.enc.WriteBarrier)
+		c.a.LoadU8(a64B, a64B, 0)
+		c.a.Cbnz(a64B, marked, false)
+		c.a.Load(a64C, a64D, c.enc.EnumKeys)
+		c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+		c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+		c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+		c.a.B(join)
 		// While the collector marks: each Go pointer word through refStore,
 		// which keeps no scratch register, reloading what it stores.
 		c.a.Bind(marked)
@@ -14419,7 +14524,8 @@ func (c *a64Compiler) freshCell(array *ssa.Value, fail a64Guard) {
 	c.a.LoadU32(a64D, a64B, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
 	c.a.Cmp(a64A, a64D, true)
 	fail.jump(arm64.HS)
-	c.a.AddImm(a64D, a64A, 1, true)
+	c.a.LoadU32(a64D, a64C, c.enc.ArrLen) // not the index (amd64's appendCellAt)
+	c.a.AddImm(a64D, a64D, 1, true)
 	c.a.Store32(a64C, c.enc.ArrLen, a64D)
 	c.a.Store32(a64C, c.enc.ArrArrayLen, a64D)
 	c.a.Store32(a64B, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, a64D)

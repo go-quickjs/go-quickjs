@@ -65,6 +65,7 @@ const (
 	jitRxRefillPrepMatch    = 50     // match may search a wide string by byte
 	jitRxRefillPrepReplace  = 51     // likewise for a plain replacement
 	jitRxRefillStrExact     = 52     // allocate exact-size flat ASCII string (length in pollRegs[2]) into saveOut
+	jitRxRefillListPool     = 53     // the pool of the call's Give was given a RegExp back: list it (jitYoung)
 	jitRxFlagHasInt         = 1 << 5 // saveFlag bit: r.abort or r.ctxDone not nil
 	jitRxFlagStopped        = 1 << 7 // saveFlag bit: a global loop found the runtime stopped (jitRxStopped)
 )
@@ -340,6 +341,11 @@ func jitRegExpRefill[_ any](rx *jitRegExpScratch, n int64) {
 	rx.inRefill = true
 	defer func() { rx.inRefill = false }()
 	r := rx.rt
+	if n == jitRxRefillListPool {
+		st := (*abi.GoCallState)(*(*unsafe.Pointer)(unsafe.Pointer(&rx.saveSt)))
+		r.jit.young.pool((*abi.ObjectPool)(*(*unsafe.Pointer)(unsafe.Pointer(&st.Give))))
+		return
+	}
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}

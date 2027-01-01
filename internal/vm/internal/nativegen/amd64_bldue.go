@@ -55,7 +55,8 @@ func blTickAMD64(a *Asm, neg bool, later func(func())) {
 // the runtime's blDuePoll -- 1 with the baseline tier alone, so that Go's
 // poll at the next back edge or call reads the ring: a poll, not a call
 // through Go -- what is cut taken off the runtime's credit (vm's
-// setBackEdges).
+// setBackEdges). The polls' stamp (vm's edgeStamp) stays: only optimized code
+// reads it, and with the baseline tier alone there is none.
 func blDueAMD64(a *Asm) {
 	full, marking, cont, done := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	dueN, due := rtRel(off("Runtime.blDueN")), rtRel(off("Runtime.blDue"))

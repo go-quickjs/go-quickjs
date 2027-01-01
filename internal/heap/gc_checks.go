@@ -97,6 +97,11 @@ func (h *Heap) Checked() bool { return h.cfg.Checks != (Checks{}) }
 // Stressed reports whether h collects at safepoints for Checks' Stress alone.
 func (h *Heap) Stressed() bool { return h.cfg.Stress != 0 }
 
+// Forced reports whether collections come at so many safepoints, or marks in steps
+// at so many collections, that a test or its lane asks for: Checks' Stress, or
+// StepMode's Every. Whoever makes fewer safepoints than the turns call for is not to.
+func (h *Heap) Forced() bool { return h.cfg.Stress != 0 || h.cfg.Steps.Every != 0 }
+
 // Due reports whether a Safepoint would collect, or let go of what the host
 // dropped, for a caller whose safepoints are not brought about (OnDue). In a
 // heap under Checks' Stress it honors dueIn and returns true immediately for

@@ -244,6 +244,9 @@ type jitTestConfig struct {
 	// plainStores has the optimizing tier's code tell the engine heap of no
 	// store (abi.Encoding's PlainStores).
 	plainStores bool
+	// edgeClock, if not 0, is the clock native code gives itself budgets by
+	// (abi.EdgeClockCounter and the like).
+	edgeClock uint8
 	// brokenAsked, with it, is given the words those codes ask that have
 	// broken (mir's Code.Broken).
 	brokenAsked *[]*[2]uint32
@@ -560,6 +563,9 @@ func (s *jitState) jitSetEncoding() {
 	s.enc.Round = t.round.or(s.enc.Round)
 	s.enc.PadJCC = t.padJCC.or(jitPadJCCDefault.or(s.enc.PadJCC))
 	s.enc.AVX = s.enc.AVX && t.avx.or(true)
+	if t.edgeClock != 0 {
+		s.enc.EdgeClock = t.edgeClock
+	}
 	s.enc.CheckRefs = s.rt.heap.Checked()
 	s.enc.PlainStores = t.plainStores
 	s.enc.CageBase = uint64(s.rt.heap.Base())
@@ -2016,7 +2022,7 @@ type jitState struct {
 	budgetSeed   uint32
 	stressBudget int
 	// charCodeAtKey is the atom jitStringMethod looks charCodeAt up by,
-	// once charCodeAtKnown.
+	// once charCodeAtKnown: one never freed, a built-in's name.
 	charCodeAtKey   Atom
 	charCodeAtKnown bool
 	// Room, so that no field past it moves.
@@ -2258,7 +2264,8 @@ type jitState struct {
 	// (jitCopyFast), made the first time one is learned.
 	copies *[jitCopyEntries]jitCopyEntry
 	// arrayIter is where arrays find their iteration's methods, to spread
-	// them by their elements (jitArrayIterates).
+	// them by their elements (jitArrayIterates), of the realm last asked, with
+	// which it goes (sweepJITWeak).
 	arrayIter jitArrayIter
 	// The cache's clocks' time (running): from clockFrom, less
 	// compileTime, what the compiles took, and, compiling, the compile

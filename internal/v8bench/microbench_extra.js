@@ -835,7 +835,7 @@ function array_literal_empty(n)
     return n;
 }
 
-/* repeated growth by an assignment at the array's length */
+/* repeated growth by an assignment at the array's length (Go's collector may mark on other CPUs: compare CPU time) */
 function array_index_append(n)
 {
     var i, j, a, s = 0;

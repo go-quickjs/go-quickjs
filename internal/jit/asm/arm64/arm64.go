@@ -1726,6 +1726,11 @@ func (a *Asm) Cbnz(r Reg, l Label, wide bool) {
 	a.branch(0x35000000|sf(wide)|uint32(r), l, fixCond)
 }
 
+// CounterTicks is dst = the virtual counter (CNTVCT_EL0), which user code may
+// read, and CounterFreq its ticks a second (CNTFRQ_EL0).
+func (a *Asm) CounterTicks(dst Reg) { a.emit(0xD53BE040 | uint32(dst)) }
+func (a *Asm) CounterFreq(dst Reg)  { a.emit(0xD53BE000 | uint32(dst)) }
+
 // Ret returns through X30.
 func (a *Asm) Ret() {
 	a.leave()

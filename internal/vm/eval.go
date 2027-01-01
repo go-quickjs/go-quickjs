@@ -228,7 +228,18 @@ func (r *Runtime) Construct(fn Value, args []Value) (Value, error) {
 
 // NewFunction wraps a Go function as a callable JavaScript value.
 func (r *Runtime) NewFunction(name string, length int, fn NativeFunc) Value {
-	return Obj(r.newNativeFunc(name, length, fn))
+	return Obj(r.newNativeFunc(name, length, hostFunc[struct{}](fn)))
+}
+
+// hostFunc is a host's function fn, which may have stopped the script that
+// calls it, by its context say: native code comes to its next poll within the
+// budget it has (Runtime.edgeStamp).
+func hostFunc[_ any](fn NativeFunc) NativeFunc {
+	return func(r *Runtime, this Value, args []Value) (Value, error) {
+		v, err := fn(r, this, args)
+		r.edgeStamp = 0
+		return v, err
+	}
 }
 
 // NewObject returns an empty object with the standard prototype.

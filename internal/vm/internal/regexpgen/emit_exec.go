@@ -140,6 +140,7 @@ type emitter struct {
 	offPoolCount       int32
 	offPoolSize        int32
 	offPoolProtoRef    int32
+	offPoolListed      int32
 	offRTblEntries     int32
 	offRTblClean       int32
 	offREntSite        int32
@@ -325,6 +326,7 @@ type emitter struct {
 	refillGrowSpans    int32
 	refillGrowReplace  int32
 	refillShrinkSpans  int32
+	refillListPool     int32
 	refillMatchAlloc   int32
 	refillEmptyArr     int32
 	refillGroupsLayout int32
@@ -438,6 +440,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.offPoolCount = r.off("ObjectPool.Count")
 	e.offPoolSize = r.off("ObjectPool.Size")
 	e.offPoolProtoRef = r.off("ObjectPool.ProtoRef")
+	e.offPoolListed = r.off("ObjectPool.Listed")
 
 	e.offRTblEntries = r.off("execReuseTable.e")
 	e.offRTblClean = r.off("execReuseTable.clean")
@@ -619,6 +622,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.refillGrowSpans = int32(r.konst("refillGrowSpans"))
 	e.refillGrowReplace = int32(r.konst("refillGrowReplace"))
 	e.refillShrinkSpans = int32(r.konst("refillShrinkSpans"))
+	e.refillListPool = int32(r.konst("refillListPool"))
 	e.refillMatchAlloc = int32(r.konst("refillMatchAlloc"))
 	e.refillEmptyArr = int32(r.konst("refillEmptyArr"))
 	e.refillGroupsLayout = int32(r.konst("refillGroupsLayout"))
@@ -3039,6 +3043,23 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.Lea(r0, r2, e.offPoolRefs)
 	m.Op(aluAdd, r0, r3, true)
 	m.Store32(r0, 0, r10)
+	// The collector is told of the pool, as where Go gives the RegExp back
+	// (jitRegExpPoolGive): a mark in steps may have found it clean while the RegExp
+	// was out. Go lists it, the first time since a collection.
+	listPool := m.NewLabel()
+	m.LoadU8(r9, r2, e.offPoolListed)
+	m.Op(aluTest, r9, r9, false)
+	m.Jcc(condE, listPool)
+	e.rare(func() {
+		m.Bind(listPool)
+		m.MovImm(r1, uint64(e.refillListPool))
+		listed := m.NewLabel()
+		m.LeaLabel(r0, listed)
+		m.Load(r2, rRX, e.offRxRefill)
+		m.JmpReg(r2)
+		m.Bind(listed)
+		m.Jmp(giveDone)
+	})
 	m.Bind(giveDone)
 	m.Load(r8, rRX, e.offRxSaveIdx)
 

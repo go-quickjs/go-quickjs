@@ -963,6 +963,9 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 	}
 	if r.forInLast != nil {
 		payload(r.forInLast)
+		if sp := r.forInLast.spare; sp != nil {
+			payload(sp)
+		}
 	}
 	if r.ofLast != nil {
 		payload(r.ofLast)
@@ -1214,9 +1217,13 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 	}
 	// Cached cursors, scopes, string memos, and literal samples.
-	if r.forInLast != nil {
-		visitObjRef(v, r.forInLast.obj)
-		r.forInLast.TracePayload(v)
+	if fo := r.forInLast; fo != nil {
+		visitObjRef(v, fo.obj)
+		fo.TracePayload(v)
+		if sp := fo.spare; sp != nil {
+			visitObjRef(v, sp.obj)
+			sp.TracePayload(v)
+		}
 	}
 	if r.ofLast != nil {
 		visitObjRef(v, r.ofLast.obj)

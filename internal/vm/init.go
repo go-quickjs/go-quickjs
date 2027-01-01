@@ -334,7 +334,7 @@ func defaultLocale(host intl.Locale) string {
 // checked at all. A long BigInt operation alone asks Done() again, whether
 // it is nil (bigStoppable), and is checked on the first.
 func (r *Runtime) SetContext(ctx context.Context) {
-	r.ctx, r.ctxDone, r.ctxErr = ctx, nil, nil
+	r.ctx, r.ctxDone, r.ctxErr, r.edgeStamp = ctx, nil, nil, 0
 	if ctx != nil {
 		r.ctxDone = ctx.Done()
 	}
@@ -343,7 +343,7 @@ func (r *Runtime) SetContext(ctx context.Context) {
 
 // SetAbort makes the runtime stop whatever it is running, from then on, once
 // done is closed, as a cancelled context stops what it was given to.
-func (r *Runtime) SetAbort(done <-chan struct{}) { r.abort = done }
+func (r *Runtime) SetAbort(done <-chan struct{}) { r.abort, r.edgeStamp = done, 0 }
 
 // aborted reports whether the host has stopped the runtime, by its context
 // or for good.

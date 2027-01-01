@@ -376,6 +376,14 @@ func (c *a64Compiler) c2Cold(it *a64Cold) {
 		c.a.BCond(arm64.LE, spent)
 		c.c2DueAt(it.l1)
 		c.a.Bind(spent)
+		c.edgeSpare(func(poll arm64.Label) {
+			c.a.Load(a64A, a64B, 0)
+			c.a.Cbnz(a64A, poll, true)
+		}, func() {
+			c.movImm(a64A, abi.EdgeBudget)
+			c.a.Store(a64B, 0, a64A)
+			c.c2DueAt(it.l1)
+		})
 		stub := c.stubLabel(to.Header, abi.ExitPoll)
 		if c.enc.CallGo != 0 {
 			c.goCalling(c.pollState(to, uint8(a64Locals), uint8(a64Stack)), &stub)

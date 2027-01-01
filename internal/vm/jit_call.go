@@ -2229,7 +2229,7 @@ func (r *Runtime) jitRegCallersReopt(l *jitEntry, depth int) {
 		}
 		if ce.life.upgradeReopts < jitInlineReoptimizations {
 			ce.life.upgradeReopts++
-			ce.life.reopt = true
+			ce.life.reopt, r.edgeStamp = true, 0
 			ce.life.reoptAsks++
 			ce.setBridgeWord()
 		}

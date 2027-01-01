@@ -2777,6 +2777,10 @@ func (r *Runtime) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool) {
 		}
 	}
 	sweepJITCmps(s, isMajor, isLive, isRecordLive)
+	// How the arrays of a realm that is gone iterate: its cells say unchanged for good.
+	if it := &s.arrayIter; it.proto != 0 && (!isLive(heap.Ref(it.proto)) || !isLive(heap.Ref(it.nexts))) {
+		*it = jitArrayIter{}
+	}
 	if isMajor {
 		s.sweepWeakMajor(isLive, isRecordLive)
 	} else {

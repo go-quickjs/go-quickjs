@@ -881,7 +881,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// code, built without it, left native code at every such read --
 		// ssr's Render 348,000 times, the rest of each invocation run in
 		// the interpreter -- learning nothing more.
-		e.life.reopt = true
+		e.life.reopt, r.edgeStamp = true, 0
 		e.setBridgeWord()
 	}
 	// No more than the budget held after, as after a compile on the spot

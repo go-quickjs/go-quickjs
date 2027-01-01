@@ -185,8 +185,14 @@ func (st *iterState) trace(v *heap.Visitor) {
 //go:noinline
 func (r *Runtime) newForInObject(in *forInState, done bool) Value {
 	fo := r.forInLast
-	if fo == nil || !fo.st.done || done {
+	if fo == nil || done {
 		return forInCursor[struct{}](r, in, done)
+	}
+	if !fo.st.done {
+		if fo = fo.spare; fo == nil || !fo.st.done {
+			return forInCursor[struct{}](r, in, done)
+		}
+		r.forInLast = fo
 	}
 	fo.st.done, fo.st.idx = false, 0
 	forInAgain[struct{}](fo, in)
@@ -197,6 +203,10 @@ func (r *Runtime) newForInObject(in *forInState, done bool) Value {
 type forInObject struct {
 	iterObject
 	in forInState
+	// spare is, of the runtime's last cursor (Runtime.forInLast), the one
+	// it kept before, whose spare is this one: a loop around a loop has
+	// each its own (forInCursor). Of any other cursor it says nothing.
+	spare *forInObject
 }
 
 // forInOf is what st, the state of a for-in's cursor (forIn), walks: a field

@@ -1508,6 +1508,69 @@ func (c *compiler) stubLabel(s *ssa.FrameState, kind uint64) amd64.Label {
 	return l
 }
 
+// edgeSpare has a poll that found the budget spent give another in place of the
+// call of Go that follows, where the last was not long ago (abi.EdgeTicks).
+// spent jumps to its label where something else than counting ended the budget,
+// and leaves the counter's address in scratchB; give gives the budget, whose
+// credit the clock of back edges has then, and goes on. Where the call is made
+// the counter's low half is the runtime's stamp for the next. It uses every
+// scratch register.
+func (c *compiler) edgeSpare(spent func(poll amd64.Label), give func()) {
+	if c.enc.EdgeClock == abi.EdgeClockNone || c.enc.CallGo == 0 {
+		return
+	}
+	poll, late, stamp := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
+	spent(poll)
+	switch c.enc.EdgeClock {
+	case abi.EdgeClockStopped:
+		c.movImm(scratchA, 1<<20)
+	case abi.EdgeClockCredit:
+		c.a.LoadU32(scratchA, scratchB, abi.EdgeCreditDisp)
+		c.a.ShiftImm(amd64.Shl, scratchA, abi.EdgeCreditShift, false)
+	default:
+		// It writes RAX, scratchA, and RDX.
+		c.a.MovRR(scratchC, amd64.RDX)
+		c.a.Rdtsc()
+		c.a.MovRR(amd64.RDX, scratchC)
+		if c.enc.EdgeClock == abi.EdgeClockCoarse {
+			c.a.OpImm(amd64.And, scratchA, -1<<20, false)
+		}
+	}
+	c.a.OpImm(amd64.Or, scratchA, 1, false)
+	c.a.LoadU32(scratchC, scratchB, abi.EdgeStampDisp)
+	c.a.Op(amd64.Test, scratchC, scratchC, false)
+	c.a.Jcc(amd64.CondE, stamp)
+	c.a.Op(amd64.Sub, scratchA, scratchC, false)
+	c.a.OpImm(amd64.Sub, scratchA, abi.EdgeTickLeast, false)
+	c.a.OpImm(amd64.Cmp, scratchA, abi.EdgeTicks, false)
+	c.a.Jcc(amd64.CondAE, late)
+	c.a.Load(scratchA, scratchB, abi.EdgeCreditDisp)
+	c.a.OpImm(amd64.Add, scratchA, abi.EdgeBudget, true)
+	c.a.Store(scratchB, abi.EdgeCreditDisp, scratchA)
+	give()
+	c.a.Bind(late)
+	c.a.Op(amd64.Add, scratchA, scratchC, false)
+	c.a.OpImm(amd64.Add, scratchA, abi.EdgeTickLeast, false)
+	c.a.Bind(stamp)
+	c.a.Store32(scratchB, abi.EdgeStampDisp, scratchA)
+	c.a.Bind(poll)
+}
+
+// memorySpare is edgeSpare of a budget in memory, going on at on. The counts
+// alone leave it 0; a host's stop, which writes 0, is one below by the next. A
+// stop written between that count and the look here is lost with the budget:
+// the next poll asks for the stop itself (the VM's checkInterruptNow).
+func (c *compiler) memorySpare(on amd64.Label) {
+	c.edgeSpare(func(poll amd64.Label) {
+		c.a.Load(scratchB, regCtx, abi.OffBackEdges)
+		c.a.CmpMemImm8(scratchB, 0, 0)
+		c.a.Jcc(amd64.CondNE, poll)
+	}, func() {
+		c.a.StoreImm(scratchB, 0, abi.EdgeBudget)
+		c.a.Jmp(on)
+	})
+}
+
 // budgetStore stores the back-edge budget a loop counts in register r
 // back where Go reads it (abi.Context's BackEdges), and budgetLoad loads
 // it there. Each uses scratchB.
@@ -1841,7 +1904,7 @@ func (c *compiler) runCold(i int) {
 		c.addrInto(it.v.Args[0], scratchC)
 		c.arrayGuards(scratchC, c.f.ArrayProtos, fail)
 		c.roomFor(fail)
-		c.appendCell()
+		c.appendCellAt()
 		c.a.Jmp(it.l1)
 	case amd64ColdStoreCellHole:
 		fail := guardLabel(c, it.l2)
@@ -1880,6 +1943,7 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdEntryPoll:
 		state := it.v.State
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			stub := c.stubLabel(state, abi.ExitPoll)
 			c.goSaving(uint64(ssa.GoPoll), &stub)
@@ -1903,6 +1967,19 @@ func (c *compiler) runCold(i int) {
 		c.a.OpImm(amd64.Sub, r, 1, true)
 		c.a.Jcc(amd64.CondG, it.l1)
 		c.a.Bind(exhausted)
+		c.edgeSpare(func(poll amd64.Label) {
+			// Spent by its turns, and the count in memory, which the
+			// register was loaded from, not written by a stop since. A
+			// check Go made due leaves 1 there, and no stamp.
+			c.a.Op(amd64.Test, r, r, true)
+			c.a.Jcc(amd64.CondNE, poll)
+			c.a.Load(scratchB, regCtx, abi.OffBackEdges)
+			c.a.CmpMemImm8(scratchB, 0, 0)
+			c.a.Jcc(amd64.CondLE, poll)
+		}, func() {
+			c.movImm(r, abi.EdgeBudget)
+			c.a.Jmp(it.l1)
+		})
 		c.budgetStore(r)
 		c.setCtx(-1)
 		if c.enc.CallGo != 0 {
@@ -1919,6 +1996,7 @@ func (c *compiler) runCold(i int) {
 		to := it.b
 		header := to.Header
 		c.a.Bind(it.l0)
+		c.memorySpare(it.l1)
 		if c.enc.CallGo != 0 {
 			// Go gives the loop another budget (ssa.GoPoll): a native
 			// callee's poll had left native code, and Go finished every
@@ -7643,6 +7721,8 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	x := v.Args[0]
 	in := c.enc.IterState + c.enc.ForInState
 	keep := c.keepDisp(v.Index)
+	again, taken := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Bind(again)
 	w := c.gpr(x, scratchA)
 	c.heapCmpTag(w, scratchC, c.enc.TagObject)
 	c.a.Jcc(amd64.CondNE, slow)
@@ -7674,38 +7754,55 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 	c.a.Op(amd64.Test, scratchA, scratchA, true)
 	c.a.Jcc(amd64.CondE, slow)
 	c.a.CmpMem8(scratchA, c.enc.IterState+c.enc.IterDone, 0)
-	c.a.Jcc(amd64.CondE, slow)
-	// Used again: not done, at its first key, of no index, the keys'
-	// length and capacity, its length again where the names walked alone end
-	// (layoutEnd); then the object Ref (uint32) and Go pointer words.
+	c.forInSpare(slow, again, taken)
+	c.a.Bind(taken)
+	// Used again: not done, at its first key, walking the object. The last
+	// loop over an object of this layout has left the rest as it is to be,
+	// and nothing of it is written again: a loop that is left early, or of
+	// few keys, is little else. Keys that are the cursor's by their address
+	// are the layout's (the VM's shapeKeys), an allocation of its own that
+	// never changes, and whoever gave the cursor them gave it their count,
+	// no index's and no record's with them. Other keys, or none, whose
+	// address says nothing, are written out of line.
 	c.a.MovImm(scratchC, 0)
 	c.a.Store8(scratchA, c.enc.IterState+c.enc.IterDone, scratchC)
 	c.a.StoreImm(scratchA, c.enc.IterState+c.enc.IterIdx, 0)
-	c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
-	c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
-	c.a.MovQFromX(scratchB, xScratch0)
-	for _, word := range []int32{8, 16} {
-		c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
-		c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
-		if word == 8 {
-			c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
-		}
-	}
-	// Cursor Object Ref (forInObject.obj at offset 0) boxed as TagObject in keep.
+	// The cursor's Object, forInObject's first field, boxed as TagObject.
 	c.a.LoadU32(scratchC, scratchA, 0)
 	c.a.OpMem(amd64.Or, scratchC, regCtx, abi.OffConsts, true)
 	c.a.Store(c.kvr(), keep, scratchC)
 	c.forInObject(x, in)
-	marked := c.a.NewLabel()
-	c.movImm(scratchC, c.enc.WriteBarrier)
-	c.markingLoaded(scratchC)
-	c.a.Jcc(amd64.CondNE, marked)
+	c.a.MovQFromX(scratchB, xScratch0)
+	other := c.a.NewLabel()
 	c.a.Load(scratchC, scratchB, c.enc.EnumKeys)
-	c.a.Store(scratchA, in+c.enc.ForInKeys, scratchC)
-	c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
-	c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Jcc(amd64.CondE, other)
+	c.a.CmpMem(scratchC, scratchA, in+c.enc.ForInKeys, true)
+	c.a.Jcc(amd64.CondNE, other)
 	c.a.Jmp(join)
 	c.addColdFunc(func() {
+		// The keys' length and capacity, its length again where the names
+		// walked alone end (layoutEnd), no index's and no record's; then the
+		// Go pointer words.
+		c.a.Bind(other)
+		c.a.StoreImm(scratchA, in+c.enc.ForInIndexKeys, 0)
+		c.a.StoreImm(scratchA, in+c.enc.ForInRecKeys, 0)
+		for _, word := range []int32{8, 16} {
+			c.a.Load(scratchC, scratchB, c.enc.EnumKeys+word)
+			c.a.Store(scratchA, in+c.enc.ForInKeys+word, scratchC)
+			if word == 8 {
+				c.a.Store(scratchA, in+c.enc.ForInLayoutEnd, scratchC)
+			}
+		}
+		marked := c.a.NewLabel()
+		c.movImm(scratchC, c.enc.WriteBarrier)
+		c.markingLoaded(scratchC)
+		c.a.Jcc(amd64.CondNE, marked)
+		c.a.Load(scratchC, scratchB, c.enc.EnumKeys)
+		c.a.Store(scratchA, in+c.enc.ForInKeys, scratchC)
+		c.a.Load(scratchC, scratchB, c.enc.EnumAtoms)
+		c.a.Store(scratchA, in+c.enc.ForInAtoms, scratchC)
+		c.a.Jmp(join)
 		// While the collector marks: each Go pointer word through storeRef,
 		// which keeps no scratch register, what it stores found again.
 		c.a.Bind(marked)
@@ -7727,6 +7824,38 @@ func (c *compiler) forInStart(v *ssa.Value, slow, join amd64.Label) {
 		c.a.Jmp(join)
 	})
 	c.addColdFunc(func() { c.forInStartRecord(v, record, slow, join) })
+}
+
+// forInSpare has a start take the spare of the runtime's last cursor, in
+// scratchA, where that one's loop still runs, as the flags say (ZF): done, it
+// is the last from then on, as the VM's newForInObject takes it, and in
+// scratchA at taken. While Go's collector marks the pointer goes through its
+// write barrier and the start is made over from again, where the last is done.
+// It uses scratchB and scratchC.
+func (c *compiler) forInSpare(slow, again, taken amd64.Label) {
+	busy := c.a.NewLabel()
+	c.a.Jcc(amd64.CondE, busy)
+	c.addColdFunc(func() {
+		c.a.Bind(busy)
+		c.a.Load(scratchC, scratchA, int32(c.enc.ForInSpare))
+		c.a.Op(amd64.Test, scratchC, scratchC, true)
+		c.a.Jcc(amd64.CondE, slow)
+		c.a.CmpMem8(scratchC, c.enc.IterState+c.enc.IterDone, 0)
+		c.a.Jcc(amd64.CondE, slow)
+		marked := c.a.NewLabel()
+		c.movImm(scratchB, c.enc.WriteBarrier)
+		c.markingLoaded(scratchB)
+		c.a.Jcc(amd64.CondNE, marked)
+		c.a.Load(scratchB, regCtx, abi.OffHost)
+		c.a.Store(scratchB, c.enc.HostForInLast, scratchC)
+		c.a.MovRR(scratchA, scratchC)
+		c.a.Jmp(taken)
+		c.a.Bind(marked)
+		c.a.Load(scratchA, regCtx, abi.OffHost)
+		c.a.Lea(scratchA, scratchA, c.enc.HostForInLast)
+		c.refStore()
+		c.a.Jmp(again)
+	})
 }
 
 // forInStartRecord is forInStart's start over an ordinary object of a
@@ -10707,6 +10836,20 @@ func (c *compiler) roomFor(room guardTo) {
 	room.jump(amd64.CondAE)
 }
 
+// appendCellAt is appendCell for a store at an index, in scratchA, that has
+// been found to be the array's length. The length it writes is one more than
+// the one the array has, loaded again, not one more than the index: they are
+// the same number, but in a loop of a[a.length] = x the index is the length
+// the last turn wrote, made a double, often passed on in the context's
+// GoArgs, and made an integer again. With the new length made of it each
+// turn waited for all of that of the turn before, 28 cycles an element on
+// Zen 5, and with the length its own load it waits for the load alone. No
+// answer tells the two apart: TestMirAppendsCountFromTheLength does.
+func (c *compiler) appendCellAt() {
+	c.a.LoadU32(scratchA, scratchC, c.enc.ArrLen)
+	c.appendCell()
+}
+
 // appendCell makes the array at the address in scratchC, its length in
 // scratchA and its elements' address in scratchB (roomFor), one longer, and
 // leaves the address of its new last element, which holds nothing yet, in
@@ -13074,7 +13217,7 @@ func (c *compiler) appendingCall() {
 	fail.jump(amd64.CondNE) // past it, or negative
 	c.arrayGuards(scratchC, protos, fail)
 	c.roomFor(fail)
-	c.appendCell()
+	c.appendCellAt()
 	store := c.a.NewLabel()
 	c.a.Bind(store)
 	c.a.LoadSD(xScratch0, regCtx, abi.OffGoArgs+2*size+goArgNum)
@@ -16519,6 +16662,7 @@ func (c *compiler) freshCell(array *ssa.Value, fail guardTo) {
 	c.refToPtr(scratchB, refB)
 	c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 	fail.jump(amd64.CondAE)
+	c.a.LoadU32(scratchA, p, c.enc.ArrLen) // not the index (appendCellAt)
 	c.a.Lea(scratchA, scratchA, 1)
 	c.a.Store32(p, c.enc.ArrLen, scratchA)
 	c.a.Store32(p, c.enc.ArrArrayLen, scratchA)

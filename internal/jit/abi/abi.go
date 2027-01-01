@@ -1188,6 +1188,49 @@ const CodeKept = 1 << 63
 // CodeID is the id of the code c names (Code), without CodeKept.
 func (c *Context) CodeID() uint64 { return c.Code &^ CodeKept }
 
+// Native code whose budget of back edges and entries is spent, with nothing
+// having cut it, gives itself another, EdgeBudget, in place of a call of Go,
+// for a while after the last poll (mir's edgeSpare). Time says how long, by the
+// processor's counter, not turns: Go's collector waits for native code to come
+// to a poll, and a turn may take a nanosecond or, missing the cache, a hundred.
+// So a loop of long turns polls at every budget.
+//
+// The poll's code leaves the counter's low half, its lowest bit set, in the
+// runtime's stamp, a uint32 EdgeStampDisp from the counter of back edges
+// (Context.BackEdges), and Go leaves it there where it finds nothing to do; it
+// is 0 where the next spent budget is a poll, as whatever makes a check due has
+// it. The clock's credit, an int, is EdgeCreditDisp from the counter.
+//
+// EdgeTicks is the while in ticks of amd64's time-stamp counter, 28
+// microseconds at 3.6 GHz, and EdgeTickShift what arm64's virtual counter's
+// frequency is shifted by for its, 31 microseconds. Fewer than EdgeTickLeast
+// ticks since the stamp are no budget's time: a counter that stands still, or
+// is too coarse to tell, gives none.
+const (
+	EdgeBudget    = 1024
+	EdgeTicks     = 100_000
+	EdgeTickShift = 15
+	EdgeTickLeast = 2
+
+	EdgeStampDisp  = -4
+	EdgeCreditDisp = 40
+)
+
+// The clocks of Encoding's EdgeClock: none, by which every spent budget is a
+// poll; the processor's; and, for tests, one that stands still, one of steps
+// longer than the while, and one that goes by the clock of back edges' credit,
+// so that a poll comes after so many budgets, the same in every run: after one
+// or two more, each back edge 1<<EdgeCreditShift ticks.
+const (
+	EdgeClockNone = iota
+	EdgeClockCounter
+	EdgeClockStopped
+	EdgeClockCoarse
+	EdgeClockCredit
+
+	EdgeCreditShift = 6
+)
+
 // C2Span is the most turns a C2 loop goes between charges of its count
 // (Context's C2Due), which keeps its due turn an int32 of its turns'.
 const C2Span = 1 << 20
@@ -2336,8 +2379,9 @@ type ObjectPool struct {
 	// code reads neither.
 	Filled  uint16
 	Drained uint8
-	// Listed is whether the next minor collection looks at the pool (the VM's
-	// jitYoung), which native code does not read either.
+	// Listed is whether the next collection looks at the pool (the VM's
+	// jitYoung). Native code that gives an object back has Go list the pool
+	// where it is not (regexpgen's giveAndReturn).
 	Listed bool
 }
 
@@ -2576,6 +2620,8 @@ type Encoding struct {
 	ObjectData                                    int32
 	IterState                                     int32
 	ClassCursor                                   uint8
+	EdgeClock                                     uint8
+	ForInSpare                                    uint16
 	IterDone, IterArr, IterIdx                    int32
 	IterForIn                                     int32
 	ForInState, ForInKeys, ForInObj, ForInShapeID int32
@@ -2605,7 +2651,8 @@ type Encoding struct {
 	// again where the chain goes on past it, and its validity cell at
 	// ChainCell, valid while its byte at CellValid is not 0. The runtime's
 	// last for...in cursor, which the next loop takes once it is done, is at
-	// HostForInLast (0 where native code makes none).
+	// HostForInLast (0 where native code makes none), and that one's spare,
+	// which it takes where the last is not done, ForInSpare bytes into it.
 	// An ordinary object with a record of its index keys of one word, of a
 	// shared layout, has its keys where the runtime keeps the last such
 	// keys a loop asked for (the VM's dictKeys, at HostDictKeys): the

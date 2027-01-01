@@ -319,3 +319,74 @@ func TestJITForInChains(t *testing.T) {
 		})
 	}
 }
+
+// forInNestedSetup's loops run inside others: two deep, where the runtime's
+// two cursors serve both, three and five deep, where they cannot, and with a
+// loop's end between, so that the last cursor is now the outer loop's and now
+// the inner's (forInCursor); over objects of one layout, of two by turns, of
+// none's keys, an array and a dictionary, whose walks leave the cursor other
+// keys, an index's or a record's, for the next loop over a layout's; with the
+// inner loop left early, by a throw, which leaves its cursor in use, and by a
+// generator that never goes on; and with a collection inside.
+const forInNestedSetup = `
+const o = { a: 1, b: 2, c: 3 }, p = { x: 1, y: 2 }, none = {}, arr = [7, 8], rec = { 1: 'i', 2: 'j', n: 3 }
+const dict = {}; for (let i = 0; i < 40; i++) dict['k' + i] = i; delete dict.k0
+function two(x, y) { let s = ''; for (const k in x) { s += k; for (const l in y) s += l } return s }
+function three(x, y, z) { let s = ''; for (const k in x) { for (const l in y) { for (const m in z) s += k + l + m } s += ';' } return s }
+function five(x) { let n = 0; for (const a in x) for (const b in x) for (const c in x) for (const d in x) for (const e in x) n++; return n }
+function between(x, y) { let s = ''; for (const k in x) { for (const l in y) { s += l; break } for (const m in x) s += m; s += k } return s }
+function thrown(x, y) { let s = ''; for (const k in x) { try { for (const l in y) { s += k + l; if (l === 'y') throw 0 } } catch { s += '!' } } return s }
+function* gen(x) { for (const k in x) for (const l in x) yield k + l }
+function left(x) { let s = ''; for (const k in x) { const g = gen(x); s += k + g.next().value + g.next().value } return s }
+function collected(x, y) { let s = ''; for (const k in x) { collect(); for (const l in y) { s += l; collect() } s += k } return s }
+function all() {
+	return [two(o, o), two(o, p), two(p, o), two(o, none), two(none, o), two(o, arr), two(arr, o), two(o, rec), two(rec, p),
+		two(p, dict).length, two(dict, p).length, three(p, o, p), three(o, arr, rec), five(p), between(o, p), thrown(p, p), left(o),
+		collected(o, p)].join(' ')
+}
+function many(n) { let c = 0; for (let j = 0; j < n; j++) for (const k in o) for (const l in p) c++; return c }
+`
+
+const forInNestedWant = "aabcbabccabc axybxycxy xabcyabc abc  a01b01c01 0abc1abc a12nb12nc12n 1xy2xynxy 218 186 xaxxayxbxxbyxcxxcy;yaxyayybxybyycxycy; a01a02a0na11a12a1n;b01b02b0nb11b12b1n;c01c02c0nc11c12c1n; 32 xabcaxabcbxabcc xxxy!yxyy! aaaabbaaabcaaab xyaxybxyc"
+
+func TestJITForInNested(t *testing.T) {
+	// Serial: the write-barrier flag (jitMarkingForTest).
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			if marking {
+				jitMarkingForTest(t)
+				jitClobberStoresForTest(t)
+			}
+			var rounds []string
+			for range 30 {
+				rounds = append(rounds, "all()", "many(50)")
+			}
+			r := jitAgreesForTestMade(t, Config{}, jitStressConfig{}, func(r *Runtime) {
+				r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
+					func(r *Runtime, _ Value, _ []Value) (Value, error) {
+						r.heap.RequestMajorGC()
+						return Undefined, nil
+					})), propDefault)
+			}, forInNestedSetup, rounds...)
+			if v, err := r.Run(compileForTest(t, "all()")); err != nil || r.strGo(v.String()) != forInNestedWant {
+				t.Fatalf("all() = %v, %v; want Node's %s", r.toGoString(t, v), err, forInNestedWant)
+			}
+			// Two loops deep every start and step is native, the inner one's
+			// too, whose cursor had been Go's to make at each turn.
+			uses := jitNativeUsesForTest(r, "many")
+			v, calls := jitCountGoCalls(t, r, "'' + many(1000)")
+			if r.strGo(v.String()) != "6000" {
+				t.Fatalf("many(1000) = %v", v)
+			}
+			if jitNativeUsesForTest(r, "many") == uses {
+				t.Error("many ran in the interpreter: its calls of Go say nothing")
+			}
+			if calls > 10 {
+				t.Errorf("many(1000) made %d calls of Go; want none a loop", calls)
+			}
+		})
+	}
+}

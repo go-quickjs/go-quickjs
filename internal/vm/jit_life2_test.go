@@ -75,6 +75,9 @@ function run() { var o = { v: 1 }, t = 0; for (var i = 0; i < 20; i++) t += rec(
 		rts := regNativeRuntimes(t, src)
 		r := rts[0]
 		r.jitStress = jitStressConfig{}
+		// Every budget a poll of Go's, which looks at the level that polls and
+		// so asks for its context (jitEdgesSpared).
+		r.jitState().stressBudget = backEdgeCheckInterval
 		r.SetJITWarmUp(1, 1)
 		r.SetJITReport(true)
 		var got [2]string

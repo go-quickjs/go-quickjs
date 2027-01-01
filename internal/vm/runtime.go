@@ -164,6 +164,12 @@ type Runtime struct {
 	// hasInstanceAtom is Symbol.hasInstance's atom, which every instanceof
 	// looks up.
 	hasInstanceAtom Atom
+	// edgeStamp is when native code last polled, by the processor's counter,
+	// where the poll found nothing to do: for a while after it the code gives
+	// itself the budgets it spends (abi.EdgeStampDisp). It is 0, for the next
+	// to be a poll, once anything but a back edge changes backEdges, a host's
+	// function was called (hostFunc) or the host set what stops the runtime.
+	edgeStamp uint32
 	// backEdges counts down the backward jumps until the interpreter next
 	// checks whether it has been interrupted. Whatever changes it but a
 	// back edge says so in edgeCredit (setBackEdges).
@@ -354,8 +360,9 @@ type Runtime struct {
 	// each loop over a dictionary's keys had made each of them anew. At the
 	// end, so that no field the interpreter reads moves.
 	keyStrings []String
-	// forInLast is the last for...in's cursor made, which the next takes if
-	// its loop has finished (forInCursor), and clearReturnedFrames lets go.
+	// forInLast is the last for...in's cursor made or taken, which the next
+	// takes if its loop has finished, or its spare (forInCursor), and
+	// clearReturnedFrames lets go.
 	// Here, so that no field the interpreter reads moves.
 	forInLast *forInObject
 	// json is what JSON keeps from one call to the next.
@@ -384,8 +391,7 @@ type Runtime struct {
 	regFree *regState
 	// ofLast is the last cursor over an array or a Map's or a Set's
 	// iterator made, which the next takes once its loop or pattern has
-	// released it (arrCursor, mapCursorOf), and
-	// clearReturnedFrames lets go.
+	// released it (arrCursor, mapCursorOf), and clearReturnedFrames lets go.
 	ofLast *iterObject
 	// dictKeys is the keys of the last dictionary a for...in walked, by
 	// its layout (dictForIn), which clearReturnedFrames lets go.
@@ -1649,7 +1655,7 @@ func (r *Runtime) checkInterrupt() error {
 // stops at its first tick, rather than running on until the counter has
 // run down again.
 func (r *Runtime) stop(err error) error {
-	r.stopped, r.interruptCounter, r.asked = err, 0, false
+	r.stopped, r.interruptCounter, r.asked, r.edgeStamp = err, 0, false, 0
 	return err
 }
 
@@ -1851,13 +1857,14 @@ func (r *Runtime) Halt(err error) {
 // which the clock (edgeClock) does not count. Native code does the same
 // where it cuts the budget: the handlers (nativegen's feedbackEdgeAMD64 and
 // blDueAMD64) and the baseline tier's code (package baseline's laySpent,
-// nativeBLCompare). Only a host's stop from another goroutine writes the
+// nativeBLCompare), and where a loop of its own gives itself a budget more
+// (mir's edgeSpare). Only a host's stop from another goroutine writes the
 // budget alone (OffsetBackEdges), as it ends the script. Every other write
 // is a back edge's or puts back what the native code that had the budget
 // in a register left of it (TestBackEdgesKeepClock).
 func (r *Runtime) setBackEdges(n int) {
 	r.edgeCredit += n - r.backEdges
-	r.backEdges, r.edgesHeld = n, 0
+	r.backEdges, r.edgesHeld, r.edgeStamp = n, 0, 0
 }
 
 // edgeClock falls by one at each back edge the runtime runs -- the

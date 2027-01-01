@@ -167,6 +167,51 @@ func TestForInCursorKept(t *testing.T) {
 	}
 }
 
+// The runtime keeps two cursors, each the other's spare: a loop takes the
+// spare where the last is under way, and one made where both are takes the
+// spare's place, which keeps none of those made after it.
+func TestForInCursorSpare(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	o := Obj(r.NewObject())
+	start := func() (Value, *forInObject) {
+		t.Helper()
+		v, err := r.startForIn(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v, r.forInLast
+	}
+	end := func(v Value) {
+		t.Helper()
+		if _, ok, err := r.iterNext(v); ok || err != nil {
+			t.Fatalf("an empty object's loop: %v, %v", ok, err)
+		}
+	}
+	outer, a := start()
+	inner, b := start()
+	if a == b || a.spare != b || b.spare != a {
+		t.Fatal("two loops' cursors are not each other's spares")
+	}
+	end(inner)
+	if again, fo := start(); again != inner || fo != b {
+		t.Error("the inner loop did not take its own cursor again")
+	}
+	end(outer)
+	if again, fo := start(); again != outer || fo != a || a.spare != b {
+		t.Error("a loop did not take the spare, or the last is not its spare")
+	}
+	_, c := start()
+	if c == a || c == b || c.spare != a || a.spare != c || b.spare != nil {
+		t.Error("a third loop's cursor did not take the spare's place")
+	}
+	forInLetGo[struct{}](r)
+	if r.forInLast != nil || a.spare != nil || c.spare != nil {
+		t.Error("the cursors let go keep each other")
+	}
+}
+
 // What a loop walked goes when its turn ends and each time the collector has
 // run, though no loop follows it.
 func TestForInCursorLetsGo(t *testing.T) {

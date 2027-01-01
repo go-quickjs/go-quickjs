@@ -1477,6 +1477,8 @@ func (r *Runtime) jitRegReopt(cl *closure, e *jitRegEntry) {
 	}
 	e.life.reopt, e.life.reoptStuck = true, false
 	e.life.reoptAsks++
+	// Counted at the loops' polls: the next spent budget is one.
+	r.edgeStamp = 0
 	r.jit.jitBridgeWordOf(e.life)
 }
 

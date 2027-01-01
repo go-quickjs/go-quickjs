@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
 // Code let go of while one long run of native code goes on, which has it
@@ -100,6 +102,8 @@ function long(n, m) { let s = 0; for (let q = 0; q < m; q++) { s += many(n); s +
 		}), propDefault)
 	})
 	r.jitTest.clocks = func(*jitState) (uint64, bool) { return epoch, true }
+	// The cache looks for what to flush at polls: one at every budget.
+	r.jitState().enc.EdgeClock = abi.EdgeClockStopped
 	// How often a function's code is let go of goes by where the heap's
 	// collections lie, as what they take of its caches has it compiled again.
 	// The first is a major one if Go's collector has run by now, for whatever
