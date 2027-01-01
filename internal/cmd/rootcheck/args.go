@@ -58,8 +58,7 @@ func newArgChecker(p *pkgInfo) *argChecker {
 // collector reads as it grows (heldList.values), gives: a value put in another
 // place of the list, by a sort of it, may come where a collection has looked, which
 // the next one passes over. Who sorts holds a list of its own.
-func checkGathered(p *pkgInfo, name string) (found []argWrite, all int) {
-	c := newArgChecker(p)
+func (c *argChecker) checkGathered(name string) (found []argWrite, all int) {
 	for _, f := range c.g.fns {
 		if f.name == name {
 			c.from[f] = true
@@ -104,9 +103,8 @@ func checkGathered(p *pkgInfo, name string) (found []argWrite, all int) {
 // caller's values may lie where a collection has seen them, a handle's place or
 // a register, and is not told of another put there; nor are they the callee's:
 // a frame's own arguments are read again by its arguments object.
-func checkArgs(p *pkgInfo, name string) (found []argWrite, all int) {
-	c := newArgChecker(p)
-	o := p.pkg.Scope().Lookup(name)
+func (c *argChecker) checkArgs(name string) (found []argWrite, all int) {
+	o := c.g.pkg.Scope().Lookup(name)
 	if o == nil {
 		return nil, 0
 	}

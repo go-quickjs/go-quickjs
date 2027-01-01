@@ -101,7 +101,8 @@ func (c *checker) recordNumbers() map[types.Object]bool {
 // goroutine's stack takes no number for a record, whose own a collection that
 // finds it dead gives to the next. A line's gcroot note says why it lives.
 func numbersHeld(p *pkgInfo, r rules) (out []held, all int) {
-	c, vars := newChecker(p, r)
+	c, vars, done := checked(p, r)
+	defer done()
 	nums := c.recordNumbers()
 	for _, f := range c.fns {
 		if f.body() == nil {

@@ -441,10 +441,16 @@ func (r *Runtime) ShapeStats() ShapeStats {
 }
 
 // LiveShapes collects, and returns r's ShapeStats, whose Live and LiveBytes are
-// what is alive then: for a report, or a test that a program keeps few layouts.
+// what is alive then: for a report, or a test that a program keeps few layouts. It is
+// an entry, as the host's own collection is: left alone, the runtime may be collected on
+// another goroutine meanwhile.
 func (r *Runtime) LiveShapes() ShapeStats {
+	g := r.EnterEntry(true, nil)
+	defer g.Exit()
 	r.GC()
-	return r.ShapeStats()
+	st := r.ShapeStats()
+	g.Complete()
+	return st
 }
 
 // String is s as the benchmark runners print it.
@@ -470,6 +476,8 @@ func (t *shapeTree) swept(r *Runtime) {
 // held 49,400 shapes after loading, of 27,900 layouts, 16,000 named. It looks at
 // every layout: for a host's report or a test, not a program's path.
 func (r *Runtime) ShapeModel() (held, layouts int) {
+	r.BeginUse()
+	defer r.EndUse()
 	hashes := map[*shape]uint64{}
 	named := map[uint64]bool{}
 	// A prototype's number, in the order it is met, keys its layouts in place of

@@ -84,7 +84,6 @@ func TestSplitFindsLostAndDoubled(t *testing.T) {
 // or other: a test of one system's alone is no fault.
 func TestTimesAreTests(t *testing.T) {
 	t.Parallel()
-	decl := regexp.MustCompile(`(?m)^func ((?:Test|Example|Fuzz)[\pL\pN_]*)\(`)
 	for _, c := range []struct{ dir, times string }{
 		{"internal/vm", "vm-stress-times.txt"},
 		{"internal/vm", "vm-held-times.txt"},
@@ -96,20 +95,7 @@ func TestTimesAreTests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files, err := filepath.Glob(filepath.Join("../../..", c.dir, "*_test.go"))
-		if err != nil || len(files) == 0 {
-			t.Fatalf("%d test files of %s, %v", len(files), c.dir, err)
-		}
-		have := map[string]bool{}
-		for _, name := range files {
-			b, err := os.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, m := range decl.FindAllSubmatch(b, -1) {
-				have[string(m[1])] = true
-			}
-		}
+		have := testsOf(t, c.dir)
 		if len(times) == 0 {
 			t.Errorf("no times in %s", c.times)
 		}
@@ -120,6 +106,67 @@ func TestTimesAreTests(t *testing.T) {
 		}
 	}
 }
+
+// Each line of the tests that CI runs with a collection at every safepoint names
+// a test that is there, once, and says what it was chosen for: a name that is gone
+// would leave its place unlooked at with nothing to show it, since -run takes any
+// name.
+func TestEverySafepointTestsAreThere(t *testing.T) {
+	t.Parallel()
+	const list = ".github/every-safepoint-tests.txt"
+	b, err := os.ReadFile("../../../" + list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have, seen := map[string]map[string]bool{}, map[string]bool{}
+	for i, line := range strings.Split(string(b), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.SplitN(line, " ", 3)
+		if len(f) != 3 || strings.TrimSpace(f[2]) == "" {
+			t.Errorf("%s:%d: %q, want a package's directory, a test and what it is there for", list, i+1, line)
+			continue
+		}
+		dir, name := f[0], f[1]
+		if seen[dir+" "+name] {
+			t.Errorf("%s:%d: %s is there twice", list, i+1, name)
+		}
+		seen[dir+" "+name] = true
+		if have[dir] == nil {
+			have[dir] = testsOf(t, dir)
+		}
+		if !have[dir][name] {
+			t.Errorf("%s:%d: %s is no test of %s: give the line the test's new name, or one that covers the same", list, i+1, name, dir)
+		}
+	}
+	if len(seen) == 0 {
+		t.Errorf("no tests in %s", list)
+	}
+}
+
+// testsOf are the tests, examples and fuzz tests that the files of dir declare,
+// in some build or other.
+func testsOf(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("../../..", dir, "*_test.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%d test files of %s, %v", len(files), dir, err)
+	}
+	have := map[string]bool{}
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range testDecl.FindAllSubmatch(b, -1) {
+			have[string(m[1])] = true
+		}
+	}
+	return have
+}
+
+var testDecl = regexp.MustCompile(`(?m)^func ((?:Test|Example|Fuzz)[\pL\pN_]*)\(`)
 
 // A test that takes long under the JIT's stress takes some time in the lane of
 // the second file too: a 0 there is the time of a parallel test without its

@@ -36,6 +36,7 @@ func TestHoldsNothingIsWhole(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -46,8 +47,8 @@ func TestHoldsNothingIsWhole(t *testing.T) {
 			list := holdsNothing(t, p)
 			r := vmRules()
 			r.words = false
-			g := newGraph(p)
-			g.link(r.sinks, r.cut)
+			g, done := linked(p, r)
+			defer done()
 			from := map[string]bool{} // what those of the list call
 			for _, f := range g.fns {
 				for _, s := range f.calls {
@@ -95,7 +96,7 @@ func TestHoldsNothingIsWhole(t *testing.T) {
 				}
 			}
 			for _, n := range slices.Sorted(maps.Keys(keptListed)) {
-				if !found[n] {
+				if !found[n] && allCode(t) {
 					t.Errorf("keptListed has %s, which is held over nothing", n)
 				}
 			}

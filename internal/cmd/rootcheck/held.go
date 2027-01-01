@@ -72,7 +72,9 @@ type checker struct {
 	raw func(e ast.Expr) bool
 	// passes are those outside that return an error they are given.
 	passes map[*fn]bool
-	memo   map[types.Type][2]bool
+	// lastSets is what lastSet found.
+	lastSets map[setAt]ast.Expr
+	memo     map[types.Type][2]bool
 	// asking are the types that kept has come to in this round, found what it has of each
 	// as yet, and more whether the round has found more than the one before.
 	asking map[types.Type]bool
@@ -183,24 +185,6 @@ func (c *checker) payload(t types.Type) bool {
 	}
 	m, _, _ := types.LookupFieldOrMethod(t, true, nil, "TracePayload")
 	return m != nil
-}
-
-func (c *checker) setParents() {
-	c.parents = map[ast.Node]ast.Node{}
-	for _, f := range c.files {
-		var stack []ast.Node
-		ast.Inspect(f, func(n ast.Node) bool {
-			if n == nil {
-				stack = stack[:len(stack)-1]
-				return true
-			}
-			if len(stack) > 0 {
-				c.parents[n] = stack[len(stack)-1]
-			}
-			stack = append(stack, n)
-			return true
-		})
-	}
 }
 
 // A variable is what a function does with one local variable or parameter.
@@ -1263,7 +1247,8 @@ func (c *checker) asked(f *fn) bool { return len(c.pkgs) == 1 || f.pkg != c.pkg 
 // check lists what is in Go's heap, and with words off in a local variable
 // too, over a call that may collect.
 func check(p *pkgInfo, r rules) []held {
-	c, vars := newChecker(p, r)
+	c, vars, done := checked(p, r)
+	defer done()
 	var out []held
 	for _, f := range c.fns {
 		if !f.mayCollect() || f.body() == nil || !c.asked(f) {
@@ -1547,11 +1532,9 @@ func (h *held) String(p *pkgInfo) string {
 	return fmt.Sprintf("%s: %s: %s (%s) is held over %s: %s", p.fset.Position(h.pos), h.fn, h.name, h.typ, p.at(h.call.expr.Pos()), h.path)
 }
 
-func newChecker(p *pkgInfo, r rules) (*checker, map[*fn]map[*types.Var]*variable) {
-	c := &checker{graph: newGraph(p), rules: r, memo: map[types.Type][2]bool{}}
-	c.graph.open = r.open
-	c.link(r.sinks, r.cut)
-	c.setParents()
+// newChecker is the checker of g, linked for r's sinks and cuts (checked).
+func newChecker(g *graph, r rules) (*checker, map[*fn]map[*types.Var]*variable) {
+	c := &checker{graph: g, rules: r, parents: parentsOf(g.pkgInfo), memo: map[types.Type][2]bool{}}
 	c.setArgs()
 	c.setRawErrors()
 	vars := map[*fn]map[*types.Var]*variable{}
@@ -1635,7 +1618,8 @@ func (c *checker) passed(s *callSite, x *variable) (*fn, int) {
 // heldParams says for each parameter of the functions of a name over which
 // call it holds what its caller must keep.
 func heldParams(p *pkgInfo, r rules, name string) (out []string) {
-	c, _ := newChecker(p, r)
+	c, _, done := checked(p, r)
+	defer done()
 	for _, f := range c.fns {
 		if f.name != name {
 			continue
@@ -1707,9 +1691,19 @@ func (c *checker) setRawErrors() {
 		return false
 	}
 	errorOf := func(o types.Object) bool { return o != nil && types.Identical(o.Type(), errorType) }
-	// gives reports whether f returns one of from, or what is made of it.
-	gives := func(f *fn, from map[types.Object]bool) bool {
-		found := false
+	// A step is a statement of a function's that may hand such an error on, in their
+	// order: an assignment of e to the variable to, or a return, of e or, without one,
+	// of the results' variables.
+	type step struct {
+		to types.Object
+		e  ast.Expr
+	}
+	steps := map[*fn][]step{}
+	for _, f := range c.fns {
+		if f.body() == nil {
+			continue
+		}
+		var l []step
 		var in func(n ast.Node, lit bool)
 		in = func(n ast.Node, lit bool) {
 			ast.Inspect(n, func(n ast.Node) bool {
@@ -1718,9 +1712,9 @@ func (c *checker) setRawErrors() {
 					in(s.Body, true) // what it assigns is f's
 					return false
 				case *ast.AssignStmt:
-					for i, l := range s.Lhs {
-						if o := c.object(l); errorOf(o) && raw(s.Rhs[min(i, len(s.Rhs)-1)], from) {
-							from[o] = true
+					for i, to := range s.Lhs {
+						if o := c.object(to); errorOf(o) {
+							l = append(l, step{o, s.Rhs[min(i, len(s.Rhs)-1)]})
 						}
 					}
 				case *ast.ReturnStmt:
@@ -1729,19 +1723,37 @@ func (c *checker) setRawErrors() {
 					}
 					for _, r := range s.Results {
 						t := c.info.Types[r].Type
-						_, many := t.(*types.Tuple)
-						found = found || t != nil && (many || types.Identical(t, errorType) || thrown(t)) && raw(r, from)
+						if _, many := t.(*types.Tuple); t != nil && (many || types.Identical(t, errorType) || thrown(t)) {
+							l = append(l, step{nil, r})
+						}
 					}
 					if len(s.Results) == 0 {
-						for v := range f.sig.Results().Variables() {
-							found = found || from[v]
-						}
+						l = append(l, step{})
 					}
 				}
 				return true
 			})
 		}
 		in(f.body(), false)
+		steps[f] = l
+	}
+	// gives reports whether f returns one of from, or what is made of it.
+	gives := func(f *fn, from map[types.Object]bool) bool {
+		found := false
+		for _, s := range steps[f] {
+			switch {
+			case s.to != nil:
+				if raw(s.e, from) {
+					from[s.to] = true
+				}
+			case s.e != nil:
+				found = found || raw(s.e, from)
+			default:
+				for v := range f.sig.Results().Variables() {
+					found = found || from[v]
+				}
+			}
+		}
 		return found
 	}
 	for changed := true; changed; {
@@ -1785,7 +1797,26 @@ func (c *checker) setRawErrors() {
 
 // lastSet is what v was assigned last wherever control comes to at, where one assignment
 // tells: the last before at, which every way there has made. It is nil where none does.
-func (c *checker) lastSet(v *types.Var, at token.Pos) (from ast.Expr) {
+func (c *checker) lastSet(v *types.Var, at token.Pos) ast.Expr {
+	k := setAt{v, at}
+	from, ok := c.lastSets[k]
+	if !ok {
+		from = c.findLastSet(v, at)
+		if c.lastSets == nil {
+			c.lastSets = map[setAt]ast.Expr{}
+		}
+		c.lastSets[k] = from
+	}
+	return from
+}
+
+// A setAt is what lastSet is asked: of which variable, and where.
+type setAt struct {
+	v  *types.Var
+	at token.Pos
+}
+
+func (c *checker) findLastSet(v *types.Var, at token.Pos) (from ast.Expr) {
 	i := slices.IndexFunc(c.fns, func(f *fn) bool {
 		return f.decl != nil && f.body() != nil && f.body().Pos() <= at && at < f.body().End()
 	})

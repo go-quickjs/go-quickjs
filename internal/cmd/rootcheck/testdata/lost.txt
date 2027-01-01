@@ -3,8 +3,9 @@
 # taken for code of the host's, which may run a script. Read alone, package vm has those
 # for which the packages outside give it the function; what is left with them is given by
 # a build that the reading has not (the WebAssembly engine's), or by a test (sorter's).
-# The last list has the functions which the engine calls and which nothing in the build
-# sets, but a test does or a file of another build: a call of one calls nothing.
+# The list "in any of them" has the functions which the engine calls and which nothing in the build
+# sets, but a test does or a file of another build: a call of one calls nothing. What
+# comes after it is so on a platform that the JIT has no code for.
 == tags= outside=false
 Runtime.NewArrayWith: one is a function of which none is known
 Runtime.SetBreakpointMatching: match is a function of which none is known
@@ -162,3 +163,6 @@ unmadeCheck is set by a test or another build
 viewTopSet is set by a test or another build
 wholeBranches is set by a test or another build
 workspaceBack is set by a test or another build
+== in any of them, without the JIT's code
+HostJITEnabled is set by a test or another build
+HostJITMemoryLimit is set by a test or another build

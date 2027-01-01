@@ -65,7 +65,8 @@ func overUnread(p *pkgInfo, r rules, framed map[string]bool) (out []unread) {
 			})
 		}
 	}
-	c, vars := newChecker(p, r)
+	c, vars, done := checked(p, r)
+	defer done()
 	from := map[*fn]*fn{}
 	var q []*fn
 	for _, f := range c.fns {

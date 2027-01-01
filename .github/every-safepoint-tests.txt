@@ -1,0 +1,264 @@
+# The tests that two of CI's jobs, "Marks held open" (interpreter, and JIT, 1/5), also run
+# with a collection at every safepoint to the end (QJS_GC_STRESS=minor,every=1), where the
+# long run lets them come ever more seldom: a reference that only a Go variable holds over
+# one call late in a test is found nowhere else. Each line has a package's directory, a test
+# and what it is there for. Those that are short are here, and cover the ways a script or
+# the host comes into the engine; all of them together are to take three minutes at most.
+# TestEverySafepointTestsAreThere fails where a test is gone.
+. TestSpreadArguments calls, their arguments and `this`
+. TestCallArgumentsStayInPlace calls, their arguments and `this`
+. TestAppliedArgumentsOutliveCall calls, their arguments and `this`
+. TestMappedArguments calls, their arguments and `this`
+. TestSloppyThisCoercion calls, their arguments and `this`
+. TestCallThrough calls, their arguments and `this`
+. TestBoundCallsFromLoop calls, their arguments and `this`
+. TestDeepRecursionUnwindsCorrectly calls, their arguments and `this`
+. TestJITTailCallArguments calls, their arguments and `this`
+. TestConstructNewTarget constructions, classes and super()
+. TestClassFields constructions, classes and super()
+. TestClassInheritance constructions, classes and super()
+. TestSuperConstructorIsRead constructions, classes and super()
+. TestDerivedConstructorReturn constructions, classes and super()
+. TestSubclassingBuiltins constructions, classes and super()
+. TestPrivateClassMembers constructions, classes and super()
+. TestSpecies constructions, classes and super()
+. TestSymbolToPrimitive conversions that run a script's code in the middle of an operator or a built-in
+. TestOperatorCoercionAndImmediates conversions that run a script's code in the middle of an operator or a built-in
+. TestStringConcatenationAndCoercion conversions that run a script's code in the middle of an operator or a built-in
+. TestSplitConversionOrder conversions that run a script's code in the middle of an operator or a built-in
+. TestArrayLengthCoercionOrder conversions that run a script's code in the middle of an operator or a built-in
+. TestMathConvertsEveryArgument conversions that run a script's code in the middle of an operator or a built-in
+. TestTypedArrayValueConversion conversions that run a script's code in the middle of an operator or a built-in
+. TestTypedArraySearchesAfterCoercion conversions that run a script's code in the middle of an operator or a built-in
+. TestBigIntBuiltins conversions that run a script's code in the middle of an operator or a built-in
+. TestDataViewCheckOrder conversions that run a script's code in the middle of an operator or a built-in
+. TestProxy a proxy's traps, and what is asked of its target after them
+. TestProxyTraps a proxy's traps, and what is asked of its target after them
+. TestProxyInvariants a proxy's traps, and what is asked of its target after them
+. TestProxyStandsInEverywhere a proxy's traps, and what is asked of its target after them
+. TestProxyInvariantsAskTheTarget a proxy's traps, and what is asked of its target after them
+. TestPrototypeChainWalksThroughProxies a proxy's traps, and what is asked of its target after them
+. TestGlobalProxyTrapErrors a proxy's traps, and what is asked of its target after them
+. TestSpreadProxyIteratorLookup a proxy's traps, and what is asked of its target after them
+. TestGetterCache getters and setters, by the caches and by built-ins
+. TestSetterCache getters and setters, by the caches and by built-ins
+. TestArrayIndexAccessor getters and setters, by the caches and by built-ins
+. TestDefinePropertyValidation getters and setters, by the caches and by built-ins
+. TestDefineAccessorChecksTheFunctionFirst getters and setters, by the caches and by built-ins
+. TestReflectDefinePropertyReportsAndThrows getters and setters, by the caches and by built-ins
+. TestFromEntriesRequiresObjects getters and setters, by the caches and by built-ins
+. TestJSON JSON, its replacer, reviver and toJSON
+. TestJSONCallbacksKeepTheirArguments JSON, its replacer, reviver and toJSON
+. TestJSONReplacerAndReviver JSON, its replacer, reviver and toJSON
+. TestJSONReviverWalk JSON, its replacer, reviver and toJSON
+. TestJSONReviverKeys JSON, its replacer, reviver and toJSON
+. TestJSONToJSONFoundAnew JSON, its replacer, reviver and toJSON
+. TestJSONStringifyKeySnapshots JSON, its replacer, reviver and toJSON
+. TestJSONStringifyShapes JSON, its replacer, reviver and toJSON
+. TestJSONParseStrings JSON, its replacer, reviver and toJSON
+. TestJSONRawAndSource JSON, its replacer, reviver and toJSON
+. TestJSONAcrossRealms JSON, its replacer, reviver and toJSON
+. TestJSONLongLayouts JSON, its replacer, reviver and toJSON
+. TestJSONCycles JSON, its replacer, reviver and toJSON
+. TestIteratorHelpers iterators, their helpers, and what closes them
+. TestIteratorClose iterators, their helpers, and what closes them
+. TestIteratorClosing iterators, their helpers, and what closes them
+. TestIteratorHelperClosing iterators, their helpers, and what closes them
+. TestIteratorConcat iterators, their helpers, and what closes them
+. TestIteratorZip iterators, their helpers, and what closes them
+. TestLoopExitClosesIterators iterators, their helpers, and what closes them
+. TestReturnClosesThroughDestructuring iterators, their helpers, and what closes them
+. TestDestructuringUsesIterator iterators, their helpers, and what closes them
+. TestDestructuringOrder iterators, their helpers, and what closes them
+. TestArrayFromAndOf iterators, their helpers, and what closes them
+. TestArrayIterationRespectsTheProtocol iterators, their helpers, and what closes them
+. TestCollectionConstructorUsesAdder iterators, their helpers, and what closes them
+. TestJITUpvalueAfterIteratorStep iterators, their helpers, and what closes them
+. TestGenerators generators and async functions, whose frames leave the stack and come back
+. TestGeneratorDelegation generators and async functions, whose frames leave the stack and come back
+. TestYieldStarForwardsEveryResumption generators and async functions, whose frames leave the stack and come back
+. TestAsyncFunctions generators and async functions, whose frames leave the stack and come back
+. TestAsyncGenerators generators and async functions, whose frames leave the stack and come back
+. TestAsyncGeneratorQueue generators and async functions, whose frames leave the stack and come back
+. TestForAwaitOf generators and async functions, whose frames leave the stack and come back
+. TestArrayFromAsync generators and async functions, whose frames leave the stack and come back
+. TestUnwindInAsyncFunctions generators and async functions, whose frames leave the stack and come back
+. TestWithSurvivesAwait generators and async functions, whose frames leave the stack and come back
+. TestPromiseCombinators promises, their combinators and jobs
+. TestPromiseKeyedCombinators promises, their combinators and jobs
+. TestPromiseCombinatorUsesReceiver promises, their combinators and jobs
+. TestPromiseCapabilityResolveThrows promises, their combinators and jobs
+. TestPromiseSubclassThenSettlesInItsTurn promises, their combinators and jobs
+. TestPromiseCombinatorsAcrossRealms promises, their combinators and jobs
+. TestRegExpMatchResults regexps and the strings' methods that take one
+. TestStringRegExpMethods regexps and the strings' methods that take one
+. TestRegExpTestUsesExec regexps and the strings' methods that take one
+. TestRegExpSymbolMethodProtocol regexps and the strings' methods that take one
+. TestRegExpLegacyStatics regexps and the strings' methods that take one
+. TestRegExpNamedReplaceAgreesWithNode regexps and the strings' methods that take one
+. TestRegExpProtocolAgreesWithNode regexps and the strings' methods that take one
+. TestReplaceWithTheBuiltInExec regexps and the strings' methods that take one
+. TestStringReplaceConvertsTheReplacementOnce regexps and the strings' methods that take one
+. TestMatchPiecesComeFromTheSubject regexps and the strings' methods that take one
+. TestMatchIndices regexps and the strings' methods that take one
+. TestRegExpReplaceTemplateAgreesWithNode regexps and the strings' methods that take one
+. TestArraySort arrays and typed arrays while a callback changes them
+. TestArraySpecies arrays and typed arrays while a callback changes them
+. TestArrayMethodsAreGeneric arrays and typed arrays while a callback changes them
+. TestArrayChangeByCopy arrays and typed arrays while a callback changes them
+. TestFlatAndFlatMap arrays and typed arrays while a callback changes them
+. TestTypedArraySpecies arrays and typed arrays while a callback changes them
+. TestTypedArrayDetachDuringUse arrays and typed arrays while a callback changes them
+. TestTypedArrayCallbackReceivesView arrays and typed arrays while a callback changes them
+. TestTypedArraySetOrder arrays and typed arrays while a callback changes them
+. TestTypedArrayWithSortAndDelete arrays and typed arrays while a callback changes them
+. TestResizableArrayBuffer arrays and typed arrays while a callback changes them
+. TestMapUpsert collections and weak references
+. TestMapKeyKinds collections and weak references
+. TestMapBigIntKeys collections and weak references
+. TestSetOperations collections and weak references
+. TestSetOperationsWalkStepByStep collections and weak references
+. TestWeakRefAndFinalizationRegistry collections and weak references
+. TestFinalizationRegistryIsCalled collections and weak references
+. TestWeakMapSweepsCollectedKeys collections and weak references
+. TestWeakMapValueReferringToKey collections and weak references
+. TestDirectEval eval, with and the realms
+. TestDirectEvalInsideWith eval, with and the realms
+. TestWithStatement eval, with and the realms
+. TestWithResolvesBeforeEvaluating eval, with and the realms
+. TestRealmIntrinsics eval, with and the realms
+. TestGeneratorRunsInItsRealm eval, with and the realms
+. TestShadowRealmWrappedFunctions eval, with and the realms
+. TestNestedEvalKeepsTheOuterCall eval, with and the realms
+. TestExceptions errors, their stack and what unwinds
+. TestFinallyCompletionValues errors, their stack and what unwinds
+. TestPrepareStackTrace errors, their stack and what unwinds
+. TestCaptureStackTrace errors, their stack and what unwinds
+. TestDisposableStack errors, their stack and what unwinds
+. TestUsingDeclarations errors, their stack and what unwinds
+. TestStackOverflowIsCatchableFromScript errors, their stack and what unwinds
+. TestModules modules
+. TestDynamicImport modules
+. TestHostRequireFromESM modules
+. TestTopLevelAwaitDoesNotBlockSiblings modules
+. TestIntlFormats Intl and Temporal, which ask a script's objects for their options
+. TestIntlErrorsMatchNode Intl and Temporal, which ask a script's objects for their options
+. TestTemporalPlainDateFoundation Intl and Temporal, which ask a script's objects for their options
+. TestTemporalDurationRound Intl and Temporal, which ask a script's objects for their options
+. TestSetGoFunction the public API: values in and out, and their conversion
+. TestGoFunctionReceivingSliceAndMap the public API: values in and out, and their conversion
+. TestGoCallbackRethrowsJavaScriptErrors the public API: values in and out, and their conversion
+. TestCallJavaScriptFunctionFromGo the public API: values in and out, and their conversion
+. TestSetStruct the public API: values in and out, and their conversion
+. TestDecodeIntoStruct the public API: values in and out, and their conversion
+. TestDecodeIntoAny the public API: values in and out, and their conversion
+. TestConvertingValuesThatReferToThemselves the public API: values in and out, and their conversion
+. TestDecodeErrorIsHeld the public API: values in and out, and their conversion
+. TestDecodeErrorFindsTheHosts the public API: values in and out, and their conversion
+. TestHostValueConstruction the public API: values in and out, and their conversion
+. TestHostThrowKinds the public API: values in and out, and their conversion
+. TestHostWritesAreAScripts the public API: values in and out, and their conversion
+. TestHostReadsAreAScripts the public API: values in and out, and their conversion
+. TestHostKeepsTheKeysItReads the public API: values in and out, and their conversion
+. TestStructuredCloneAcrossRuntimes the public API: values in and out, and their conversion
+. TestSerializedOnceAndCopy the public API: values in and out, and their conversion
+. TestCloneBrands the public API: values in and out, and their conversion
+. TestHeapAuditedHostEntries the public API: each way into the engine, and out of it by an error or a panic
+. TestHeapHostEntryLocals the public API: each way into the engine, and out of it by an error or a panic
+. TestHeapDroppedHostValues the public API: each way into the engine, and out of it by an error or a panic
+. TestHeapEntriesFromAnyGoroutine the public API: each way into the engine, and out of it by an error or a panic
+. TestHeapDeferredCloseAllEntries the public API: each way into the engine, and out of it by an error or a panic
+. TestHeapPanicBelowScript the public API: each way into the engine, and out of it by an error or a panic
+. TestCallReturnsError the public API: each way into the engine, and out of it by an error or a panic
+. TestHostErrorAsScriptSeesIt the public API: each way into the engine, and out of it by an error or a panic
+. TestTryUnderScript the public API: each way into the engine, and out of it by an error or a panic
+. TestTryException the public API: each way into the engine, and out of it by an error or a panic
+. TestTryPanic the public API: each way into the engine, and out of it by an error or a panic
+. TestTryGoexit the public API: each way into the engine, and out of it by an error or a panic
+. TestTryCloses the public API: each way into the engine, and out of it by an error or a panic
+. TestRecoveredPanicUnderScript the public API: each way into the engine, and out of it by an error or a panic
+. TestUnwoundUnderEveryCall the public API: each way into the engine, and out of it by an error or a panic
+. TestCloseFromInsideStopsTheScript the public API: each way into the engine, and out of it by an error or a panic
+. TestHostPromise the public API: promises, sequences and calls within calls
+. TestHostPromiseAwaited the public API: promises, sequences and calls within calls
+. TestHostFunctionReturningPromise the public API: promises, sequences and calls within calls
+. TestHeapAwaitGetterClosesRuntime the public API: promises, sequences and calls within calls
+. TestHeapUnhandledRejections the public API: promises, sequences and calls within calls
+. TestAwait the public API: promises, sequences and calls within calls
+. TestGoSequences the public API: promises, sequences and calls within calls
+. TestGoSequenceStoppedWhenDropped the public API: promises, sequences and calls within calls
+. TestGoAsyncFunctions the public API: promises, sequences and calls within calls
+. TestCallbacksMayMakeValues the public API: promises, sequences and calls within calls
+. TestHeapHostPromiseSecondSettlement the public API: promises, sequences and calls within calls
+. TestHeapFinalizationQueuedDuringCleanup the public API: promises, sequences and calls within calls
+stdlib TestTimers the host's functions, which call back into a script from Go
+stdlib TestTimerErrorReaches the host's functions, which call back into a script from Go
+stdlib TestEvents the host's functions, which call back into a script from Go
+stdlib TestProcessEvents the host's functions, which call back into a script from Go
+stdlib TestStructuredCloneMatchesNode the host's functions, which call back into a script from Go
+stdlib TestMessageChannel the host's functions, which call back into a script from Go
+stdlib TestMessagePortTransfer the host's functions, which call back into a script from Go
+stdlib TestNextTickThrows the host's functions, which call back into a script from Go
+stdlib TestQueueMicrotaskThrows the host's functions, which call back into a script from Go
+stdlib TestAsyncLocalStorageLikeNode the host's functions, which call back into a script from Go
+stdlib TestStreams the host's functions, which call back into a script from Go
+stdlib TestStreamOptionReads the host's functions, which call back into a script from Go
+stdlib TestTextCodec the host's functions, which call back into a script from Go
+stdlib TestUtil the host's functions, which call back into a script from Go
+stdlib TestAssert the host's functions, which call back into a script from Go
+stdlib TestURLPattern the host's functions, which call back into a script from Go
+stdlib TestCryptoOfADetachedBuffer the host's functions, which call back into a script from Go
+stdlib TestVMContextify the host's functions, which call back into a script from Go
+stdlib TestVMUnderAMemoryLimit the host's functions, which call back into a script from Go
+stdlib TestWorkerSharing the host's functions, which call back into a script from Go
+internal/vm TestConversionsAreAsTheyAre references that built-ins hold over a call of the script
+internal/vm TestOrdinaryConversionCallbacks references that built-ins hold over a call of the script
+internal/vm TestBoundConstruct references that built-ins hold over a call of the script
+internal/vm TestBindReadsItsTarget references that built-ins hold over a call of the script
+internal/vm TestArrayIterationCells references that built-ins hold over a call of the script
+internal/vm TestReduceCallbackArguments references that built-ins hold over a call of the script
+internal/vm TestTypedArrayFromSnapshotsBeforeConstruction references that built-ins hold over a call of the script
+internal/vm TestTypedArraySetConversions references that built-ins hold over a call of the script
+internal/vm TestReviverSeesWhatItChanged references that built-ins hold over a call of the script
+internal/vm TestReplaceAllDirect references that built-ins hold over a call of the script
+internal/vm TestRegExpReplaceBatches references that built-ins hold over a call of the script
+internal/vm TestSetIteratorChangesDuringAdd references that built-ins hold over a call of the script
+internal/vm TestMapCursorTaken references that built-ins hold over a call of the script
+internal/vm TestHostErrorClass references that built-ins hold over a call of the script
+internal/vm TestHostDefineOwnAndAccessor references that built-ins hold over a call of the script
+internal/vm TestHostBufferSource references that built-ins hold over a call of the script
+internal/vm TestArgumentSweepPreservesLiveArguments references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeNewWithACollectionDue references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeReflect references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeDerived references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeApply references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeClosuresCollecting references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeLiteralsCollecting references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeGenNext references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeForIn references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeExitCalls references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativePolyStores references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeInitFallback references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegNativeIntrinsicLoopsStop references that native handlers and their slow functions hold over a call of Go
+internal/vm TestRegCopyWindow references that native handlers and their slow functions hold over a call of Go
+internal/vm TestNativeThrowUnwindsOnce references that native handlers and their slow functions hold over a call of Go
+internal/vm TestSavedStringCalls references that native handlers and their slow functions hold over a call of Go
+internal/vm TestGeneratorSavedPart frames and records that leave the stack and are taken again
+internal/vm TestGeneratorArgsKept frames and records that leave the stack and are taken again
+internal/vm TestResumeResultInRegisters frames and records that leave the stack and are taken again
+internal/vm TestDelegateTurnsEnterOnce frames and records that leave the stack and are taken again
+internal/vm TestSuperRetryAwait frames and records that leave the stack and are taken again
+internal/vm TestCursorTakenAgain frames and records that leave the stack and are taken again
+internal/vm TestCursorReadAfterReleasePanics frames and records that leave the stack and are taken again
+internal/vm TestUsingScopeReleasesResources frames and records that leave the stack and are taken again
+internal/vm TestReleasedStacksAreClear frames and records that leave the stack and are taken again
+internal/vm TestEntryWithinAnotherFindsWhatWaits the heap's own rules at each entry
+internal/vm TestUseKeepsVariables the heap's own rules at each entry
+internal/vm TestCallFromGoKeepsVariables the heap's own rules at each entry
+internal/vm TestPromiseConstructorHoldsItsPromise the heap's own rules at each entry
+internal/vm TestConstructionArgumentsHeldForPrototype the heap's own rules at each entry
+internal/vm TestRopeTextOverACollection the heap's own rules at each entry
+internal/vm TestHeapAwaitThenStateObjects the heap's own rules at each entry
+internal/vm TestHeapCombinatorCaptures the heap's own rules at each entry
+internal/vm TestHeapWeakMapOldKeyYoungValue the heap's own rules at each entry
+internal/vm TestClassScopeAfterThrow the heap's own rules at each entry

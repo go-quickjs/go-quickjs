@@ -586,7 +586,25 @@ nothing: runs under forced collections show that.
 It runs go once for what it reads, in the module's root and with the flag spelled
 `-m=1`: the build cache has the answer for the next run, with files' names relative
 to where go first ran, so that a build of one's own with `-m`, made elsewhere, must
-not be what answers. Its tests read each set of tags once between them (`loaded`).
+not be what answers. Its tests build each set of tags once between them (`built`), with
+every package that one of them asks about, and read each selection of these once from that
+(`loaded`).
+
+What it reads is source for a platform and tags, and where the compiler puts things there:
+the machine it runs on makes no difference. Its tests read the machine's own platform,
+or what `QUICKJS_ROOTCHECK` says: another of the list `builds` (`linux/386`); `all`, every
+build of that list, each platform in a process of its own, three at once in 13 GB, which
+fails unless every test that reads the module passed on each; or `samples`, none of the
+module, the packages under `testdata` alone. CI has one step that reads all, on Linux; the
+job with the newest Go reads `linux/amd64`, and every other step `samples`. A new test that
+reads the module calls `ofModule`, by which that step finds it. The list has a build for every file of the packages
+that CI builds for any target (`TestNoFileIsLeftOut`). On a platform that the JIT has no
+code for, a finding is a fault as anywhere, but no reason is asked to be needed (`allCode`).
+
+```sh
+QUICKJS_ROOTCHECK=windows/amd64 go test -count=1 ./internal/cmd/rootcheck
+QUICKJS_ROOTCHECK=all go test -count=1 -v ./internal/cmd/rootcheck
+```
 
 `-outside` checks the packages that use package vm instead, read together with
 it: the public package, `stdlib`, `wasm/wasmjs`, `inspector` and `cmd/qjs`. A call
@@ -1304,6 +1322,7 @@ one form in four of each place, warmed with one kind: some minutes of all
 CPUs, by hand, for a change to how the JIT compiles or leaves an operator;
 no CI job sets it.
 `QUICKJS_TEST_FAST_CLOCKS=1` runs fast the clocks a test lets run.
+`QUICKJS_ROOTCHECK` says which builds rootcheck's tests read ([rootcheck](#rootcheck)).
 `QJS_ESCAPE_FIRST` and `QJS_ESCAPE_PROGRAMS` choose the programs of
 `TestJITEscapeRandom` and of the other tests that generate theirs from a
 seed, `QJS_STRFUZZ` the random string programs'.
@@ -1344,7 +1363,10 @@ engine so as well,
 with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
 `qjs`, whose Go code holds references in variables where it calls into the
 engine. It runs them once more with every runtime collected each few
-milliseconds that its host is away (docs/writing-vm-code.md). Without the variable
+milliseconds that its host is away (docs/writing-vm-code.md). It and one of the JIT's
+also run a list of short tests with `minor,every=1` (`.github/every-safepoint-tests.txt`:
+a package, a test and what it is there for; a test that is renamed is renamed there,
+`TestEverySafepointTestsAreThere`). Without the variable
 large heaps mark so at their own pace, and with 0 every heap marks at a stroke
 (docs/engine-heap-design.md, "Marking in steps"). The "What died left as it was" jobs
 set `minor` with `QJS_HEAP_POISON=0`: the heap overwrites nothing that died, as

@@ -139,9 +139,13 @@ type storageChecker struct {
 	makes map[*fn]map[int]bool
 	// settling are the variables that whoseVar is at.
 	settling map[*types.Var]bool
+	// owners is what whose has said, from when what makes has is settled.
+	owners map[ownerAt]uint64
 	// stale is, by the parameter, the receiver -1, after the end of whose storage a
 	// function uses it.
 	stale map[*fn]map[int]ending
+	// hosts are the parameters of exported functions (fromOutside).
+	hosts map[*types.Var]bool
 	noted map[string]bool // the lines whose note says something
 	found map[string]storageFinding
 	grew  bool
@@ -160,13 +164,12 @@ type deeds struct {
 // line's note (// elems: reason) says why what is found there is in order; noted are the
 // lines of those that are needed.
 func checkStorage(p *pkgInfo, r storageRules) (found []storageFinding, noted map[string]bool, c *storageChecker) {
-	c = &storageChecker{checker: &checker{graph: newGraph(p), rules: vmRules(), memo: map[types.Type][2]bool{}}, r: r,
+	c = &storageChecker{checker: &checker{graph: newGraph(p), rules: vmRules(), parents: parentsOf(p), memo: map[types.Type][2]bool{}}, r: r,
 		vars: map[*fn]map[*types.Var]*variable{}, empties: map[*types.Var][]ast.Node{}, does: map[*fn]*deeds{},
 		leads: map[*types.Var]uint64{}, gives: map[*fn]map[int]uint64{}, makes: map[*fn]map[int]bool{},
 		settling: map[*types.Var]bool{}, stale: map[*fn]map[int]ending{}, noted: map[string]bool{}, found: map[string]storageFinding{}}
 	c.loud = true
 	c.link(nil, r.cut)
-	c.setParents()
 	c.setArgs()
 	for _, f := range c.fns {
 		c.does[f] = &deeds{}
@@ -181,6 +184,7 @@ func checkStorage(p *pkgInfo, r storageRules) (found []storageFinding, noted map
 		}
 	}
 	c.each(c.makers)
+	c.owners = map[ownerAt]uint64{}
 	c.reach()
 	c.each(c.follow)
 	c.each(c.look)
@@ -219,15 +223,20 @@ func (c *storageChecker) each(look func(f *fn)) {
 
 // own goes through what is in f's body, and not in a literal of its.
 func own(f *fn, each func(n ast.Node)) {
-	ast.Inspect(f.body(), func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
-			return false
-		}
-		if n != nil {
-			each(n)
-		}
-		return true
-	})
+	if f.nodes == nil {
+		ast.Inspect(f.body(), func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
+			if n != nil {
+				f.nodes = append(f.nodes, n)
+			}
+			return true
+		})
+	}
+	for _, n := range f.nodes {
+		each(n)
+	}
 }
 
 func (c *storageChecker) typeOf(e ast.Expr) types.Type {
@@ -336,6 +345,25 @@ func (c *storageChecker) makers(f *fn) {
 // whose is the object that e names, or its i-th result where it is a call of several, as an
 // ending has it: a parameter of f's, anyones, or 0 for one that f has made, and for none.
 func (c *storageChecker) whose(f *fn, e ast.Expr, i int) uint64 {
+	if c.owners == nil || len(c.settling) != 0 {
+		return c.whose1(f, e, i)
+	}
+	at := ownerAt{f, e, i}
+	w, ok := c.owners[at]
+	if !ok {
+		w = c.whose1(f, e, i)
+		c.owners[at] = w
+	}
+	return w
+}
+
+type ownerAt struct {
+	in *fn
+	e  ast.Expr
+	i  int
+}
+
+func (c *storageChecker) whose1(f *fn, e ast.Expr, i int) uint64 {
 	e = c.plain(e)
 	if t := c.info.Types[e]; t.Value != nil || t.IsNil() {
 		return 0
@@ -437,6 +465,7 @@ func (c *storageChecker) plain(e ast.Expr) ast.Expr {
 func (c *storageChecker) reach() {
 	callers := map[*fn][]*callSite{}
 	var q []*fn
+	queued := map[*fn]bool{}
 	add := func(f *fn, script bool, e ending, via *callSite) {
 		d, more := c.does[f], false
 		if c.r.cut[f.name] {
@@ -453,7 +482,8 @@ func (c *storageChecker) reach() {
 				d.ends[k], more = d.ends[k]|w, true
 			}
 		}
-		if more {
+		if more && !queued[f] {
+			queued[f] = true
 			q = append(q, f)
 		}
 	}
@@ -480,6 +510,7 @@ func (c *storageChecker) reach() {
 	for len(q) > 0 {
 		f := q[0]
 		q = q[1:]
+		queued[f] = false
 		for _, s := range callers[f] {
 			script, e := c.act(s, nil)
 			add(s.in, script, e, s)
@@ -511,9 +542,17 @@ func (c *storageChecker) act(s *callSite, from []ast.Expr) (script bool, e endin
 // fromOutside reports whether v is a function that an exported one is given: it may be any
 // of another package's.
 func (c *storageChecker) fromOutside(v *types.Var) bool {
-	return slices.ContainsFunc(c.fns, func(f *fn) bool {
-		return f.decl != nil && f.decl.Name.IsExported() && isParam(f, v)
-	})
+	if c.hosts == nil {
+		c.hosts = map[*types.Var]bool{}
+		for _, f := range c.fns {
+			if f.decl != nil && f.decl.Name.IsExported() {
+				for _, p := range f.all() {
+					c.hosts[p] = true
+				}
+			}
+		}
+	}
+	return c.hosts[v]
 }
 
 // given is whose the operand a of the call is.
@@ -528,6 +567,9 @@ func (c *storageChecker) given(s *callSite, a ast.Expr, from []ast.Expr) uint64 
 // told is what w, whose as the callee t names them, is for the caller by the call s.
 func (c *storageChecker) told(s *callSite, t *fn, w uint64, from []ast.Expr) (l uint64) {
 	l = w & anyones
+	if l == w {
+		return l
+	}
 	o, _ := c.function(s.expr)
 	for i := range t.all() {
 		if i >= most || w&(byParam<<(i+1)) == 0 {

@@ -19,8 +19,9 @@ import (
 func init() { vm.HeapsShut = true }
 
 // TestAllocationWithoutTheRuntime checks that vm.HeapsShut finds the first allocation
-// in a runtime that nobody has, a small one and one with memory of its own, and none
-// where a call has it, or has had it and the heap is open again.
+// in a runtime that nobody has, a small one and one with memory of its own, and a
+// collection asked for there, and none where a call has it, or has had it and the heap is
+// open again.
 func TestAllocationWithoutTheRuntime(t *testing.T) {
 	t.Parallel()
 	rt := quickjs.New()
@@ -29,6 +30,7 @@ func TestAllocationWithoutTheRuntime(t *testing.T) {
 	makes := map[string]func(){
 		"an object":     func() { r.NewPlainObject() },
 		"a long string": func() { r.NewString(strings.Repeat("a", 1<<20)) },
+		"a collection":  func() { r.GC() },
 	}
 	for name, f := range makes {
 		tell := func() (p any) {
@@ -50,6 +52,25 @@ func TestAllocationWithoutTheRuntime(t *testing.T) {
 				t.Errorf("%s between BeginUse and EndUse panics: %v", name, p)
 			}
 		}
+	}
+}
+
+// The reports of a runtime's layouts take it, for a tool that asks once its scripts have
+// run: a runtime that nobody has is collected on another goroutine at any time, and two
+// collections at once break it.
+func TestShapeReportsTakeTheRuntime(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var kept = [{ a: 1 }, { b: 2 }]"); err != nil {
+		t.Fatal(err)
+	}
+	r := hostaccess.VM(rt)
+	if st := r.LiveShapes(); st.Live == 0 {
+		t.Errorf("no layout is alive: %v", st)
+	}
+	if held, layouts := r.ShapeModel(); held == 0 || layouts == 0 {
+		t.Errorf("%d layouts held, %d of them different", held, layouts)
 	}
 }
 

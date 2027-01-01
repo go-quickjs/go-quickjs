@@ -11,7 +11,8 @@ import (
 // those packages that is listed itself: each is memory of Go's that a
 // collection does not read, and is right only where the type is rooted.
 func fields(p *pkgInfo, r rules) (out []string) {
-	c, _ := newChecker(p, r)
+	c, _, done := checked(p, r)
+	defer done()
 	bare := func(t types.Type) bool { return false }
 	seen := map[types.Type]bool{}
 	bare = func(t types.Type) bool {

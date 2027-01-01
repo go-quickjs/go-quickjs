@@ -13,7 +13,8 @@ import (
 // function's name, with the calls by which it does. noted are the lines whose noscript
 // note is of a call that may run one (graph.quietBy).
 func heldOff(p *pkgInfo, r rules) (offs map[string][]string, noted map[string]bool) {
-	c, _ := newChecker(p, r)
+	c, _, done := checked(p, r)
+	defer done()
 	l := map[string][]string{}
 	for _, f := range c.fns {
 		if !c.outside(f) {

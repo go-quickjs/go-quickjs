@@ -25,6 +25,7 @@ type fn struct {
 	vars   map[int]*types.Var
 	held   map[int]bool     // the parameters its caller must keep alive over the call
 	first  map[int]heldOver // why held says so
+	nodes  []ast.Node       // what is in its body, in the text's order, but in no literal (own)
 	fills  map[int]bool     // the parameters into whose memory it, or what it calls, puts a reference
 }
 

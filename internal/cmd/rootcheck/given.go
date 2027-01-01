@@ -22,7 +22,8 @@ func (g giving) String() string { return g.at + ": " + g.fn + ": " + g.what }
 // the engine's own error, a value with no root, or a type of the engine's that names one.
 // commands are left out, which have no host.
 func givenHosts(p *pkgInfo, r rules, commands ...string) (out []giving) {
-	c, _ := newChecker(p, r)
+	c, _, done := checked(p, r)
+	defer done()
 	add := func(n ast.Node, fn, what string) {
 		if _, ok := p.notes[p.at(n.Pos())]; !ok {
 			out = append(out, giving{p.at(n.Pos()), fn, what})

@@ -18,6 +18,7 @@ func TestHostIsGivenRoots(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()

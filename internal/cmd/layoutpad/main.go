@@ -33,7 +33,7 @@
 //   - An assembly pad (H, HT, HJ): see below.
 //   - A generic closure pad (layoutPadCZ), a closure in a generic the last
 //     file calls: the closures of generics come first among the generics.
-//   - Data pads: 8-byte pointer variables (DH) and 8- and 16-byte variables
+//   - Data pads: 8-byte pointer variables (DH) and 8- and 32-byte variables
 //     without pointers (DW, DG), which the linker sorts by size among the
 //     zeroed data before the Go runtime's mheap_, writeBarrier and
 //     gcController, and so moves within their cache lines; 8- or 16-byte
@@ -1590,7 +1590,11 @@ var dataLevers = []struct {
 	// step, where not 0, is the bytes each variable moves the lever's
 	// anchor (solveData).
 	step int
-}{{"DH", dataVars, "[%s]*byte", 0}, {"DW", dataVars, "[8 * %s]byte", 0}, {"DG", dataVars / 2, "[16 * %s]byte", 0},
+}{{"DH", dataVars, "[%s]*byte", 0}, {"DW", dataVars, "[8 * %s]byte", 0}, {"DG", dataVars / 2, "[32 * %s]byte", 0},
+	// DG's lie between writeBarrier, of 16 bytes, and gcController, the
+	// first of what the linker puts at whole 32 bytes after it: one moves
+	// gcController to the other half of its cache line and leaves
+	// writeBarrier where DW has put it.
 	// DD's are initialized data with pointers, the runtime's tables'
 	// section, 8 or 16 bytes each, which the linker sorts before the
 	// tables: 8 bytes each at 0, so that the lever moves the tables by 8

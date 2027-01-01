@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -10,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // A pkgInfo is a package as it is built with one set of tags: its files,
@@ -54,6 +58,11 @@ type pkgInfo struct {
 	// said is what the compiler's -m says of each package of the module that was
 	// built, those read and all they import.
 	said map[string][]string
+	// pads says that the build has the layout's pads, assembly that is written for the
+	// platforms whose layout is locked and left out on the others.
+	pads bool
+	// known is what has been worked out of it.
+	known known
 }
 
 func (p *pkgInfo) at(pos token.Pos) string {
@@ -123,6 +132,14 @@ func (p *pkgInfo) global(o types.Object) bool {
 
 var escapes = regexp.MustCompile(`^((?:[A-Za-z]:)?[^:]+):(\d+):\d+: (?:moved to heap: (\w+)|.* escapes to heap$|(?:new\(|&)(\w+)\b.* does not escape$)`)
 
+// A target is what packages are built for: a platform and tags, with commas between.
+type target struct{ os, arch, tags string }
+
+func (t target) String() string { return strings.TrimSpace(t.os + "/" + t.arch + " " + t.tags) }
+
+// here is the platform that go builds for, unless it is told another, with tags.
+func here(tags string) target { return target{build.Default.GOOS, build.Default.GOARCH, tags} }
+
 // load type-checks the package in dir, built with tags, by the standard
 // library alone: its imports are read from the export data go list names.
 func load(dir, tags string) (*pkgInfo, error) { return loadAll(dir, tags) }
@@ -131,65 +148,101 @@ func load(dir, tags string) (*pkgInfo, error) { return loadAll(dir, tags) }
 // outside, which use it, and of all that lie between, as one: a type or a
 // function of dir's is the same in each.
 func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
-	return loadEdited(dir, tags, nil, outside...)
+	c, err := compile(here(tags), append([]string{dir}, outside...)...)
+	if err != nil {
+		return nil, err
+	}
+	return c.read(nil, dir, outside...)
 }
 
-// loadEdited is loadAll with the text of some files, by their names, in place of what they
-// have. A line is to stay the line it was: what the compiler says is of the files.
-func loadEdited(dir, tags string, edited map[string][]byte, outside ...string) (*pkgInfo, error) {
+// A compiled is what go has built for a target: some packages of the module and all they
+// import. Any of them can be read from it (read), as often as it is asked.
+type compiled struct {
+	target
+	root  string            // the module's directory
+	paths map[string]string // the packages asked for, by their directories
+	pkgs  map[string]listed
+	order []string // the packages, each after what it imports
+	// said is what the compiler's -m says of each package of the module.
+	said map[string][]string
+}
+
+type listed struct {
+	dir, export string // where it is, and the file of its export data
+	imports     []string
+}
+
+// compile has go build the packages in dirs for t. The one build that makes the export
+// data says what -m does as well, so that nothing is compiled once with it and once
+// without; the flag being the same whatever is read, Go's build cache has the answer for
+// the next. The cache has it as it was printed, the files' names relative to where go ran
+// first: so it runs in the module's root always, with the flag as nobody else spells it.
+func compile(t target, dirs ...string) (*compiled, error) {
 	run := func(dir string, args ...string) (string, string, error) {
 		cmd := exec.Command("go", args...)
 		var out, errs strings.Builder
 		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errs
+		cmd.Env = append(cmd.Environ(), "GOOS="+t.os, "GOARCH="+t.arch)
 		err := cmd.Run()
 		if err != nil {
-			err = fmt.Errorf("go %s: %v\n%s%s", strings.Join(args, " "), err, &out, &errs)
+			err = fmt.Errorf("go %s, for %s: %v\n%s%s", strings.Join(args, " "), t, err, &out, &errs)
 		}
 		return out.String(), errs.String(), err
 	}
-	dirs := append([]string{dir}, outside...)
+	c := &compiled{target: t, paths: map[string]string{}, pkgs: map[string]listed{}, said: map[string][]string{}}
+	at := make([]string, len(dirs))
 	for i, d := range dirs {
 		d, err := filepath.Abs(d)
 		if err != nil {
 			return nil, err
 		}
-		dirs[i] = d
+		at[i] = d
 	}
-	p := &pkgInfo{dir: dirs[0], fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
-		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, testSets: map[string]bool{}, inStorage: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
-	p.info = &types.Info{
-		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
-		Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
-	}
-	// The packages, each after what it imports, and those that use dir's. The one
-	// build that makes the export data says what -m does as well, so that nothing is
-	// compiled once with it and once without; the flag being the same whatever is
-	// read, Go's build cache has the answer for the next. The cache has it as it was
-	// printed, the files' names relative to where go ran first: so it runs in the
-	// module's root always, with the flag as nobody else spells it.
-	self, _, err := run(p.dir, "list", "-tags="+tags, "-f", "{{.ImportPath}}|{{.Module.Path}}|{{.Module.Dir}}", ".")
+	out, _, err := run(at[0], slices.Concat([]string{"list", "-tags=" + t.tags, "-f", "{{.ImportPath}}|{{.Module.Path}}|{{.Module.Dir}}"}, at)...)
 	if err != nil {
 		return nil, err
 	}
-	of := strings.SplitN(strings.TrimSpace(self), "|", 3)
-	self, module, root := of[0], of[1], of[2]
-	exports, uses, paths := map[string]string{}, map[string]string{self: p.dir}, []string{self}
-	out, said, err := run(root, append([]string{"list", "-tags=" + tags, "-export", "-deps", "-gcflags=" + module + "/...=-m=1",
-		"-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}"}, dirs...)...)
+	module := ""
+	for i, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.SplitN(strings.TrimSpace(l), "|", 3)
+		if len(f) < 3 || i >= len(at) {
+			return nil, fmt.Errorf("go list of %d packages says %q", len(at), out)
+		}
+		c.paths[at[i]], module, c.root = f[0], f[1], f[2]
+	}
+	if len(c.paths) != len(at) {
+		return nil, fmt.Errorf("go list has %d packages in %q", len(c.paths), at)
+	}
+	over, err := os.MkdirTemp("", "rootcheck")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(over)
+	overlay, err := unpadded(c.root, over)
+	if err != nil {
+		return nil, err
+	}
+	// The standard library first and by itself: what comes after it for the other tags needs
+	// the same, and go commands that run at once each compile it.
+	out, _, err = run(c.root, slices.Concat([]string{"list", "-tags=" + t.tags, "-deps", "-f", "{{if .Standard}}{{.ImportPath}}{{end}}"}, at)...)
+	if err != nil {
+		return nil, err
+	}
+	if need := strings.Fields(out); len(need) != 0 {
+		std(t.os+"/"+t.arch, func() { _, _, err = run(c.root, append([]string{"list", "-export"}, need...)...) })
+	}
+	if err != nil {
+		return nil, err
+	}
+	out, said, err := run(c.root, slices.Concat([]string{"list", "-overlay=" + overlay, "-tags=" + t.tags, "-deps", "-export", "-gcflags=" + module + "/...=-m=1",
+		"-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}"}, at)...)
 	if err != nil {
 		return nil, err
 	}
 	for _, l := range strings.Split(out, "\n") {
-		f := strings.SplitN(strings.TrimSpace(l), "|", 4)
-		if len(f) < 4 {
-			continue
-		}
-		exports[f[0]] = f[1]
-		for _, i := range strings.Fields(f[3]) {
-			if uses[i] != "" && uses[f[0]] == "" && f[0] != self {
-				uses[f[0]], paths = f[2], append(paths, f[0])
-			}
+		if f := strings.SplitN(strings.TrimSpace(l), "|", 4); len(f) == 4 {
+			c.pkgs[f[0]] = listed{dir: f[2], export: f[1], imports: strings.Fields(f[3])}
+			c.order = append(c.order, f[0])
 		}
 	}
 	path := ""
@@ -197,22 +250,138 @@ func loadEdited(dir, tags string, edited map[string][]byte, outside ...string) (
 		if of, ok := strings.CutPrefix(l, "# "); ok {
 			path = strings.TrimSpace(of)
 		} else if l != "" {
-			p.said[path] = append(p.said[path], l)
+			c.said[path] = append(c.said[path], l)
 		}
 	}
+	return c, nil
+}
+
+// stds has what std has done.
+var stds sync.Map
+
+// std does once for a platform, while the others that ask wait.
+func std(platform string, do func()) {
+	once, _ := stds.LoadOrStore(platform, new(sync.Once))
+	once.(*sync.Once).Do(do)
+}
+
+// unpadded writes into dir the overlay for go by which it builds the module in root as if the
+// layout's pads were locked for no platform, and gives its name. The pads are code that never
+// runs, whose length is all that package vm with the WebAssembly engine's tag and without it
+// differ in where the layout is locked: with none, the two are one, and compiled once. What is
+// read of the build, by its source, has them.
+func unpadded(root, dir string) (string, error) {
+	replace := map[string]string{}
+	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // another module, which has no such directory
+		} else if err != nil || d.Name() != "layoutpad_other.go" {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		// Built for every platform, and the others for none.
+		text := regexp.MustCompile(`(?m)^//go:build .*$`).ReplaceAll(src, nil)
+		for _, of := range []string{"layoutpad_*.go", "*_layoutpad_*.s"} {
+			pads, err := filepath.Glob(filepath.Join(filepath.Dir(path), of))
+			if err != nil {
+				return err
+			}
+			for _, pad := range pads {
+				replace[pad] = ""
+			}
+		}
+		replace[path] = filepath.Join(dir, strconv.Itoa(len(replace))+".go")
+		return os.WriteFile(replace[path], text, 0o666)
+	})
+	if err != nil {
+		return "", err
+	}
+	text, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Join(dir, "overlay.json")
+	return name, os.WriteFile(name, text, 0o666)
+}
+
+// between are the packages to read for that in dir and those outside: it, and each that is
+// one of these, or that they import, and that uses it; each after what it imports.
+func (c *compiled) between(dir string, outside []string) ([]string, error) {
+	path := func(dir string) (string, error) {
+		d, err := filepath.Abs(dir)
+		if p := c.paths[d]; p != "" || err != nil {
+			return p, err
+		}
+		return "", fmt.Errorf("%s is none of the packages that were built for %s", dir, c.target)
+	}
+	self, err := path(dir)
+	if err != nil {
+		return nil, err
+	}
+	of := map[string]bool{}
+	var add func(path string)
+	add = func(path string) {
+		if !of[path] {
+			of[path] = true
+			for _, i := range c.pkgs[path].imports {
+				add(i)
+			}
+		}
+	}
+	for _, d := range outside {
+		p, err := path(d)
+		if err != nil {
+			return nil, err
+		}
+		add(p)
+	}
+	l := []string{self}
+	for _, p := range c.order {
+		if p != self && of[p] && slices.ContainsFunc(c.pkgs[p].imports, func(i string) bool { return slices.Contains(l, i) }) {
+			l = append(l, p)
+		}
+	}
+	return l, nil
+}
+
+// read type-checks the package in dir and those outside, as loadAll has them, with the text
+// of the files that edited names in place of what they have. A line is to stay the line it
+// was: what the compiler says is of the files.
+func (c *compiled) read(edited map[string][]byte, dir string, outside ...string) (*pkgInfo, error) {
+	paths, err := c.between(dir, outside)
+	if err != nil {
+		return nil, err
+	}
+	p := &pkgInfo{dir: c.pkgs[paths[0]].dir, fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
+		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, testSets: map[string]bool{}, inStorage: map[string]string{}, pkgs: map[*types.Package]bool{}, said: c.said}
+	p.info = &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+		Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
+	}
 	from := &sources{read: map[string]*types.Package{}, exported: importer.ForCompiler(p.fset, "gc", func(path string) (io.ReadCloser, error) {
-		if a := exports[path]; a != "" {
+		if a := c.pkgs[path].export; a != "" {
 			return os.Open(a)
 		}
 		return nil, os.ErrNotExist
 	})}
+	ctx := build.Default
+	if ctx.GOOS != c.os || ctx.GOARCH != c.arch {
+		ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = c.os, c.arch, false // as go has it
+	}
+	if c.tags != "" {
+		ctx.BuildTags = strings.Split(c.tags, ",")
+	}
 	for _, path := range paths {
-		dir := uses[path]
+		dir := c.pkgs[path].dir
 		own := 0
-		for _, l := range p.said[path] {
+		for _, l := range c.said[path] {
 			file, _, ok := strings.Cut(l, ".go:")
 			if file += ".go"; !filepath.IsAbs(file) {
-				file = filepath.Join(root, file)
+				file = filepath.Join(c.root, file)
 			}
 			if !ok || filepath.Dir(file) != dir {
 				continue // another package's, inlined
@@ -237,14 +406,11 @@ func loadEdited(dir, tags string, edited map[string][]byte, outside ...string) (
 			// package that has nothing in Go's heap.
 			return nil, fmt.Errorf("the compiler's -m of %s says nothing of its files", path)
 		}
-		ctx := build.Default
-		if tags != "" {
-			ctx.BuildTags = strings.Split(tags, ",")
-		}
 		bp, err := ctx.ImportDir(dir, 0)
 		if err != nil {
 			return nil, err
 		}
+		p.pads = p.pads || slices.ContainsFunc(bp.SFiles, func(n string) bool { return strings.Contains(n, "_layoutpad_") })
 		var files []*ast.File
 		for _, n := range bp.GoFiles {
 			var src any
@@ -280,7 +446,7 @@ func loadEdited(dir, tags string, edited map[string][]byte, outside ...string) (
 			}
 			p.setIn(f)
 		}
-		pkg, err := (&types.Config{Importer: from}).Check(path, p.fset, files, p.info)
+		pkg, err := (&types.Config{Importer: from, Sizes: types.SizesFor("gc", c.arch)}).Check(path, p.fset, files, p.info)
 		if err != nil {
 			return nil, err
 		}

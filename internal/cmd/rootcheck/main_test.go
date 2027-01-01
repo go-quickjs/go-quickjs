@@ -16,45 +16,70 @@ import (
 	"testing"
 )
 
-// loads has what loaded read, for all the package's tests: most of them ask about
-// package vm, whose types take seconds to check, and nothing a rule does changes
-// what was read.
+// loads has what the tests have read, for all of them: most ask about package vm, whose
+// types take seconds to check, and nothing a rule does changes what was read. Each set of
+// tags is built once, with all the packages that any test asks about, and each selection
+// of these read once from that.
 var loads struct {
 	sync.Mutex
-	of map[string]func() (*pkgInfo, error)
-	// vm is held by what may have to compile package vm, as nearly every load does:
-	// two go commands that need the same package at once both compile it.
-	vm [2]sync.Mutex // without and with the JIT
+	builds map[string]func() (*compiled, error)
+	of     map[string]func() (*pkgInfo, error)
+	// vm is held while go compiles, without the JIT and with it: two go commands that need
+	// the same package at once both compile it, and of these nearly all are the same.
+	vm [2]sync.Mutex
 }
 
-// loaded is loadAll of the package in dir and of those outside, each named from the
-// module's root, read once for each set of tags.
-func loaded(tags, dir string, outside ...string) (*pkgInfo, error) {
+// once is the function that l has for key, or make's, run no more than once.
+func once[T any](l *map[string]func() (T, error), key string, make func() (T, error)) func() (T, error) {
 	loads.Lock()
-	key := fmt.Sprint(tags, "|", dir, outside)
-	f := loads.of[key]
+	defer loads.Unlock()
+	f := (*l)[key]
 	if f == nil {
-		f = sync.OnceValues(func() (*pkgInfo, error) {
-			from := func(d string) string { return filepath.Join("..", "..", "..", filepath.FromSlash(d)) }
-			dirs := make([]string, len(outside))
-			for i, d := range outside {
-				dirs[i] = from(d)
-			}
-			vm := &loads.vm[0]
-			if strings.Contains(tags, "quickjs_jit") {
-				vm = &loads.vm[1]
-			}
-			vm.Lock()
-			defer vm.Unlock()
-			return loadAll(from(dir), tags, dirs...)
-		})
-		if loads.of == nil {
-			loads.of = map[string]func() (*pkgInfo, error){}
+		f = sync.OnceValues(make)
+		if *l == nil {
+			*l = map[string]func() (T, error){}
 		}
-		loads.of[key] = f
+		(*l)[key] = f
 	}
-	loads.Unlock()
-	return f()
+	return f
+}
+
+// fromRoot is a directory named from the module's root.
+func fromRoot(dir string) string { return filepath.Join("..", "..", "..", filepath.FromSlash(dir)) }
+
+// built are package vm, the heap's and those around, built with tags.
+func built(tags string) (*compiled, error) {
+	return once(&loads.builds, tags, func() (*compiled, error) {
+		var dirs []string
+		for _, d := range slices.Concat([]string{"internal/vm", "internal/heap"}, around) {
+			dirs = append(dirs, fromRoot(d))
+		}
+		vm := &loads.vm[0]
+		if strings.Contains(tags, "quickjs_jit") {
+			vm = &loads.vm[1]
+		}
+		vm.Lock()
+		defer vm.Unlock()
+		to := platform(tags)
+		fmt.Println("read", to) // for TestEveryBuild
+		return compile(to, dirs...)
+	})()
+}
+
+// loaded is what loadAll gives of the package in dir and of those outside, each named from
+// the module's root.
+func loaded(tags, dir string, outside ...string) (*pkgInfo, error) {
+	return once(&loads.of, fmt.Sprint(tags, "|", dir, outside), func() (*pkgInfo, error) {
+		c, err := built(tags)
+		if err != nil {
+			return nil, err
+		}
+		dirs := make([]string, len(outside))
+		for i, d := range outside {
+			dirs[i] = fromRoot(d)
+		}
+		return c.read(nil, fromRoot(dir), dirs...)
+	})()
 }
 
 // TestNoReferenceHeldInGoMemory fails for each reference package vm's Go
@@ -70,6 +95,7 @@ func TestNoReferenceHeldInGoMemory(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -105,6 +131,7 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -139,6 +166,7 @@ func TestNoEntryHoldsOffAScript(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -199,6 +227,7 @@ func TestNothingHeldWhereNoStackIsRead(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -218,7 +247,7 @@ func TestNothingHeldWhereNoStackIsRead(t *testing.T) {
 				}
 			}
 			for name := range keptUnread {
-				if tags != "" && !found[name] {
+				if tags != "" && !found[name] && allCode(t) {
 					t.Errorf("%s is said to be kept, and is held over nothing", name)
 				}
 			}
@@ -238,6 +267,7 @@ func TestRulesName(t *testing.T) {
 		t.Skip("type-checks package vm and those that use it")
 	}
 	t.Parallel()
+	ofModule(t)
 	p, err := loaded("quickjs_jit,quickjs_wasm", "internal/vm", around...)
 	if err != nil {
 		t.Fatal(err)
@@ -247,8 +277,9 @@ func TestRulesName(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := vmRules()
-	g := newGraph(p)
-	have := map[string]bool{}
+	g, done := linked(p, r)
+	defer done()
+	have, all := map[string]bool{}, allCode(t)
 	for _, f := range g.fns {
 		have[f.name] = true
 	}
@@ -275,12 +306,11 @@ func TestRulesName(t *testing.T) {
 			if strings.HasPrefix(n, "Heap.") || strings.HasPrefix(n, "heap.") || strings.HasPrefix(n, "Handle.") || strings.HasPrefix(n, "Value.") || n == "Grow" {
 				continue // the heap's, and the standard library's
 			}
-			if !have[n] {
+			if !have[n] && all {
 				t.Errorf("no function %s", n)
 			}
 		}
 	}
-	g.link(r.sinks, r.cut)
 	// Those of storage are the heap's for the most part, whose names are asked for too.
 	s := vmStorageRules()
 	for _, n := range slices.Concat(slices.Collect(maps.Keys(s.sources)), slices.Collect(maps.Keys(s.replaces)), slices.Collect(maps.Keys(s.sets)),
@@ -406,6 +436,7 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	const most = 50 // exceptions
 	r := vmBarrierRules()
 	if n := len(r.except); n > most {
@@ -445,8 +476,9 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 			})
 		}
 	})
+	all := allCode(t)
 	for f, why := range r.except {
-		if !used[f] {
+		if all && !used[f] {
 			t.Errorf("%s needs no exception (%s)", f, why)
 		}
 	}
@@ -483,6 +515,7 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	const most = 37 // exceptions
 	r := vmNameRules()
 	if n := len(r.except); n > most {
@@ -528,8 +561,9 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 			})
 		}
 	})
+	all := allCode(t)
 	for f, why := range r.except {
-		if !used[f] {
+		if all && !used[f] {
 			t.Errorf("%s needs no exception (%s)", f, why)
 		}
 	}
@@ -539,7 +573,7 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 		}
 	}
 	for l := range nameTwice {
-		if blind[l] == "" {
+		if all && blind[l] == "" {
 			t.Errorf("%s: the rule needs it, and nameTwice says that it does not", l)
 		}
 	}
@@ -632,6 +666,7 @@ func TestNativeCodesPools(t *testing.T) {
 // address told one function from another by, compared or a map's key, by none.
 func TestSharedFunctions(t *testing.T) {
 	t.Parallel()
+	ofModule(t)
 	r, used := vmShareRules(), map[string]bool{}
 	var mu sync.Mutex
 	t.Run("vm", func(t *testing.T) {
@@ -656,6 +691,9 @@ func TestSharedFunctions(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() {
+		if !allCode(t) {
+			return
+		}
 		for _, m := range []map[string]string{r.writes, r.compares} {
 			for f, why := range m {
 				if !used[f] {
@@ -671,6 +709,7 @@ func TestSharedFunctions(t *testing.T) {
 // reason, and met.
 func TestKeptLayoutsAreAskedOf(t *testing.T) {
 	t.Parallel()
+	ofModule(t)
 	r, used := vmLayoutRules(), map[string]bool{}
 	var mu sync.Mutex
 	t.Run("vm", func(t *testing.T) {
@@ -695,6 +734,9 @@ func TestKeptLayoutsAreAskedOf(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() {
+		if !allCode(t) {
+			return
+		}
 		for f, why := range r.fields {
 			if !used[f] {
 				t.Errorf("%s needs no entry (%s)", f, why)
@@ -713,6 +755,7 @@ func TestKeptLayoutsAreAskedOf(t *testing.T) {
 // askShared, by the name the rule has for it), or it says here why that cannot be.
 func TestSharedLayoutsAreLookedAt(t *testing.T) {
 	t.Parallel()
+	ofModule(t)
 	never := map[string]string{
 		"PropertyAdd.Next": "a compile's own, which no look comes by; its code has the number",
 		"jsonParser.root":  "a parse's own, which no look comes by; what it leads to is asked of in the hints",
@@ -745,10 +788,10 @@ func TestSharedLayoutsAreLookedAt(t *testing.T) {
 			})
 		}
 	}
-	fields := vmLayoutRules().fields
+	fields, all := vmLayoutRules().fields, allCode(t)
 	for f, why := range fields {
 		shared := strings.HasPrefix(why, "shared")
-		if shared && !asked[f] && never[f] == "" {
+		if all && shared && !asked[f] && never[f] == "" {
 			t.Errorf("no look of the heap asks of %s, which is %s", f, why)
 		}
 		if asked[f] && !shared && besides[f] == "" {
@@ -766,7 +809,7 @@ func TestSharedLayoutsAreLookedAt(t *testing.T) {
 		}
 	}
 	for f := range besides {
-		if !asked[f] || strings.HasPrefix(fields[f], "shared") {
+		if all && !asked[f] || strings.HasPrefix(fields[f], "shared") {
 			t.Errorf("%s needs no entry", f)
 		}
 	}
@@ -900,6 +943,7 @@ func TestViewsStayOnTheStack(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	used := map[string]bool{}
 	for _, tags := range []string{"", "quickjs_jit"} {
 		p, err := loaded(tags, "internal/vm")
@@ -912,10 +956,10 @@ func TestViewsStayOnTheStack(t *testing.T) {
 		}
 		maps.Copy(used, of)
 	}
-	r := vmViewRules()
+	r, all := vmViewRules(), allCode(t)
 	for _, l := range []map[string]string{r.reads, r.carriers, r.kept} {
 		for k := range l {
-			if !used[k] {
+			if all && !used[k] {
 				t.Errorf("the rules of views have %q, which nothing needs", k)
 			}
 		}
@@ -968,6 +1012,7 @@ func TestStorageIsReadAfresh(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, c := range []struct {
 		tags    string
 		outside []string
@@ -1054,6 +1099,7 @@ func TestInnerReferences(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
+	ofModule(t)
 	used := map[string]bool{}
 	for _, c := range []struct{ dir, tags string }{
 		{"internal/heap", ""}, {"internal/vm", ""}, {"internal/vm", "quickjs_jit"}, {"wasm/wasmjs", "quickjs_wasm"}, {"inspector", ""}, {".", ""},
@@ -1106,6 +1152,7 @@ func TestRecordNumbers(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit"} {
 		p, err := loaded(tags, "internal/vm")
 		if err != nil {
@@ -1142,13 +1189,13 @@ func TestParserReachesNoCollection(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it")
 	}
 	t.Parallel()
+	ofModule(t)
 	p, err := loaded("", "internal/vm")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := vmRules()
-	g := newGraph(p)
-	g.link(r.sinks, r.cut)
+	g, done := linked(p, vmRules())
+	defer done()
 	collects := map[string]bool{"parseJSONOf": false, "Runtime.parseJSON": false, "jsonParser.parseText": false, "Runtime.reviveJSONAt": true}
 	for _, f := range g.fns {
 		want, ok := collects[f.name]
@@ -1173,6 +1220,7 @@ func TestNobodyWritesIntoWhatItIsGiven(t *testing.T) {
 		t.Skip("type-checks package vm and those that use it")
 	}
 	t.Parallel()
+	ofModule(t)
 	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
 		t.Run("tags="+tags, func(t *testing.T) {
 			t.Parallel()
@@ -1180,11 +1228,12 @@ func TestNobodyWritesIntoWhatItIsGiven(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			found, all := checkArgs(p, "NativeFunc")
+			c := newArgChecker(p)
+			found, all := c.checkArgs("NativeFunc")
 			if all < 500 {
 				t.Errorf("found %d built-ins", all)
 			}
-			gathered, give := checkGathered(p, "heldList.values")
+			gathered, give := c.checkGathered("heldList.values")
 			if give < 5 {
 				t.Errorf("found %d functions that give a list that grows", give)
 			}
@@ -1212,8 +1261,9 @@ func TestArgsSample(t *testing.T) {
 			wants = append(wants, "sample.go:"+strconv.Itoa(i+1))
 		}
 	}
-	args, _ := checkArgs(p, "NativeFunc")
-	gathered, _ := checkGathered(p, "list.values")
+	c := newArgChecker(p)
+	args, _ := c.checkArgs("NativeFunc")
+	gathered, _ := c.checkGathered("list.values")
 	for _, w := range append(args, gathered...) {
 		got = append(got, strings.Join(strings.Split(w.String(p), ":")[:2], ":"))
 	}

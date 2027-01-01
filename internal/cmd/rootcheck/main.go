@@ -138,12 +138,13 @@ func main() {
 		return
 	}
 	if *given {
-		found, all := checkArgs(p, "NativeFunc")
+		c := newArgChecker(p)
+		found, all := c.checkArgs("NativeFunc")
 		for _, w := range found {
 			fmt.Println(w.String(p))
 		}
 		fmt.Println("of", all, "built-ins")
-		found, all = checkGathered(p, "heldList.values")
+		found, all = c.checkGathered("heldList.values")
 		for _, w := range found {
 			fmt.Println(w.String(p))
 		}
@@ -173,10 +174,10 @@ func main() {
 	}
 	r := vmRules()
 	r.words = *words
-	g := newGraph(p)
-	g.link(r.sinks, r.cut)
+	g, done := linked(p, r)
 	l, n := g.lostCalls(), 0
 	unset, hooks := g.unset()
+	done()
 	for _, f := range g.fns {
 		n += len(f.calls)
 	}

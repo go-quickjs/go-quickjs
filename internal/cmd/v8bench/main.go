@@ -282,8 +282,11 @@ func (r runtimeOf) HeapReport() string { return hostaccess.VM(r.rt).HeapReport()
 // run, and what of it is alive (vm.ShapeStats).
 func (r runtimeOf) ShapeReport() string {
 	v := hostaccess.VM(r.rt)
+	g := v.EnterEntry(true, nil) // for all of it: between two of them it might be collected
+	defer g.Exit()
 	stats := v.LiveShapes()
 	held, layouts := v.ShapeModel()
+	g.Complete()
 	return fmt.Sprintf("%v; held %d of %d layouts by prototype and named keys", stats, held, layouts)
 }
 

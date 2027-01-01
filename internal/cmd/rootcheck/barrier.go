@@ -1017,8 +1017,8 @@ func (c *barrierChecker) excused(f *fn, used map[string]bool) (l []unbarred) {
 // which no barrier is told, but those in the functions excepted, and which
 // of these exceptions something needs.
 func checkBarriers(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bool) {
-	g := newGraph(p)
-	g.link(r.sinks, r.cut)
+	g, done := linked(p, r.rules)
+	defer done()
 	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, each: map[*types.Var]bool{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
 	c.findTraced()
 	used = map[string]bool{}

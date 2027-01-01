@@ -194,10 +194,9 @@ func namesUntold(p *pkgInfo, r barrierRules) (all int, blind map[string]string) 
 }
 
 // checker is the checker of r's rule.
-func (k nameKinds) checker(p *pkgInfo, r barrierRules) *barrierChecker {
-	g := newGraph(p)
-	g.link(r.sinks, r.cut)
-	c := &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, each: map[*types.Var]bool{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
+func (k nameKinds) checker(p *pkgInfo, r barrierRules) (c *barrierChecker, done func()) {
+	g, done := linked(p, r.rules)
+	c = &barrierChecker{graph: g, barrierRules: r, traced: map[*types.Var]string{}, each: map[*types.Var]bool{}, numbers: map[*types.Var]bool{}, memo: map[types.Type]bool{}}
 	for n := range k.holders {
 		o := c.keptType(n)
 		if o == nil {
@@ -216,7 +215,7 @@ func (k nameKinds) checker(p *pkgInfo, r barrierRules) *barrierChecker {
 			}
 		}
 	}
-	return c
+	return c, done
 }
 
 // keptType is the type n of the package, or of the JIT's abi, or nil.
@@ -238,7 +237,8 @@ func (c *barrierChecker) keptType(n string) *types.TypeName {
 // check lists the writes of names into what the JIT keeps of which nobody is
 // told, but those in the functions excepted, and which exceptions something needs.
 func (k nameKinds) check(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bool) {
-	c := k.checker(p, r)
+	c, done := k.checker(p, r)
+	defer done()
 	used = map[string]bool{}
 	for _, f := range c.fns {
 		if f.body() == nil || c.inCollection(f) || c.writers[f.name] {
@@ -255,7 +255,8 @@ func (k nameKinds) check(p *pkgInfo, r barrierRules) (l []unbarred, used map[str
 // is one that it does not see, or is told of twice.
 func (k nameKinds) untold(p *pkgInfo, r barrierRules) (all int, blind map[string]string) {
 	blind = map[string]string{}
-	c := k.checker(p, r)
+	c, done := k.checker(p, r)
+	defer done()
 	for _, f := range c.fns {
 		if f.body() == nil || c.inCollection(f) || c.writers[f.name] || c.tellers[f.name] || c.lists[f.name] {
 			continue
@@ -300,7 +301,8 @@ func nameLine(p *pkgInfo, u unbarred) string {
 // of jitState with a name in them that no collection reads, neither traceJITRoots
 // nor sweepJITWeak, but those of nameState, with those that nameState names in vain.
 func (k nameKinds) types(p *pkgInfo, r barrierRules) (unknown, unread []string) {
-	c := k.checker(p, r)
+	c, done := k.checker(p, r)
+	defer done()
 	met := map[*types.TypeName]bool{}
 	var walk func(t types.Type, from string)
 	walk = func(t types.Type, from string) {

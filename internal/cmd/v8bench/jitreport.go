@@ -520,6 +520,16 @@ func startCodeDump(path string) *os.File {
 // is made of. A function is named by its script and line.
 func (r runtimeOf) Report(name string) {
 	reportTimes()
+	// All of it is one entry: a runtime left alone may be collected between two of its
+	// lines, and while one is read.
+	g := hostaccess.VM(r.rt).EnterEntry(true, nil)
+	defer g.Exit()
+	r.report(name)
+	g.Complete()
+}
+
+// report is Report of a runtime that its caller has.
+func (r runtimeOf) report(name string) {
 	reportTier(r)
 	// The register tier's crossings, where QJS_REGREPORT asks for them.
 	vm.RegReport()

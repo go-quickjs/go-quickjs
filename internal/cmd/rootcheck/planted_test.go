@@ -20,12 +20,14 @@ var planted = set("Runtime.hostCall", "Runtime.nativeRestart", "Runtime.nativeRe
 
 // TestPlantedIsFound holds the check to what it finds: with a reference in each function of
 // planted that is used after its last call, and one that is used by what it defers, it finds
-// both in every one.
+// both in every one. A platform without native handlers lacks some of these functions, or
+// has one that calls nothing.
 func TestPlantedIsFound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, twice")
 	}
 	t.Parallel()
+	ofModule(t)
 	p, err := loaded("quickjs_jit", "internal/vm")
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +36,11 @@ func TestPlantedIsFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := loadEdited(filepath.Join("..", "..", "vm"), "quickjs_jit", edited)
+	c, err := built("quickjs_jit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := c.read(edited, fromRoot("internal/vm"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +51,22 @@ func TestPlantedIsFound(t *testing.T) {
 	for _, h := range check(q, r) {
 		found[h.fn+": "+h.name] = true
 	}
+	have := map[string]bool{}
+	g, done := linked(p, r)
+	defer done()
+	for _, f := range g.fns {
+		if f.body() != nil {
+			ast.Inspect(f.body(), func(n ast.Node) bool {
+				_, calls := n.(*ast.CallExpr)
+				have[f.name] = have[f.name] || calls
+				return true
+			})
+		}
+	}
 	for n := range planted {
+		if !have[n] && !allCode(t) {
+			continue
+		}
 		for _, v := range []string{"zzAfter", "zzAtEnd"} {
 			if !found[n+": "+v] {
 				t.Errorf("%s: a reference in a variable of it, %s, is not found", n, v)
@@ -67,7 +88,9 @@ func plant(p *pkgInfo, way map[string]bool) (map[string][]byte, error) {
 		q := p.fset.Position(pos)
 		return string(src[q.Filename][q.Offset : q.Offset+int(end-pos)])
 	}
-	for _, f := range newGraph(p).fns {
+	g, done := linked(p, vmRules())
+	defer done()
+	for _, f := range g.fns {
 		b := f.body()
 		if !way[f.name] || b == nil {
 			continue

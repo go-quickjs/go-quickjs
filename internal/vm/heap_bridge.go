@@ -321,10 +321,15 @@ func (r *Runtime) toldByGo() bool {
 // sweeping any dropped HostRoots first. If called inside a non-collecting
 // (NoGC) section (such as an entry made on another goroutine than the script's), it
 // schedules a major collection at the next safepoint instead. It is a no-op if the
-// runtime is nil or closed.
+// runtime is nil or closed. Its caller has the runtime (EnterEntry): one that nobody has
+// may be collected on another goroutine at any time, which a heap that is shut then
+// (HeapsShut) panics for.
 func (r *Runtime) GC() {
 	if r == nil || r.heap == nil || r.heapClosed {
 		return
+	}
+	if r.idle.shuts && r.idle.use.Load() != useHost {
+		panic("vm: a collection asked for in a runtime that nobody has")
 	}
 	if !r.mayCollect() {
 		r.heap.RequestMajorGC()

@@ -19,10 +19,22 @@ on:
 permissions:
   contents: read
 
+# rootcheck's tests read no more than their samples wherever they run with the
+# other packages' tests: "What Go code holds, in every build", a step of one of
+# the Test jobs, reads the module.
+env:
+  QUICKJS_ROOTCHECK: samples
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# In the jobs that test (Test, Test with the newest Go, the native boundary) a
+# step runs though one before it failed, where it needs nothing of that one: a
+# red job then says all it knows. What each needs is the sources and Go, which
+# "Set up Go" has ended with (steps.go). Such a step's commands, too, run one
+# after the other whatever they say, and the step fails if any did.
+#
 # The account runs 20 jobs at once, 5 of them on macOS, and queues the rest:
 # a run of more jobs than that has its last ones start minutes late, the
 # long ones among them. So a check short enough is a step of a job of the
@@ -194,6 +206,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -208,13 +221,28 @@ jobs:
         shell: bash
         run: go run ./internal/cmd/testslow -title "every package's tests (${{ matrix.os }})" -- go test -json -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
 
+      # What package vm's Go code holds (docs/tools.md, "rootcheck"), of every
+      # build in the tool's list, those of macOS, Windows and 386 among them:
+      # it reads source for a platform and tags, and answers the same on any
+      # machine. Every other step leaves it to this one (QUICKJS_ROOTCHECK,
+      # above), but for the job with the newest Go, which reads its own platform.
+      # The line it ends with is asked for, so that a run of less is no pass.
+      - name: What Go code holds, in every build
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.os == 'ubuntu-latest' && matrix.part == 'packages' }}
+        shell: bash
+        env:
+          QUICKJS_ROOTCHECK: all
+        run: |
+          go test -count=1 -timeout 20m -v ./internal/cmd/rootcheck | tee "$RUNNER_TEMP/rootcheck.log"
+          grep '^rootcheck: every test passed on each of' "$RUNNER_TEMP/rootcheck.log"
+
       # What the heap's scan of the goroutine's stack finds rests on the forms
       # the compiler keeps a reference in, which are its own in each version
       # and on each architecture, and others without optimizations (the heap's
       # stackscan tests, one of them over random values). The jobs below run
       # them with the other versions and on 386.
       - name: The stack's scan, without optimizations
-        if: matrix.part != 'background'
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.part != 'background' }}
         run: go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
 
       # The VM's tests with the JIT made to compile on the first call and
@@ -247,7 +275,7 @@ jobs:
       # with it. Those of the source and the toolchain run on Linux, amd64 and
       # arm64, here with go.mod's Go and under the stress with the newest.
       - name: Run the VM's tests, compiling in the background
-        if: matrix.part != 'packages'
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.part != 'packages' }}
         shell: bash
         env:
           CGO_ENABLED: "0"
@@ -260,12 +288,14 @@ jobs:
           Linux-*) procs="$procs -without own" ;;
           *) procs="$procs -without source,own" ;;
           esac
-          go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
-          go test -tags quickjs_jit -count=1 -timeout 25m -skip TestNoFusedArithmetic .
+          failed=0
+          go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm || failed=1
+          go test -tags quickjs_jit -count=1 -timeout 25m -skip TestNoFusedArithmetic . || failed=1
+          exit $failed
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
-        if: matrix.part != 'background'
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.part != 'background' }}
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
 
       - name: Upload the tests' events
@@ -289,6 +319,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@v5
         with:
           go-version: "1.27"
@@ -300,23 +331,32 @@ jobs:
       # a fault of a large one's would show here alone. This job and the CPU
       # variant without AVX were taken since each runs a whole suite that
       # another job runs in steps on the same system: this one the
-      # interpreter's, as "Test (ubuntu-latest)", that one the JIT's.
+      # interpreter's, as "Test (ubuntu-latest)", that one the JIT's. What Go
+      # code holds (above) is read of this platform's builds, as this compiler
+      # places what a line makes.
       - name: Run tests
         env:
           QJS_GC_STEPS: "0"
+          QUICKJS_ROOTCHECK: linux/amd64
         run: go test -count=1 ./...
 
       - name: The stack's scan, without optimizations and on 386
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         run: |
-          go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
-          GOARCH=386 go test -count=1 ./internal/heap
-          GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
+          failed=0
+          go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap || failed=1
+          GOARCH=386 go test -count=1 ./internal/heap || failed=1
+          GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap || failed=1
+          exit $failed
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
 
       - name: Check out the WebAssembly spec
+        id: spec
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         uses: actions/checkout@v4
         with:
           repository: WebAssembly/spec
@@ -324,6 +364,8 @@ jobs:
           path: wasm-spec
 
       - name: Check out the threads proposal
+        id: threads
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         uses: actions/checkout@v4
         with:
           repository: WebAssembly/threads
@@ -336,13 +378,16 @@ jobs:
       # 32-bit process's address space holds: on 386 the namespace's own
       # tests run without them.
       - name: Run the spec scripts on 386
+        if: ${{ !cancelled() && steps.spec.outcome == 'success' && steps.threads.outcome == 'success' }}
         shell: bash
         env:
           CGO_ENABLED: "0"
           GOARCH: "386"
         run: |
-          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok"; test "${PIPESTATUS[0]}" -eq 0
-          go test -tags quickjs_wasm ./wasm/wasmjs -count=1
+          failed=0
+          WASM_SPEC_DIR="$GITHUB_WORKSPACE/wasm-spec" WASM_THREADS_DIR="$GITHUB_WORKSPACE/wasm-threads" go test ./wasm/internal/spectest ./wasm/internal/wast -count=1 -v 2>&1 | tee spec.log | grep -E "spec:|scripts parsed|FAIL|^ok" || failed=1
+          go test -tags quickjs_wasm ./wasm/wasmjs -count=1 || failed=1
+          exit $failed
 
   # The words of the heap in the other byte order, and what Go's compiler
   # makes of the engine for the architectures it is tested least on: s390x,
@@ -570,6 +615,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@v5
         with:
           go-version: "1.27"
@@ -583,10 +629,12 @@ jobs:
       # its reference, the origins and stores' checks it keeps against
       # those made afresh -- and native pointer lifetimes: a lane each, the
       # job's lanes one after another, the VM's tests of each in as many
-      # processes as the runner has CPUs (testslow's -procs). A lane stops at
-      # its first failing command, and the job's others run all the same. A
-      # test's end is a line as it comes (testslow's -each), so that a job cut
-      # short shows how far it came. Cancelled at the job's limit, the step
+      # processes as the runner has CPUs (testslow's -procs). A lane fails if
+      # one of its commands does, and runs those after it all the same, but for
+      # the VM's tests where what they need was not built (layout); the job's
+      # other lanes run whatever it says. A test's end is a line as it comes
+      # (testslow's -each), so that a job cut short shows how far it came.
+      # Cancelled at the job's limit, the step
       # interrupts the lane, and testslow then names the tests that had not
       # ended. The checkptr lane leaves out the vm tests whose cost is not
       # native code's pointers -- the native handlers' generation, for the
@@ -615,6 +663,7 @@ jobs:
       # once: for what they check of a run (a hot function entered native code,
       # a cold one was given none), not for their times.
       - name: Exercise native execution, cross-check the compiler and native pointer lifetimes
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         shell: bash
         run: |
           # A lane is a job of the shell's (set -m), with a process group to
@@ -654,31 +703,35 @@ jobs:
             test "$ran" -ge "$least"
           }
           execution() {
-            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
-              go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
-              go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' &&
-              layout "" ,quickjs_jit &&
-              vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native' &&
-              benchmarks 58 '^BenchmarkJIT'
+            local bad=0
+            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit || bad=1
+            go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native || bad=1
+            go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' || bad=1
+            { layout "" ,quickjs_jit &&
+              vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'; } || bad=1
+            benchmarks 58 '^BenchmarkJIT' || bad=1
+            return $bad
           }
           cross_checks() {
-            local run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
-            go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" &&
-              layout "" ,quickjs_jit ,quickjs_jit,quickjs_verify &&
-              vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            local bad=0 run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
+            go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" || bad=1
+            { layout "" ,quickjs_jit ,quickjs_jit,quickjs_verify &&
+              vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
+            return $bad
           }
           checkptr() {
-            local run='JIT|Native|Baseline|Program|Validate|Lower|TestMemoryMeterRecordApart'
+            local bad=0 run='JIT|Native|Baseline|Program|Validate|Lower|TestMemoryMeterRecordApart'
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
-            go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse &&
-              layout "" ,quickjs_jit &&
-              vm 3100 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestRegNativeLinked|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+            go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse || bad=1
+            { layout "" ,quickjs_jit &&
+              vm 3100 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestRegNativeLinked|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
+            return $bad
           }
           failed=0 pid=
           trap 'trap "" INT TERM; [ -z "$pid" ] || kill -INT -- "-$pid"; sleep 3; exit 1' INT TERM
           for lane in $(tr '+-' ' _' <<<'${{ matrix.lanes }}'); do
             echo "=== $lane"
-            "$lane" &
+            { trap 'exit 130' INT; "$lane"; } & # interrupted, a lane begins no other command
             pid=$! end=0
             wait "$pid" || end=$? failed=1
             echo "=== $lane: exit $end, ${SECONDS}s from the step's start"
@@ -699,7 +752,7 @@ jobs:
       # Both emitters' code, for every target, against golang.org/x/arch's
       # disassemblers: a module of its own, so go-quickjs never depends on it.
       - name: Check encodings
-        if: matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks'
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks' }}
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
@@ -1031,6 +1084,24 @@ jobs:
       - name: Test the VM's short tests
         shell: bash
         run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
+
+      # In the runs above and below collections come at ever fewer safepoints as
+      # a test goes on. These tests have one at each to their end: short ones of
+      # every way that a script or the host comes into the engine, listed with
+      # the reason for each (every-safepoint-tests.txt). They take seconds, the
+      # build apart, and are to take three minutes at most.
+      - name: Test a list of short tests with a collection at every safepoint
+        if: ${{ !cancelled() && (matrix.build == 'interpreter' || matrix.shard == '1/5') }}
+        shell: bash
+        env:
+          QJS_GC_STEPS: ""
+          QJS_GC_STRESS: minor,every=1
+        run: |
+          go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
+          for dir in . stdlib internal/vm; do
+            names=$(awk -v dir="$dir" '$1 == dir { printf "%s%s", sep, $2; sep = "|" }' .github/every-safepoint-tests.txt)
+            "$RUNNER_TEMP/testslow" -title "a collection at every safepoint, $dir" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 5m -run "^($names)\$" "./$dir"
+          done
 
       # The packages around the engine, whose Go code calls into it while it
       # holds references in variables, which a collection at that call has to

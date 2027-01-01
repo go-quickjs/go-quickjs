@@ -33,13 +33,13 @@ func TestWhatTheHeapCalls(t *testing.T) {
 		t.Skip("type-checks the packages with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	p, err := loaded("quickjs_jit,quickjs_wasm", "internal/vm", around...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := newGraph(p)
-	r := vmRules()
-	g.link(r.sinks, r.cut)
+	g, done := linked(p, vmRules())
+	defer done()
 	found := map[string]bool{}
 	one := func(what string, f *fn) {
 		if f.why == "" {
@@ -85,7 +85,7 @@ func TestWhatTheHeapCalls(t *testing.T) {
 		}
 	}
 	for n := range heapCalls {
-		if !found[n] {
+		if !found[n] && allCode(t) {
 			t.Errorf("heapCalls has %s, which is given nothing that may collect", n)
 		}
 	}
@@ -101,12 +101,14 @@ func recvOf(o *types.Func) string {
 // TestLostCalls holds the calls of which the graph does not know what they call to
 // testdata/lost.txt, reading by reading: a way to call something that it does not see
 // shows as a line there. It fails also for a reason in placed that nothing needs, and for
-// a call that such a reason is given for and that is found to collect.
+// a call that such a reason is given for and that is found to collect. A platform without the
+// JIT's code has of the list with a tag some lines, and of that without it, and no other.
 func TestLostCalls(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks the packages, plain and with the JIT")
 	}
 	t.Parallel()
+	ofModule(t)
 	src, err := os.ReadFile(filepath.Join("testdata", "lost.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -120,9 +122,14 @@ func TestLostCalls(t *testing.T) {
 			want[reading] = append(want[reading], l)
 		}
 	}
+	all := allCode(t)
+	same := func(got, want, besides []string) bool {
+		return all && slices.Equal(got, want) || !all && !slices.ContainsFunc(got, func(l string) bool { return !slices.Contains(want, l) && !slices.Contains(besides, l) })
+	}
 	var mu sync.Mutex
 	used := map[string]bool{}
 	var readings, unset []string
+	pads := false
 	t.Run("readings", func(t *testing.T) {
 		// Serial: what follows waits for it, and its own subtests are parallel.
 		for _, c := range []struct {
@@ -137,10 +144,9 @@ func TestLostCalls(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				g := newGraph(p)
-				r := vmRules()
-				g.link(r.sinks, r.cut)
-				if got := g.lostCalls(); !slices.Equal(got, want[name]) {
+				g, done := linked(p, vmRules())
+				defer done()
+				if got := g.lostCalls(); !same(got, want[name], want[fmt.Sprintf("tags= outside=%v", c.outside != nil)]) {
 					t.Errorf("the calls of which it is not known what they call are not those of testdata/lost.txt, but:\n== %s\n%s", name, strings.Join(got, "\n"))
 				}
 				for _, q := range g.quietly {
@@ -155,15 +161,16 @@ func TestLostCalls(t *testing.T) {
 				for n := range g.used {
 					used[n] = true
 				}
+				pads = pads || p.pads
 				l, _ := g.unset()
 				unset = append(unset, l...)
 			})
 		}
 	})
-	const nils = "in any of them"
-	readings = append(readings, nils)
+	const nils, without = "in any of them", "in any of them, without the JIT's code"
+	readings = append(readings, nils, without)
 	sort.Strings(unset)
-	if unset = slices.Compact(unset); !slices.Equal(unset, want[nils]) {
+	if unset = slices.Compact(unset); !same(unset, want[nils], want[without]) {
 		t.Errorf("the functions called that nothing in the build sets are not those of testdata/lost.txt, but:\n== %s\n%s", nils, strings.Join(unset, "\n"))
 	}
 	for n := range want {
@@ -171,8 +178,11 @@ func TestLostCalls(t *testing.T) {
 			t.Errorf("testdata/lost.txt has %q, which is none of the readings", n)
 		}
 	}
+	if used["layoutPad"] && !pads {
+		t.Error("a layout's pad is called in a build that is said to have none")
+	}
 	for n, why := range placed {
-		if !used[n] || len(why) < 8 {
+		if all && !used[n] && (n != "layoutPad" || pads) || len(why) < 8 {
 			t.Errorf("placed has %q, which nothing needs, or without a reason", n)
 		}
 	}

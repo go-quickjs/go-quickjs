@@ -38,3 +38,4 @@ TestCallThroughTree 4
 TestSlowTurnsAreInterruptible 4
 TestAsyncModuleLoaderGraph 1 alone
 TestWithGCYield 1 alone
+TestHostFunctionUnderBuiltins 22

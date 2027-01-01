@@ -20,7 +20,8 @@ import (
 // where they have not taken the runtime. One that the runtime calls -- a built-in,
 // a job, a module's evaluation -- runs under an entry.
 func uncovered(p *pkgInfo, r rules) (out []string) {
-	c, _ := newChecker(p, r)
+	c, _, done := checked(p, r)
+	defer done()
 	taken := map[*fn]stretches{}
 	var q []*fn
 	open := map[*fn]string{}
