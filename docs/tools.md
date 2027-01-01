@@ -530,7 +530,8 @@ register backend's refusals by reason.
 
 `internal/cmd/hotdiff` compares the register interpreter's hot functions
 in two builds, instruction by instruction, the native handlers' block
-included; its package comment gives its use.
+included; its package comment gives its use. It ends with 1 where one differs or
+is missing, and where neither build has it, but for what a build may be without.
 
 `internal/cmd/stepcount` counts the instructions a program runs from one
 arrival at a function to the next, function by function, by stepping them

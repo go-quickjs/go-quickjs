@@ -19,10 +19,11 @@
 // layout around them taken out: padding (INT3), the NOPs the compiler leaves
 // as marks of calls it inlined to nothing, and data addresses, which move
 // with the binary. A jump's target becomes the index of the instruction it
-// reaches, so the comparison keeps the control flow. A function neither
-// build has -- the native block on an architecture without it, or the
-// feedback handlers without the JIT -- is reported and skipped. It exits 1
-// if any function differs or only one build has it.
+// reaches, so the comparison keeps the control flow. It exits 1 if any
+// function differs, or only one build has it, or neither: nothing was compared
+// for a name that has changed, or that -funcs has wrong. What a build may be
+// without -- all of the native dispatcher on an architecture that has none, the
+// feedback handlers without the JIT -- is reported and skipped.
 //
 // With -parity it compares a build without the JIT (base) with one with it
 // (head), which must run the interpreter as fast with the JIT off
@@ -47,9 +48,11 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -101,9 +104,8 @@ var parityPlaced = []string{
 	"internal/vm.(*Runtime).regBinary",
 	"internal/vm.(*Runtime).bitwise",
 	"internal/vm.(*Runtime).concat",
-	"internal/vm.(*String).Concat",
+	"internal/vm.(*Runtime).strConcat",
 	"internal/vm.(*pairMemo).concat",
-	"internal/vm.strAppend[go.shape.struct {}]",
 	"internal/vm.strAppendOp[go.shape.struct {}]",
 	"internal/vm.(*Runtime).bigInPlace",
 	"internal/vm.(*Runtime).regBigRelease",
@@ -192,26 +194,60 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	failed := false
+	if compare(os.Stdout, base, head, names, *funcs == "") {
+		os.Exit(1)
+	}
+}
+
+// compare writes to w how each function of names compares in two builds, and
+// reports whether any failed. mayLack says that names is the hot set, of which a
+// build may be without some (lacks).
+func compare(w io.Writer, base, head *binary, names []string, mayLack bool) (failed bool) {
 	for _, name := range names {
 		b, h := find(base.funcs, name), find(head.funcs, name)
 		switch {
+		case b == nil && h == nil && mayLack && lacks(base, head, name):
+			fmt.Fprintf(w, "%-40s in neither build, as one may be\n", name)
 		case b == nil && h == nil:
-			fmt.Printf("%-40s in neither build\n", name)
+			fmt.Fprintf(w, "%-40s IN NEITHER BUILD: nothing was compared\n", name)
+			failed = true
 		case b == nil || h == nil:
-			fmt.Printf("%-40s missing (base %v, head %v)\n", name, b != nil, h != nil)
+			fmt.Fprintf(w, "%-40s missing (base %v, head %v)\n", name, b != nil, h != nil)
 			failed = true
 		case equal(b, h):
-			fmt.Printf("%-40s same (%d instructions)\n", name, len(b))
+			fmt.Fprintf(w, "%-40s same (%d instructions)\n", name, len(b))
 		default:
-			fmt.Printf("%-40s DIFFERS (%d vs %d instructions)\n", name, len(b), len(h))
-			report(b, h)
+			fmt.Fprintf(w, "%-40s DIFFERS (%d vs %d instructions)\n", name, len(b), len(h))
+			report(w, b, h)
 			failed = true
 		}
 	}
-	if failed {
-		os.Exit(1)
+	return failed
+}
+
+// nativeHot are those of the hot set that an architecture with no native
+// handlers is without, all of them.
+var nativeHot = []string{
+	"internal/vm.(*Runtime).nativeRun",
+	"internal/vm.(*Runtime).nativeLoop",
+	"internal/vm.(*Runtime).nativeDrive",
+	"internal/vm.(*Runtime).nativeCallbackRun",
+	"internal/vm.nativeEnter",
+	"internal/vm.nativeCallH",
+	"internal/vm.nativeStoreRef",
+	"internal/vm.regNativeHandlers",
+}
+
+// lacks reports whether two builds may both be without name, a function of the
+// hot set: the feedback handlers, which the JIT alone has, and the native
+// dispatcher's where neither build has any of it.
+func lacks(base, head *binary, name string) bool {
+	if name == "internal/vm.regNativeFeedbackHandlers" {
+		return true
 	}
+	return slices.Contains(nativeHot, name) && !slices.ContainsFunc(nativeHot, func(n string) bool {
+		return find(base.funcs, n) != nil || find(head.funcs, n) != nil
+	})
 }
 
 // parityCheck is -parity's comparison of base, a build without the JIT,
@@ -231,8 +267,8 @@ func parityCheck(base, head *binary, slowSlack int) (lines []string, failed bool
 		switch {
 		case listed && slack < 0:
 			continue
-		case b == nil && h == nil:
-			lines = append(lines, fmt.Sprintf("     %-44s in neither build", name))
+		case b == nil && h == nil && lacks(base, head, name):
+			lines = append(lines, fmt.Sprintf("     %-44s in neither build, as one may be", name))
 			continue
 		case b == nil || h == nil:
 			say(true, "%-44s missing (base %v, head %v)", name, b != nil, h != nil)
@@ -255,8 +291,11 @@ func parityCheck(base, head *binary, slowSlack int) (lines []string, failed bool
 		b, okb := findAddr(base.addr, name)
 		h, okh := findAddr(head.addr, name)
 		if !okb || !okh {
-			if okb != okh {
+			switch {
+			case okb != okh:
 				say(true, "%-44s in one build only", name)
+			case !slices.Contains(hot, name): // said of the hot set above
+				say(true, "%-44s in neither build: its place was not compared", name)
 			}
 			continue
 		}
@@ -269,7 +308,7 @@ func parityCheck(base, head *binary, slowSlack int) (lines []string, failed bool
 	for _, name := range paritySlow {
 		b, h := find(base.funcs, name), find(head.funcs, name)
 		if b == nil || h == nil {
-			say(b != nil || h != nil, "%-44s missing (base %v, head %v)", name, b != nil, h != nil)
+			say(true, "%-44s missing (base %v, head %v)", name, b != nil, h != nil)
 			continue
 		}
 		d := len(h) - len(b)
@@ -312,7 +351,7 @@ func disassemble(path string) (*binary, error) {
 }
 
 var (
-	textLine = regexp.MustCompile(`^TEXT (\S+)\(SB\)`)
+	textLine = regexp.MustCompile(`^TEXT (.+?)\(SB\)`) // a generic function's name may have a space
 	// A data reference, which moves with the binary: a symbol plus an
 	// offset, or, where objdump names no symbol, as Go 1.27's, its distance
 	// from the instruction.
@@ -418,7 +457,7 @@ func equal(a, b function) bool {
 }
 
 // report prints the first instructions where two functions part.
-func report(a, b function) {
+func report(w io.Writer, a, b function) {
 	shown := 0
 	for i := 0; i < max(len(a), len(b)) && shown < 8; i++ {
 		var x, y string
@@ -429,7 +468,7 @@ func report(a, b function) {
 			y = b[i]
 		}
 		if x != y {
-			fmt.Printf("    %5d  base: %-40s head: %s\n", i, x, y)
+			fmt.Fprintf(w, "    %5d  base: %-40s head: %s\n", i, x, y)
 			shown++
 		}
 	}
