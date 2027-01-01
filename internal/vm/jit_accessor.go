@@ -80,6 +80,12 @@ func (r *Runtime) jitAccessorCaseUp(o Object, sh *shape, key Atom, write, up boo
 	// children.$$typeof of an array, at every call Go made of it -- had
 	// made the two slices each time.
 	first := r.headProto(h, os)
+	if sh != os && (sh.unique || sh.recordDead || sh.proto != first || sh.find(int(sh.n), key) >= 0) {
+		// A setter gave o another prototype, or took from it a property of
+		// its own by key: an object of sh has the prototypes o had, or
+		// answers key itself, and what o's find says nothing of it.
+		return jitAccessorCase{}, false
+	}
 	depth, at := 0, int32(-1)
 	var fn Object
 	for p := first; at < 0; {
