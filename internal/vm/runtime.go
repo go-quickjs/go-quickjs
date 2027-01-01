@@ -573,6 +573,9 @@ type runtimeTail struct {
 	// of them.
 	freeJobs  *job
 	nFreeJobs int
+	// draining is how many drains of the queue are under way, one within
+	// another (DrainJobs).
+	draining int
 
 	// young are the functions' caches the next minor collection looks
 	// through (youngCaches).
@@ -1742,10 +1745,34 @@ func (r *Runtime) regexpLoopStop(tickFirst bool) error {
 	return nil
 }
 
-// EndNestedStop forgets an interrupt that stopped only a nested run -- one
-// that node:vm gave a timeout of its own -- so that the code that started it
-// carries on, as the caller of a run that timed out does.
-func (r *Runtime) EndNestedStop() { r.stopped = nil }
+// EndOwnStop ends the stop of a call the host made from within a run, a
+// script's or the queue's, under a context of its own, which has ended: the
+// call stops alone, and the run it was made from carries on, as the caller
+// of node:vm's run that timed out does. The run's own context is in force
+// again. A stop that is the run's stands: the memory limit, and, whichever
+// came first, the run's context or the host's abort, whose error it then is.
+// It reports whether the stop is one of these two.
+func (r *Runtime) EndOwnStop() (runs bool) {
+	if r.stopped == nil || r.stopped == ErrMemoryLimit {
+		return false
+	}
+	r.stopped = nil
+	if err := r.aborted(); err != nil {
+		r.stop(err)
+		return true
+	}
+	return false
+}
+
+// Stopped is what has stopped the runtime, if anything has (stop), and
+// SetStopped puts back what it was before the host asked for something that
+// stops nothing where no script runs (ReserveMemory).
+func (r *Runtime) Stopped() error       { return r.stopped }
+func (r *Runtime) SetStopped(was error) { r.stopped = was }
+
+// Draining reports whether the queue is being run: a call the host makes now
+// is made by a job, a posted function or a handler, and is part of that run.
+func (r *Runtime) Draining() bool { return r.draining > 0 }
 
 // Running reports whether script is running: a call the host makes now is
 // made from inside it, by a host function the script called. Loading modules
@@ -1944,8 +1971,9 @@ func (r *Runtime) edgeClock() int { return r.backEdges - r.edgeCredit }
 // ClearStop forgets an interrupt the host's last call ended with, as its
 // next call begins, and drops the jobs the stopped script left queued: they
 // were its own, and running them now would be running it on. Called from
-// within a script -- a host function calling back in -- it does nothing: the
-// script it is part of is still stopped.
+// within a script -- a host function calling back in -- or while the queue is
+// being run -- a job of the host's making its second call -- it does nothing:
+// what the call is part of is still stopped.
 func (r *Runtime) ClearStop() {
 	if r.stopped != nil {
 		r.forgetStop()
@@ -1954,7 +1982,7 @@ func (r *Runtime) ClearStop() {
 
 // forgetStop is ClearStop's work, where there is a stop to forget.
 func (r *Runtime) forgetStop() {
-	if r.frameDepth != 0 {
+	if r.frameDepth != 0 || r.draining != 0 {
 		return
 	}
 	spent := r.stopped == ErrMemoryLimit

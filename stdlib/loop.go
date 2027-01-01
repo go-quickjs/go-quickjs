@@ -346,13 +346,31 @@ func (l *Loop) RunUntil(ctx context.Context, done <-chan struct{}) error {
 }
 
 // fail records an exception that work posted to the loop raised and nothing
-// caught -- a MessagePort's listener's -- for Run to return.
+// caught -- a MessagePort's listener's -- for Run to return. What stopped a
+// callback is no exception: the run of the jobs it is part of returns it
+// (RunJobsContext), and recorded here as well it would end the next Run too,
+// whose context is another.
 func (l *Loop) fail(err error) {
+	var thrown *quickjs.Error
+	if !errors.As(err, &thrown) && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, quickjs.ErrMemoryLimit)) {
+		return
+	}
 	l.mu.Lock()
 	if l.failed == nil {
 		l.failed = err
 	}
 	l.mu.Unlock()
+}
+
+// uncaught tells of what a script's function threw that the library called by
+// itself, so that nobody in the script can catch it: Run of the loop returns it,
+// and without a loop the host's OnUncaughtException has it.
+func uncaught(rt *quickjs.Runtime, loop *Loop, err error) {
+	if loop != nil {
+		loop.fail(err)
+		return
+	}
+	rt.ReportUncaught(err)
 }
 
 // takeFailure returns the exception fail recorded, if there is one.

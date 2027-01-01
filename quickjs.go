@@ -120,6 +120,8 @@ type Runtime struct {
 	// before the first.
 	abort, watchDone, watchAbort <-chan struct{}
 	unwatch                      func()
+	// uncaught is OnUncaughtException's handler, or nil.
+	uncaught func(err error)
 	// heapSampler is WithHeapProfileRate's, nil without it.
 	heapSampler *vm.HeapSampler
 }
@@ -781,9 +783,10 @@ func (r *Runtime) ReserveMemory(n int64) (err error) {
 		return r.closedOrInitErr()
 	}
 	defer g.ExitTo(&err)
+	was := r.rt.Stopped()
 	err = vm.HostChargeMemory(r.rt, n)
 	if err != nil && !r.rt.Running() {
-		r.rt.EndNestedStop()
+		r.rt.SetStopped(was)
 	}
 	g.Complete()
 	return err
@@ -1147,9 +1150,8 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 
 	rt := r.rt
 	rt.PollGoGC()
-	outer := rt.Context()
 	nested, ctxL := r.enter(ctx)
-	defer ctxL.leave()
+	defer ctxL.leave(&err)
 
 	var v vm.Value
 	switch {
@@ -1173,7 +1175,6 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 		return Value{}, ErrClosed
 	}
 	if err != nil {
-		endNested(rt, nested, ctx, outer)
 		g.Complete()
 		return Value{}, r.wrapError(err)
 	}
@@ -1203,24 +1204,19 @@ func (r *Runtime) runCode(ctx context.Context, re *vm.Realm, fn *bytecodeFunc, p
 	return out, nil
 }
 
-// endNested ends the stop of a call made from inside a running script --
-// a host function evaluating more, or calling back -- that its own context
-// stopped: the call stops, with an error wrapping that context's, and the
-// script it was made from runs on, as node:vm's timeout leaves the code that
-// set it running. A stop of the script's own -- its context, an abort --
-// stops everything, as it always does.
-func endNested(rt *vm.Runtime, nested bool, ctx, outer context.Context) {
-	if nested && ctx != nil && ctx.Err() != nil && (outer == nil || outer.Err() == nil) {
-		rt.EndNestedStop()
-	}
-}
-
 // ctxLeave restores a Runtime's execution context and async context without
 // allocating an escaping closure holding a raw vm.Value.
 type ctxLeave struct {
-	r         *Runtime
-	rt        *vm.Runtime
-	nested    bool
+	r  *Runtime
+	rt *vm.Runtime
+	// nested is a call from inside a running script, whose async context
+	// is its script's.
+	nested bool
+	// part is a call that is part of a run which goes on after it, a
+	// script's or the queue's: own is the context it was given, prev the
+	// run's.
+	part      bool
+	own       context.Context
 	prev      context.Context
 	prevAsync vm.Value
 	// root keeps prevAsync while script runs.
@@ -1228,32 +1224,44 @@ type ctxLeave struct {
 	cancel func()
 }
 
-func (l ctxLeave) leave() {
+// leave puts back what enter found, and ends the stop of a call its own
+// context stopped, which is the call's alone. Where the run the call is part of
+// is over, the call's error is that: what the call ran under said no more than
+// that one of the two had ended (within).
+func (l ctxLeave) leave(err *error) {
 	l.rt.BeginUse()
 	defer l.rt.EndUse()
-	if l.nested {
-		if l.cancel != nil {
-			l.cancel()
-		}
-		l.rt.SetContext(l.prev)
-		l.r.watchStop()
-		return
+	if l.cancel != nil {
+		l.cancel()
 	}
 	l.rt.SetContext(l.prev)
 	l.r.watchStop()
+	if l.part && !l.r.closed && l.rt.Stopped() != nil && (over(l.own) || over(l.prev)) {
+		if l.rt.EndOwnStop() && *err != nil {
+			*err = l.r.wrapError(l.rt.Stopped())
+		}
+	}
+	if l.nested {
+		return
+	}
 	l.rt.SetAsyncContext(l.prevAsync)
 	if l.root != nil {
 		l.rt.ReleaseHostRoot(l.root)
 	}
 }
 
+// over reports whether ctx, which may be nil, has ended.
+func over(ctx context.Context) bool { return ctx != nil && ctx.Err() != nil }
+
 // enter sets the context a call runs under, and returns whether the call is
 // made from inside a running script and what restores things after it.
 //
-// A call from inside a script -- a host function evaluating more -- is part
-// of that script: it runs under the script's context as well as its own, so
-// the script's deadline still bounds it, and the script's is what is in
-// force again after it.
+// A stop belongs to who set it. A call from inside a script -- a host
+// function evaluating more -- or from a job, a posted function or a handler
+// while the queue is run is part of that run: it runs under the run's context
+// as well as its own, so the run's deadline still bounds it, and the run's is
+// what is in force again after it. Its own stops the call alone, and the
+// script or the queue goes on (EndOwnStop).
 func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 	// The engine is held here rather than read again on the way out: a Go
 	// function the script called may have closed the Runtime, which lets go
@@ -1261,37 +1269,40 @@ func (r *Runtime) enter(ctx context.Context) (nested bool, leave ctxLeave) {
 	rt := r.rt
 	rt.BeginUse()
 	defer rt.EndUse()
-	if !rt.Running() {
+	nested = rt.Running()
+	l := ctxLeave{r: r, rt: rt, nested: nested, prev: rt.Context()}
+	if !nested {
 		// Whatever was in force before -- a loop's, between its tasks -- is
 		// again after, and so is the async context: a script that set one
 		// for the rest of its turn leaves it there.
-		prev, prevAsync := rt.Context(), rt.AsyncContext()
-		rt.SetContext(ctx)
-		r.watchStop()
-		leave := ctxLeave{r: r, rt: rt, prev: prev, prevAsync: prevAsync}
-		if prevAsync.NeedsHostRoot() {
-			leave.root = rt.NewHostRoot(prevAsync)
-		}
-		return false, leave
+		l.prevAsync = rt.AsyncContext()
 	}
-	outer := rt.Context()
-	var run context.Context = ctx
-	var cancel func()
-	switch {
-	case outer == nil:
-	case ctx == nil || ctx.Done() == nil:
-		run = outer
-	default:
-		var c context.Context
-		c, cancel = context.WithCancel(ctx)
-		stop := context.AfterFunc(outer, cancel)
-		run = c
-		prevCancel := cancel
-		cancel = func() { stop(); prevCancel() }
+	run := ctx
+	if nested || rt.Draining() {
+		l.part, l.own = true, ctx
+		run, l.cancel = within(l.prev, ctx)
 	}
 	rt.SetContext(run)
 	r.watchStop()
-	return true, ctxLeave{r: r, rt: rt, nested: true, prev: outer, cancel: cancel}
+	if !nested && l.prevAsync.NeedsHostRoot() {
+		l.root = rt.NewHostRoot(l.prevAsync)
+	}
+	return nested, l
+}
+
+// within is the context a call given ctx runs under as part of a run under
+// outer, which ends when either does, and what lets go of it, if anything:
+// where one of the two never ends, it is the other.
+func within(outer, ctx context.Context) (run context.Context, cancel func()) {
+	switch {
+	case outer == nil || outer.Done() == nil:
+		return ctx, nil
+	case ctx == nil || ctx.Done() == nil:
+		return outer, nil
+	}
+	run, end := context.WithCancel(ctx)
+	stop := context.AfterFunc(outer, end)
+	return run, func() { stop(); end() }
 }
 
 // compile parses and compiles source text.
@@ -1750,7 +1761,7 @@ func (r *Runtime) evalModule(ctx context.Context, specifier, source string) (v V
 	}
 	defer g.ExitTo(&err)
 	_, ctxL := r.enter(ctx)
-	defer ctxL.leave()
+	defer ctxL.leave(&err)
 
 	// The compiler callback is needed even without a loader, so that the entry
 	// point itself can be compiled.

@@ -539,11 +539,10 @@ func (e *portEnd) dispatch(msg portMsg) {
 	m.raise(m.deliver.Call(e.obj, "message", v, list))
 }
 
-// raise makes an exception a listener threw uncaught, as one a timer throws
-// is: Run returns it. Without a loop there is no one to tell.
+// raise makes an exception a listener threw uncaught, as one a timer throws is.
 func (m *messaging) raise(_ quickjs.Value, err error) {
-	if err != nil && m.loop != nil {
-		m.loop.fail(err)
+	if err != nil {
+		uncaught(m.rt, m.loop, err)
 	}
 }
 

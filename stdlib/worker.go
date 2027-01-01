@@ -502,8 +502,8 @@ func (wh *workerHandle) exited(code int) {
 
 // raise makes an exception a Worker's listener threw uncaught.
 func (h *workerHost) raise(_ quickjs.Value, err error) {
-	if err != nil && h.loop != nil {
-		h.loop.fail(err)
+	if err != nil {
+		uncaught(h.rt, h.loop, err)
 	}
 }
 

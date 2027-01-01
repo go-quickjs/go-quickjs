@@ -257,6 +257,34 @@ func TestMessagePortListenerError(t *testing.T) {
 	}
 }
 
+// TestPortListenerThrowsWithoutLoop holds that without a loop what a MessagePort's
+// listener throws is OnUncaughtException's, and so is what the script's own
+// dispatchEvent throws, by which the close is dispatched; and that the messages after
+// it come all the same.
+func TestPortListenerThrowsWithoutLoop(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	t.Cleanup(func() { rt.Close() })
+	if err := stdlib.Install(rt, stdlib.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	var uncaught []string
+	rt.OnUncaughtException(func(err error) { uncaught = append(uncaught, err.Error()) })
+	if _, err := rt.Eval(`var log = []; const {port1, port2} = new MessageChannel();
+		port2.on("message", v => { log.push(v); if (v < 3) throw new RangeError("of " + v) });
+		port2.dispatchEvent = e => { log.push(e.type); throw new Error("of the close") };
+		port1.postMessage(1); port1.postMessage(2); port1.postMessage(3); port1.close(); 0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.RunJobs(); err != nil {
+		t.Fatal(err)
+	}
+	v, err := rt.Eval(`log.join()`)
+	if want := "RangeError: of 1|RangeError: of 2|Error: of the close"; err != nil || v.String() != "1,2,3,close" || strings.Join(uncaught, "|") != want {
+		t.Errorf("the log is %v (%v), and OnUncaughtException had %q, want %q", v, err, uncaught, want)
+	}
+}
+
 // TestMessageChannelWithoutLoop pins that a runtime given the web APIs and no
 // loop dispatches a port's messages when it runs its jobs.
 func TestMessageChannelWithoutLoop(t *testing.T) {

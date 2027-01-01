@@ -52,7 +52,13 @@ type Process struct {
 
 // Processes installs the process object, as a global and as the "process"
 // module, which is where a program looks for it either way.
-func Processes(rt *quickjs.Runtime, cfg *Process) error {
+//
+// What a nextTick callback throws, or a listener of "unhandledRejection", goes to the
+// runtime's OnUncaughtException; with [Install] and a Loop, that loop's Run returns it.
+func Processes(rt *quickjs.Runtime, cfg *Process) error { return processes(rt, cfg, nil) }
+
+// processes is Processes with the loop, if there is one, that is told what is thrown.
+func processes(rt *quickjs.Runtime, cfg *Process, loop *Loop) error {
 	if err := usable(rt); err != nil {
 		return err
 	}
@@ -129,7 +135,8 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 			return nil
 		},
 		// nextTick is a microtask here. Node's runs before promise reactions
-		// rather than among them, which is a distinction only node has.
+		// rather than among them, which is a distinction only node has. What a
+		// callback throws is uncaught, as queueMicrotask's is (Timers).
 		"nextTick": func(fn quickjs.Value, rest ...quickjs.Value) error {
 			if !fn.IsFunction() {
 				return rt.Throw(rt.NewError("TypeError", "the argument must be a function"))
@@ -138,7 +145,11 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 			for i, v := range rest {
 				args[i] = v
 			}
-			rt.EnqueueJob(func() { fn.Call(args...) })
+			rt.EnqueueJob(func() {
+				if _, err := fn.Call(args...); err != nil {
+					uncaught(rt, loop, err)
+				}
+			})
 			return nil
 		},
 	}); err != nil {
@@ -186,7 +197,9 @@ func Processes(rt *quickjs.Runtime, cfg *Process) error {
 	rt.OnUnhandledPromiseRejection(func(reason, promise quickjs.Value) {
 		if listening(p, "unhandledRejection") {
 			if emit, err := p.Get("emit"); err == nil && emit.IsFunction() {
-				emit.CallWithThis(p, "unhandledRejection", reason, promise)
+				if _, err := emit.CallWithThis(p, "unhandledRejection", reason, promise); err != nil {
+					uncaught(rt, loop, err) // and those after it are told of still
+				}
 				return
 			}
 		}

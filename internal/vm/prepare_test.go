@@ -142,7 +142,7 @@ func TestStopsAtAFunctionsFirstRun(t *testing.T) {
 					t.Fatalf("the run ended with %v, the call with %v", err, res.err)
 				}
 				res.did = globalNumber(r, "did")
-				r.EndNestedStop()
+				r.SetStopped(nil)
 				if v, err := r.Run(compileForTest(t, `did = 0; f(o); did`)); err != nil || v != Float(9) {
 					t.Fatalf("%s at %d: f run again: %v, %v, want 9", kind, k, v, err)
 				}

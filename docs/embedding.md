@@ -186,9 +186,15 @@ v, err := handler.CallContext(ctx, req)
 // errors.Is(err, context.DeadlineExceeded) when it ran too long
 ```
 
-A Go function the script called may call back into the script with
-`CallContext`. That call stops at the script's deadline too, even if its own
-context has none.
+A stop belongs to who set it. A Go function the script called may call back
+into the script with `CallContext`; so may a function given to `EnqueueJob` or
+`AsyncWork.Post`, or a handler, while `RunJobsContext` runs the jobs. There the
+call's own context stops that call alone: it returns the error, and the script,
+or the rest of the queue, goes on. Every other stop -- the context the script
+or the jobs run under, `AbortOn`, the memory limit, `Close` -- ends all of it,
+whatever context the call was given and whatever its caller does with the
+error: each further call returns the stop, the jobs behind it do not run, and
+`Eval` or `RunJobs` returns it. The next call from outside starts anew.
 
 ### Async functions
 
@@ -452,13 +458,54 @@ marshalled Go value cannot express; `Value.Bytes` reads a typed array back.
 `unhandledRejection` event has both), and
 `OnUncaughtException` an exception nothing in the script can catch: one a
 `queueMicrotask` or `FinalizationRegistry` callback throws, or a `Promise`
-subclass's resolve or reject when a `then` settles the subclass's promise.
+subclass's resolve or reject when a `then` settles the subclass's promise, and
+what a module in Go reports.
 
 When a `FinalizationRegistry` callback runs, or a `WeakRef` stops answering,
 is not fixed. It is after the target was last reachable, in a later turn, and
 may be much later: a collection made while a built-in or a host function is
 under way keeps whatever a word on the goroutine's stack may refer to. Release
 what a program must release by a call of its own (`dispose`, `close`).
+
+### Errors nobody can catch
+
+A module in Go that calls a script's function by itself -- from a queued job,
+a timer, an event, when an operation has finished -- is the last to see what
+the function throws. It hands that to the host with `ReportUncaught`, which
+calls `OnUncaughtException`'s handler as the engine does for its own jobs:
+
+```go
+rt.Set("soon", func(callback quickjs.Value) {
+    rt.EnqueueJob(func() {
+        if _, err := callback.Call(); err != nil {
+            rt.ReportUncaught(err)
+        }
+    })
+})
+```
+
+An error is told of once, and where it goes depends on who can still take it:
+
+| What failed | What the module does |
+|---|---|
+| a script's function that the module called by itself threw an exception | `ReportUncaught(err)` |
+| a function of the module's that a script called | return the error: the script can catch it |
+| an operation the module gave a promise for | `Reject` or `RejectError`: the script can catch that too, and `OnUnhandledRejection` tells of one nobody took |
+| a call that the call's own context stopped | the call ended alone: treat it as a failure of your operation |
+| a call stopped by anything else -- the context the jobs run under, `AbortOn`, the memory limit, `Close` | return, and do nothing more: the queue ends there, and `RunJobs` returns the stop. `ReportUncaught` passes over it |
+| the module itself, with no script in it | the host's own way: a log, a returned error |
+
+On another goroutine, `Post` what is to be done to the runtime's first: every
+call of these is made there.
+
+A host sets the handler, or such errors are lost: it logs them, or ends the
+program with the first, as Node does.
+
+```go
+rt.OnUncaughtException(func(err error) {
+    log.Print(err) // a *quickjs.Error: its Stack says where
+})
+```
 
 ### Typed arrays over Go memory
 

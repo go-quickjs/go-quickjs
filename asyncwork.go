@@ -137,12 +137,22 @@ func (r *Runtime) Busy() bool {
 }
 
 // RunJobsContext is RunJobs under ctx: the functions posted to AsyncWorks,
-// then the jobs, stop when ctx does, as a script EvalContext runs does.
+// then the jobs, stop when ctx does, as a script EvalContext runs does. Called
+// while the jobs run already, it is bounded by the context they run under as
+// well, and ctx ends no more than this call.
 func (r *Runtime) RunJobsContext(ctx context.Context) error {
 	if err := r.closedOrInitErr(); err != nil {
 		return err
 	}
 	rt := r.rt
+	if rt.Running() || rt.Draining() {
+		_, err := r.guarded(func() (_ Value, err error) {
+			_, ctxL := r.enter(ctx)
+			defer ctxL.leave(&err)
+			return Value{}, r.RunJobs()
+		})
+		return err
+	}
 	prev := rt.Context()
 	set := func(ctx context.Context) {
 		rt.BeginUse()

@@ -744,14 +744,17 @@ func (v Value) CallWithThis(this Value, args ...any) (_ Value, err error) {
 // function stops when ctx is cancelled or its deadline passes, and the error
 // then wraps ctx.Err(), so errors.Is(err, context.DeadlineExceeded) identifies
 // a timeout. Called from inside a running script -- by a Go function the
-// script called -- it is bounded by the script's context as well.
+// script called -- or while the jobs run -- by a function EnqueueJob or an
+// AsyncWork was given, or a handler of the host's -- it is bounded by the
+// script's context, or the jobs', as well; ctx stops this call alone, and the
+// script, or the queue, goes on after it.
 func (v Value) CallContext(ctx context.Context, args ...any) (Value, error) {
 	return v.CallWithThisContext(ctx, Value{v: vm.Undefined, rt: v.rt}, args...)
 }
 
 // CallWithThisContext is CallWithThis with cancellation, as CallContext is
 // Call with it.
-func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any) (Value, error) {
+func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any) (res Value, err error) {
 	if v.rt == nil {
 		return Value{}, ErrClosed
 	}
@@ -759,14 +762,12 @@ func (v Value) CallWithThisContext(ctx context.Context, this Value, args ...any)
 	if r == nil || r.closed {
 		return Value{}, ErrClosed
 	}
-	outer := v.rt.Context()
-	nested, ctxL := r.enter(ctx)
-	defer ctxL.leave()
-	res, err := v.CallWithThis(this, args...)
+	_, ctxL := r.enter(ctx)
+	defer ctxL.leave(&err)
+	res, err = v.CallWithThis(this, args...)
 	var jsErr *Error
 	if err != nil && !errors.As(err, &jsErr) &&
 		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		endNested(v.rt, nested, ctx, outer)
 		return Value{}, fmt.Errorf("quickjs: execution interrupted: %w", err)
 	}
 	return res, err

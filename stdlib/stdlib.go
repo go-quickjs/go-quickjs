@@ -209,7 +209,7 @@ func Install(rt *quickjs.Runtime, cfg Config) error {
 		if cfg.Process.Stderr == nil {
 			cfg.Process.Stderr = cfg.Stderr
 		}
-		if err := Processes(rt, cfg.Process); err != nil {
+		if err := processes(rt, cfg.Process, cfg.Loop); err != nil {
 			return err
 		}
 	}

@@ -177,7 +177,7 @@ func (r *Runtime) requireModule(specifier, referrer string) (v Value, err error)
 	}
 	defer g.ExitTo(&err)
 	_, ctxL := r.enter(context.Background())
-	defer ctxL.leave()
+	defer ctxL.leave(&err)
 	rt := r.rt
 	m, err := rt.RequireModule(specifier, referrer)
 	if r.closed {
@@ -560,19 +560,23 @@ func (r *Runtime) OnUnhandledPromiseRejection(fn func(reason, promise Value)) {
 // the script can catch: one thrown by a queueMicrotask callback, by a
 // FinalizationRegistry's cleanup callback, or by the resolve or reject of
 // a Promise subclass's promise that a then's reaction settles, each of
-// which runs as a job of its own, with no caller to throw at. The error is an *Error, as an
-// exception that reaches Go from Eval is. It is called as the job queue
-// drains, and the queue goes on after it.
+// which runs as a job of its own, with no caller to throw at. The error is an
+// *Error, as an exception that reaches Go from Eval is. It is called as the
+// job queue drains, and the queue goes on after it. A module written in Go
+// hands over what its callbacks threw by ReportUncaught.
 //
-// Without a handler such an exception is dropped. The standard library's
-// queueMicrotask (stdlib.Timers) does not reach here: what its callback
-// throws ends the loop, as it ends a Node program.
+// Without a handler such an exception is dropped, so a host sets one: to log
+// the error, or to end the program with it, as Node does. With a loop, the
+// standard library's queueMicrotask (stdlib.Timers), process.nextTick and
+// process's listeners of "unhandledRejection" do not reach here: what they
+// throw ends the loop, as it ends a Node program.
 func (r *Runtime) OnUncaughtException(fn func(err error)) {
 	if r.closedOrInitErr() != nil {
 		return
 	}
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
+	r.uncaught = fn
 	if fn == nil {
 		r.rt.OnUncaughtException(nil)
 		return
@@ -581,6 +585,37 @@ func (r *Runtime) OnUncaughtException(fn func(err error)) {
 	r.rt.OnUncaughtException(func(err error) {
 		fn(wrapThrown(rt, err))
 	})
+}
+
+// ReportUncaught hands err to OnUncaughtException's handler, at once, as the
+// engine does with what its own jobs throw. It is for a module written in Go
+// that calls a script's function with nobody to throw at -- from a queued job,
+// a timer, an event -- and has an exception back:
+//
+//	rt.EnqueueJob(func() {
+//	    if _, err := callback.Call(); err != nil {
+//	        rt.ReportUncaught(err)
+//	    }
+//	})
+//
+// Where a script's function called the module, or waits for a promise of its,
+// the error goes there instead, and not here too: the module returns it, or
+// rejects the promise with it.
+//
+// The handler has err as it is: an exception is an *Error. Without a handler
+// it is dropped, and so it is where err is nil or the runtime closed. A call
+// that was stopped -- by the context the jobs run under, AbortOn, the memory
+// limit -- threw nothing: while the jobs or a script run, ReportUncaught passes
+// over such an error, which RunJobs or Eval returns, whoever has seen it
+// before.
+func (r *Runtime) ReportUncaught(err error) {
+	if err == nil || r.uncaught == nil || r.closedOrInitErr() != nil {
+		return
+	}
+	if stop := r.rt.Stopped(); stop != nil && (r.rt.Running() || r.rt.Draining()) && errors.Is(err, stop) {
+		return
+	}
+	r.uncaught(err)
 }
 
 // OnImportMeta installs what fills in a module's import.meta.

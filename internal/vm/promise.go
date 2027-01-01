@@ -650,8 +650,14 @@ func (r *Runtime) runJobIn(j *job) {
 // that queues itself forever is a loop like any other, which the host's
 // deadline stops -- the queue checks for one between its jobs -- and a count
 // of jobs would stop a program that is only long, as V8 does not.
+//
+// What stops the script stops the queue, whoever made the call that met it:
+// the engine's own job or one of the host's, a posted function, a handler.
+// Until the outermost drain has returned it, no call forgets it (ClearStop).
 func (r *Runtime) DrainJobs() error {
 	defer r.hostLeave(r.frameDepth)
+	r.draining++
+	defer func() { r.draining-- }()
 	if r.stopped != nil {
 		return r.stopped
 	}
@@ -687,6 +693,10 @@ func (r *Runtime) DrainJobs() error {
 	// prints is script -- so the queue is drained again.
 	for len(r.maybeUnhandled) != 0 {
 		r.reportUnhandledRejections()
+		if r.stopped != nil {
+			// A handler's call met it, and left no job to find it.
+			return r.stopped
+		}
 		if err := r.runMicrotasks(); err != nil {
 			return err
 		}

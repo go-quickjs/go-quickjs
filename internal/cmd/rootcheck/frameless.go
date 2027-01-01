@@ -22,7 +22,6 @@ func framedCalls(p *pkgInfo) (map[string]bool, error) {
 var keptUnread = map[string]string{
 	"Runtime.runJob: j":                "jobNow has the job while it runs",
 	"Runtime.jitUnlisted$8: x":         "it is given functions of the JIT's own, which collect nothing",
-	"quickjs.Runtime.enter: prevAsync": "it is the runtime's still where that call is made, and has a root after",
 	"quickjs.Runtime.evalModule: done": "the promise of a module's evaluation, which the module has (topLevel), and the runtime has every module",
 	"quickjs.Value.Await: pv":          "the public value or promise it is of is kept to the function's end (KeepAlive)",
 }
