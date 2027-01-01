@@ -564,24 +564,33 @@ func (r *Runtime) jitRegElemWrite(c *regCode, wb, rpc int) (o, k, v Value, ok bo
 // object's element there to be written over, which native code stores
 // from then on (ArgumentsRead's answer at the write); at a deoptimization,
 // a read made as a number that met what is none, read as it is from the next
-// lowering on (Hints' ElementReads, StringReads). It reports whether it
+// lowering on (Hints' ElementReads, StringReads), and a write by a name that
+// Go is to store: the cache of a keyed store that deoptimized can have given
+// its site up by the next compile (jitKeyedStoreAt), which then knows by this
+// alone that the store is no Array's, and made as one it left native code each
+// time. A write by a number that met such an object is generic alone there:
+// its site's other receivers may be Arrays, whose appends and typed arrays'
+// elements native code stores and Go's call would not. It reports whether it
 // learned anything.
 func (r *Runtime) jitRegElemSeen(l *jitEntry, c *regCode, wb, rpc int, reference bool) bool {
 	learned := false
 	if o, k, ok := r.jitRegElemRead(c, wb, rpc); ok {
 		learned = r.jitRegIndexSeen(l, rpc, o, k, reference)
 	}
-	if !reference {
+	o, k, v, ok := r.jitRegElemWrite(c, wb, rpc)
+	if !ok {
 		return learned
 	}
-	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && (r.jitTypedWriteSeen(c, rpc, o) || r.jitOverExitSeen(c, rpc, o, k, v)) {
-		learned = true
+	if reference {
+		if r.jitTypedWriteSeen(c, rpc, o) || r.jitOverExitSeen(c, rpc, o, k, v) {
+			learned = true
+		}
+		if r.jitRegArgsElemSeen(l, rpc, o, k) {
+			// Stored natively from here, by its cell (jitArgsRead).
+			learned = true
+		}
 	}
-	if o, k, _, ok := r.jitRegElemWrite(c, wb, rpc); ok && r.jitRegArgsElemSeen(l, rpc, o, k) {
-		// Stored natively from here, by its cell (jitArgsRead).
-		learned = true
-	}
-	if o, k, v, ok := r.jitRegElemWrite(c, wb, rpc); ok && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) && r.jitKeyedStore(o, k, v) {
+	if (reference || !k.IsNumber()) && !jitHintHas(l.keyedWrites, int32(rpc), &l.hintSteps) && r.jitKeyedStore(o, k, v) {
 		jitHintInsert(&l.keyedWrites, int32(rpc), &l.hintSteps)
 		learned = true
 	}

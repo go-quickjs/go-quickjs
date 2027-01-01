@@ -889,7 +889,11 @@ code learned (`jitLearned`), beside its budget, deoptimizations and runs
   array filled from its end down had left native code at each of its
   first 3,072 stores -- the code to be
   compiled again from there (`jitRegReopt`); at a deoptimization, an element
-  read made as a number that met what is none; and at a deoptimization or a
+  read made as a number that met what is none, and a write by a name that Go
+  is to store (`KeyedWrite` again), since the site's cache may have no case
+  left at the next compile -- a write by a number, an update's `a[i] += v`,
+  is generic alone there, its other receivers perhaps Arrays or typed arrays,
+  which native code goes on storing to; and at a deoptimization or a
   host exit, of the code's own or of a callee inlined in it, an addition
   that met a string -- these every lowering of the function's register code
   is made with from there (the hints, `jitLearned`'s `regHints`, by register

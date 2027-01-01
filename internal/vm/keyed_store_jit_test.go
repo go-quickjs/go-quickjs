@@ -216,6 +216,138 @@ func TestJITKeyedStoreLaterShapes(t *testing.T) {
 	}
 }
 
+// A keyed store that meets one dictionary among objects of shared layouts, its
+// site's cache given up by the time its code is made again, is made by Go from
+// native code from then on. The deoptimization had taught only that the site is
+// generic: the code made after it took the object for an Array and left at each
+// store, until an exit had taught it and the function was compiled once more.
+func TestJITKeyedStoreMeetsOneDictionary(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+	var o, s
+	function put(o, v) { // work enough to be worth native code, and no loop to enter it at
+		var s = v
+		s ^= v & 1; s += v; s ^= v & 2; s += v; s ^= v & 3; s += v; s ^= v & 4; s += v; s ^= v & 5; s += v;
+		s ^= v & 6; s += v; s ^= v & 7; s += v; s ^= v & 8; s += v; s ^= v & 9; s += v; s ^= v & 10; s += v;
+		s ^= v & 11; s += v; s ^= v & 12; s += v; s ^= v & 13; s += v; s ^= v & 14; s += v; s ^= v & 15; s += v;
+		s ^= v & 16; s += v; s ^= v & 17; s += v; s ^= v & 18; s += v; s ^= v & 19; s += v; s ^= v & 20; s += v;
+		s ^= v & 21; s += v; s ^= v & 22; s += v; s ^= v & 23; s += v; s ^= v & 24; s += v; s ^= v & 25; s += v;
+		s ^= v & 26; s += v; s ^= v & 27; s += v; s ^= v & 28; s += v; s ^= v & 29; s += v; s ^= v & 30; s += v;
+		s ^= v & 31; s += v; s ^= v & 32; s += v; s ^= v & 33; s += v; s ^= v & 34; s += v; s ^= v & 35; s += v;
+		s ^= v & 36; s += v; s ^= v & 37; s += v; s ^= v & 38; s += v; s ^= v & 39; s += v; s ^= v & 40; s += v;
+		o['(verb)'] = s
+		return s
+	}
+	function dictionary(i) { var o = {}; for (var j = 0; j < 40; j++) o['w' + i + '_' + j] = j; return o }
+	function shared(i) { return { a: i } }`
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	compiled := 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.noBaseline = true
+		jc.ssaOptimized = func(fn *bytecode.Function, _ *ssa.Func) {
+			if fn.Name == "put" {
+				compiled++
+			}
+		}
+	})
+	jitDefaultsForTest(r)
+	run := func(src string) string {
+		t.Helper()
+		v, err := r.Run(compileForTest(t, src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.strGo(v.String())
+	}
+	run(src)
+	// By scripts that run once, so that no caller's code has put inlined.
+	put := func(object string, n int) {
+		t.Helper()
+		for i := range n {
+			if got := run(fmt.Sprintf("o = %s(%d); s = put(o, %[2]d); '' + (o['(verb)'] === s)", object, i)); got != "true" {
+				t.Fatalf("put(%s(%d)) stored another value", object, i)
+			}
+		}
+	}
+	put("shared", 2000)
+	e := jitNativeForTest(t, r, "put")
+	if e.ssaStats.hosts != 0 || e.ssaStats.guards != 0 {
+		t.Fatalf("put left its first code: %+v", e.ssaStats)
+	}
+	entered := jitEnteredForTest(e)
+	// The site's cache one fill from its end, as other objects that the
+	// interpreter met there would have left it.
+	f, _ := r.GetProp(Obj(r.Global()), r.Intern("put"))
+	cl := r.objFn(f.Object()).closure
+	for i := range cl.ic {
+		cl.ic[i].fills = maxCacheFills - 1
+	}
+	put("dictionary", 1)
+	put("shared", 2000)
+	e = jitNativeForTest(t, r, "put")
+	if e.ssaStats.guards != 1 {
+		t.Fatalf("the dictionary failed %d guards, want 1", e.ssaStats.guards)
+	}
+	if n := jitEnteredForTest(e) - entered; n < 1000 {
+		t.Errorf("put ran natively in %d of the 2000 calls after", n)
+	}
+	if e.ssaStats.hosts != 0 || compiled != 2 {
+		t.Errorf("put left native code %d times at a store that Go is to make from it, and was compiled %d times, want 2", e.ssaStats.hosts, compiled)
+	}
+}
+
+// An update of an element, a[i] += 1, that meets one object among Arrays, or
+// among typed arrays, goes on storing to those in native code: its
+// deoptimization, the read's, teaches that the site is generic, and not that Go
+// is to make the store, as it does of a store by a name (jitRegElemSeen). Go
+// made it from native code at each, which for a typed array's had doubled the
+// update's instructions.
+func TestJITElementUpdateMeetsOneObject(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range []struct{ name, array, want string }{
+		{"Array", "new Array(8).fill(0)", "300,300,300,300,300,300,300,300"},
+		{"Int32Array", "new Int32Array(8)", "300,300,300,300,300,300,300,300"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
+			run := func(src string) string {
+				t.Helper()
+				v, err := r.Run(compileForTest(t, src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.strGo(v.String())
+			}
+			arrays := "(function () { const a = " + c.array + "; for (let j = 0; j < 300; j++) update(a, 8); return a.join() })()"
+			run("function update(a, n) { for (let i = 0; i < n; i++) a[i] += 1 }; ''")
+			if got := run(arrays); got != c.want {
+				t.Fatalf("before the object: %s", got)
+			}
+			if got := run("(function () { const o = { 0: 1 }; update(o, 1); return '' + o[0] })()"); got != "2" {
+				t.Fatalf("the object's element is %s, want 2", got)
+			}
+			if got := run(arrays); got != c.want {
+				t.Fatalf("after the object: %s", got)
+			}
+			e := jitNativeForTest(t, r, "update")
+			if r.jit.guards == 0 {
+				t.Error("the object failed no guard")
+			}
+			if len(e.keyedWrites) != 0 {
+				t.Errorf("one object has Go make the stores at pcs %v", e.keyedWrites)
+			}
+		})
+	}
+}
+
 // Such a store costs no compile for each name or shape it meets: a parsed
 // table's names, stored once each in an object of each table, had had the
 // function that parses it compiled again for them.
