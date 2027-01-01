@@ -1233,6 +1233,8 @@ func TestCycleAmidALook(t *testing.T) {
 // too, for a test that collects by its heap to be the only one there.
 func TestNeverLookedAt(t *testing.T) {
 	// Serial: forces collections.
+	// No cycle of Go's ends but the test's own: the host's next value tells of one amid them.
+	defer holdCollectorNow(t)()
 	r := newTestRuntime(t, Config{})
 	r.IdleClock(nil, false)
 	if _, err := entryRun(t, r, `1`); err != nil {
