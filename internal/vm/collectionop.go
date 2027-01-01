@@ -65,8 +65,7 @@ func (r *Runtime) collectionOp(op uint8, this Value, args []Value, mayStore bool
 	if op == elemMapSet {
 		m.set(r, arg(args, 0), arg(args, 1))
 	} else {
-		v := canonicalKey(arg(args, 0))
-		m.set(r, v, v)
+		m.addValue(arg(args, 0))
 	}
 	return this, true
 }

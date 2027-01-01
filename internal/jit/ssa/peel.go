@@ -337,6 +337,12 @@ func (f *Func) PeelGuards() []PeelGuardCount {
 					// It checks nothing: a constant global's object.
 					continue
 				}
+				if v.Op == OpPropWrite && v.Upvalue {
+					// Nor does a captured binding's write, of its cell: whether
+					// that is found before the loop is up to the registers left
+					// (hoistCells).
+					continue
+				}
 				// A guard of a value from outside the loop, or of a load
 				// in it of a cell of such, which load elimination finds
 				// again before the loop where the loop kills nothing of it.

@@ -5630,7 +5630,7 @@ func jitLeafWrites(op uint8) ssa.Writes {
 		// in its cursor's. A key gives a Map, Set, WeakMap or WeakSet its
 		// address and is not written.
 		return ssa.WritesNothing
-	case elemRandom, elemDateNow, elemStringOf, elemNumberOf, elemBooleanOf:
+	case elemRandom, elemDateNow, elemStringOf, elemNumberOf, elemBooleanOf, elemMapSize, elemSetSize:
 		return ssa.WritesNothing
 	case elemStrAt, elemStrCharAt, elemStrCharCodeAt, elemStrCodePointAt, elemStrIndexOf, elemStrLastIndexOf,
 		elemStrIncludes, elemStrStartsWith, elemStrEndsWith, elemStrSlice, elemStrSubstring, elemStrSubstr,

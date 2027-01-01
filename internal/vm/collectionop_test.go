@@ -52,3 +52,38 @@ JSON.stringify(out);
 	}
 	r.Close()
 }
+
+// TestSetKeepsOneOfEqualValues checks that a Set to which a value equal to one
+// it has is added -- by add, called without a frame or with one, by native
+// code, and by symmetricDifference -- holds the first of the two alone, and has
+// not written the other beside it.
+func TestSetKeepsOneOfEqualValues(t *testing.T) {
+	t.Parallel()
+	for _, cfg := range []Config{{}, Config{}.withNative(false), Config{JIT: true}.withNative(true)} {
+		r := newTestRuntime(t, cfg)
+		stressRun(t, r, `
+			function name(i) { return "a value of the set, " + (i & 3) }
+			function fill(s, n) { for (var i = 0; i < n; i++) s.add(name(i)); return s }
+			var other = {size: 8, has() { return false }, keys() { return [0, 1, 2, 3, 0, 1, 2, 3].map(name)[Symbol.iterator]() }}`)
+		for _, src := range []string{
+			"fill(new Set(), 5000)",
+			"var a = new Set(); for (var i = 0; i < 8; i++) Reflect.apply(Set.prototype.add, a, [name(i)]); a",
+			"new Set().symmetricDifference(other)",
+			"new Set([0, 1, 2, 3, 0, 1, 2, 3].map(name))",
+		} {
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := r.objData(v.Object()).(*jsMap)
+			if m.size != 4 {
+				t.Errorf("JIT %v: %s: %d values, want 4", cfg.JIT, src, m.size)
+			}
+			for j := range m.entriesLen {
+				if k, v := m.entryPair(j); !k.sameBits(v) {
+					t.Errorf("JIT %v: %s: entry %d has two values, %q and %q", cfg.JIT, src, j, r.strGo(k.String()), r.strGo(v.String()))
+				}
+			}
+		}
+	}
+}

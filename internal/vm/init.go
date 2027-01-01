@@ -427,6 +427,7 @@ func (r *Runtime) initWellKnownSymbols() {
 		asyncDispose:       mk("asyncDispose"),
 	}
 	r.hasInstanceAtom = r.atoms.internSymbol(r.wellKnown.hasInstance)
+	r.disposeAtom = r.atoms.internSymbol(r.wellKnown.dispose)
 }
 
 // initIntrinsics creates the prototype objects.

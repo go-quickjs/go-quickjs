@@ -78,17 +78,17 @@ func (r *Runtime) addDisposeCallback(c *disposeCapability, fn Value, async bool)
 // escaping -- and Symbol.dispose for a sync one.
 func (r *Runtime) getDisposeMethod(v Value, async bool) (Value, error) {
 	if async {
-		m, err := r.getMethod(v, r.wellKnown.asyncDispose)
+		m, err := r.getMethod(v, r.atoms.internSymbol(r.wellKnown.asyncDispose))
 		if err != nil || !m.IsUndefined() {
 			return m, err
 		}
-		m, err = r.getMethod(v, r.wellKnown.dispose)
+		m, err = r.getMethod(v, r.disposeAtom)
 		if err != nil || m.IsUndefined() {
 			return m, err
 		}
 		return Obj(r.newNativeFuncWith("", 0, asyncDisposeFromSyncFn, m)), nil
 	}
-	return r.getMethod(v, r.wellKnown.dispose)
+	return r.getMethod(v, r.disposeAtom)
 }
 
 func asyncDisposeFromSyncFn(rt *Runtime, this Value, _ []Value) (Value, error) {
@@ -116,9 +116,10 @@ func disposeAdoptAsyncFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 	return rt.call(fd.capture(0), Undefined, []Value{fd.capture(1)})
 }
 
-// getMethod is GetMethod: a property that must be callable if it is there.
-func (r *Runtime) getMethod(v Value, sym Symbol) (Value, error) {
-	m, err := r.getValueProp(v, r.atoms.internSymbol(sym))
+// getMethod is GetMethod: a property, whose key is a symbol's, that must be
+// callable if it is there.
+func (r *Runtime) getMethod(v Value, key Atom) (Value, error) {
+	m, err := r.getValueProp(v, key)
 	if err != nil {
 		return Undefined, err
 	}
@@ -126,7 +127,7 @@ func (r *Runtime) getMethod(v Value, sym Symbol) (Value, error) {
 		return Undefined, nil
 	}
 	if !r.isCallable(m) {
-		return Undefined, r.throwTypeError("%s is not a function", r.symbolDesc(sym))
+		return Undefined, r.throwTypeError("%s is not a function", r.symbolDesc(r.atoms.symbol(key)))
 	}
 	return m, nil
 }

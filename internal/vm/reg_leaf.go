@@ -265,6 +265,8 @@ func init() {
 	leafOps[elemSetDelete] = func(r *Runtime, this Value, args []Value, mayStore bool) (Value, bool) {
 		return leafMapDelete(r, this, args, mayStore, ClassSet)
 	}
+	leafOps[elemMapSize] = leafMapSize
+	leafOps[elemSetSize] = leafSetSize
 	leafOps[elemWeakMapGet] = leafWeakMapGet
 	leafOps[elemWeakMapHas] = leafWeakMapHas
 	leafOps[elemWeakMapSet] = leafWeakMapSet

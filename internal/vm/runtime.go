@@ -168,6 +168,9 @@ type Runtime struct {
 	// wellKnown holds the well-known symbols, which the interpreter consults
 	// for iteration, coercion and instanceof.
 	wellKnown wellKnownSymbols
+	// disposeAtom is Symbol.dispose's atom, which every using declaration
+	// looks up.
+	disposeAtom Atom
 	// shapes is the runtime's tree of object layouts; see vm_shape.go.
 	shapes *shapeTree
 	// hasInstanceAtom is Symbol.hasInstance's atom, which every instanceof
@@ -743,6 +746,9 @@ type Realm struct {
 	typedArrayCtor   Object
 	typedArrayProtos [12]Object
 	typedArrayCtors  [12]Object
+	// collectionCtors are Map, Set, WeakMap and WeakSet, by collectionKind, and
+	// collectionProtos their prototypes, for newCollection.
+	collectionCtors, collectionProtos [collectionKinds]Object
 	// promiseCtor is the intrinsic Promise, which the capability machinery
 	// compares against to take its fast path.
 	promiseCtor Object

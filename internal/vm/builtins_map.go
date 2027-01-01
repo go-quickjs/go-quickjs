@@ -628,8 +628,7 @@ func (r *Runtime) initMapBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		o := rt.newObj(proto, ClassMap)
-		rt.objSetData(o, newJSMap(rt))
+		o := rt.emptyCollection(collectionMap, proto)
 		// An iterable argument seeds the map with its [key, value] pairs,
 		// through the object's own set method: a subclass that overrides it
 		// sees every entry go by.
@@ -639,6 +638,7 @@ func (r *Runtime) initMapBuiltins() {
 		return Obj(o), nil
 	})
 	r.defSpecies(ctor)
+	r.noteCollection(collectionMap, ctor, p)
 
 	// Map.groupBy differs from Object.groupBy in what it returns: a Map can be
 	// keyed by anything, where an object's keys are strings and symbols only.
@@ -756,6 +756,7 @@ func (r *Runtime) initMapBuiltins() {
 		}
 		return Int(m.size), nil
 	})
+	sizeLeaves(r, p, elemMapSize)
 	r.defMethod(p, "forEach", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassMap, "Map.prototype.forEach")
 		if err != nil {
@@ -810,14 +811,14 @@ func (r *Runtime) initSetBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		o := rt.newObj(proto, ClassSet)
-		rt.objSetData(o, newJSMap(rt))
+		o := rt.emptyCollection(collectionSet, proto)
 		if err := rt.seedFromValues(o, arg(args, 0), "add"); err != nil {
 			return Undefined, err
 		}
 		return Obj(o), nil
 	})
 	r.defSpecies(setCtor)
+	r.noteCollection(collectionSet, setCtor, p)
 
 	r.defMethod(p, "add", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.add")
@@ -863,6 +864,7 @@ func (r *Runtime) initSetBuiltins() {
 		}
 		return Int(m.size), nil
 	})
+	sizeLeaves(r, p, elemSetSize)
 	r.defMethod(p, "forEach", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.mapOf(this, ClassSet, "Set.prototype.forEach")
 		if err != nil {
@@ -904,8 +906,7 @@ func weakMapCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	o := rt.newObj(proto, ClassWeakMap)
-	rt.objSetData(o, newWeakMap(o))
+	o := rt.emptyCollection(collectionWeakMap, proto)
 	// An iterable of [key, value] pairs populates it, exactly as for Map.
 	if err := rt.seedFromEntries(o, arg(args, 0), "set"); err != nil {
 		return Undefined, err
@@ -922,8 +923,7 @@ func weakSetCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
-	o := rt.newObj(proto, ClassWeakSet)
-	rt.objSetData(o, newWeakSet(o))
+	o := rt.emptyCollection(collectionWeakSet, proto)
 	if err := rt.seedFromValues(o, arg(args, 0), "add"); err != nil {
 		return Undefined, err
 	}
@@ -933,7 +933,7 @@ func weakSetCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 func (r *Runtime) initWeakCollections() {
 	// WeakMap and WeakSet accept objects and unregistered symbols as keys.
 	wmProto := r.newObj(r.proto.object, ClassObject)
-	r.newCtorWith("WeakMap", 0, wmProto, weakMapCtorFn, Obj(wmProto))
+	r.noteCollection(collectionWeakMap, r.newCtorWith("WeakMap", 0, wmProto, weakMapCtorFn, Obj(wmProto)), wmProto)
 	r.defMethod(wmProto, "get", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		m, err := rt.weakMapOf(this, "WeakMap.prototype.get")
 		if err != nil {
@@ -1012,7 +1012,7 @@ func (r *Runtime) initWeakCollections() {
 	r.defToStringTag(wmProto, "WeakMap")
 
 	wsProto := r.newObj(r.proto.object, ClassObject)
-	r.newCtorWith("WeakSet", 0, wsProto, weakSetCtorFn, Obj(wsProto))
+	r.noteCollection(collectionWeakSet, r.newCtorWith("WeakSet", 0, wsProto, weakSetCtorFn, Obj(wsProto)), wsProto)
 	r.defMethod(wsProto, "add", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		s, err := rt.weakSetOf(this, "WeakSet.prototype.add")
 		if err != nil {

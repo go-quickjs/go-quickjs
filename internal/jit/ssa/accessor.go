@@ -141,7 +141,8 @@ func (b *builder) megamorphicByGo(pc int) bool {
 // accessorCalls are the calls an accessor's read or write makes where it
 // is not inlined: its getter or setter natively (AccessorSite's Call), or
 // the read or write by Go, called from native code, where the code may
-// call Go -- what Go then finds it does, whatever the receiver.
+// call Go -- what Go then finds it does, whatever the receiver; or, of a
+// getter that is a leaf, the leaf's call.
 func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 	kind := AccessorGet
 	if a.Setter {
@@ -162,6 +163,10 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 	}
 	if !b.goCalls() {
 		return nil
+	}
+	if a.Leaf {
+		_, writes := b.leafKind(a.Function)
+		return b.f.oneSite(CallSite{Go: GoLeaf, Method: true, ThisSlot: -1, Leaf: a.Function, LeafWrites: writes})
 	}
 	return b.f.oneSite(CallSite{Go: GoCall, Accessor: kind, Key: a.Property.Key, Argc: b2i(a.Setter), ThisSlot: -1})
 }
@@ -243,6 +248,11 @@ func (b *builder) accessorOp(blk *Block, pc int, in ir.Instruction, a *AccessorS
 	if fr != nil {
 		b.accessorInline(blk, fr, recv, value, state)
 		return
+	}
+	if len(calls) == 1 && calls[0].Go == GoLeaf {
+		// Its operands as a leaf's are, a function's place first, which
+		// nothing reads: the call's description has the function.
+		args = append(args, recv)
 	}
 	call := b.guardOf(blk, state, OpCall, Tagged, ir.HostExit, args...)
 	f.cache(call).Calls, call.Index = calls, b.callKeepAt(pc)

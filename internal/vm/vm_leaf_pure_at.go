@@ -456,6 +456,9 @@ const (
 	// Number(x) and Boolean(x) called, of a primitive and of any value.
 	elemNumberOf
 	elemBooleanOf
+	// Map.prototype.size's getter and Set.prototype.size's (sizeleaf.go).
+	elemMapSize
+	elemSetSize
 	// Each DataView type has a getter and a setter (dataview.go).
 	elemViewFirst
 )

@@ -213,8 +213,7 @@ func (r *Runtime) newSetFrom(vals []Value) Object {
 	m := newJSMap(r)
 	r.objSetData(o, m)
 	for _, v := range vals {
-		v = canonicalKey(v)
-		m.set(r, v, v)
+		m.addValue(v)
 	}
 	return o
 }
@@ -347,8 +346,7 @@ func (r *Runtime) initSetOps(p Object) {
 			if _, ok := m.get(rt, v); ok {
 				rm.delete(v)
 			} else {
-				v = canonicalKey(v)
-				rm.set(rt, v, v)
+				rm.addValue(v)
 			}
 		}
 		return Obj(result), nil

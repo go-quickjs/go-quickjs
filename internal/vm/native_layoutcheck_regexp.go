@@ -69,11 +69,11 @@ func init() {
 		unsafe.Offsetof((*abi.ObjectPool)(nil).ProtoRef) != 1600 ||
 		unsafe.Offsetof((*abi.ObjectPool)(nil).Refs) != 1088 ||
 		unsafe.Offsetof((*abi.ObjectPool)(nil).Size) != 1040 ||
-		unsafe.Offsetof((*Realm)(nil).legacyRegExp) != 720 ||
-		unsafe.Offsetof((*Realm)(nil).matchLayout) != 2136 ||
+		unsafe.Offsetof((*Realm)(nil).legacyRegExp) != 752 ||
+		unsafe.Offsetof((*Realm)(nil).matchLayout) != 2168 ||
 		unsafe.Offsetof((*Realm)(nil).proto) != 160 ||
-		unsafe.Offsetof((*Realm)(nil).regexpProtoShape) != 1968 ||
-		unsafe.Offsetof((*Realm)(nil).rx) != 2552 ||
+		unsafe.Offsetof((*Realm)(nil).regexpProtoShape) != 2000 ||
+		unsafe.Offsetof((*Realm)(nil).rx) != 2584 ||
 		unsafe.Offsetof((*Runtime)(nil).Realm) != 0 ||
 		unsafe.Offsetof((*Runtime)(nil).abort) != 1408 ||
 		unsafe.Offsetof((*Runtime)(nil).ctxDone) != 11288 ||

@@ -174,9 +174,12 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	a.Load(rJ, rJ, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
 	a.LoadU8(rD, rJ, at+off("jitCmpOperand.way"))
 	a.Store(rC, abi.OffInCmpWay, rD)
+	// Its shape the one its caches are of, as amd64's.
 	g.cmpShape(r8, rS)
+	a.LoadU32(r9, rJ, sym+offPCShapeID)
+	a.Cmp(r8, r9, false)
+	a.BCond(NE, fail)
 	absent := func() {
-		g.cmpShapeIs(r8, rJ, sym+off("propCache.shape"), r9, fail)
 		a.Load(r9, rJ, sym+off("propCache.cell"))
 		a.Cbz(r9, fail, true)
 		a.LoadU8(rT, r9, offCellValid)
@@ -196,19 +199,21 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	a.BCond(NE, more)
 	g.cmpHolder(sym, fail)
 	a.B(call)
-	// A Date's, its class's Symbol.toPrimitive and valueOf: its time value.
+	// A Date's, its class's Symbol.toPrimitive and valueOf, which one object
+	// holds: its time value.
 	a.Bind(more)
 	a.CmpImm(rD, int64(jitCmpConst("jitCmpDate")), true)
 	a.BCond(NE, toString)
+	g.cmpHolderVals(sym, fail)
 	for _, m := range []struct {
 		c  int32
 		fn string
 	}{{sym, "toPrim"}, {val, "method"}} {
-		g.cmpHolder(m.c, fail)
-		a.Load(r8, rC, 0)
+		a.LoadS32(r8, rJ, m.c+off("propCache.idx"))
+		a.AddLsl(r8, rC, r8, 3)
+		a.Load(r8, r8, 0)
 		g.cmpMem(r8, rJ, at+off("jitCmpOperand."+m.fn))
 		a.BCond(NE, fail)
-		a.LoadU32(r8, rS, offHdrAux32)
 	}
 	a.LoadU8(rD, rS, offHdrKind)
 	a.CmpImm(rD, int64(ClassDate), false)
@@ -227,7 +232,6 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 	a.Load(r8, rC, 0)
 	g.cmpMem(r8, rJ, off("jitCmpCache.valueOf"))
 	a.BCond(NE, fail)
-	a.LoadU32(r8, rS, offHdrAux32)
 	g.cmpHolder(str, fail)
 	a.Bind(call)
 	cont, leaf, getter, leafVal := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -302,13 +306,21 @@ func (g *armGen) cmpConvert(i int, fail Label) {
 }
 
 // cmpHolder is amd64's: in rC the address of the Value the object rS has by
-// the cache at c past rJ, the comparison's caches, r8 the object's shape.
-// It uses rD, r8, r9 and rT.
+// the cache at c past rJ, the comparison's caches. It uses rD, r8, r9 and
+// rT.
 func (g *armGen) cmpHolder(c int32, fail Label) {
+	a := g.a
+	g.cmpHolderVals(c, fail)
+	a.LoadS32(r8, rJ, c+off("propCache.idx"))
+	a.AddLsl(rC, rC, r8, 3)
+}
+
+// cmpHolderVals is amd64's: in rC the values of the object that holds what
+// the cache at c finds.
+func (g *armGen) cmpHolderVals(c int32, fail Label) {
 	a := g.a
 	pc := func(f string) int32 { return c + off("propCache."+f) }
 	noCell, proto1, have := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.cmpShapeIs(r8, rJ, pc("shape"), r9, fail)
 	a.Load(r9, rJ, pc("cell"))
 	a.Cbz(r9, noCell, true)
 	a.LoadU8(rT, r9, offCellValid)
@@ -335,8 +347,6 @@ func (g *armGen) cmpHolder(c int32, fail Label) {
 	a.LoadU32(rC, rD, offObjVals)
 	a.Cbz(rC, fail, false)
 	g.refToPtr(rC, rC, r8)
-	a.LoadS32(r8, rJ, pc("idx"))
-	a.AddLsl(rC, rC, r8, 3)
 }
 
 // cmpLeafRoom is amd64's: rC the comparison's description; it uses rT.

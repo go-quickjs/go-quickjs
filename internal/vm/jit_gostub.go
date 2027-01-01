@@ -1385,8 +1385,23 @@ func (r *Runtime) jitCmpLearnOperand(c *jitCmpCache, p *jitCmpOperand, op byteco
 }
 
 // jitCmpFindWay is the way o converts and the method it calls, p's caches
-// filled for them; not ok where the routine has no way for it.
+// filled for them, those the way reads all of o's layout, which the routine
+// compares an object's with once; not ok where the routine has no way for it.
+// The caches of an operand stay of one layout: only the learning writes them,
+// which keeps all of them or none (jitCmpLearnOperand), and a collection that
+// finds what any of them names dead empties the operand whole (sweepJITCmps),
+// also where it comes while they are filled, sym then of no layout here.
 func (r *Runtime) jitCmpFindWay(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o Object) (m Value, way uint8, ok bool) {
+	m, way, ok = r.jitCmpSearch(c, p, op, o)
+	s := p.sym.shape
+	if ok && (s == nil || way != jitCmpToPrimitive && p.val.shape != s || way == jitCmpToString && p.str.shape != s) {
+		return 0, 0, false // a layout that changed as the caches were filled
+	}
+	return m, way, ok
+}
+
+// jitCmpSearch is jitCmpFindWay's search.
+func (r *Runtime) jitCmpSearch(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op, o Object) (m Value, way uint8, ok bool) {
 	found := func(c *propCache) Value { return r.objVals(r.cacheHolder(c, o))[c.idx] }
 	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
 	if r.jitCmpFill(&p.sym, o, sym, true) {
@@ -1418,7 +1433,8 @@ func (r *Runtime) jitCmpFindWay(c *jitCmpCache, p *jitCmpOperand, op bytecode.Op
 		return 0, 0, false
 	}
 	v := found(&p.val)
-	if !r.isNativeFunc(v, datePrototypeValueOf) {
+	// One object holds both, which the routine looks for once.
+	if a, b := &p.sym, &p.val; !r.isNativeFunc(v, datePrototypeValueOf) || a.p1 != b.p1 || a.p2 != b.p2 || a.cell != b.cell {
 		return 0, 0, false
 	}
 	p.toPrim, p.method = m, v

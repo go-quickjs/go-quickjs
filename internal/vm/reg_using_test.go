@@ -175,3 +175,37 @@ func TestUsingScopeReuse(t *testing.T) {
 		`, "xybaRangeErrorgz")
 	}
 }
+
+// A declaration finds its resource's method by Symbol.dispose's atom, which the
+// runtime keeps (disposeAtom): the symbol's own after collections, in every
+// realm, and an error names the symbol the method was looked for by.
+func TestUsingKeepsTheSymbolsAtom(t *testing.T) {
+	t.Parallel()
+	const src = `(() => {
+		const out = [], bad = { [Symbol.dispose]: 1 }, badAsync = { [Symbol.asyncDispose]: 1 };
+		const take = f => { try { f(); out.push("none") } catch (e) { out.push(e.name + ": " + e.message) } };
+		{ using a = { [Symbol.dispose]() { out.push("closed") } } }
+		take(() => { using a = bad });
+		take(() => { using a = {} });
+		take(() => new DisposableStack().use(bad));
+		take(() => new AsyncDisposableStack().use(bad));
+		take(() => new AsyncDisposableStack().use(badAsync));
+		return out.join("|") })()`
+	const want = "closed|TypeError: Symbol.dispose is not a function|TypeError: the value has no Symbol.dispose method|" +
+		"TypeError: Symbol.dispose is not a function|TypeError: Symbol.dispose is not a function|TypeError: Symbol.asyncDispose is not a function"
+	r := newTestRuntime(t, Config{JIT: jitBuilt})
+	realm, root := r.NewHostRealm()
+	defer r.heap.ReleaseHostRoot(root)
+	fn := compileForTest(t, src)
+	for i := range 3 {
+		for _, re := range []*Realm{r.mainRealm, realm} {
+			if v, err := r.RunIn(re, fn); err != nil || r.strGo(v.String()) != want {
+				t.Fatalf("after %d collections: %v, %v, want %q", i, v, err, want)
+			}
+		}
+		r.heap.CollectMajor()
+		if a, ok := r.atoms.ofSymbol(r.wellKnown.dispose); !ok || a != r.disposeAtom || r.atoms.symbol(a) != r.wellKnown.dispose {
+			t.Fatalf("after %d collections the symbol's atom is %d (%v), the runtime keeps %d", i+1, a, ok, r.disposeAtom)
+		}
+	}
+}

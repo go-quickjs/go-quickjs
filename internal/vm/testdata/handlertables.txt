@@ -506,8 +506,8 @@ leafOps 18 vm.leafWeakSetDelete
 leafOps 19 closure: leafOps[elemStringOf] = func(r *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
 leafOps 20 closure: leafOps[elemNumberOf] = func(r *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
 leafOps 21 closure: leafOps[elemBooleanOf] = func(_ *Runtime, _ Value, args []Value, _ bool) (Value, bool) {
-leafOps 22 vm.(*dataViewLeaf[...]).get-fm
-leafOps 23 vm.(*dataViewLeaf[...]).put-fm
+leafOps 22 vm.leafMapSize
+leafOps 23 vm.leafSetSize
 leafOps 24 vm.(*dataViewLeaf[...]).get-fm
 leafOps 25 vm.(*dataViewLeaf[...]).put-fm
 leafOps 26 vm.(*dataViewLeaf[...]).get-fm
@@ -528,8 +528,8 @@ leafOps 40 vm.(*dataViewLeaf[...]).get-fm
 leafOps 41 vm.(*dataViewLeaf[...]).put-fm
 leafOps 42 vm.(*dataViewLeaf[...]).get-fm
 leafOps 43 vm.(*dataViewLeaf[...]).put-fm
-leafChecks 44 vm.leafStrArgs
-leafChecks 45 vm.leafStrArgs
+leafOps 44 vm.(*dataViewLeaf[...]).get-fm
+leafOps 45 vm.(*dataViewLeaf[...]).put-fm
 leafChecks 46 vm.leafStrArgs
 leafChecks 47 vm.leafStrArgs
 leafChecks 48 vm.leafStrArgs
@@ -547,36 +547,38 @@ leafChecks 59 vm.leafStrArgs
 leafChecks 60 vm.leafStrArgs
 leafChecks 61 vm.leafStrArgs
 leafChecks 62 vm.leafStrArgs
-leafChecks 63 closure: leafChecks[elemStrConcat] = func(r *Runtime, this Value, args []Value) bool {
-leafChecks 64 vm.leafStrRepeat
-leafChecks 65 vm.leafStrPad
-leafChecks 66 vm.leafStrPad
-leafChecks 67 closure: leafChecks[elemStrNormalize] = func(r *Runtime, this Value, args []Value) bool {
-leafChecks 68 closure: leafChecks[elemStrLocaleCompare] = func(r *Runtime, this Value, args []Value) bool {
-leafChecks 69 closure: leafChecks[elemStrFromCharCode] = func(_ *Runtime, _ Value, args []Value) bool {
-leafChecks 70 closure: leafChecks[elemStrFromCodePoint] = func(_ *Runtime, _ Value, args []Value) bool {
-leafChecks 71 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
-leafChecks 72 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
+leafChecks 63 vm.leafStrArgs
+leafChecks 64 vm.leafStrArgs
+leafChecks 65 closure: leafChecks[elemStrConcat] = func(r *Runtime, this Value, args []Value) bool {
+leafChecks 66 vm.leafStrRepeat
+leafChecks 67 vm.leafStrPad
+leafChecks 68 vm.leafStrPad
+leafChecks 69 closure: leafChecks[elemStrNormalize] = func(r *Runtime, this Value, args []Value) bool {
+leafChecks 70 closure: leafChecks[elemStrLocaleCompare] = func(r *Runtime, this Value, args []Value) bool {
+leafChecks 71 closure: leafChecks[elemStrFromCharCode] = func(_ *Runtime, _ Value, args []Value) bool {
+leafChecks 72 closure: leafChecks[elemStrFromCodePoint] = func(_ *Runtime, _ Value, args []Value) bool {
 leafChecks 73 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
 leafChecks 74 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
-leafChecks 75 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
-leafChecks 76 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
+leafChecks 75 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
+leafChecks 76 closure: leafChecks[op] = func(*Runtime, Value, []Value) bool { return true }
 leafChecks 77 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
 leafChecks 78 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
-leafChecks 79 closure: return func(_ *Runtime, this Value, args []Value) bool {
-leafChecks 80 closure: leafChecks[elemNumValueOf] = func(_ *Runtime, this Value, _ []Value) bool { return this.IsNumber() }
+leafChecks 79 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
+leafChecks 80 closure: leafChecks[op] = func(_ *Runtime, _ Value, args []Value) bool { return leafPrimitives(args) }
 leafChecks 81 closure: return func(_ *Runtime, this Value, args []Value) bool {
-leafChecks 82 closure: return func(_ *Runtime, this Value, args []Value) bool {
+leafChecks 82 closure: leafChecks[elemNumValueOf] = func(_ *Runtime, this Value, _ []Value) bool { return this.IsNumber() }
 leafChecks 83 closure: return func(_ *Runtime, this Value, args []Value) bool {
-leafChecks 84 closure: search := func(r *Runtime, this Value, args []Value) bool {
-leafChecks 85 closure: search := func(r *Runtime, this Value, args []Value) bool {
+leafChecks 84 closure: return func(_ *Runtime, this Value, args []Value) bool {
+leafChecks 85 closure: return func(_ *Runtime, this Value, args []Value) bool {
 leafChecks 86 closure: search := func(r *Runtime, this Value, args []Value) bool {
-leafChecks 87 vm.(*regexpLeaf[...]).check-fm
-leafChecks 88 vm.(*regexpLeaf[...]).check-fm
-leafChecks 89 vm.leafHasOwnProperty
-leafChecks 90 vm.isArrayCheck[...].check-fm
-leafChecks 91 vm.createCheck[...].check-fm
-leafChecks 92 closure: leafChecks[elemArrayNew] = func(_ *Runtime, _ Value, args []Value) bool {
+leafChecks 87 closure: search := func(r *Runtime, this Value, args []Value) bool {
+leafChecks 88 closure: search := func(r *Runtime, this Value, args []Value) bool {
+leafChecks 89 vm.(*regexpLeaf[...]).check-fm
+leafChecks 90 vm.(*regexpLeaf[...]).check-fm
+leafChecks 91 vm.leafHasOwnProperty
+leafChecks 92 vm.isArrayCheck[...].check-fm
+leafChecks 93 vm.createCheck[...].check-fm
+leafChecks 94 closure: leafChecks[elemArrayNew] = func(_ *Runtime, _ Value, args []Value) bool {
 tMath1 0 math.Floor
 tMath1 1 math.Ceil
 tMath1 2 fdlibm.Sin

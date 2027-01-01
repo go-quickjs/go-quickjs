@@ -605,6 +605,10 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	for _, o := range re.typedArrayCtors {
 		visitObj(o)
 	}
+	for k, o := range re.collectionCtors {
+		visitObj(o)
+		visitObj(re.collectionProtos[k])
+	}
 	visitObj(re.promiseCtor)
 	visitObj(re.throwTypeErrorFn)
 	visitObj(re.hasInstanceFn)
@@ -1073,6 +1077,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	}
 	v.VisitAtom(uint32(r.stackSlot))
 	v.VisitAtom(uint32(r.hasInstanceAtom))
+	v.VisitAtom(uint32(r.disposeAtom))
 	for _, a := range r.regexpFlagAtoms {
 		v.VisitAtom(uint32(a))
 	}

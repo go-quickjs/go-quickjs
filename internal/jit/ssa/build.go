@@ -127,6 +127,10 @@ type AccessorSite struct {
 	Setter   bool
 	Inline   *InlineSite
 	Call     *CallSite
+	// Leaf says that Function, a getter, is a leaf (GoLeaf), a built-in that
+	// runs no script and throws nothing: the read is its call, Function
+	// checked, where the code may call Go.
+	Leaf bool
 	// Calls are, at a site that has met accessors of more than one function
 	// -- the classes' of a hierarchy, each its own, or an object literal's,
 	// whose getter each object is given a closure of -- the native calls of

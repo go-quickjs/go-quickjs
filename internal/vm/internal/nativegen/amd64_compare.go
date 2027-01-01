@@ -66,7 +66,7 @@ func (g *nativeGen) jitCompare() {
 	for i := range 2 {
 		num, prim, next := a.NewLabel(), a.NewLabel(), a.NewLabel()
 		a.Load(R8, RDI, abi.OffGoArgs+16*int32(i))
-		g.cmpObject(R8, R9, R11, num)
+		g.cmpObject(R8, R9, num)
 		a.OpImm(Add, objs, 1, false)
 		a.Jmp(next)
 		a.Bind(num)
@@ -92,7 +92,7 @@ func (g *nativeGen) jitCompare() {
 	for i := range 2 {
 		done := a.NewLabel()
 		a.Load(R8, RDI, abi.OffGoArgs+16*int32(i))
-		g.cmpObject(R8, R9, R11, done)
+		g.cmpObject(R8, R9, done)
 		g.cmpConvert(i, toGo)
 		a.Bind(done)
 	}
@@ -115,9 +115,10 @@ func (g *nativeGen) jitCompare() {
 }
 
 // cmpObject goes on where the Value x is an object's, to no where not: its
-// tag above its 32-bit Ref, R10 the native context. It uses t and u.
-func (g *nativeGen) cmpObject(x, t, u Reg, no Label) {
-	g.checkTagRef(u, x, t, objTagHigh, no)
+// tag above its 32-bit Ref. It uses t.
+func (g *nativeGen) cmpObject(x, t Reg, no Label) {
+	g.tagged(t, x, objTagHigh)
+	g.a.Jcc(CondNE, no)
 }
 
 // cmpSymbol goes to yes where the Value x is a symbol's. It uses t.
@@ -214,10 +215,13 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Load(RCX, RDI, abi.OffIn)
 	a.Load(R11, RCX, abi.OffInCmpSt)
 	a.Load(R11, R11, int32(unsafe.Offsetof(abi.GoCallState{}.LeafForm)))
+	// Its shape the one its caches are of, all of them (jitCmpFindWay): none
+	// is 0, as an empty cache's is.
 	g.cmpShape(R8, RSI)
+	a.CmpMem(R8, R11, sym+offPCShapeID, false)
+	a.Jcc(CondNE, fail)
 	// No Symbol.toPrimitive: the chain's cell valid.
 	absent := func() {
-		g.cmpShapeIs(R8, R11, sym+off("propCache.shape"), R9, fail)
 		a.Load(R9, R11, sym+off("propCache.cell"))
 		a.Op(Test, R9, R9, true)
 		a.Jcc(CondE, fail)
@@ -242,19 +246,20 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Jcc(CondNE, more)
 	g.cmpHolder(sym, fail)
 	a.Jmp(call)
-	// A Date's, its class's Symbol.toPrimitive and valueOf: its time value.
+	// A Date's, its class's Symbol.toPrimitive and valueOf, which one object
+	// holds: its time value.
 	a.Bind(more)
 	a.OpImm(Cmp, RDX, jitCmpConst("jitCmpDate"), false)
 	a.Jcc(CondNE, toString)
+	g.cmpHolderVals(sym, fail)
 	for _, m := range []struct {
 		c  int32
 		fn string
 	}{{sym, "toPrim"}, {val, "method"}} {
-		g.cmpHolder(m.c, fail)
-		a.Load(R8, RCX, 0)
+		a.LoadS32(R8, R11, m.c+off("propCache.idx"))
+		a.LoadIdx(R8, RCX, R8, 8, 0)
 		a.CmpMem(R8, R11, at+off("jitCmpOperand."+m.fn), true)
 		a.Jcc(CondNE, fail)
-		a.LoadU32(R8, RSI, offHdrAux32)
 	}
 	a.LoadU8(RDX, RSI, offHdrKind)
 	a.OpImm(Cmp, RDX, int32(ClassDate), false)
@@ -279,7 +284,6 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	a.Load(R8, RCX, 0)
 	a.CmpMem(R8, R11, off("jitCmpCache.valueOf"), true)
 	a.Jcc(CondNE, fail)
-	a.LoadU32(R8, RSI, offHdrAux32)
 	g.cmpHolder(str, fail)
 	a.Bind(call)
 	cont, leaf, getter, leafVal := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
@@ -306,14 +310,14 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 	// let go of it, or it is a symbol, which throws first.
 	a.Bind(prim)
 	notObj := a.NewLabel()
-	g.cmpObject(R9, RDX, R8, notObj)
+	g.cmpObject(R9, RDX, notObj)
 	a.Jmp(fail)
 	a.Bind(notObj)
 	g.cmpSymbol(R9, RDX, fail)
 	if i == 0 {
 		alone := a.NewLabel()
 		a.Load(RSI, RDI, abi.OffGoArgs+16)
-		g.cmpObject(RSI, RDX, R8, alone)
+		g.cmpObject(RSI, RDX, alone)
 		a.Jmp(fail)
 		a.Bind(alone)
 	}
@@ -365,14 +369,21 @@ func (g *nativeGen) cmpConvert(i int, fail Label) {
 // cmpHolder finds in RCX the address of the Value the object RSI has by
 // the cache at c past R11, the comparison's caches, a data property of its
 // own, a prototype's or two's of its layout's, or the holder's its chain's
-// cell names (propCache.holder); to fail where the cache is of another
-// shape than the object's, R8, or the chain has changed. It uses RDX, R8 and
-// R9.
+// cell names (propCache.holder); to fail where the chain has changed. The
+// object's shape is the cache's. It uses RDX, R8 and R9.
 func (g *nativeGen) cmpHolder(c int32, fail Label) {
+	a := g.a
+	g.cmpHolderVals(c, fail)
+	a.LoadS32(R8, R11, c+off("propCache.idx"))
+	a.LeaIdx(RCX, RCX, R8, 8, 0)
+}
+
+// cmpHolderVals is cmpHolder's first part: in RCX the values of the object
+// that holds what the cache at c finds.
+func (g *nativeGen) cmpHolderVals(c int32, fail Label) {
 	a := g.a
 	pc := func(f string) int32 { return c + off("propCache."+f) }
 	noCell, proto1, have := a.NewLabel(), a.NewLabel(), a.NewLabel()
-	g.cmpShapeIs(R8, R11, pc("shape"), R9, fail)
 	a.Load(R9, R11, pc("cell"))
 	a.Op(Test, R9, R9, true)
 	a.Jcc(CondE, noCell)
@@ -404,8 +415,6 @@ func (g *nativeGen) cmpHolder(c int32, fail Label) {
 	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondE, fail)
 	g.refToPtrCtx(R10, RCX, RCX, R8)
-	a.LoadS32(R8, R11, pc("idx"))
-	a.LeaIdx(RCX, RCX, R8, 8, 0)
 }
 
 // cmpLeafRoom goes on where a method the comparison answers with no frame

@@ -988,6 +988,13 @@ func (r *Runtime) recordJITSubstrings() {
 			r.jitPlainSet[s>>6] |= 1 << (s & 63)
 		}
 	}
+	for _, ctor := range r.collectionCtors {
+		if ctor != 0 {
+			// new Map() (jitNewPlain).
+			s := jitPlainSlot(uintptr(ctor))
+			r.jitPlainSet[s>>6] |= 1 << (s & 63)
+		}
+	}
 	for k, p := range [2]Object{r.proto.mapIter, r.proto.setIter} {
 		r.jitMapNexts[k] = 0
 		if p == 0 {

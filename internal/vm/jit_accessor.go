@@ -663,7 +663,14 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, fns []jitAccessor
 		k.holders = append(k.holders, fns[0].fn)
 	}
 	jitVerifyChainLayouts(&site)
-	return ssa.AccessorSite{Property: site, Function: uintptr(fns[0].fn), Setter: write}, true
+	return ssa.AccessorSite{Property: site, Function: uintptr(fns[0].fn), Setter: write, Leaf: !write && !jitAccessorSpread(fns) && fb.r.jitGetterLeaf(fns[0].fn)}, true
+}
+
+// jitGetterLeaf reports whether o, a getter, is a leaf native code calls
+// without a frame (jitLeafOp), one no memory meter refuses.
+func (r *Runtime) jitGetterLeaf(o Object) bool {
+	fd := r.objFn(o)
+	return fd != nil && fd.native != nil && !fd.bound && (fd.realm == nil || fd.realm == r.Realm) && fd.elemOp < elemNativeFirst && jitLeafOp(fd.elemOp)
 }
 
 // jitAccessorSpread reports whether a site that has met fns calls the

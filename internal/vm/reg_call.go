@@ -1246,6 +1246,12 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 				calls[site].unmade = r.extendsNative(o)
 			}
 		}
+		if argc == 0 && fd != nil && fd.native != nil && r.meter == nil {
+			// new Map(), which needs no frame.
+			if m := r.newCollection(o); m != 0 {
+				return Obj(m), nil
+			}
+		}
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
