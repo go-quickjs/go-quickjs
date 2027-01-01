@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -38,12 +39,20 @@ var PoisonSpills bool
 const poisonedSlots = 256
 
 // SpillPoison is the word that the code of number self has in spill slot i
-// before it writes the slot: a reference to a string in the last 8 KB of the
-// largest heap, where none begins. It is another code's or slot's seldom: a
-// frame's register that nothing has written holds what the stack held, which
-// may be such a word, and the code may copy it to a slot of its own.
+// before it writes the slot: a reference to an object, a string, a symbol or a
+// BigInt past heap.RefsEnd, where none is in a heap of any size, so that nothing
+// is kept for it. (A 32-bit system, where a reference is an address, has no JIT.)
+// No two slots of a runtime's code have one, up to 16,384 codes with code at
+// once: a frame's register that nothing has written holds what the stack held,
+// which is often such a word of another code's, and code entered where a function
+// goes on copies it to a slot of its own, which it has then written.
 func SpillPoison(self uint64, i int) uint64 {
-	return 0xfff9_0100_ffff_fc01 + (self*389+uint64(i))%997
+	return heap.TagObject + self>>12%4<<40 + uint64(heap.RefsEnd) + self%(1<<12)<<8 + uint64(i)
+}
+
+// IsSpillPoison reports whether word is SpillPoison's of any code's slot.
+func IsSpillPoison(word uint64) bool {
+	return word>>40-heap.TagObject>>40 < 4 && word<<24>>24 >= uint64(heap.RefsEnd)
 }
 
 // AllocationError is what a failed check of an allocation, or of a
@@ -225,7 +234,7 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 		panic(&AllocationError{fmt.Sprintf("%v: ", v) + fmt.Sprintf(format, args...)})
 	}
 	recs, written := cs.records[rg.lo:rg.hi], cs.out[rg.wlo:rg.whi]
-	if cs.shared != rg.shared {
+	if !c.sameShared(cs.shared, rg.shared) {
 		fail("the records of node %d decided shared, of %d now", rg.shared, cs.shared)
 	}
 	if len(cs.refRecs)+len(cs.restRecs) != len(recs) {
@@ -258,6 +267,20 @@ func (c *core) checkDecidedRecords(v *ssa.Value, s *ssa.FrameState, skipLo, skip
 	if k != len(written) {
 		fail("%d records written as decided, %d now", len(written), k)
 	}
+}
+
+// sameShared reports whether nodes a and b of the frame's CallTree, or 0 for
+// none, have the same records. They are one node, or two of the same nodes: a
+// call's is made anew where the call before it took others (callSharedNode).
+func (c *core) sameShared(a, b uint32) bool {
+	if a == b || a == 0 || b == 0 {
+		return a == b
+	}
+	list := func(off uint32) []uint32 {
+		t := c.exitTables().CallTree[off:]
+		return t[:1+t[0]>>1]
+	}
+	return slices.Equal(list(a), list(b))
 }
 
 // valueOf names value id for a failed check.
@@ -649,6 +672,133 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 	return iv, real, liveAt, liveInSpan, wanted
 }
 
+// mapCheck is what checkMap goes by from one place to the next: the references'
+// intervals and the keep cells' by where they begin, how many of each have been
+// met, and those met that have not ended.
+type mapCheck struct {
+	refs, keeps       []int32 // indexes in core's ivs and keepIvs
+	refsMet, keepsMet int
+	refsNow, keepsNow []int32
+	at                int
+}
+
+// newMapCheck lists c's intervals for a mapCheck.
+func (c *core) newMapCheck() *mapCheck {
+	k := &mapCheck{}
+	for i := range c.ivs {
+		if x := c.ivs[i].v; x != nil && (x.Type == ssa.Tagged || x.Type == ssa.Ptr && isRawHeapRef(x)) {
+			k.refs = append(k.refs, int32(i))
+		}
+	}
+	for i := range c.keepIvs {
+		k.keeps = append(k.keeps, int32(i))
+	}
+	slices.SortStableFunc(k.refs, func(a, b int32) int { return cmp.Compare(c.ivs[a].start, c.ivs[b].start) })
+	slices.SortStableFunc(k.keeps, func(a, b int32) int { return cmp.Compare(c.keepIvs[a].start, c.keepIvs[b].start) })
+	return k
+}
+
+// to has refsNow and keepsNow be the intervals that begin at p or before and end
+// at p or later, p no place before the last.
+func (k *mapCheck) to(c *core, p int) {
+	if p < k.at {
+		panic(fmt.Sprintf("mir: the map of place %d is checked after that of %d", p, k.at))
+	}
+	k.at = p
+	for ; k.refsMet < len(k.refs) && int(c.ivs[k.refs[k.refsMet]].start) <= p; k.refsMet++ {
+		k.refsNow = append(k.refsNow, k.refs[k.refsMet])
+	}
+	for ; k.keepsMet < len(k.keeps) && int(c.keepIvs[k.keeps[k.keepsMet]].start) <= p; k.keepsMet++ {
+		k.keepsNow = append(k.keepsNow, k.keeps[k.keepsMet])
+	}
+	k.refsNow = slices.DeleteFunc(k.refsNow, func(i int32) bool { return int(c.ivs[i].end) < p })
+	k.keepsNow = slices.DeleteFunc(k.keepsNow, func(i int32) bool { return int(c.keepIvs[i].end) < p })
+}
+
+// mapLooks is about how many looks at a value the checks of one compile's maps
+// may take.
+const mapLooks = 4 << 20
+
+// checksMap reports whether the map made now is checked: each, but in a
+// function whose calls times values are more than mapLooks. There one in so many
+// is, for checkMap looks at every value: of the 8,000 guards of
+// TestJITCompileLinear, whose maps take the compile itself no time, the checks
+// took most of its two minutes. What they alone find, a live value that a map
+// leaves out, shows in the smaller functions of the same shapes; a slot named
+// that nothing has written checkWays finds in a function of any size.
+func (c *core) checksMap() bool {
+	n := c.mapsMade
+	c.mapsMade++
+	return n%(1+len(c.cs.maps.walk.asks)*len(c.ivs)/mapLooks) == 0
+}
+
+// checkMap checks m, the map of what is live at place p, against one made by a
+// look at every reference and keep cell whose interval p is in, and notes what
+// it names, for checkMaps. The places come in their order (mapCheck): a look at
+// every interval there is, for each map, took a function of 20,000 statements 50
+// seconds to compile.
+func (c *core) checkMap(m *abi.SafepointBuilder, p int, atBlock, across bool) {
+	cur := c.blockAtPos(p)
+	var note *mapNote
+	if c.opts.PoisonSpills {
+		note = c.noteMap(cur, p)
+	}
+	maxStart, minEnd := int32(p-1), int32(p)
+	if across {
+		minEnd = int32(p + 1)
+	} else if atBlock {
+		maxStart = int32(p)
+	}
+	var want abi.SafepointBuilder
+	w := &c.cs.maps.walk
+	if w.check == nil {
+		w.check = c.newMapCheck()
+	}
+	w.check.to(c, p)
+	for _, i := range w.check.refsNow {
+		iv := &c.ivs[i]
+		x := iv.v
+		if int32(iv.start) > maxStart || int32(iv.end) < minEnd {
+			continue
+		}
+		at, by, ok := c.refAt(x)
+		if !ok || !c.wantedAt(x, cur, p, across) {
+			continue
+		}
+		switch raw := by == refRaw; {
+		case at >= slotsAt && raw:
+			want.SetRawSpill(int(at - slotsAt))
+		case at >= slotsAt:
+			want.SetSpillLive(int(at - slotsAt))
+		default:
+			want.RegMask |= 1 << at
+			if raw {
+				want.RawRefMask |= 1 << at
+			}
+		}
+		if note != nil {
+			note.ids = append(note.ids, int32(x.ID))
+			if at < slotsAt {
+				note.inReg = append(note.inReg, int32(x.ID))
+			}
+		}
+	}
+	if c.wantedRef != nil {
+		c.checkSafepoint(&want, p, across)
+	}
+	for _, i := range w.check.keepsNow {
+		if ki := &c.keepIvs[i]; ki.start < int32(p) && ki.end >= int32(p) {
+			want.SetSpillLive(c.spills + int(ki.spill))
+		}
+	}
+	m.Trim()
+	want.Trim()
+	if m.RegMask != want.RegMask || m.RawRefMask != want.RawRefMask || m.SpillMask != want.SpillMask || m.RawSpillMask != want.RawSpillMask ||
+		!slices.Equal(m.SpillWords, want.SpillWords) || !slices.Equal(m.RawSpillWords, want.RawSpillWords) {
+		panic(&AllocationError{fmt.Sprintf("the map of what is live at %d (at the block %v, past it %v) of %v is %+v, want %+v", p, atBlock, across, cur, *m, want)})
+	}
+}
+
 // checkSafepoint checks m, the map made of place p, against one made value by
 // value from the reference's liveness (refIntervals): each reference in a
 // location that is read at p or later (past it where past is set) is named,
@@ -693,6 +843,30 @@ func (c *core) checkSafepoint(m *abi.SafepointBuilder, p int, past bool) {
 	}
 	if m.Trim(); !m.SameMap(&want) {
 		panic(&AllocationError{fmt.Sprintf("the map of what is live at %d of %v is %+v, want %+v", p, c.blockAtPos(p), *m, want)})
+	}
+}
+
+// checks reports whether the compile is one of the tests', or of a run that is
+// to find a miscompile where it is made.
+func (c *core) checks() bool { return c.opts.CheckAllocations || c.opts.PoisonSpills }
+
+// checkPlaced panics, in a compile that checks, if a call of Go is laid at no
+// place (safePos): past the blocks only a cold path has one, its own (runCold,
+// addColdFunc). Without the checks finishCalls refuses the compile, the call
+// having no map.
+func (c *core) checkPlaced() {
+	if c.safePos < 0 && c.checks() {
+		panic(&AllocationError{"a call of Go is laid at no place of the function's"})
+	}
+}
+
+// checkUnmapped panics, in a compile that checks, if op, an operation that Go is
+// called for with no map of what is live (callGo), is another than those that run
+// nothing which collects: they fill a pool and make an object of two values, and
+// an allocation does not collect.
+func (c *core) checkUnmapped(op uint64) {
+	if o := ssa.GoOp(op & 0xff); o != ssa.GoRefill && o != ssa.GoIterResult && c.checks() {
+		panic(&AllocationError{fmt.Sprintf("a call of Go, operation %d, is laid with no map, and may collect", o)})
 	}
 }
 

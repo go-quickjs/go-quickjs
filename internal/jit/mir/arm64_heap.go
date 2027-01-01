@@ -577,7 +577,7 @@ func (c *a64Compiler) heapElemRangeBarrier(storeRef arm64.Reg, startOff, endOff 
 	c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
 	c.a.BCond(arm64.EQ, remember)
 	c.a.Bind(done)
-	c.cold = append(c.cold, func() {
+	c.addColdFunc(func() {
 		c.a.Bind(carded)
 		// Carded: skip only if young (ColorMask == 0).
 		c.a.TstImm(a64B, 3, false)
@@ -625,7 +625,7 @@ func (c *a64Compiler) heapBigUnbox(v *ssa.Value, guard a64Guard) {
 	c.a.ShiftImm(arm64.Asr, a64A, a64A, 14, true)
 	c.a.Bind(done)
 	c.setG(v, a64A)
-	c.cold = append(c.cold, func() {
+	c.addColdFunc(func() {
 		c.a.Bind(heapLbl)
 		w := c.gpr(x, a64A)
 		c.heapCmpTag(w, a64B, c.enc.TagHeapBigInt)
@@ -668,7 +668,7 @@ func (c *a64Compiler) heapBigUnboxU64(v *ssa.Value, guard a64Guard) {
 	guard.jump(arm64.MI)
 	c.a.Bind(done)
 	c.setG(v, a64A)
-	c.cold = append(c.cold, func() {
+	c.addColdFunc(func() {
 		c.a.Bind(heapLbl)
 		w := c.gpr(x, a64A)
 		c.heapCmpTag(w, a64B, c.enc.TagHeapBigInt)
@@ -698,7 +698,7 @@ func (c *a64Compiler) heapBigLow(v *ssa.Value, guard a64Guard) {
 	c.a.ShiftImm(arm64.Asr, a64A, a64A, 14, true)
 	c.a.Bind(done)
 	c.setG(v, a64A)
-	c.cold = append(c.cold, func() {
+	c.addColdFunc(func() {
 		c.a.Bind(heapLbl)
 		w := c.gpr(x, a64A)
 		c.heapCmpTag(w, a64B, c.enc.TagHeapBigInt)
@@ -772,7 +772,7 @@ func (c *a64Compiler) heapBigBoxAt(v *ssa.Value, inline, setLoc bool) {
 		c.a.Bind(done)
 	} else {
 		c.a.Bind(done)
-		c.cold = append(c.cold, emitSlow)
+		c.addColdFunc(emitSlow)
 	}
 	if setLoc {
 		c.setG(v, a64A)

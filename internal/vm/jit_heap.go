@@ -1194,7 +1194,7 @@ func traceJITContext(r *Runtime, v *heap.Visitor, c *abi.Context) {
 						// reference, is such a copy: they have it in a register
 						// that code they enter saves before it writes it.
 						ref := heap.Ref(uint32(word))
-						r.checkMapped(c, "register", n, word, heap.Value(word).IsHeapRef() && ref != 0 && ref < refsEnd, ref)
+						r.checkMapped(c, "register", n, word, heap.Value(word).IsHeapRef() && ref != 0 && !mir.IsSpillPoison(word), ref)
 						v.VisitLoose(heap.Value(word))
 					}
 				}
@@ -1226,10 +1226,6 @@ func (r *Runtime) visitUntagged(v *heap.Visitor, c *abi.Context, m *abi.Safepoin
 		v.VisitRef(ref)
 	}
 }
-
-// refsEnd is past the last reference to an object there can be: the largest
-// heap's last 8 KB are of a large object, which begins before them.
-const refsEnd = heap.Ref(heap.MaxCageBytes>>3 - 1<<10)
 
 // checkMapped fails, in a heap that checks (heap.Checks' Poison), where word,
 // what a safepoint's map says holds a reference, ref -- slot n of what, of

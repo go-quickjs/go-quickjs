@@ -404,12 +404,14 @@ func (c *a64Compiler) c2Mark() {
 		return
 	}
 	c.c2St = st
+	c.takeWays()
 	if len(c.c2Binds) != 0 {
 		c.c2TagBinds(was)
 	}
 	c.c2Line = append(c.c2Line, c2Mark{int32(c.a.Len()), st})
 	if st < 0 {
 		c.a.Binds, c.a.Leaves, c.a.Branches = nil, nil, nil
+		c.ownWays()
 	} else {
 		c.a.Binds, c.a.Leaves, c.a.Branches = &c.c2Binds, &c.c2Leaves, &c.c2Jumps
 	}

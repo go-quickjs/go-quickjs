@@ -1,7 +1,6 @@
 package mir
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -16,9 +15,10 @@ type mapTable struct {
 	m    abi.SafepointBuilder
 	head []int32
 	made []madeMap
-	live []int32 // eachRefIv's
 	uses []int32 // sortUses'
 	keys []uint64
+
+	walk mapWalk
 }
 
 type madeMap struct {
@@ -32,10 +32,11 @@ func (t *mapTable) release() {
 	clear(t.head)
 	clear(t.made)
 	t.made = t.made[:0]
+	t.walk.release()
 }
 
 func (t *mapTable) bytes() int {
-	return capBytes(t.m.SpillWords) + capBytes(t.m.RawSpillWords) + capBytes(t.head) + capBytes(t.made) + capBytes(t.live) + capBytes(t.uses) + capBytes(t.keys)
+	return capBytes(t.m.SpillWords) + capBytes(t.m.RawSpillWords) + capBytes(t.head) + capBytes(t.made) + capBytes(t.uses) + capBytes(t.keys) + t.walk.bytes()
 }
 
 // newMap is an empty map to make, good until the next is made.
@@ -46,28 +47,18 @@ func (c *core) newMap() *abi.SafepointBuilder {
 }
 
 // keepMap returns the map that the code keeps for m, which newMap gave: one
-// like it that another call has, or a copy; nil for nil.
+// like it that another call has, or a copy.
 func (c *core) keepMap(m *abi.SafepointBuilder) *abi.SafepointMap {
-	kept, _ := c.keepMapAt(m)
-	return kept
-}
-
-// keepMapAt is keepMap, with -1 for the shared EmptySafepoint, 1 plus the
-// map's index in the table for a non-empty map, or 0 for nil.
-func (c *core) keepMapAt(m *abi.SafepointBuilder) (*abi.SafepointMap, int32) {
-	if m == nil {
-		return nil, 0
-	}
 	m.Trim()
 	if m.Empty() {
-		return &abi.EmptySafepoint, -1
+		return &abi.EmptySafepoint
 	}
 	t := &c.cs.maps
 	h := mapHash(m)
 	if len(t.head) != 0 {
 		for i := t.head[h&uint64(len(t.head)-1)]; i != 0; i = t.made[i-1].next {
 			if e := &t.made[i-1]; e.hash == h && m.SameMap(e.m) {
-				return e.m, i
+				return e.m
 			}
 		}
 	}
@@ -95,85 +86,7 @@ func (c *core) keepMapAt(m *abi.SafepointBuilder) (*abi.SafepointMap, int32) {
 	} else {
 		t.chain(len(t.made) - 1)
 	}
-	return kept, int32(len(t.made))
-}
-
-// placesKept is how many places at most mapAt hashes when direct indexing is
-// skipped for very large functions.
-const placesKept = 512
-
-// placesDirect is the place count up to which mapAt direct-indexes placeMaps
-// so cold stubs do not collide and re-sweep refIvs.
-const placesDirect = 4096
-
-// mapAt is the map of the calls made at place p, make's, kept: the one made for
-// the last such call, as an operation's calls come one after another, its cold
-// ones after all the code. Of the calls that save the registers which live past
-// them (saves) it is another than of those whose routine does.
-func (c *core) mapAt(p int, saves bool, make func() *abi.SafepointBuilder) *abi.SafepointMap {
-	if p < 0 || p >= c.places {
-		return c.keepMap(make())
-	}
-	if c.places <= placesDirect {
-		if c.placeMaps == nil {
-			c.placeMaps = c.int32s(2 * c.places)
-		}
-		slot := 2 * p
-		if saves {
-			slot++
-		}
-		if k := c.placeMaps[slot]; k != 0 {
-			m := &abi.EmptySafepoint
-			if k > 0 {
-				m = c.cs.maps.made[k-1].m
-			}
-			if c.opts.PoisonSpills {
-				if again := make(); again == nil {
-					panic(&AllocationError{fmt.Sprintf("a call at %d has no map, where one before it has", p)})
-				} else if again.Trim(); !again.SameMap(m) {
-					panic(&AllocationError{fmt.Sprintf("the maps of two calls at %d are %+v and %+v", p, *m, *again)})
-				}
-			}
-			return m
-		}
-		m, k := c.keepMapAt(make())
-		if m != nil {
-			c.placeMaps[slot] = k
-		}
-		return m
-	}
-	if c.placeMaps == nil {
-		n := 16
-		for n < c.places && n < placesKept {
-			n *= 2
-		}
-		c.placeMaps = c.int32s(4 * n)
-	}
-	key := int32(2*p + 1)
-	if saves {
-		key++
-	}
-	i := int(key) & (len(c.placeMaps)/2 - 1)
-	at := c.placeMaps[2*i : 2*i+2]
-	if at[0] == key {
-		m := &abi.EmptySafepoint
-		if at[1] > 0 {
-			m = c.cs.maps.made[at[1]-1].m
-		}
-		if c.opts.PoisonSpills {
-			if again := make(); again == nil {
-				panic(&AllocationError{fmt.Sprintf("a call at %d has no map, where one before it has", p)})
-			} else if again.Trim(); !again.SameMap(m) {
-				panic(&AllocationError{fmt.Sprintf("the maps of two calls at %d are %+v and %+v", p, *m, *again)})
-			}
-		}
-		return m
-	}
-	m, k := c.keepMapAt(make())
-	if m != nil {
-		at[0], at[1] = key, k
-	}
-	return m
+	return kept
 }
 
 // ownPackedWords packs spill and raw overflow words into c.mapWords as
@@ -218,6 +131,34 @@ func mapHash(m *abi.SafepointBuilder) uint64 {
 // wantedWalk is how many of a value's uses in other blocks wantedAt looks at
 // before it has them all sorted.
 const wantedWalk = 8
+
+// lastUse is the last place in block b, not its own, that uses value id. A few
+// uses are looked through; past them, the value's are sorted once.
+func (c *core) lastUse(id, b int) int32 {
+	sc := &c.sc
+	if c.usesAt == nil || c.usesAt[id] == 0 {
+		n, last := 0, int32(-1)
+		u := sc.rec[id].xhead
+		for ; u != 0 && n < wantedWalk; u = sc.xuses[u-1].next {
+			n++
+			if use := &sc.xuses[u-1]; use.bid == int32(b) {
+				last = max(last, use.at)
+			}
+		}
+		c.steps += n
+		if u == 0 {
+			return last
+		}
+		c.sortUses(id)
+	}
+	uses := c.cs.maps.uses[c.usesAt[id]-1:]
+	n := int(uses[0])
+	c.steps++
+	if i, ok := slices.BinarySearch(uses[1:1+n], int32(b)); ok {
+		return uses[1+n+i]
+	}
+	return -1
+}
 
 // usedPast reports whether value id is used in block b, not its own, at place
 // at or later. A few uses are looked through; past them, the value's are sorted

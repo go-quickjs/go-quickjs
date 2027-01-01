@@ -502,6 +502,7 @@ func (c *compiler) c2Mark() {
 		return
 	}
 	c.c2St = st
+	c.takeWays()
 	if len(c.c2Binds) != 0 {
 		c.c2TagBinds(was)
 	}
@@ -511,6 +512,7 @@ func (c *compiler) c2Mark() {
 	// neither there.
 	if st < 0 {
 		c.a.Binds, c.a.Leaves, c.a.JumpLog = nil, nil, nil
+		c.ownWays()
 	} else {
 		c.a.Binds, c.a.Leaves, c.a.JumpLog = &c.c2Binds, &c.c2Leaves, &c.c2Jumps
 	}

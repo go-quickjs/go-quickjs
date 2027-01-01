@@ -156,6 +156,9 @@ type Asm struct {
 	Binds    *[]Label
 	Leaves   *[]int32
 	Branches *[]Jump
+	// Addrs, where set, has each label whose address the code takes (Adr,
+	// AdrJump) appended, with where that starts.
+	Addrs *[]Jump
 }
 
 // Jump is a branch to label L, which starts at byte At.
@@ -174,6 +177,10 @@ func (a *Asm) Jumps(fn func(at int, l Label)) {
 		fn(int(j.At), j.L)
 	}
 }
+
+// Always reports whether the branch that starts at at, as Branches has it, is
+// one without a condition.
+func (a *Asm) Always(at int) bool { return a.buf[at/4]>>26 == 0x05 }
 
 // leave notes a jump through a register, or a return (Leaves).
 func (a *Asm) leave() {
@@ -244,7 +251,7 @@ func (a *Asm) Reset() {
 	a.tableOf, a.tableRefs, a.tableBytes = a.tableOf[:0], a.tableRefs[:0], a.tableBytes[:0]
 	a.tableOrder = a.tableOrder[:0]
 	a.veneerGen, a.veneerLab, a.veneerEpoch = a.veneerGen[:0], a.veneerLab[:0], 0
-	a.Binds, a.Leaves, a.Branches = nil, nil, nil
+	a.Binds, a.Leaves, a.Branches, a.Addrs = nil, nil, nil, nil
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -1733,11 +1740,24 @@ func (a *Asm) Br(r Reg) {
 
 // Adr is dst = l's address. A label bound ahead must be in reach, unless
 // it is a Table's.
-func (a *Asm) Adr(dst Reg, l Label) { a.branch(0x10000000|uint32(dst), l, fixAdr) }
+func (a *Asm) Adr(dst Reg, l Label) {
+	a.addr(l)
+	a.branch(0x10000000|uint32(dst), l, fixAdr)
+}
+
+// addr notes that the code takes l's address (Addrs).
+func (a *Asm) addr(l Label) {
+	if a.Addrs != nil {
+		*a.Addrs = append(*a.Addrs, Jump{int32(a.Len()), l})
+	}
+}
 
 // AdrJump is dst = an address that goes on at l when jumped to (Br): l's
 // own, or in code longer than an ADR reaches, a veneer's, a B to l.
-func (a *Asm) AdrJump(dst Reg, l Label) { a.branch(0x10000000|uint32(dst), l, fixAdrJump) }
+func (a *Asm) AdrJump(dst Reg, l Label) {
+	a.addr(l)
+	a.branch(0x10000000|uint32(dst), l, fixAdrJump)
+}
 
 // Fjcvtzs converts a double to the low 32 bits of its truncated integer
 // as JavaScript's ToInt32, including zero for nonfinite inputs (FEAT_JSCVT).

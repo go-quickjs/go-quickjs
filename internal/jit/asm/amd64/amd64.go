@@ -145,6 +145,9 @@ type Asm struct {
 	Binds   *[]Label
 	Leaves  *[]int32
 	JumpLog *[]Jump
+	// AddrLog, where set, has each label whose address the code takes
+	// (LeaLabel) appended, with where that starts.
+	AddrLog *[]Jump
 }
 
 // Jump is a jump to a label that JumpLog noted: where its instruction
@@ -162,6 +165,10 @@ type Jump struct {
 func (a *Asm) branch(at int, l Label) {
 	*a.JumpLog = append(*a.JumpLog, Jump{int32(at), l})
 }
+
+// Always reports whether the jump that starts at at, as JumpLog has it, is one
+// without a condition.
+func (a *Asm) Always(at int) bool { return a.buf[at] == 0xE9 || a.buf[at] == 0xEB }
 
 // leave notes a jump through a register or memory, or a return (Leaves).
 func (a *Asm) leave() {
@@ -268,7 +275,7 @@ func (a *Asm) Reset() {
 	a.padJCCLoop, a.padded = false, false
 	a.padJCCFixups = 0
 	a.fuseStart, a.fuseEnd = 0, -1
-	a.Binds, a.Leaves, a.JumpLog = nil, nil, nil
+	a.Binds, a.Leaves, a.JumpLog, a.AddrLog = nil, nil, nil, nil
 }
 
 // Reserve makes room, where there is less, for code of n bytes, labels
@@ -1628,6 +1635,9 @@ func (a *Asm) LeaLabel(dst Reg, l Label) {
 	b := a.room()
 	b[0], b[1], b[2] = 0x48|byte(dst&8)>>1, 0x8D, byte(dst&7)<<3|5
 	n := len(a.buf)
+	if a.AddrLog != nil {
+		*a.AddrLog = append(*a.AddrLog, Jump{int32(n), l})
+	}
 	if a.Sized {
 		if p := int(a.labels[l].pos); p >= 0 {
 			binary.LittleEndian.PutUint32(b[3:], uint32(int32(p-(n+7))))

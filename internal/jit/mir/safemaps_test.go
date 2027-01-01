@@ -1,7 +1,9 @@
 package mir
 
 import (
+	"math/bits"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -54,9 +56,6 @@ func TestKeepMap(t *testing.T) {
 			}
 		}
 	}
-	if c.keepMap(nil) != nil {
-		t.Error("no map is kept as one")
-	}
 	e1 := c.keepMap(c.newMap())
 	e2 := c.keepMap(c.newMap())
 	if e1 != &abi.EmptySafepoint || e2 != &abi.EmptySafepoint {
@@ -101,53 +100,82 @@ func TestUsedPast(t *testing.T) {
 			if got, want := c.usedPast(id, b, at), walk(id, b, at); got != want {
 				t.Fatalf("value %d is read in block %d at %d or later: %v, want %v", id, b, at, got, want)
 			}
+			last := int32(-1)
+			for u := sc.rec[id].xhead; u != 0; u = sc.xuses[u-1].next {
+				if use := &sc.xuses[u-1]; use.bid == int32(b) {
+					last = max(last, use.at)
+				}
+			}
+			asked++
+			if got := c.lastUse(id, b); got != last {
+				t.Fatalf("value %d is read last in block %d at %d, want %d", id, b, got, last)
+			}
 		}
 	}
+	// lastUse is asked of each value first, and sorts it once.
 	if most := (wantedWalk+1)*asked + len(sc.xuses); c.steps > most {
 		t.Errorf("%d steps for %d questions, want %d at most", c.steps, asked, most)
 	}
 }
 
-// TestEachRefIv compares eachRefIv with a look at every interval, for places
-// that go up and at times back, as those of a function's code, its deferred
-// blocks and its cold code do, and holds its steps to a few a place.
-func TestEachRefIv(t *testing.T) {
+// TestMapWalk: at each tick with a call, the live references of a walk are those
+// that began by then and have not ended, however many share a location, and one
+// that no call is asked for in is noted nowhere.
+func TestMapWalk(t *testing.T) {
 	t.Parallel()
-	const places, n = 5000, 4000
-	c := &core{cs: &callScratch{}}
+	const ticks, locs, n = 3000, 200, 2000
 	rng := rand.New(rand.NewSource(1))
-	for i := range n {
-		start := i * places / n
-		c.refIvs = append(c.refIvs, refIv{id: int32(i), start: int32(start), end: int32(start + rng.Intn(1+rng.Intn(60)))})
-	}
-	c.sweepMaps()
-	asked, back := 0, 0
-	for p := 0; p < places; p += rng.Intn(3) {
-		if rng.Intn(100) == 0 {
-			p, back = rng.Intn(p+1), back+1
-			if back > 40 {
-				break
-			}
-		}
-		maxStart, minEnd := int32(p-rng.Intn(2)), int32(p+rng.Intn(2))
-		got := map[int32]bool{}
-		c.eachRefIv(int32(p), maxStart, minEnd, func(ri *refIv) {
-			if got[ri.id] {
-				t.Fatalf("interval %d is met twice at %d", ri.id, p)
-			}
-			got[ri.id] = true
-		})
-		asked++
-		for i := range c.refIvs {
-			if ri := &c.refIvs[i]; got[ri.id] != (ri.start <= maxStart && ri.end >= minEnd) {
-				t.Fatalf("at %d, of what begins at %d and ends at %d or later, interval %d of %d to %d is met: %v", p, maxStart, minEnd, i, ri.start, ri.end, got[ri.id])
-			}
+	var w mapWalk
+	w.marks, w.ranks = make(valueSet, ticks/64+1), make([]int32, ticks/64+1)
+	var asked []int32
+	for tick := range int32(ticks) {
+		if rng.Intn(40) == 0 {
+			w.marks.add(int(tick))
+			asked = append(asked, tick)
 		}
 	}
-	if !c.refTree || c.sweeps == asked {
-		t.Errorf("the tree was made: %v, and the sweep begun again: %v; want both", c.refTree, c.sweeps != asked)
+	for i := range w.marks[1:] {
+		w.ranks[i+1] = w.ranks[i] + int32(bits.OnesCount64(w.marks[i]))
 	}
-	if most := (sweepBack+1)*asked + n; c.steps > most {
-		t.Errorf("%d steps for %d places, want %d at most", c.steps, asked, most)
+	w.first = make([]int32, len(asked)+1)
+	type life struct{ at, by, on, off int32 }
+	var lives []life
+	noted := 0
+	for range n {
+		on := int32(rng.Intn(ticks))
+		l := life{int32(rng.Intn(locs)), refTagged, on, min(ticks-1, on+int32(rng.Intn(1+rng.Intn(200))))}
+		if rng.Intn(4) == 0 {
+			l.by = refRaw
+		}
+		lives = append(lives, l)
+		w.lives(l.at, l.by, l.on, l.off)
+		if slices.ContainsFunc(asked, func(tick int32) bool { return l.on <= tick && tick < l.off }) {
+			noted += 2
+		}
+	}
+	if len(w.changes) != noted || noted == 0 || noted == 2*n {
+		t.Errorf("%d changes noted for %d references, want %d", len(w.changes), n, noted)
+	}
+	words := (locs + 63) / 64
+	w.refs, w.live, w.raw = cleared(w.refs, locs), cleared(w.live, words), cleared(w.raw, words)
+	for r, tick := range asked {
+		if got := w.rank(tick); got != int32(r) {
+			t.Fatalf("the rank of tick %d is %d, want %d", tick, got, r)
+		}
+		for x := w.first[r]; x != 0; x = w.changes[x-1].next {
+			w.change(&w.changes[x-1])
+		}
+		live, raw := make([]uint64, words), make([]uint64, words)
+		for _, l := range lives {
+			if l.on <= tick && tick < l.off {
+				live[l.at/64] |= 1 << (l.at % 64)
+				if l.by == refRaw {
+					raw[l.at/64] |= 1 << (l.at % 64)
+				}
+			}
+		}
+		if !slices.Equal(w.live, live) || !slices.Equal(w.raw, raw) {
+			t.Fatalf("at tick %d: live %x, without a tag %x; want %x, %x", tick, w.live, w.raw, live, raw)
+		}
 	}
 }

@@ -31,6 +31,8 @@ type core struct {
 	enc abi.Encoding
 	// opts are the switches the compile runs with (Options).
 	opts Options
+	// ways is what checkWays checks, in a compile that checks (checks), or nil.
+	ways *wayLog
 	// noElements says the code left out a check of the realm's array
 	// prototypes for elements (noElementsDep): Code's NoElements.
 	noElements bool
@@ -231,31 +233,15 @@ type core struct {
 	bstart      []int
 	safePos     int
 	safeAtBlock bool
-	// refIvs is a start-sorted implicit interval tree of live-tracked
-	// engine-heap reference intervals (Tagged and raw-Ref Ptr) with
-	// non-lazy locations, built lazily on first safepoint query so
-	// safepointAtMode scales linearly with live values rather than total values.
-	refIvs      []refIv
-	refIvsBuilt bool
-	// The calls are laid with their places mostly going up, those of the
-	// code, of its deferred blocks and of the cold code: of refIvs, the first
-	// swept have begun by place sweptTo, and the table's live are those of
-	// them that have not ended; sweeps is how many places were asked for
-	// since it began at the first. refTree is set once refIvs is a tree too.
-	swept, sweeps int
-	sweptTo       int32
-	refTree       bool
-	// keepIvs is such a tree of the keep cells, each entry a stretch
-	// that cell spill's word is read in (colorKeeps).
+	// keepIvs are the stretches that the keep cells' words are read in, each
+	// of cell spill, in the order they begin (colorKeeps).
 	keepIvs []keepIv
-	// placeMaps has the maps of the calls made at the last places asked for,
-	// of places, the most there are (mapAt): in pairs, a place's number and
-	// 1 plus the map's index in the table. mapBlock is where in order
+	// places is the most places there are, and mapBlock where in order
 	// blockAtPos found the last place's block.
-	placeMaps        []int32
 	places, mapBlock int
 	// mapNotes is what each map made names, for checkMaps.
 	mapNotes []mapNote
+	mapsMade int // the maps made, for checksMap
 	// wantedRef is wantedAt found by other means, while the allocations are
 	// checked (refIntervals), which each map is made again by.
 	wantedRef func(x *ssa.Value, p int, past bool) bool
@@ -3424,10 +3410,9 @@ func (c *core) allocate() error {
 	iv := c.intervalList(nv)
 	c.ivs = iv
 	c.vpos, c.bstart = pos, start
-	c.refIvs, c.refIvsBuilt, c.mapNotes, c.wantedRef = nil, false, nil, nil
-	c.sweepMaps()
-	c.refTree, c.usesAt, c.cs.maps.uses = false, nil, c.cs.maps.uses[:0]
-	c.keepIvs, c.placeMaps, c.mapBlock = nil, nil, 0
+	c.mapNotes, c.mapsMade, c.wantedRef = nil, 0, nil
+	c.usesAt, c.cs.maps.uses = nil, c.cs.maps.uses[:0]
+	c.keepIvs, c.mapBlock = nil, 0
 	count, most := 0, 0
 	inOrder := c.bools(nb)
 	wantHome := c.f.ParamsHome && c.f.Kinds == nil && !c.f.GenEntry && c.f.Params > 2
@@ -3471,7 +3456,7 @@ func (c *core) allocate() error {
 				r.slot |= slotFloat
 			}
 		}
-		end[b.ID] = count
+		end[b.ID] = count // endPos
 		c.places = count + 1
 		count++
 	}
@@ -5301,7 +5286,7 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 		live = pushLeast(live, uint64(uint32(hi[k]))<<32|at)
 	}
 	// When each cell holds a word that is read, for the maps of the calls
-	// (safepointAtMode).
+	// (keepChanges).
 	for i := range c.keepIvs {
 		c.keepIvs[i].spill = phys[c.keepIvs[i].spill]
 	}
@@ -5315,7 +5300,6 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	if !keepSorted {
 		slices.SortFunc(c.keepIvs, func(a, b keepIv) int { return cmp.Compare(a.start, b.start) })
 	}
-	buildKeepTree(c.keepIvs, 0, len(c.keepIvs))
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])
 	}
@@ -8210,28 +8194,8 @@ func (c *core) callState(v *ssa.Value, s *ssa.FrameState, skipLo, skipHi, window
 		c.exitInlineLast = -1
 	}
 	c.calls = append(c.calls, st)
-	// What lives past the call, and what its records are read from, which Go
-	// makes the caller's frame of while the callee runs or as it returns.
-	m := c.savesMap(v)
-	live := func(rec *abi.CallRecord) {
-		switch rec.Num.Kind {
-		case abi.ExitSpill:
-			m.SetSpillLive(int(rec.Num.N))
-		case abi.ExitObjectSpill:
-			m.SetRawSpill(int(rec.Num.N))
-		case abi.ExitKeepWord:
-			m.SetSpillLive(int(rec.Num.N) - c.spillBase())
-		}
-	}
-	if m != nil {
-		for i := range st.Records {
-			live(&st.Records[i])
-		}
-		if st.Shared != 0 {
-			st.Frame.EachCall(st.Shared, live)
-		}
-		st.Safepoint = c.keepMap(m)
-	}
+	// What lives past the call, and what its records are read from.
+	c.askSaves(&st.Safepoint, v, st)
 	c.exitView = was
 	return st, cs.out[rg.wlo:rg.whi:rg.whi]
 }
@@ -8694,6 +8658,27 @@ func isRawHeapRef(v *ssa.Value) bool {
 	return false
 }
 
+// coldEntry is a cold path (addCold, addColdFunc): one that is a closure, with
+// the place it was appended at and what exitView was there, or, where fn is nil,
+// the next of the emitter's items.
+type coldEntry struct {
+	fn            func()
+	pos           int32
+	atBlock, view bool
+}
+
+// lay emits p, a closure, as at its place.
+func (c *core) lay(p coldEntry) {
+	pos, atBlock, view := c.safePos, c.safeAtBlock, c.exitView
+	c.safePos, c.safeAtBlock, c.exitView = int(p.pos), p.atBlock, p.view
+	p.fn()
+	c.safePos, c.safeAtBlock, c.exitView = pos, atBlock, view
+}
+
+// endPos is the place past the values of block b, where its control is read, and
+// its edges start.
+func (c *core) endPos(b *ssa.Block) int { return c.bstart[b.ID] + 1 + len(b.Values) }
+
 // blockAtPos returns the SSA block containing linear-scan position p, or nil.
 func (c *core) blockAtPos(p int) *ssa.Block {
 	if p < 0 || len(c.order) == 0 || len(c.bstart) == 0 {
@@ -8717,307 +8702,10 @@ func (c *core) blockAtPos(p int) *ssa.Block {
 	return c.order[lo]
 }
 
-// safepointAt builds the SafepointMap of live engine-heap references (tagged
-// Values and raw 32-bit Refs) in registers and spill slots at linear-scan
-// position p. When atBlock is true (block entry / back-edge poll), values
-// starting at p (phis) are included; otherwise only values defined strictly
-// before p and live through p are included.
-func (c *core) safepointAt(p int, atBlock bool) *abi.SafepointMap {
-	if atBlock {
-		return c.keepMap(c.safepointAtMode(p, true, false))
-	}
-	return c.mapAt(p, false, func() *abi.SafepointBuilder { return c.safepointAtMode(p, false, false) })
-}
-
-// keepIv is an entry in core.keepIvs's start-sorted implicit interval tree.
+// keepIv is a stretch, from place start to end, that keep cell spill's word is
+// read in.
 type keepIv struct {
-	start  int32
-	end    int32
-	subMax int32
-	spill  int32
-}
-
-// buildKeepTree fills subMax for the implicit binary search tree over a[lo:hi].
-func buildKeepTree(a []keepIv, lo, hi int) int32 {
-	if lo >= hi {
-		return -1
-	}
-	mid := lo + (hi-lo)/2
-	m := a[mid].end
-	if l := buildKeepTree(a, lo, mid); l > m {
-		m = l
-	}
-	if r := buildKeepTree(a, mid+1, hi); r > m {
-		m = r
-	}
-	a[mid].subMax = m
-	return m
-}
-
-// queryKeepTree calls fn for every entry in a[lo:hi] with start <= maxStart and
-// end >= minEnd.
-func queryKeepTree(a []keepIv, lo, hi int, maxStart, minEnd int32, fn func(*keepIv)) {
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if a[mid].subMax < minEnd {
-			return
-		}
-		if a[mid].start <= maxStart {
-			if a[mid].end >= minEnd {
-				fn(&a[mid])
-			}
-			queryKeepTree(a, lo, mid, maxStart, minEnd, fn)
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-}
-
-// refIv is an entry in core.refIvs's start-sorted implicit interval tree.
-// Kept pointer-free (storing v.ID instead of *ssa.Value) so it lives in the
-// workspace arena with zero Go heap allocation during warm compiles.
-type refIv struct {
-	id     int32
-	start  int32
-	end    int32
-	subMax int32
-	spill  int32
-	reg    int16
-	isRaw  bool
-}
-
-// buildRefTree fills subMax for the implicit binary search tree over a[lo:hi].
-func buildRefTree(a []refIv, lo, hi int) int32 {
-	if lo >= hi {
-		return -1
-	}
-	mid := lo + (hi-lo)/2
-	m := a[mid].end
-	if l := buildRefTree(a, lo, mid); l > m {
-		m = l
-	}
-	if r := buildRefTree(a, mid+1, hi); r > m {
-		m = r
-	}
-	a[mid].subMax = m
-	return m
-}
-
-// queryRefTree calls fn for every entry in a[lo:hi] with start <= maxStart and
-// end >= minEnd.
-func queryRefTree(a []refIv, lo, hi int, maxStart, minEnd int32, fn func(*refIv)) {
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if a[mid].subMax < minEnd {
-			return
-		}
-		if a[mid].start <= maxStart {
-			if a[mid].end >= minEnd {
-				fn(&a[mid])
-			}
-			queryRefTree(a, lo, mid, maxStart, minEnd, fn)
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
-	}
-}
-
-// sweepMaps has the calls' places go up from the first again (eachRefIv).
-func (c *core) sweepMaps() {
-	c.swept, c.sweeps, c.sweptTo, c.cs.maps.live = 0, 0, -1, c.cs.maps.live[:0]
-}
-
-// sweepBack is how many entries a place asked for has paid to go by again, once
-// the places go back: fewer, and the place is looked up in the tree.
-const sweepBack = 16
-
-// eachRefIv calls fn for every entry of refIvs that begins at maxStart, p or the
-// place before, or earlier, and ends at minEnd, p or the place past it, or later.
-func (c *core) eachRefIv(p, maxStart, minEnd int32, fn func(*refIv)) {
-	ivs := c.refIvs
-	if p < c.sweptTo && c.swept <= sweepBack*c.sweeps {
-		c.sweepMaps()
-	}
-	c.sweeps++
-	if p < c.sweptTo {
-		if !c.refTree {
-			buildRefTree(ivs, 0, len(ivs))
-			c.refTree = true
-		}
-		queryRefTree(ivs, 0, len(ivs), maxStart, minEnd, fn)
-		return
-	}
-	live, n := c.cs.maps.live, 0
-	c.steps += len(live)
-	for _, i := range live {
-		if ri := &ivs[i]; ri.end >= p {
-			live[n] = i
-			n++
-			if ri.start <= maxStart && ri.end >= minEnd {
-				fn(ri)
-			}
-		}
-	}
-	live = live[:n]
-	i := c.swept
-	for ; i < len(ivs) && ivs[i].start <= p; i++ {
-		c.steps++
-		if ri := &ivs[i]; ri.end >= p {
-			live = append(live, int32(i))
-			if ri.start <= maxStart && ri.end >= minEnd {
-				fn(ri)
-			}
-		}
-	}
-	c.swept, c.sweptTo, c.cs.maps.live = i, p, live
-}
-
-// buildRefIvs collects all non-lazy engine-heap reference intervals into c.refIvs
-// directly from the start-sorted non-float scan order, allocated from the
-// workspace arena.
-func (c *core) buildRefIvs() {
-	c.refIvsBuilt = true
-	ord := c.scanSt.ord[:c.scanSt.n-c.scanSt.floats]
-	if len(ord) == 0 {
-		return
-	}
-	n := 0
-	for _, iv := range ord {
-		x := iv.v
-		if x == nil {
-			continue
-		}
-		if x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) {
-			continue
-		}
-		if x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) {
-			continue
-		}
-		l := c.locs[x.ID]
-		if (l.reg < 0 || l.reg >= 32) && l.spill < 0 {
-			continue
-		}
-		n++
-	}
-	if n == 0 {
-		return
-	}
-	out := c.refIvSlice(n)[:0]
-	for _, iv := range ord {
-		x := iv.v
-		if x == nil {
-			continue
-		}
-		var isRaw bool
-		switch x.Type {
-		case ssa.Tagged:
-		case ssa.Ptr:
-			if !isRawHeapRef(x) {
-				continue
-			}
-			isRaw = true
-		default:
-			continue
-		}
-		if x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) {
-			// homeSpills marks some spilled values (e.g. entry pointer guards
-			// and parameter loads) lazy after allocation without clearing
-			// l.spill; they never store to l.spill so the slot holds stale data.
-			continue
-		}
-		l := c.locs[x.ID]
-		if (l.reg < 0 || l.reg >= 32) && l.spill < 0 {
-			continue
-		}
-		out = append(out, refIv{
-			id:    int32(x.ID),
-			start: int32(iv.start),
-			end:   int32(iv.end),
-			reg:   int16(l.reg),
-			spill: int32(l.spill),
-			isRaw: isRaw,
-		})
-	}
-	if c.opts.PoisonSpills || c.opts.CheckAllocations {
-		for i := 1; i < len(out); i++ {
-			if out[i].start < out[i-1].start {
-				panic(&AllocationError{fmt.Sprintf("refIvs out of order at %d: %d < %d", i, out[i].start, out[i-1].start)})
-			}
-		}
-	}
-	c.refIvs = out
-}
-
-// safepointAtMode is safepointAt, past p where across is set, in the map that
-// newMap gives.
-func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointBuilder {
-	if p < 0 || c.vpos == nil {
-		// No place of the allocation's: finishCalls refuses the call.
-		return nil
-	}
-	m := c.newMap()
-	if !c.refIvsBuilt {
-		c.buildRefIvs()
-	}
-	if len(c.refIvs) != 0 {
-		c.mapValues(m, p, atBlock, across)
-	}
-	// The keep cells begin where the spill slots end. The one a call writes
-	// its result to is not live at the call: it holds an earlier value's word.
-	queryKeepTree(c.keepIvs, 0, len(c.keepIvs), int32(p-1), int32(p), func(ri *keepIv) {
-		c.steps++
-		m.SetSpillLive(c.spills + int(ri.spill))
-	})
-	return m
-}
-
-// mapValues names in m, the map of place p, the registers and the spill slots
-// of the values live there.
-func (c *core) mapValues(m *abi.SafepointBuilder, p int, atBlock, across bool) {
-	cur := c.blockAtPos(p)
-	var note *mapNote
-	if c.opts.PoisonSpills {
-		note = c.noteMap(cur, p)
-	}
-	maxStart, minEnd := int32(p-1), int32(p)
-	if across {
-		minEnd = int32(p + 1)
-	} else if atBlock {
-		maxStart = int32(p)
-	}
-	c.eachRefIv(int32(p), maxStart, minEnd, func(ri *refIv) {
-		if !c.wantedAt(c.ivs[ri.id].v, cur, p, across) {
-			return
-		}
-		// A split value (loc) is in its slot from where it is made, and in
-		// its register only to its last use, past which another value's word
-		// may be there: the slot alone is named.
-		if ri.reg >= 0 && ri.reg < 32 && ri.spill < 0 {
-			bit := uint32(1) << uint(ri.reg)
-			m.RegMask |= bit
-			if ri.isRaw {
-				m.RawRefMask |= bit
-			}
-		}
-		if note != nil {
-			note.ids = append(note.ids, ri.id)
-			if ri.spill < 0 {
-				note.inReg = append(note.inReg, ri.id)
-			}
-		}
-		if ri.spill >= 0 {
-			if ri.isRaw {
-				m.SetRawSpill(int(ri.spill))
-			} else {
-				m.SetSpillLive(int(ri.spill))
-			}
-		}
-	})
-	if c.wantedRef != nil {
-		c.checkSafepoint(m, p, across)
-	}
+	start, end, spill int32
 }
 
 // wantedAt reports whether x, made before place p of block b, is read at p or
@@ -9047,66 +8735,6 @@ func (c *core) wantedAt(x *ssa.Value, b *ssa.Block, p int, past bool) bool {
 		return true
 	}
 	return c.usedPast(x.ID, b.ID, at)
-}
-
-// safepointForSaves builds the SafepointMap for a call (native call or
-// goCallingLive) that spills live GPRs to savesOf(v) slots rather than
-// pushing a full register snapshot.
-func (c *core) safepointForSaves(v *ssa.Value) *abi.SafepointMap {
-	if v == nil || v.ID >= len(c.vpos) {
-		return c.keepMap(c.savesMap(v))
-	}
-	return c.mapAt(c.vpos[v.ID], true, func() *abi.SafepointBuilder { return c.savesMap(v) })
-}
-
-// savesMap is safepointForSaves, in the map that newMap gives.
-func (c *core) savesMap(v *ssa.Value) *abi.SafepointBuilder {
-	p := c.safePos
-	if v != nil && v.ID < len(c.vpos) && c.vpos[v.ID] >= 0 {
-		p = c.vpos[v.ID]
-	}
-	// What ends at a call of Go that goes live (goesLive) its refusal's exit
-	// reads after it.
-	m := c.safepointAtMode(p, false, v == nil || !goesLive(v))
-	if m == nil {
-		return nil
-	}
-	// Registers live across v were spilled to their save slots (not kept in
-	// a register snapshot), so clear RegMask and record any raw-Ref save slots.
-	m.RegMask = 0
-	m.RawRefMask = 0
-	if c.opts.PoisonSpills {
-		c.noteSaves(v, p)
-	}
-	if v != nil {
-		for _, sv := range c.savesOf(v) {
-			if sv.frame != 0 || sv.slot < 0 {
-				continue
-			}
-			if sv.float || sv.wide {
-				m.ClearRawSpill(sv.slot)
-				if sv.wide {
-					m.ClearRawSpill(sv.slot + 1)
-				}
-				continue
-			}
-			if sv.id >= 0 && sv.id < len(c.ivs) {
-				if x := c.ivs[sv.id].v; x != nil && x.Block != nil && v.Block != nil && !c.wantedAt(x, v.Block, p, false) {
-					m.ClearRawSpill(sv.slot)
-					continue
-				}
-			}
-			if sv.rawRef {
-				m.SetRawSpill(sv.slot)
-			} else {
-				m.ClearRawSpill(sv.slot)
-				if sv.tagged {
-					m.SetSpillLive(sv.slot)
-				}
-			}
-		}
-	}
-	return m
 }
 
 // keepCellIndex is the index of the keep cell s is the address of -- a

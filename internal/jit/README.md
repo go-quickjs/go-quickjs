@@ -5111,9 +5111,20 @@ live value or a live untagged object, and the collector visits those alone:
 any other that reads as a reference is a dead value's, and a collection
 makes it `undefined` (`traceActiveStack`). So the code clears no spill slot
 at its entry. No call, a poll among them, is laid without a map: the compile
-is refused (`finishCalls`). In the tests' builds the code writes a word that
+is refused (`finishCalls`), as where one is laid past the blocks at no place
+of the function's: a cold path has one, its own (`runCold`, `addColdFunc`).
+The calls that fill a pool, or make the object of an iterator's result, have
+none (`callGo`, `checkUnmapped`): nothing collects in them, as an allocation
+does not. The maps are made together once the code is laid and
+the places of its calls are known (`makeMaps`), each of the one before by what
+begins or ends to live between the two; a value that lives over no call is left
+out at once. A look at every live value at each call had made n calls with n
+values alive n² steps; the tests' builds compare each map with one made so
+(`checkMap`). In the tests' builds the code writes a word that
 is no reference to its spill slots at each way in (`PoisonSpills`), on which
-a map that names a slot not written yet fails. A raw integer of 64 bits, whose word could read as a
+a map that names a slot not written yet fails; and each compile checks its code
+for such a map, or a load of such a slot, following the jumps and the stores
+that it emitted from every way in (`checkWays`). A raw integer of 64 bits, whose word could read as a
 reference, is spilled as two halves in two slots
 (`exitFrame.spill64`); a number's word reads as a number
 (`TestJITRawWordsReadAsValues`, `TestJITRecordSlotsReadAsValues`). A slot

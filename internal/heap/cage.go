@@ -588,6 +588,10 @@ func cageBase(raw uintptr, size uint64) uintptr {
 // NaN, and of a negative int32's 32 bits down to -1<<20.
 const tagRefs = 0xFFF0_0000
 
+// RefsEnd is the least reference that is no object's in a 64-bit cage of any
+// size: what lies there is what objectsEnd gives up.
+const RefsEnd Ref = tagRefs
+
 // objectsEnd is where a 64-bit cage of the given size ends for objects: below
 // tagRefs. A scan of the stack reads each half of a word as a reference to
 // any byte of an object, and the words of the engine's frames are full of

@@ -41,7 +41,6 @@ type Workspace struct {
 	liveOps     arena.Arena[ir.LiveOp]
 	liveSets    arena.Arena[ir.LiveSet]
 	rangeRefs   arena.Arena[rangeRef]
-	refIvs      arena.Arena[refIv]
 	keepIvs     arena.Arena[keepIv]
 	// rangesBuf is the live ranges of the values with holes
 	// (buildLiveRanges), kept from compile to compile, and rangesUsed
@@ -131,7 +130,7 @@ type Workspace struct {
 		budgetStubs map[budgetStub]amd64.Label
 		budgetReal  map[amd64.Label]amd64.Label
 		stubFor     []stub
-		cold        []func()
+		cold        []coldEntry
 		coldItems   []amd64Cold
 		coldBudget  []int
 		pool        []poolConst
@@ -164,7 +163,7 @@ type Workspace struct {
 		budgetStubs map[budgetStub]arm64.Label
 		budgetReal  map[arm64.Label]arm64.Label
 		stubFor     []a64Stub
-		cold        []func()
+		cold        []coldEntry
 		coldItems   []a64Cold
 		coldBudget  []int
 		goFails     []a64GoFail
@@ -220,7 +219,7 @@ type callScratch struct {
 }
 
 // clearFuncs empties fs, dropping the closures it held, for reuse.
-func clearFuncs(fs []func()) []func() {
+func clearFuncs(fs []coldEntry) []coldEntry {
 	clear(fs)
 	return fs[:0]
 }
@@ -253,7 +252,6 @@ func (w *Workspace) init() {
 	w.liveOps.KeepBig()
 	w.liveSets.KeepBig()
 	w.rangeRefs.KeepBig()
-	w.refIvs.KeepBig()
 	w.keepIvs.KeepBig()
 }
 
@@ -263,7 +261,7 @@ func (w *Workspace) init() {
 func (w *Workspace) Bytes() int {
 	n := w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
-		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.refIvs.Bytes() + w.keepIvs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
+		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.keepIvs.Bytes() + capBytes(w.rangesBuf) + int(unsafe.Sizeof(w.holeSegs)) + w.live.Bytes()
 	n += capBytes(w.calls.refs) + capBytes(w.calls.rest) + capBytes(w.calls.out) + capBytes(w.calls.refRecs) + capBytes(w.calls.restRecs) + capBytes(w.calls.records) + capBytes(w.calls.goArgs) + capBytes(w.calls.callees) + capBytes(w.calls.ranges)
 	n += capBytes(w.sched.moves) + capBytes(w.sched.steps) + capBytes(w.sched.readers) + capBytes(w.sched.writers) + capBytes(w.sched.reading) + capBytes(w.sched.ahead) + capBytes(w.sched.behind) + capBytes(w.xuses) + capBytes(w.states) + capBytes(w.kv) + capBytes(w.gpool)
 	n += w.amd64.a.Bytes() + capBytes(w.amd64.labels) + capBytes(w.amd64.stubFor) + capBytes(w.amd64.cold) + capBytes(w.amd64.coldItems) + capBytes(w.amd64.pool) + capBytes(w.amd64.poolTab)
@@ -315,7 +313,6 @@ func (w *Workspace) RewindAt(cycle uint64) {
 	w.liveOps.RewindAt(cycle)
 	w.liveSets.RewindAt(cycle)
 	w.rangeRefs.RewindAt(cycle)
-	w.refIvs.RewindAt(cycle)
 	w.keepIvs.RewindAt(cycle)
 	w.rangesBuf = w.rangesBuf[:0]
 	// The last compile's loop headers' plans, which were in the arenas.
@@ -396,14 +393,14 @@ func (w *Workspace) scratchUsed() int {
 func (w *Workspace) UsedBytes() int {
 	return w.bools.UsedBytes() + w.bytes.UsedBytes() + w.ints.UsedBytes() + w.intSlices.UsedBytes() + w.int32s.UsedBytes() + w.words.UsedBytes() + w.sets.UsedBytes() + w.values.UsedBytes() + w.blocks.UsedBytes() +
 		w.intervals.UsedBytes() + w.recs.UsedBytes() + w.gms.UsedBytes() + w.regEdges.UsedBytes() + w.ivRefs.UsedBytes() + w.locs.UsedBytes() + w.saved.UsedBytes() + w.exitNodes.UsedBytes() + w.asks.UsedBytes() +
-		w.rehomePlans.UsedBytes() + w.liveOps.UsedBytes() + w.liveSets.UsedBytes() + w.rangeRefs.UsedBytes() + w.refIvs.UsedBytes() + w.keepIvs.UsedBytes()
+		w.rehomePlans.UsedBytes() + w.liveOps.UsedBytes() + w.liveSets.UsedBytes() + w.rangeRefs.UsedBytes() + w.keepIvs.UsedBytes()
 }
 
 // arenaBytes is what the workspace's arenas keep.
 func (w *Workspace) arenaBytes() int {
 	return w.bools.Bytes() + w.bytes.Bytes() + w.ints.Bytes() + w.intSlices.Bytes() + w.int32s.Bytes() + w.words.Bytes() + w.sets.Bytes() + w.values.Bytes() + w.blocks.Bytes() +
 		w.intervals.Bytes() + w.recs.Bytes() + w.gms.Bytes() + w.regEdges.Bytes() + w.ivRefs.Bytes() + w.locs.Bytes() + w.saved.Bytes() + w.exitNodes.Bytes() + w.asks.Bytes() +
-		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.refIvs.Bytes() + w.keepIvs.Bytes()
+		w.rehomePlans.Bytes() + w.liveOps.Bytes() + w.liveSets.Bytes() + w.rangeRefs.Bytes() + w.keepIvs.Bytes()
 }
 
 // CompileIn is Compile, in w.
@@ -530,13 +527,6 @@ func (c *core) rangeRefs(n int) []rangeRef {
 		return c.ws.rangeRefs.Make(n)
 	}
 	return make([]rangeRef, n)
-}
-
-func (c *core) refIvSlice(n int) []refIv {
-	if c.ws != nil {
-		return c.ws.refIvs.Make(n)
-	}
-	return make([]refIv, n)
 }
 
 func (c *core) keepIvSlice(n int) []keepIv {
