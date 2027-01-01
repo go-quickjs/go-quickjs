@@ -8706,3 +8706,84 @@ function to_sorted_short(n) { return extra_to_sorted(n, 3, false); }
 function to_sorted_long(n) { return extra_to_sorted(n, 1000, false); }
 function to_sorted_objects_short(n) { return extra_to_sorted(n, 3, true); }
 function to_sorted_objects_long(n) { return extra_to_sorted(n, 1000, true); }
+
+/* built-ins that have little to do, so that the call of one is most of it:
+   an operation is a call */
+function extra_short_array()
+{
+    return Array.of(4, 7, 1, 3, 9);
+}
+
+function short_array_at(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += a.at(3);
+    global_res = sum;
+    return n;
+}
+
+function short_array_includes(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += a.includes(3) ? 1 : 0;
+    global_res = sum;
+    return n;
+}
+
+function short_array_indexOf(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += a.indexOf(3);
+    global_res = sum;
+    return n;
+}
+
+function short_array_slice(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += a.slice(1).length;
+    global_res = sum;
+    return n;
+}
+
+function short_array_copyWithin(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += a.copyWithin(3).length;
+    global_res = sum;
+    return n;
+}
+
+function short_object_keys(n)
+{
+    var o = { x: 1, y: 2 }, sum = 0, j;
+    for (j = 0; j < n; j++)
+        sum += Object.keys(o).length;
+    global_res = sum;
+    return n;
+}
+
+function short_array_some(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    var three = function (x) { return x === 3; };
+    for (j = 0; j < n; j++)
+        sum += a.some(three) ? 1 : 0;
+    global_res = sum;
+    return n;
+}
+
+function short_array_reduce(n)
+{
+    var a = extra_short_array(), sum = 0, j;
+    var add = function (x, y) { return x + y; };
+    for (j = 0; j < n; j++)
+        sum += a.reduce(add, 0);
+    global_res = sum;
+    return n;
+}

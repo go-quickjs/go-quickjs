@@ -285,6 +285,9 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   Array.prototype.indexOf;
 - Array.prototype.toSorted by a comparator, of three numbers or objects and
   of a thousand;
+- Array's at, includes, indexOf, slice, copyWithin, some and reduce on five
+  elements, and Object.keys of two properties, where a call of a built-in
+  costs more than what it does;
 - String's methods that run no script: at, codePointAt, toUpperCase, trim,
   startsWith, padStart, repeat, slice, concat, String.fromCodePoint;
 - Math.imul, clz32, pow, atan2 and hypot; a template and a chain of calls

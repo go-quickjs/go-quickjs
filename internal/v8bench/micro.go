@@ -279,6 +279,8 @@ var microWork = []struct {
 	{"iterator_for_of_closure", 8192},
 	{"iterator_break_closure", 65536}, {"iterator_pattern_closure", 65536}, {"getter_literal", 131072}, {"template_tag", 262144}, {"array_read_frozen", 131072},
 	{"to_sorted_short", 131072}, {"to_sorted_long", 256}, {"to_sorted_objects_short", 131072}, {"to_sorted_objects_long", 256},
+	{"short_array_at", 524288}, {"short_array_includes", 524288}, {"short_array_indexOf", 524288}, {"short_array_slice", 524288},
+	{"short_array_copyWithin", 524288}, {"short_object_keys", 524288}, {"short_array_some", 524288}, {"short_array_reduce", 524288},
 	// The dict_past_cap tests fill the runtime's tree of layouts: the last.
 	{"mega_late", 1048576}, {"dict_past_cap", 4194304}, {"dict_past_cap_inline", 4194304},
 }
