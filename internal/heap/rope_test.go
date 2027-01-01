@@ -3,6 +3,7 @@ package heap
 import (
 	"math/rand"
 	"testing"
+	"unsafe"
 )
 
 // TestRopesAreMarked holds that a collection keeps every node and piece of the
@@ -137,5 +138,54 @@ func TestRopesAreCounted(t *testing.T) {
 	}
 	if n := is.LastMajorLiveBytes - was.LastMajorLiveBytes; n != nodes*(ConsStringSize+piece)+piece {
 		t.Errorf("%d bytes are counted, want %d", n, nodes*(ConsStringSize+piece)+piece)
+	}
+}
+
+// TestFlatRopesAreViewed: a rope that has been written out is looked at as the
+// flat string it stands for, which it keeps: the same bytes, not a copy. A rope
+// not written out yet, one of other characters and a piece of a string have no
+// such view, nor has anything where what is freed is overwritten, whose
+// readers copy.
+func TestFlatRopesAreViewed(t *testing.T) {
+	t.Parallel()
+	for _, poison := range []bool{false, true} {
+		h, err := New(Config{Checks: Checks{Poison: poison}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		must := func(ref Ref, err error) Ref {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ref
+		}
+		const left, right = "the rope's left half, so long that a piece of it is made as a piece, not copied: that is sixty-four bytes, ", "and its right half"
+		piece := must(h.AllocFlatASCIIString(left))
+		rope := must(ropeOf(h, piece, must(h.AllocFlatASCIIString(right))))
+		other := must(ropeOf(h, piece, must(h.AllocFlatUTF8String([]byte("é"), 1, 0))))
+		none := func(what string, ref Ref) {
+			t.Helper()
+			if s, ok := h.StringFlatASCII(ref); ok {
+				t.Errorf("poison %v: %s has the view %q, want none", poison, what, s)
+			}
+		}
+		none("a rope not written out", rope)
+		flat := must(h.FlattenString(rope))
+		must(h.FlattenString(other))
+		none("a rope of other characters", other)
+		none("a piece", must(h.AllocSliceString(piece, 4, 64, 4, 64, StrFlagASCII)))
+		if poison {
+			none("a rope written out", rope)
+			continue
+		}
+		of, ok := h.StringFlatASCII(flat)
+		if !ok || of != left+right {
+			t.Fatalf("the flat string's view is %q, %v", of, ok)
+		}
+		if s, ok := h.StringFlatASCII(rope); !ok || s != of || unsafe.StringData(s) != unsafe.StringData(of) {
+			t.Errorf("the rope's view is %q, %v; of the flat string's bytes: %v", s, ok, unsafe.StringData(s) == unsafe.StringData(of))
+		}
 	}
 }

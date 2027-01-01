@@ -22,6 +22,14 @@ for (var r = 0; r < 1; r++) {
   want(("é" + S + "bq").replace(new RX("b", "gu"), "[$`]"), "é" + S + "[é" + S + "]q", "rx template");
   want(String(big(r) + "b1").split(new RX("b")).join("|"), S + "|1", "rx split");
   want([...(S + "bbé").matchAll(new RX("b*", "gu"))].length > 90, true, "matchAll");
+  // A rope, which its first read writes out and a later one, past a collection, reads there.
+  var P = "p".repeat(70) + r, T = String(big(r)), re = /(p+)(\d)-(q+)/g, m = null, n = 0;
+  want((P + "-qq").replace(re, function (all, a, b, c) { junk(); return b + c + T }), r + "qq" + S, "rope replace fn");
+  for (var R = P + "-qq," + P + "-q"; (m = re.exec(R)) !== null; n++, junk()) want(m[0] + m[1] + m[3] + m.input.length, P + (n ? "-q" : "-qq") + "p".repeat(70) + (n ? "q" : "qq") + R.length, "rope exec");
+  want(n, 2, "rope execs");
+  want((P + "-qq").replace(/-(q)/g, T), P + S + "q", "rope template");
+  want((P + "-qq").replace(/-(q)/g, T + "$1"), P + S + "qq", "rope template2");
+  want((P + "é-qq").match(/é-q+$/)[0], "é-qq", "rope utf16");
   want(String.raw({ raw: [big(r), { toString() { junk(); return "m" } }, "z"] }, big(r), 2), S + S + "m2z", "raw");
   want("ab".padEnd(300, big(r)).length, 300, "pad");
   want("a".localeCompare({ toString() { junk(); return "a" } }), 0, "lc");

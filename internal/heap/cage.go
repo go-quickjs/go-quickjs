@@ -397,6 +397,7 @@ type cage struct {
 	baseAddr     uintptr
 	reservedSize uint64
 	first        uint64       // the first chunk's offset (firstChunk)
+	low          uint64       // what a small cage has below it, beyond its size (lowRoom)
 	firstRef     Ref          // and as a reference
 	chunkNext    uint64       // next uncommitted chunk offset (grows up from first)
 	losFloor     uint64       // lowest LOS offset (grows down from objectsEnd)
@@ -465,7 +466,7 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 		// registering its cleanup, which a cache hit immediately discards.
 		want = targetCageSizeFor(nil, liveRuntimes.Load()+1)
 		if space := hooks.addressSpace(); want > space/2 {
-			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
+			want = max(alignDown64(space/5*2, ChunkSize), MinCageBytes) // and its lowRoom
 		}
 		if kept := takeKeptCage(want); kept != nil {
 			return kept, nil
@@ -515,7 +516,7 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 	if want == 0 {
 		want = targetCageSize(hooks)
 		if space := hooks.addressSpace(); want > space/2 {
-			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
+			want = max(alignDown64(space/5*2, ChunkSize), MinCageBytes) // and its lowRoom
 		}
 	}
 	minCage := MinCageBytes
@@ -528,15 +529,16 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 		lastErr error
 	)
 	for sz := want; sz >= minCage; {
-		r, err := hooks.reserve(sz + cageRoom(sz))
+		r, err := hooks.reserve(cageReserve(sz))
 		if half := alignDown64(sz/2, ChunkSize); err == nil && lastErr != nil && half >= minCage {
 			_ = hooks.release(r)
 			sz = half
-			r, err = hooks.reserve(sz + cageRoom(sz))
+			r, err = hooks.reserve(cageReserve(sz))
 		}
 		if err == nil {
 			raw = r
-			resSize = sz
+			c.low = lowRoom(sz)
+			resSize = sz + c.low
 			break
 		}
 		lastErr = err
@@ -583,6 +585,12 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 
 // halfWord is what the lower half of a word counts.
 const halfWord = 1 << 32
+
+// cageReserve is the address space that a cage for size bytes takes.
+func cageReserve(size uint64) uint64 {
+	size += lowRoom(size)
+	return size + cageRoom(size)
+}
 
 // cageRoom is what is reserved beyond a cage of size bytes, to place it in.
 func cageRoom(size uint64) uint64 {
@@ -634,12 +642,18 @@ func objectsEnd(size uint64) uint64 {
 // and a kept one for the next heap.
 func (c *cage) start() {
 	c.first = firstChunk(c.reservedSize)
+	if c.low != 0 {
+		c.first = c.low + HeapStartOffset
+	}
 	c.firstRef = Ref(c.first >> refShift)
 	c.chunkNext = c.first
 	c.losFloor = objectsEnd(c.reservedSize)
 	c.stackFloor = c.losFloor
-	c.reserve = min(alignDown64(c.reservedSize/8, ChunkSize), maxReserve)
+	c.reserve = min(alignDown64(c.size()/8, ChunkSize), maxReserve)
 }
+
+// size is the bytes the cage was made for.
+func (c *cage) size() uint64 { return c.reservedSize - c.low }
 
 func (c *cage) close() {
 	if c == nil {
@@ -1138,10 +1152,10 @@ func alignDown64(v, align uint64) uint64 {
 // the goroutine's stack takes what may be a reference for one, and a stack is
 // full of small numbers and of addresses of the program's own code and data:
 // the objects lie where neither is a reference or a byte of the heap, for
-// address space alone.
+// address space alone. A small cage has room for the numbers only (lowRoom).
 func firstChunk(size uint64) uint64 {
-	const room = 1 << 30 // the program's image, as references: 128 MB
-	if size < 8*room {
+	const room = imageRoom
+	if size < largeCage {
 		return HeapStartOffset
 	}
 	from := uint64(room / 2)
@@ -1152,4 +1166,24 @@ func firstChunk(size uint64) uint64 {
 		}
 	}
 	return alignUp64(from, ChunkSize) + HeapStartOffset%ChunkSize
+}
+
+// imageRoom is the program's image, as references: 128 MB.
+const imageRoom = 1 << 30
+
+// largeCage is the size from which a cage has room for the program's image
+// below its first chunk.
+const largeCage = 8 * imageRoom
+
+// lowRoom is what a cage for size bytes has below its first chunk beyond them,
+// for the small numbers of the goroutine's stack to lead to (firstChunk): a
+// quarter as much as that, so that the more runtimes a process has the less it
+// is. A large cage has the room among its own. In one of 128 MB that had none,
+// a count of some 220,000 in a built-in's frame was a place in the first block,
+// and kept all that the object there referred to.
+func lowRoom(size uint64) uint64 {
+	if size >= largeCage {
+		return 0
+	}
+	return alignUp64(min(size/4, imageRoom/2), ChunkSize)
 }

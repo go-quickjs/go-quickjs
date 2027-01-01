@@ -981,11 +981,6 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 			payload(p.Payload)
 		}
 	}
-	for i := r.jobHead; i < len(r.microtasks); i++ {
-		if g := r.microtasks[i].gen; g != nil {
-			payload(g)
-		}
-	}
 	for j := r.jobNow; j != nil; j = j.next {
 		if j.gen != nil {
 			payload(j.gen)
@@ -1005,6 +1000,47 @@ func (r *Runtime) visitedWhole(record func(heap.RecordTable, uint32), payload fu
 	}
 	if r.usingFree != nil {
 		payload(r.usingFree)
+	}
+}
+
+// seenRoots is how many entries of a list of roots, from its first, the last
+// collection visited. What they name is old since then: whatever gives a color,
+// a minor collection, with a mark open or without, or the marking a major one
+// ends with, leaves nothing young that it was given, and a step of a mark is none
+// that counts here. So a minor collection passes over them, whose work would else
+// grow with all that waits: a script that queues jobs without end had each of its
+// minor collections look at every one of them. It holds for a list whose entries
+// are not written again. Who takes entries from the front, or empties the list,
+// says so here. A heap that checks what is remembered looks at what was passed
+// over (seenRootsOf).
+type seenRoots int
+
+// from is where v begins with a list of have entries, all of which the
+// collections after this one have seen, if v is one's.
+func (s *seenRoots) from(v *heap.Visitor, have int) int {
+	seen := int(*s)
+	if v.Sweeps() {
+		*s = seenRoots(have)
+	}
+	if v.IsMajor() || v.IsVerifying() {
+		return 0
+	}
+	return seen
+}
+
+// gone is that the first n entries were taken from the list.
+func (s *seenRoots) gone(n int) { *s = max(*s-seenRoots(n), 0) }
+
+// seenRootsOf visits what the next minor collection passes over in the lists of
+// roots, and calls entry after each with its list and its place there.
+func (r *Runtime) seenRootsOf(v *heap.Visitor, entry func(list string, i int)) {
+	for i, o := range r.maybeUnhandled[:r.unhandledSeen] {
+		v.VisitRef(heap.Ref(o))
+		entry("the rejections nobody has taken", i)
+	}
+	for i := r.jobHead; i < int(r.jobsSeen); i++ {
+		r.microtasks[i].trace(v)
+		entry("the jobs that wait", i)
 	}
 }
 
@@ -1175,41 +1211,16 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 	}
 	r.traceHeld(v)
 	r.traceUnboundThis(v)
-	for _, o := range r.maybeUnhandled {
-		if o != 0 {
-			v.VisitRef(heap.Ref(o))
-		}
+	for _, o := range r.maybeUnhandled[r.unhandledSeen.from(v, len(r.maybeUnhandled)):] {
+		v.VisitRef(heap.Ref(o))
 	}
-	traceJob := func(j *job) {
-		v.VisitValue(j.ctx.HeapValue())
-		v.VisitValue(j.prevCtx.HeapValue())
-		v.VisitValue(j.value.HeapValue())
-		v.VisitValue(j.val1.HeapValue())
-		if j.obj != 0 {
-			v.VisitRef(heap.Ref(j.obj))
-		}
-		if j.cap != nil {
-			if j.cap.promise != 0 {
-				v.VisitRef(heap.Ref(j.cap.promise))
-			}
-			v.VisitValue(j.cap.resolve.HeapValue())
-			v.VisitValue(j.cap.reject.HeapValue())
-		}
-		if j.gen != nil {
-			j.gen.TracePayload(v)
-			if j.gen.self != 0 {
-				v.VisitRef(heap.Ref(j.gen.self))
-			}
-		}
-		if j.realm != nil && j.realm.recordID != 0 {
-			v.VisitRecord(heap.RecordRealm, j.realm.recordID)
-		}
-	}
-	for i := r.jobHead; i < len(r.microtasks); i++ {
-		traceJob(r.microtasks[i])
+	for _, j := range r.microtasks[max(r.jobHead, r.jobsSeen.from(v, len(r.microtasks))):] {
+		j.trace(v)
 	}
 	for j := r.jobNow; j != nil; j = j.next {
-		traceJob(j)
+		if j.trace(v); j.gen != nil {
+			j.gen.TracePayload(v) // which its run writes into
+		}
 	}
 	v.VisitValue(r.asyncCtx.HeapValue())
 	for _, o := range r.joining {

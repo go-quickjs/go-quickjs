@@ -259,14 +259,22 @@ func (h *Heap) StringSliceParent(ref Ref) (Ref, bool) {
 }
 
 // StringFlatASCII returns a zero-copy Go string view of ref if ref is a
-// KindFlatASCIIString (the common fast path when poison/stress checks are off).
+// KindFlatASCIIString or a rope made flat into one (the common fast path when
+// poison/stress checks are off).
 func (h *Heap) StringFlatASCII(ref Ref) (string, bool) {
 	if h.poisons() {
 		return "", false
 	}
 	ptr := h.cage.ptrAt(ref)
 	if (*Header)(ptr).Kind != KindFlatASCIIString {
-		return "", false
+		if (*Header)(ptr).Kind != KindThinString {
+			return "", false
+		}
+		// A rope made flat.
+		ptr = h.cage.ptrAt((*ConsStringObj)(ptr).Left)
+		if (*Header)(ptr).Kind != KindFlatASCIIString {
+			return "", false
+		}
 	}
 	n := (*StringHeader)(ptr).ByteLen
 	if n == 0 {

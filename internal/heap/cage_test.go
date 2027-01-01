@@ -61,8 +61,8 @@ func TestHeapDefaultReservation(t *testing.T) {
 	if raceMaxCageBytes > 0 && raceMaxCageBytes < wantMax {
 		wantMax = raceMaxCageBytes
 	}
-	if c1.reservedSize != wantMax {
-		t.Fatalf("unlimited reservedSize = %d, want %d", c1.reservedSize, wantMax)
+	if c1.size() != wantMax {
+		t.Fatalf("unlimited reservedSize = %d, want %d", c1.size(), wantMax)
 	}
 	c1.close()
 
@@ -78,8 +78,8 @@ func TestHeapDefaultReservation(t *testing.T) {
 	if want600 > wantMax {
 		want600 = wantMax
 	}
-	if c600.reservedSize != want600 || c600.reservedSize > wantMax {
-		t.Fatalf("600th reservedSize = %d, want %d (<= %d)", c600.reservedSize, want600, wantMax)
+	if c600.size() != want600 || c600.size() > wantMax {
+		t.Fatalf("600th reservedSize = %d, want %d (<= %d)", c600.size(), want600, wantMax)
 	}
 	c600.close()
 
@@ -99,8 +99,8 @@ func TestHeapDefaultReservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("halved newCage: %v", err)
 	}
-	if cHalf.reservedSize != wantMax/4 {
-		t.Fatalf("reservedSize after a refusal = %d, want %d (attempts=%v)", cHalf.reservedSize, wantMax/4, attempts)
+	if cHalf.size() != wantMax/4 {
+		t.Fatalf("reservedSize after a refusal = %d, want %d (attempts=%v)", cHalf.size(), wantMax/4, attempts)
 	}
 	cHalf.close()
 
@@ -110,10 +110,40 @@ func TestHeapDefaultReservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newCage in 1 GiB: %v", err)
 	}
-	if want := min(wantMax, 512<<20); cSmall.reservedSize != want {
-		t.Fatalf("reservedSize in 1 GiB = %d, want %d", cSmall.reservedSize, want)
+	if n := cSmall.reservedSize; n > 512<<20 || cSmall.size() < min(wantMax, 408<<20) {
+		t.Fatalf("a cage for %d bytes takes %d in 1 GiB", cSmall.size(), n)
 	}
 	cSmall.close()
+}
+
+// TestSmallCageLowRoom: a small cage has all the room it was asked for, and
+// objects lie in none of the first quarter as much, whose places and
+// references are the small numbers that the goroutine's stack is full of; and
+// so does the next heap that takes a kept one.
+func TestSmallCageLowRoom(t *testing.T) {
+	t.Parallel()
+	if is64Bit == 0 {
+		t.Skip("a 32-bit system's references are addresses")
+	}
+	for _, size := range []uint64{4 << 20, 66 << 20, 128 << 20, 1 << 30, 4 << 30, largeCage - ChunkSize} {
+		c, err := newCage(&ReserveHooks{MaxCageBytes: size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		low := min(size/4, 512<<20)
+		if c.size() != size || c.first < low || !c.noObjects(uintptr(low)-1) || c.losFloor-c.chunkNext < min(size, objectsEnd(size))-HeapStartOffset {
+			t.Errorf("a cage of %d bytes has %d, objects from %d on, want %d at the least, and room for %d", size, c.size(), c.first, low, c.losFloor-c.chunkNext)
+		}
+		if c.reservedSize-c.first < size-HeapStartOffset {
+			t.Errorf("a cage of %d bytes has %d for objects", size, c.reservedSize-c.first)
+		}
+		first := c.first
+		c.start()
+		if c.first != first {
+			t.Errorf("a cage of %d bytes that is started again has objects from %d on, not %d", size, c.first, first)
+		}
+		c.close()
+	}
 }
 
 // TestHeapCageExhaustion verifies that exhausting a small capped cage or

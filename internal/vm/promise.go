@@ -328,7 +328,7 @@ func (r *Runtime) reportUnhandledRejections() {
 		return
 	}
 	pending := r.maybeUnhandled
-	r.maybeUnhandled = nil
+	r.maybeUnhandled, r.unhandledSeen = nil, 0
 	// The handler may run script, and the list is no root's any longer.
 	sc := r.heap.OpenHandleScope()
 	defer r.heap.CloseHandleScope(sc)
@@ -549,6 +549,33 @@ func (j *job) call(r *Runtime) {
 	}
 }
 
+// trace visits what j holds. A job that waits is not written: a list of them is
+// read once (seenRoots), and what is written into its generator meanwhile, an
+// async one's requests, tells the barrier of it.
+func (j *job) trace(v *heap.Visitor) {
+	v.VisitValue(j.ctx.HeapValue())
+	v.VisitValue(j.prevCtx.HeapValue())
+	v.VisitValue(j.value.HeapValue())
+	v.VisitValue(j.val1.HeapValue())
+	v.VisitRef(heap.Ref(j.obj))
+	if j.cap != nil {
+		v.VisitRef(heap.Ref(j.cap.promise))
+		v.VisitValue(j.cap.resolve.HeapValue())
+		v.VisitValue(j.cap.reject.HeapValue())
+	}
+	if g := j.gen; g != nil && g.self != 0 {
+		// Its object's to trace, which whoever writes into it while the job waits
+		// tells of, as its last suspension did. Every generator has one, as genAlloc
+		// makes them together, and so nothing writes into one that has none.
+		v.VisitRef(heap.Ref(g.self))
+	} else if g != nil {
+		g.TracePayload(v)
+	}
+	if j.realm != nil && j.realm.recordID != 0 {
+		v.VisitRecord(heap.RecordRealm, j.realm.recordID)
+	}
+}
+
 // jobOver ends the last job begun, whose memory a next one has again.
 func (r *Runtime) jobOver() {
 	j := r.jobNow
@@ -571,7 +598,7 @@ func (r *Runtime) dropJobs() {
 		r.freeJob(r.microtasks[i])
 		r.microtasks[i] = nil
 	}
-	r.microtasks, r.jobHead = r.microtasks[:0], 0
+	r.microtasks, r.jobHead, r.jobsSeen = r.microtasks[:0], 0, 0
 }
 
 // runJob runs a job begun, jobNow, in its realm and its async context, puts
@@ -682,12 +709,13 @@ func (r *Runtime) runMicrotasks() error {
 		r.jobHead++
 		if r.jobHead == len(r.microtasks) {
 			// The queue is empty, and is filled again from its start.
-			r.microtasks, r.jobHead = r.microtasks[:0], 0
+			r.microtasks, r.jobHead, r.jobsSeen = r.microtasks[:0], 0, 0
 		} else if r.jobHead >= 64 && 2*r.jobHead >= len(r.microtasks) {
 			// A queue that never empties is moved down, rather than grow
 			// with the jobs that have run.
 			n := copy(r.microtasks, r.microtasks[r.jobHead:])
 			clear(r.microtasks[n:])
+			r.jobsSeen.gone(r.jobHead)
 			r.microtasks, r.jobHead = r.microtasks[:n], 0
 		}
 		r.runJob(j)

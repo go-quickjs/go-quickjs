@@ -1,19 +1,26 @@
 package hostaccess
 
-import "runtime"
+import (
+	"runtime"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // Go's figures of memory (runtime.MemStats) see nothing of what lies on a
 // runtime's own heap: a script's objects, strings, arrays and closures. The
 // module's tests of what a script takes or keeps ask for both by these.
 
 // Made is how many bytes have been allocated so far, by the process on Go's
-// heap and by rt, a *quickjs.Runtime, on its own.
+// heap and by rt, a *quickjs.Runtime, on its own. What a heap that checks
+// itself takes for the lists of its objects is taken off, as Live does: they
+// grow when a collection comes, by all the objects made since the last.
 func Made(rt any) uint64 {
+	lists := heap.Ran.Lists.Load()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	VM(rt).BeginUse()
 	defer VM(rt).EndUse()
-	return m.TotalAlloc + VM(rt).Heap().TotalAllocatedBytes()
+	return m.TotalAlloc - lists + VM(rt).Heap().TotalAllocatedBytes()
 }
 
 // Live is how many bytes are alive on Go's heap and on that of rt, a

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // TestPoisonDeadAmongLive holds that an object found dead is overwritten
@@ -49,6 +50,38 @@ func TestPoisonDeadAmongLive(t *testing.T) {
 				t.Fatalf("major %v: string %d is %q", major, i, got)
 			}
 		}
+	}
+}
+
+// TestListsCounted holds that what a heap's lists of its objects take of Go's
+// heap is counted as they grow (Ran.Lists), for the tests that ask what a
+// script has allocated. The count is the process's: other tests may add to it.
+func TestListsCounted(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	was := Ran.Lists.Load()
+	for range 50000 {
+		if _, err := h.AllocFlatASCIIString("abcdefgh"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.settleSpans()
+	s := &h.spans
+	if len(s.objs) < 40000 {
+		t.Fatalf("%d objects listed of 50000", len(s.objs))
+	}
+	tables := uint64(0)
+	for _, l := range s.starts.tables {
+		if l != nil {
+			tables += uint64(len(l)) * 8
+		}
+	}
+	if got, want := Ran.Lists.Load()-was, uint64(cap(s.objs))*uint64(unsafe.Sizeof(objSpan{}))+tables; got < want {
+		t.Errorf("%d bytes counted for lists that have %d", got, want)
 	}
 }
 

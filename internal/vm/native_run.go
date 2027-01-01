@@ -111,6 +111,9 @@ type nativeCounters struct {
 	// throws counts the throws Go had meet a caller at its continuation's
 	// second address (nativeThrow).
 	throws int64
+	// cards counts the calls of Go for a store into an array with cards
+	// (nativeElemBarrierGo).
+	cards int64
 }
 
 // nativeExitTable is the Go functions the exit stub calls for an

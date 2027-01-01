@@ -63,10 +63,11 @@ type CheckRuns struct {
 	New                      atomic.Uint64 // collections that began with a look at every new object
 	Steps, StepLooks         atomic.Uint64 // marks in steps that were compared with one at a stroke, and steps after which all that was reached was looked at
 	StepsKept, StepsMore     atomic.Uint64 // the objects those marks kept, and those of them that the stroke did not find
+	Lists                    atomic.Uint64 // no runs, but the bytes of Go's heap that the lists of objects took as they grew, for who counts what a script has allocated there
 
-	// With the fences' two counts and New 64 bytes, so that the variables of Go's runtime
+	// With the fences' two counts, New and Lists 64 bytes, so that the variables of Go's runtime
 	// that the linker lays out after these stay where the layout lock has them.
-	_ [5]uint64
+	_ [4]uint64
 }
 
 // Ran are the process's. A run of tests that is to have a check prints them at
@@ -316,6 +317,7 @@ func (s *refSet) add(ref Ref) {
 	}
 	if s.tables[i] == nil {
 		s.tables[i] = new([1 << (startsShift - 6)]uint64)
+		Ran.Lists.Add(uint64(unsafe.Sizeof(*s.tables[i])))
 	}
 	s.tables[i][ref&(1<<startsShift-1)>>6] |= 1 << (ref & 63)
 }
@@ -539,7 +541,11 @@ func (h *Heap) settleNew() {
 			f[0] = s.settledTo
 		}
 		h.eachObject(f, func(ref Ref, size uint64) {
+			full := len(s.objs) == cap(s.objs)
 			s.objs = append(s.objs, objSpan{ref, uint32(size)})
+			if full {
+				Ran.Lists.Add(uint64(cap(s.objs)) * uint64(unsafe.Sizeof(objSpan{})))
+			}
 			s.starts.add(ref)
 		})
 	}

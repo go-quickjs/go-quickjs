@@ -1107,9 +1107,12 @@ object, in its elements or in a captured binding goes through the heap's own
 barrier (nativegen's `objBarrier`, `propBarrier`, `elemBarrier`), after the
 store: a test of the owner's `logged` flag, and only for one that has lived
 through a collection and is not noted since, and where the value is a
-reference, a call that notes it for the next one (`callRememberObj`); an
-array of more than 512 elements marks the card of the element instead
-(`callElemBarrier`). It is the same work whichever collector runs. A handler
+reference, a call that notes it for the next one (`callRememberObj`). A
+store into an array, or a table of properties, of more than 512 slots marks
+the card of its slot each time (`callElemBarrier`): the routine it calls,
+`nativeElemBarrier`, does so in assembly where the storage is noted already,
+and calls Go only for the first store since a collection noted it. It is the
+same work whichever collector runs. A handler
 that makes a string, a BigInt or a rope takes its room in the heap's
 current block, and exits where the block has none left or the runtime
 counts its memory.

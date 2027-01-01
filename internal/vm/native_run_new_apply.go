@@ -482,6 +482,18 @@ func nativeRememberObjAddr() uintptr
 func nativeElemBarrier()
 func nativeElemBarrierAddr() uintptr
 
+// What nativeElemBarrier's assembly reads and writes of a heap.ValueArray
+// (go_asm.h): elemStoreTold are the flags, both, of one with cards that the
+// collector is told of, and elemStoreAge those that are 0 of a young one.
+const (
+	elemStoreFlags = unsafe.Offsetof(heap.ValueArrayHeader{}.Flags)
+	elemStoreCap   = unsafe.Offsetof(heap.ValueArrayHeader{}.AllocCap)
+	elemStoreHead  = heap.ValueArrayHdrSize
+	elemStoreTold  = heap.FlagLogged | heap.FlagCarded
+	elemStoreAge   = heap.ColorMask
+	elemCardShift  = heap.CardShift
+)
+
 //go:nocheckptr
 func nativeRememberObjGo(ctx *nativeCtx, owner uint64) {
 	ctx.st.r.heap.RememberOwner(heap.Ref(owner))
@@ -489,6 +501,9 @@ func nativeRememberObjGo(ctx *nativeCtx, owner uint64) {
 
 //go:nocheckptr
 func nativeElemBarrierGo(ctx *nativeCtx, store, idx uint64) {
+	if n := ctx.st.r.nativeCounts; n != nil {
+		n.cards++
+	}
 	ctx.st.r.heap.ElementBarrierRef(heap.Ref(store), uint32(idx))
 }
 

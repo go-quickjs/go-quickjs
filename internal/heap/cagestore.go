@@ -62,6 +62,7 @@ func (c *cage) keep() bool {
 		basePtr:      c.basePtr,
 		baseAddr:     c.baseAddr,
 		reservedSize: c.reservedSize,
+		low:          c.low,
 		chunkReady:   true,
 	}
 	k.start()
@@ -85,7 +86,7 @@ func takeKeptCage(size uint64) *cage {
 	keptCages.Lock()
 	defer keptCages.Unlock()
 	for i := len(keptCages.cages) - 1; i >= 0; i-- {
-		if c := keptCages.cages[i].cage; c.reservedSize == size {
+		if c := keptCages.cages[i].cage; c.size() == size {
 			dropKeptCage(i)
 			c.owner.set.count(true)
 			return c

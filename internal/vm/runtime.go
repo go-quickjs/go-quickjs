@@ -647,6 +647,9 @@ type runtimeTail struct {
 	// the budget of back edges while a function of Go's that it called runs: what
 	// sets the runtime's then is lost (budgetTaken), and panics (setBackEdges).
 	codeBudget bool
+	// jobsSeen and unhandledSeen are how many of microtasks and of maybeUnhandled
+	// the last collection visited (seenRoots).
+	jobsSeen, unhandledSeen seenRoots
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

@@ -55,28 +55,34 @@ func TestGoCodeHoldsWhatItReads(t *testing.T) {
 // TestViewsUnderCollection runs testdata/views.js: built-ins that read text
 // where it lies (strFlatView), text that a conversion has made and nothing
 // holds but the view, with a collection at every safepoint of what a
-// conversion or a callback runs meanwhile, and the dead overwritten. That no
-// view goes to Go's memory rootcheck holds (TestViewsStayOnTheStack).
+// conversion or a callback runs meanwhile, and the dead overwritten. A heap that
+// overwrites gives some readers a copy (StringFlatASCII's), so they run on one too
+// that leaves the dead to be used again. That no view goes to Go's memory rootcheck
+// holds (TestViewsStayOnTheStack).
 func TestViewsUnderCollection(t *testing.T) {
 	t.Parallel()
 	src, err := os.ReadFile("testdata/views.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+	for _, stress := range []heap.Checks{
+		{Stress: heap.StressMinor, Every: 1, Poison: true}, {Stress: heap.StressMajor, Every: 1, Poison: true},
+		{Stress: heap.StressMinor, Every: 1, Leaves: true}, {Stress: heap.StressMajor, Every: 1, Leaves: true},
+	} {
 		for _, noScan := range []bool{false, true} {
 			for _, c := range []struct {
 				name string
 				cfg  Config
 			}{{"Go", Config{}.withNative(false)}, {"native", Config{}.withNative(true)}, {"JIT", Config{JIT: jitBuilt}.withNative(true)}} {
-				t.Run(fmt.Sprintf("stress=%d/noScan=%v/%s", stress, noScan, c.name), func(t *testing.T) {
+				t.Run(fmt.Sprintf("stress=%d/leaves=%v/noScan=%v/%s", stress.Stress, stress.Leaves, noScan, c.name), func(t *testing.T) {
 					t.Parallel()
 					cfg := c.cfg
 					if cfg.test == nil {
 						cfg.test = &testConfig{}
 					}
 					cfg.test.noStackScan = noScan
-					cfg.test.heapChecks = &heap.Checks{Stress: stress, Every: 1, Poison: true}
+					checks := stress
+					cfg.test.heapChecks = &checks
 					r := newTestRuntime(t, cfg)
 					if _, err := hostRun(t, r, string(src)); err != nil {
 						t.Fatal(err)
@@ -88,6 +94,65 @@ func TestViewsUnderCollection(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestRopeTextOverACollection: the text of a rope that a match has read, which wrote
+// it out, is the same text for the next look, after collections of both kinds, whether
+// the dead are overwritten or used again.
+func TestRopeTextOverACollection(t *testing.T) {
+	t.Parallel()
+	for _, poison := range []bool{false, true} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: poison}}})
+		if !r.heap.ScansStack() {
+			t.Skip("no collection is made there where the goroutine's stack is not read")
+		}
+		text := strings.Repeat("left ", 20) + strings.Repeat("right ", 20)
+		churn := compileForTest(t, `var a = []; for (var i = 0; i < 400; i++) a.push("j".repeat(200) + i); a.length`)
+		func() {
+			r.BeginUse()
+			defer r.EndUse()
+			// The rope is held here alone, and its text by the rope alone: each look is a
+			// call that leaves nothing of it.
+			s := r.strConcat(r.newString(text[:100]), r.newString(text[100:]))
+			if kind := r.heap.Header(heap.Ref(s)).Kind; kind != heap.KindConsString {
+				t.Fatalf("the string is of kind %d, not a rope", kind)
+			}
+			for i := range 6 {
+				if got := lookAtSubject(r, s); got != text {
+					t.Fatalf("poison %v: look %d reads %q", poison, i, got)
+				}
+				if got, ok := lookAtFlat(r, s); ok == poison || ok && got != text {
+					t.Fatalf("poison %v: after look %d the view is %q, %v", poison, i, got, ok)
+				}
+				if i%2 == 0 {
+					r.heap.CollectMinor()
+				} else {
+					r.heap.CollectMajor()
+				}
+				if _, err := r.Run(churn); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}()
+	}
+}
+
+// lookAtSubject is a copy of s as a match reads it.
+//
+//go:noinline
+func lookAtSubject(r *Runtime, s String) string {
+	var j subject
+	j.enter(r, s)
+	defer r.LeaveNoGC()
+	return strings.Clone(j.bytes)
+}
+
+// lookAtFlat is a copy of s's view, if it has one.
+//
+//go:noinline
+func lookAtFlat(r *Runtime, s String) (string, bool) {
+	view, ok := r.heap.StringFlatASCII(heap.Ref(s))
+	return strings.Clone(view), ok
 }
 
 // TestPromiseConstructorHoldsItsPromise has a collection run in executors

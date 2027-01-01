@@ -35,6 +35,9 @@ import (
 //     and the JIT's lists have checks of their own (OnBeforeMinor). An
 //     ephemeron table's are walked, since the collection reads its cards;
 //   - the process's immortal objects, whose pages are read only.
+//
+// It looks as well at what the runtime's own lists have that the next minor
+// collection passes over, as the last one visited it (OnSeenRoots).
 type remembered struct {
 	h *Heap
 	v Visitor
@@ -283,7 +286,34 @@ func (h *Heap) Unremembered() []string {
 			}
 		}
 	}
+	if h.OnSeenRoots != nil {
+		h.OnSeenRoots(&c.v, func(list string, i int) {
+			if c.bad != RefNull {
+				c.in = fmt.Sprintf("entry %d of %s, which the last collection visited", i, list)
+				c.report()
+			}
+		})
+	}
 	return c.found
+}
+
+// RootsVisited is how many references and records a collection is given by what
+// it reads as roots, a major or a minor one, for a test of how that grows.
+func (h *Heap) RootsVisited(major bool) (n int) {
+	v := &Visitor{h: h, isMajor: major, asMajor: major, onVisitRef: func(Ref) { n++ }, onRecord: func(RecordTable, uint32) { n++ }}
+	if !major {
+		v.remembered = new(remembered)
+	}
+	for _, st := range h.stacks {
+		st.prepareAndTrace(v, false)
+	}
+	h.prepareAndTraceHandles(v, false)
+	h.traceHostRoots(v)
+	h.TraceRoots(v)
+	if !major {
+		h.traceNewTracedRefsMinor(v)
+	}
+	return n
 }
 
 // object looks at the object ref, unless it is young.

@@ -203,11 +203,33 @@ TEXT ·nativeRememberObjAddr(SB), NOSPLIT, $0-8
 	MOVD R0, ret+0(FP)
 	RET
 
-// nativeElemBarrier calls nativeElemBarrierGo(ctx, store, idx) for the
-// StickyImmix element barrier on ValueArray / PropStore. store Ref is in R0,
+// nativeElemBarrier is heap.ElementBarrierRef: it marks the card of slot idx
+// of a store that the collector is told of already, and has
+// nativeElemBarrierGo(ctx, store, idx) tell it of another. store Ref is in R0,
 // idx in R1, return address in R16, context in R25. Preserves R19-R25, R30
 // and refreshes R7.
 TEXT ·nativeElemBarrier(SB), NOSPLIT|NOFRAME, $0-0
+	MOVD nativeCtx_cageBase(R25), R2
+	ADD R0.UXTW<<3, R2, R2 // both are 32 bits, as Go takes them
+	MOVBU const_elemStoreFlags(R2), R3
+	AND $const_elemStoreTold, R3, R4
+	CMP $const_elemStoreTold, R4
+	BNE first
+	TST $const_elemStoreAge, R3
+	BEQ young
+	MOVWU const_elemStoreCap(R2), R3
+	ADD R3<<3, R2, R2
+	LSRW $const_elemCardShift, R1, R1
+	AND $7, R1, R3
+	MOVD $1, R4
+	LSL R3, R4, R4
+	ADD R1>>3, R2, R2
+	MOVBU const_elemStoreHead(R2), R3
+	ORR R4, R3, R3
+	MOVB R3, const_elemStoreHead(R2)
+young:
+	JMP (R16)
+first:
 	SUB $112, RSP
 	NO_LOCAL_POINTERS
 	MOVD R30, 0(RSP)
