@@ -10498,6 +10498,7 @@ func TestJITSSAStringConcatsAndCalleeDeopts(t *testing.T) {
 	rounds := []string{`String(run(300))`, `String(run(300))`, `String(run(300))`, `String(run(300))`, `bad()`,
 		`String(mix([1,2,3],300))`, `String(mix([1,2,3],300))`, `String(mix([1,'a',3],300))`, `String(mix([1,'a',3],300))`,
 		`String(mix([1,'a',3],300))`, `String(mix([1,'a',3],300))`}
+	var dblDeopts uint16
 	for i, src := range rounds {
 		wv, err := want.Run(compileForTest(t, src))
 		if err != nil {
@@ -10543,9 +10544,18 @@ func TestJITSSAStringConcatsAndCalleeDeopts(t *testing.T) {
 			// At its first failure, not once Go enters it for leaving too
 			// often (notNative), which a callee native code calls never is
 			// until then.
-			e := jitPortCode(r, clOf("dbl"))
-			if e == nil || e.reopts == 0 || len(e.failed) == 0 {
-				t.Fatalf("dbl was not compiled again for what failed in it: %+v", e)
+			// So it goes where nothing is forced. Where the heap is collected at
+			// each poll it may not be called again: mix, compiled again before
+			// dbl was, has inlined it.
+			e, mix := jitPortCode(r, clOf("dbl")), jitPortCode(r, clOf("mix"))
+			inlined := !countsJudged() && e != nil && e.invalid && mix != nil && mix.reopts != 0 && !mix.invalid
+			if e == nil || len(e.failed) == 0 || e.reopts == 0 && !inlined {
+				t.Fatalf("dbl was not compiled again for what failed in it: %+v; mix: %+v", e, mix)
+			}
+			dblDeopts = e.deopts
+		} else if i == len(rounds)-1 && !r.runNative {
+			if e := jitPortCode(r, clOf("dbl")); e == nil || e.deopts != dblDeopts {
+				t.Fatalf("dbl failed again after round 7, where it had %d times: %+v", dblDeopts, e)
 			}
 		}
 	}

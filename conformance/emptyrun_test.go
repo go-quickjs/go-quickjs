@@ -41,6 +41,7 @@ func TestEmptyRunFails(t *testing.T) {
 		{name: "no checkout", pass: true, want: "--- SKIP: TestConformance"},
 		{name: "no checkout, a directory", args: []string{"-conformance.dir=language"}, want: "no test262 checkout found for -conformance.dir: set TEST262_DIR"},
 		{name: "no checkout, a mode", args: []string{"-conformance.debugger"}, want: "no test262 checkout found for -conformance.debugger: set TEST262_DIR"},
+		{name: "no checkout, required", args: []string{"-conformance.required"}, want: "no test262 checkout found for -conformance.required: set TEST262_DIR"},
 		{name: "no checkout there", dir: t.TempDir(), want: "is not a test262 checkout"},
 		{name: "no test in the directory", dir: root, args: []string{"-conformance.dir=language"}, want: "no test under language of "},
 		{name: "a directory left out", dir: root, args: []string{"-conformance.dir=staging"}, want: "no test under staging of "},

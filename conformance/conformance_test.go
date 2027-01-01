@@ -34,7 +34,9 @@ import (
 //	TEST262_DIR=/path/to/test262 go test ./conformance -run TestConformance
 //
 // Without a checkout the run is skipped, but fails where a -conformance flag
-// asks for one: go test says "ok" of a skipped test, as of one that passed.
+// asks for one: go test says "ok" of a skipped test, as of one that passed. A
+// script that wants the suite run and has no other flag gives
+// -conformance.required.
 //
 // Add -v to see the first failures in each area, and -conformance.report to
 // write the full list of failing paths for triage.
@@ -73,6 +75,10 @@ var (
 	debugger = flag.Bool("conformance.debugger", false,
 		"run every test in a runtime made WithDebugger, its code compiled for a debugger")
 )
+
+// Any -conformance flag has a run without a checkout fail (openSuite), which is
+// all this one does.
+var _ = flag.Bool("conformance.required", false, "fail, rather than skip, where there is no test262 checkout")
 
 // result is the outcome of one test.
 type result uint8

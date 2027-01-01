@@ -112,8 +112,11 @@ func TestNativeCageBase(t *testing.T) {
 		t.Skip("no native handlers")
 	}
 	// Not the baseline compiler's allocations, of which a build with checkptr
-	// has some: its code never runs.
-	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1", "-test.skip=^TestBaselineCompileOffHeap$",
+	// has some: its code never runs. Nor four tests that took two fifths of the
+	// time, of depths and lengths and stack traces: with any one of the loads of
+	// the register taken out they stop only where ten or more of the others do too.
+	cmd := exec.Command(os.Args[0], "-test.short", "-test.count=1", "-test.skip=^("+
+		"TestBaselineCompileOffHeap|TestJITGeneratorRecursionDepth|TestJITGeneratorUnderLoopFrames|TestJITTypedLayout|TestJITTypedOwnLength)$",
 		"-test.run=^(TestRegNative|TestNative|TestBaseline|TestJITBridge|TestJITTyped|TestJITGenerator|TestJITDifferentialRandom)")
 	// Without the collector's stress, where the parent has it: what is asked
 	// here is of the ways into the handlers, and the tests run under it anyway.

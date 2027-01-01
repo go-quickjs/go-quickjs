@@ -55,7 +55,7 @@ function runs(k) {
 			t.Run(fmt.Sprintf("%d/%s", i, call[2:strings.IndexByte(call, '(')]), func(t *testing.T) {
 				t.Parallel()
 				const runs = 30
-				calls := 0
+				calls, rounds := 0, true
 				jitTestSwitch(t, func(c *jitTestConfig) { c.goCallWork = func() { calls++ } })
 				src := strings.NewReplacer("MADE", made, "CALL", call).Replace(src)
 				of := func(from int) (string, int, uint64) {
@@ -75,6 +75,7 @@ function runs(k) {
 						}
 					}
 					calls = 0
+					rounds = r.jit.enc.Round
 					guards := uint64(r.jit.guards)
 					r.interruptCounter = dueFar
 					got, err := r.Run(run)
@@ -95,8 +96,11 @@ function runs(k) {
 					if guards != 0 {
 						t.Errorf("a check due at call %d: %d guards fail still", at, guards)
 					}
-					// Strings are compared by Go.
-					if n > 2000 && !strings.Contains(made, `"s"`) {
+					// Strings are compared by Go. Without SSE4.1 amd64's code has Go
+					// store each number that map gives a Uint8ClampedArray, which
+					// rounds it (typedWriteElem).
+					goStores := !rounds && strings.HasPrefix(made, "Uint8Clamped") && strings.HasPrefix(call, "a.map(")
+					if n > 2000 && !strings.Contains(made, `"s"`) && !goStores {
 						t.Errorf("a check due at call %d: %d calls of Go for 10000 elements", at, n)
 					}
 				}

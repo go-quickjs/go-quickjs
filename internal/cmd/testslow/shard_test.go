@@ -88,6 +88,7 @@ func TestTimesAreTests(t *testing.T) {
 	for _, c := range []struct{ dir, times string }{
 		{"internal/vm", "vm-stress-times.txt"},
 		{"internal/vm", "vm-held-times.txt"},
+		{"internal/vm", "vm-386-times.txt"},
 		{".", "root-held-times.txt"},
 	} {
 		times, err := readTimesFile("../../../.github/" + c.times)

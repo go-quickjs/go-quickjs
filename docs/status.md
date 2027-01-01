@@ -114,7 +114,8 @@ TEST262_DIR=/tmp/test262 go test ./conformance -timeout 120m
 ```
 
 Without `TEST262_DIR` the run is skipped, which `go test` reports as `ok`; one
-given a `-conformance` flag fails instead, as does one that finds no test.
+given a `-conformance` flag fails instead (`-conformance.required` does nothing
+else), as does one that finds no test.
 
 The runner honours each test's frontmatter: the harness files to include, the
 strict and sloppy variants, the expected-failure phase and type, and the feature

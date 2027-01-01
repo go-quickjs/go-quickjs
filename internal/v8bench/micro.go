@@ -106,7 +106,7 @@ var microWork = []struct {
 	{"string_switch_nonstring", 524288}, {"string_switch_nonliteral", 1048576},
 	{"number_switch", 2097152}, {"typeof_test", 8388608},
 	{"object_literal_fixed", 524288}, {"array_push_large", 512}, {"upvalue_string_append", 1048576},
-	{"for_in_break", 2097152}, {"for_in_nested", 524288}, {"array_index_append", 512},
+	{"for_in_break", 2097152}, {"for_in_nested", 524288}, {"for_of_nested", 512}, {"for_of_nested_pairs", 8192}, {"for_of_nested_ones", 8192}, {"array_index_append", 512},
 	{"array_push_28k", 3541504}, {"array_push_1m", 4000000},
 	{"array_push_varying", 8192}, {"array_fill_down", 1048576}, {"array_new_fill_down", 1048576},
 	{"array_literal_empty", 1048576},

@@ -768,6 +768,7 @@ func TestJITTailGiveJudgedByItsEntry(t *testing.T) {
 		}
 		if given == 0 {
 			countFatalf(t, "no frame given natively: the test makes no call it is about")
+			return
 		}
 		w, k := life(t, rts[0], "wrap"), life(t, rts[0], "work")
 		if w.slowJudged != 0 {

@@ -511,8 +511,17 @@ func TestJITCollectedFunctionsLetGo(t *testing.T) {
 	if compiled < 40 {
 		t.Fatalf("%d functions with code, want the 40 programs'", compiled)
 	}
+	// A collection of the engine's heap is a look as well once Go's collector
+	// has run (flush): where it takes a program's function a round after the
+	// others', theirs are let go of by then. Those count as gone too.
+	entries, all := len(s.regCache), len(s.regLearned)
+	taken := func() (code, lives, programs int) {
+		code, lives, programs = gone()
+		return code + entries - len(s.regCache), lives + all - len(s.regLearned), programs
+	}
+	held := s.held()
 	for i := 0; i < 200; i++ {
-		if code, _, _ := gone(); code >= 40 {
+		if code, lives, _ := taken(); code >= 40 && lives >= 40 {
 			break
 		}
 		if r.heap != nil {
@@ -521,11 +530,10 @@ func TestJITCollectedFunctionsLetGo(t *testing.T) {
 		runtime.GC()
 		time.Sleep(time.Millisecond)
 	}
-	code, lives, programs := gone()
+	code, lives, programs := taken()
 	if code < 40 || lives < 40 {
 		t.Fatalf("after collections %d entries and %d lives of functions gone, want the 40 programs'", code, lives)
 	}
-	held := s.held()
 	setEpoch(2000)
 	s.age(s.epoch())
 	if c, l, p := gone(); c+l+p != 0 {

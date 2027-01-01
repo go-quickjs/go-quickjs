@@ -453,7 +453,10 @@ func TestJITExitCreditSpends(t *testing.T) {
 	was := now()
 	r.jitRegExitCredited(cl, life)
 	got := now()
-	if got.budget != was.budget-was.ticked-jitTailExitWork || got.ticked != 0 || got.tick != was.tick-jitTailExitWork || got.invoked != was.invoked || got.refeed != 0 || got.enters {
+	// The returns count no more than the budget has left, which is less than
+	// they had where a poll spent the loop's turns of it meanwhile, as one does
+	// after each collection.
+	if got.budget != was.budget-was.ticked-jitTailExitWork || got.ticked != 0 || got.tick != min(was.tick-jitTailExitWork, got.budget) || got.invoked != was.invoked || got.refeed != 0 || got.enters {
 		t.Errorf("credited: %+v, was %+v", got, was)
 	}
 	life.refeed, was = life.tierBudget+100, now()

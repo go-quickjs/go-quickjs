@@ -8073,3 +8073,18 @@ function spread_call_iterator(n)
     }
     return n;
 }
+
+// Loops over arrays in a loop over an array: of 100 elements, of two and of one.
+function nest(n, outer, inner) {
+    var i, j, k, sum = 0, a = [], b = [];
+    for(i = 0; i < outer; i++) a[i] = i;
+    for(i = 0; i < inner; i++) b[i] = i;
+    for(j = 0; j < n; j++) {
+        for(i of a) for(k of b) sum += k;
+    }
+    global_res = sum;
+    return n * outer * inner;
+}
+function for_of_nested(n) { return nest(n, 100, 100); }
+function for_of_nested_pairs(n) { return nest(n, 100, 2); }
+function for_of_nested_ones(n) { return nest(n, 100, 1); }

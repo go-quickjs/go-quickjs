@@ -194,7 +194,9 @@ func TestJITFramelessRefusals(t *testing.T) {
 			} else if make(dep) || r.objShape(dep) != was || r.objArrayLength(dep) != n || e.invalid {
 				t.Errorf("made on the object code depends on, without a frame: layout changed %v, length %d, work's code invalid %v", r.objShape(dep) != was, r.objArrayLength(dep), e.invalid)
 			}
-			if !make(other()) {
+			o := other()
+			keepValue(t, r, Obj(o)) // make runs a script, which may collect
+			if !make(o) {
 				countErrorf(t, "refused on an object no code depends on")
 			}
 		})

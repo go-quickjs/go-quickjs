@@ -67,10 +67,17 @@ func TestJITCallsOfGoAtLoops(t *testing.T) {
 	if e.ssaStats.runGoCalls > 2*jitSSAProbe {
 		t.Fatalf("integers made %d calls of Go natively before it left", e.ssaStats.runGoCalls)
 	}
-	calls, entries := e.ssaStats.goCalls, e.ssaStats.entries
+	calls, entries, retried := e.ssaStats.goCalls, e.ssaStats.entries, e.slowBackoff
 	want(`integers(300000)`, "450000")
-	if e.ssaStats.goCalls != calls || e.ssaStats.entries != entries {
-		t.Fatalf("integers, judged not to pay, was entered again: %d calls of Go, %d entries", e.ssaStats.goCalls-calls, e.ssaStats.entries-entries)
+	// Its code is declined some 590 times in this call, short of its retry at
+	// jitNativeRetry with those before. A heap under stress stops the loop more often,
+	// which each time asks for the code: a retry may come, one entry of a probe's calls.
+	tries := uint64(e.slowBackoff - retried)
+	if tries != 0 {
+		countErrorf(t, "integers retried %d times", tries)
+	}
+	if calls, entries := e.ssaStats.goCalls-calls, e.ssaStats.entries-entries; entries != tries || calls > tries*jitSSAProbe {
+		t.Fatalf("integers, judged not to pay, was entered again: %d calls of Go, %d entries, %d retries", calls, entries, tries)
 	}
 }
 

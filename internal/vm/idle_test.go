@@ -231,11 +231,15 @@ func TestIdleNotWithinACall(t *testing.T) {
 // A call that comes while the runtime is being collected waits for the step it is
 // in, and the rest is made later.
 func TestIdleGivesWay(t *testing.T) {
-	t.Parallel()
+	// Serial: near the process's memory limit, which the parallel tests may come to,
+	// a heap is collected at a stroke, and no step is left to give way at. Nor are
+	// steps made where a stroke is thought to take less than 3 ms (stepsWorth), so
+	// that the heap has many objects.
+	//
 	// By the look's steps alone: neither the script's nor a stress's.
 	r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}})
 	c := newIdleTestClock(r)
-	c.run(t, r, `globalThis.kept = []; for (let i = 0; i < 300000; i++) kept.push({ i });`+idleTestGarbage)
+	c.run(t, r, `globalThis.kept = []; for (let i = 0; i < 800000; i++) kept.push({ i });`+idleTestGarbage)
 	had := r.heap.MemoryStats()
 	c.asked()
 	r.idle.wanted.Store(true) // as a call has it that waits

@@ -10,14 +10,15 @@
 # runs all the same.
 # The times need no upkeep but where the shards' jobs no longer take about as
 # long, or a run names a test as over its time (testslow's -budget).
-TestJITLegacyKeptArguments 220
-TestNativeCageBase 175
+TestJITLegacyKeptArguments 150
+TestNativeCageBase 105
 TestJITCompileLinear 111 big own
 TestJITTailGiveKeepsOperands 92 own
 TestJITArgumentsOutRandom 79 own
 TestBaselineRoutinesGenerated 77 source
 TestJITDepthLimitInlined 76
 TestStrAppendRandom 68 big
+TestDueCallbacksStayNative 64 own
 TestJITOperators 61 own
 TestJITStrAppend 57 own
 TestJITEscapeRandom 56 own

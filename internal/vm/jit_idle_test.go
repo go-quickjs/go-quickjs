@@ -905,7 +905,6 @@ func TestJITBigCompileChunksGoAtTheFlush(t *testing.T) {
 	}
 	holdCollector(t)
 	jitFlushForTest(t)
-	r := jitRuntimeForTest(t, Config{JIT: true})
 	var big strings.Builder
 	big.WriteString("function big(a) { var s = 0;\n")
 	for i := 0; i < 1500; i++ {
@@ -919,46 +918,61 @@ func TestJITBigCompileChunksGoAtTheFlush(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		src += small(i) + "\n"
 	}
-	if _, err := r.Run(compileForTest(t, src)); err != nil {
-		t.Fatal(err)
+	// What the pool keeps after each compile. The process's memory limit asks
+	// for a cycle of the collector though it is held, and each is a cycle of the
+	// pool's as well, which lets go of what the test measures: made again then,
+	// in a new runtime.
+	var low, high, sameCycle, cycleAfter, secondLook int64
+	// Go's alone: its collector's cycles are counted.
+	var cycles uint32
+	numGC := func() uint32 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.NumGC
 	}
-	compile := func(name string) {
-		t.Helper()
-		for i := 0; i < 20; i++ {
-			if _, err := r.Run(compileForTest(t, name+"(3)")); err != nil {
-				t.Fatal(err)
+	nativeStill(t, "the compiles", func() {
+		cycles = numGC()
+		r := jitRuntimeForTest(t, Config{JIT: true})
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+		compile := func(name string) int64 {
+			t.Helper()
+			for i := 0; i < 20; i++ {
+				if _, err := r.Run(compileForTest(t, name+"(3)")); err != nil {
+					t.Fatal(err)
+				}
 			}
+			if r.jit == nil {
+				t.Fatalf("%s: nothing compiled", name)
+			}
+			if _, code := jitCachedForTest(r, name); !code {
+				t.Fatalf("%s not compiled", name)
+			}
+			return jit.PooledWorkspaceBytes()
 		}
-		if r.jit == nil {
-			t.Fatalf("%s: nothing compiled", name)
-		}
-		if _, code := jitCachedForTest(r, name); !code {
-			t.Fatalf("%s not compiled", name)
-		}
-	}
-	// No workspace kept from before: two looks with no compile between.
-	jit.DropIdleWorkspaces()
-	jit.DropIdleWorkspaces()
-	compile("small0")
-	low := jit.PooledWorkspaceBytes()
-	compile("big")
-	high := jit.PooledWorkspaceBytes()
-	if high < 8*low {
+		// No workspace kept from before: two looks with no compile between.
+		jit.DropIdleWorkspaces()
+		jit.DropIdleWorkspaces()
+		low = compile("small0")
+		high = compile("big")
+		sameCycle = compile("small1")
+		jit.DropIdleWorkspaces()
+		cycleAfter = compile("small2")
+		jit.DropIdleWorkspaces()
+		secondLook = compile("small3")
+	}, func() bool { return numGC() == cycles })
+	if low == 0 || high < 8*low {
 		t.Fatalf("the big compile keeps %d bytes, a small one %d", high, low)
 	}
-	compile("small1")
-	if n := jit.PooledWorkspaceBytes(); n < high-low {
-		t.Fatalf("a compile of the big one's cycle keeps %d bytes, the big one %d", n, high)
+	if sameCycle < high-low {
+		t.Fatalf("a compile of the big one's cycle keeps %d bytes, the big one %d", sameCycle, high)
 	}
-	jit.DropIdleWorkspaces()
-	compile("small2")
-	if n := jit.PooledWorkspaceBytes(); n < high-low {
-		t.Fatalf("a compile of the cycle after keeps %d bytes, the big one %d", n, high)
+	if cycleAfter < high-low {
+		t.Fatalf("a compile of the cycle after keeps %d bytes, the big one %d", cycleAfter, high)
 	}
-	jit.DropIdleWorkspaces()
-	compile("small3")
-	if n := jit.PooledWorkspaceBytes(); n > low {
-		t.Fatalf("a compile after a second look keeps %d bytes, a small one %d", n, low)
+	if secondLook > low {
+		t.Fatalf("a compile after a second look keeps %d bytes, a small one %d", secondLook, low)
 	}
 }
 

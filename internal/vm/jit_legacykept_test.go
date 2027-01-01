@@ -4,6 +4,8 @@ package vm
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -100,15 +102,17 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	const setup = `
-		var S1 = { S: 1 }, S2 = { S: 2 }, o = {}, seen = ''
-		function big() { var t = 0; for (var i = 0; i < 3; i++) t += i; return t }
+	const show = `
 		function show(a) {
 			if (!a) return String(a)
 			var s = a.length + '('
 			for (var i = 0; i < a.length; i++) s += (a[i] === S1 ? 'S1' : a[i] === S2 ? 'S2' : a[i] === o ? 'o' : typeof a[i] === 'object' ? typeof a[i] : a[i]) + ','
 			return s + ')'
 		}
+	`
+	const setup = `
+		var S1 = { S: 1 }, S2 = { S: 2 }, o = {}, seen = ''
+		function big() { var t = 0; for (var i = 0; i < 3; i++) t += i; return t }
 		function args(f) { var a; try { a = f.arguments } catch (e) { return e.name } big(); return show(a) }
 		function h(p, q, r) { return 'h' + args(h) }
 		function k() { return 'k' + args(k) }
@@ -122,12 +126,19 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 			return t + ' ' + s
 		}
 	`
-	// The whole of it is some 90 s of CPU. A short run has each pair of a call and a
+	// The whole of it is some 80 s of CPU. A short run has each pair of a call and a
 	// callee in one of the three modes, all three for each call and each callee, and
 	// so has one under the collector's stress, which takes ten times as long. Where
 	// each compile and each call of Go is checked at length (quickjs_verify) a pair
 	// is also in one of the two orders of calls alone, so that each call and each
 	// callee has the six of a mode and an order.
+	//
+	// What is not tested is not paid for in each of the 4,000 runs: the interpreter
+	// answers once for all the rounds of as many turns, and show, which took as long to
+	// compile and run as all the rest, is Go's. But where every seventh exit breaks the
+	// code off, show is the script's, since its exits have a part in which seventh:
+	// with Go's two of the 1,364 cases that an engine before the arguments of native
+	// calls were kept fails were not met.
 	some := testing.Short() || !countsJudged() || verifyShapes
 	for i, call := range legacyKeptCalls {
 		for l, first := range []struct{ name, src string }{
@@ -142,26 +153,107 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 					}
 					t.Run(g.name, func(t *testing.T) {
 						t.Parallel()
+						src, answers := setup+g.src+"\n"+call.src+"\n"+first.src, map[string]string{}
 						for k, s := range []jitStressConfig{{}, {threshold: true}, {threshold: true, budget: 3, deopt: 7}} {
 							if some && k != (i+j)%3 {
 								continue
 							}
-							// Without the threshold's stress the calls' feedback
-							// is of some runs, as by default, but of fewer.
-							n, few := "times(40)", func(*Runtime) {}
+							n := "times(40)"
+							if !s.threshold && countsJudged() {
+								n = "times(200)"
+							}
+							want, ok := answers[n]
+							if !ok {
+								r := newTestRuntime(t, Config{NodeQuirks: true})
+								legacyShowForTest(r)
+								legacyRunForTest(t, r, src)
+								want = legacyRunForTest(t, r, n)
+								answers[n] = want
+							}
+							r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
+							r.jitStress = s
 							if !s.threshold {
-								n, few = "times(200)", func(r *Runtime) { r.jitCallThreshold, r.jitICThreshold = 30, 30 }
+								// Without the threshold's stress the calls' feedback
+								// is of some runs, as by default, but of fewer.
+								r.jitCallThreshold, r.jitICThreshold = 30, 30
 							}
-							if !countsJudged() {
-								n = "times(40)"
+							if s.deopt != 0 {
+								legacyRunForTest(t, r, show)
+							} else {
+								legacyShowForTest(r)
 							}
-							jitAgreesForTestMade(t, Config{NodeQuirks: true}, s, few, setup+g.src+"\n"+call.src+"\n"+first.src, n, n, n)
+							legacyRunForTest(t, r, src)
+							for round := range 3 {
+								if got := legacyRunForTest(t, r, n); got != want {
+									t.Fatalf("%+v round %d (%s): got %s, interpreter %s", s, round, n, got, want)
+								}
+							}
 						}
 					})
 				}
 			})
 		}
 	}
+}
+
+// legacyRunForTest is what src gives in r, as a string.
+func legacyRunForTest(t *testing.T, r *Runtime, src string) string {
+	t.Helper()
+	v, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.ToString(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Clone(r.strGo(s))
+}
+
+// legacyShowForTest gives r TestJITLegacyKeptArguments' show as a function of Go's.
+func legacyShowForTest(r *Runtime) {
+	get := func(r *Runtime, o Object, key string) (Value, error) {
+		return r.getProp(o, r.atoms.intern(key), Obj(o))
+	}
+	show := func(r *Runtime, _ Value, args []Value) (Value, error) {
+		if !args[0].IsObject() {
+			s, err := r.ToString(args[0])
+			return Str(s), err
+		}
+		length, err := get(r, args[0].Object(), "length")
+		if err != nil {
+			return Undefined, err
+		}
+		named := map[Value]string{}
+		for _, name := range []string{"S1", "S2", "o"} {
+			v, err := get(r, r.global, name)
+			if err != nil {
+				return Undefined, err
+			}
+			named[v] = name
+		}
+		b := []byte(fmt.Sprintf("%v(", length.Number()))
+		for i := range int(length.Number()) {
+			v, err := get(r, args[0].Object(), strconv.Itoa(i))
+			if err != nil {
+				return Undefined, err
+			}
+			if name := named[v]; name != "" {
+				b = append(b, name...)
+			} else if v == Null || v.IsObject() && r.objFn(v.Object()) == nil {
+				b = append(b, "object"...)
+			} else {
+				s, err := r.ToString(v)
+				if err != nil {
+					return Undefined, err
+				}
+				b = append(b, r.strGo(s)...)
+			}
+			b = append(b, ',')
+		}
+		return Str(r.newString(string(append(b, ')')))), nil
+	}
+	r.objSetOwnRaw(r.global, r.atoms.intern("show"), Obj(r.newNativeFunc("show", 1, show)), propDefault)
 }
 
 // TestJITLegacyCallsNative holds that native code calls a function itself,
