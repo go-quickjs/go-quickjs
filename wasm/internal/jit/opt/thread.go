@@ -26,10 +26,11 @@ func thread(f *Func) {
 	// from (stale).
 	counted := false
 	ws.newStale()
+	ws.edgeSteps = 0
 	// The blocks do not change while threading: repairPhis makes values
 	// only.
 	for _, h := range f.Blocks {
-		if h.dead || (h.Kind != BIf && h.Kind != BSwitch) || len(h.Phis) == 0 || !allPure(h) {
+		if h.dead || (h.Kind != BIf && h.Kind != BSwitch) || len(h.Phis) == 0 || !allPure(h) || !ws.branchValues(f, h) {
 			continue
 		}
 		if counted && ws.anyStale(h.Values) {
@@ -63,7 +64,7 @@ func thread(f *Func) {
 		threaded := false
 		ends := ws.threadEnds(f)
 		for k, p := range h.Preds {
-			t := threadTarget(ws, h, k, count)
+			t := threadTarget(f, h, k, count)
 			if t == nil {
 				continue
 			}
@@ -134,12 +135,12 @@ func (ws *workspace) anyStale(vs []*Value) bool {
 // threadTarget is the block the edge from h's predecessor k would be
 // threaded to, or nil where it would not be. count is how many times each
 // block is h's predecessor.
-func threadTarget(ws *workspace, h *Block, k int, count []int32) *Block {
+func threadTarget(f *Func, h *Block, k int, count []int32) *Block {
 	p := h.Preds[k]
 	if p == h || count[p.ID] != 1 {
 		return nil
 	}
-	c := evalOnEdge(ws, h.Control, h, k)
+	c := evalOnEdge(f, h, k)
 	if c == nil {
 		return nil
 	}
@@ -159,7 +160,7 @@ func threadsAny(f *Func, h *Block) bool {
 		count[p.ID]++
 	}
 	for k := range h.Preds {
-		if threadTarget(ws, h, k, count) != nil {
+		if threadTarget(f, h, k, count) != nil {
 			return true
 		}
 	}
@@ -257,38 +258,116 @@ func threadable(f *Func, h *Block) bool {
 	return true
 }
 
-// evalOnEdge is v's value, a constant, when h is entered from its
-// predecessor k, or nil if that is not known: an h phi's argument from k,
-// or h's pure values of them folded.
-func evalOnEdge(ws *workspace, v *Value, h *Block, k int) *Value {
-	switch {
-	case v.Op == OpConst:
-		return v
-	case v.Block != h:
-		return nil
-	case v.Op == OpPhi:
-		if a := resolve(v.Args[k]); a.Op == OpConst {
-			return a
-		}
-		return nil
-	case len(v.Args) == 0 || len(v.Args) > 2:
-		return nil
+// branchValues notes which of h's values its branch hangs on, for
+// evalOnEdge: each once, in the block's order, so that a value's arguments
+// are before it. It reports whether they are all of what evalOnEdge
+// evaluates: constants, h's phis, and h's values of one argument or two.
+func (ws *workspace) branchValues(f *Func, h *Block) bool {
+	ws.stamp++
+	stamp := ws.stamp
+	n := f.NumValues()
+	if len(ws.localMark) < n {
+		ws.localMark = append(ws.localMark, make([]uint32, n-len(ws.localMark))...)
+		ws.localUses = append(ws.localUses, make([]int32, n-len(ws.localUses))...)
 	}
-	tmp := ws.values.new()
-	*tmp = *v
-	tmp.Args = ws.vals.take(len(v.Args))
-	for _, a := range v.Args {
-		x := evalOnEdge(ws, a, h, k)
-		if x == nil {
+	if len(ws.branchAt) < n {
+		ws.branchAt = append(ws.branchAt, make([]int32, n-len(ws.branchAt))...)
+	}
+	left := 0
+	need := func(v *Value) bool {
+		v = resolve(v)
+		switch {
+		case v.Op == OpConst:
+			return true
+		case v.Block != h:
+			return false
+		case v.Op != OpPhi && ws.localMark[v.ID] != stamp:
+			ws.localMark[v.ID] = stamp
+			left++
+		}
+		return true
+	}
+	ws.branch = ws.branch[:0]
+	if !need(h.Control) {
+		return false
+	}
+	for i := len(h.Values) - 1; i >= 0 && left > 0; i-- {
+		v := h.Values[i]
+		if v.Op == OpConst || ws.localMark[v.ID] != stamp {
+			continue
+		}
+		if len(v.Args) == 0 || len(v.Args) > 2 {
+			return false
+		}
+		for _, a := range v.Args {
+			if !need(a) {
+				return false
+			}
+		}
+		left--
+		ws.branch = append(ws.branch, v)
+	}
+	slices.Reverse(ws.branch)
+	for i, v := range ws.branch {
+		ws.branchAt[v.ID] = int32(i)
+	}
+	return left == 0
+}
+
+// edgeWork is how many values evalOnEdge evaluates in a function for each
+// of the function's own values and blocks: past that no more edges are
+// threaded, so that a branch on many values in a block of many edges takes
+// no more than in proportion to the function.
+const edgeWork = 64
+
+// evalOnEdge is the value of h's branch, a constant, when h is entered from
+// its predecessor k, or nil if that is not known: an h phi's argument from
+// k, or h's values of them folded (branchValues), each once. It is good
+// until the next call.
+func evalOnEdge(f *Func, h *Block, k int) *Value {
+	ws := f.ws
+	if n := len(ws.branch); len(ws.edge) < n {
+		ws.edge = make([]edgeValue, n+n/4)
+	}
+	at := func(v *Value) *Value {
+		v = resolve(v)
+		switch v.Op {
+		case OpConst:
+			return v
+		case OpPhi:
+			if v = resolve(v.Args[k]); v.Op == OpConst {
+				return v
+			}
 			return nil
 		}
-		tmp.Args = append(tmp.Args, x)
+		return &ws.edge[ws.branchAt[v.ID]].v
 	}
-	foldValue(ws, tmp)
-	if tmp.Op != OpConst {
-		return nil
+	for i, v := range ws.branch {
+		if ws.edgeSteps++; ws.edgeSteps > edgeWork*(f.NumValues()+int(f.nextBlock)) {
+			return nil
+		}
+		e := &ws.edge[i]
+		e.v = *v
+		e.v.Args = e.args[:0]
+		for _, a := range v.Args {
+			x := at(a)
+			if x == nil {
+				return nil
+			}
+			e.v.Args = append(e.v.Args, x)
+		}
+		foldValue(ws, &e.v)
+		if e.v.Op != OpConst {
+			return nil
+		}
 	}
-	return tmp
+	return at(h.Control)
+}
+
+// edgeValue is one of a branch's values on an edge (evalOnEdge).
+type edgeValue struct {
+	v    Value
+	args [2]*Value
 }
 
 // branchTarget is the successor h's branch goes to on constant c.

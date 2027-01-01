@@ -68,8 +68,10 @@ type workspace struct {
 	// Jump threading's: the predecessors threaded, the threaded edges,
 	// the uses within a block of its values (marked with stamp), the
 	// values whose uses may have changed since they were counted (marked
-	// with staleStamp), and repairPhis' variables, values at blocks'
-	// starts and phis made.
+	// with staleStamp), the values a block's branch hangs on, each one's
+	// place among them by ID, what they are on an edge and how many have
+	// been evaluated, and repairPhis' variables, values at blocks' starts
+	// and phis made.
 	gone       []int32
 	ends       threadEnds
 	stamp      uint32
@@ -77,6 +79,10 @@ type workspace struct {
 	localUses  []int32
 	stale      []uint32
 	staleStamp uint32
+	branch     []*Value
+	branchAt   []int32
+	edge       []edgeValue
+	edgeSteps  int
 	vars       []int32
 	start      startTable
 	made       []madePhi
