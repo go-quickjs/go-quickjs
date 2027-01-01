@@ -1217,7 +1217,7 @@ func traceJITContext(r *Runtime, v *heap.Visitor, c *abi.Context) {
 						// Its value may be a copy of a register of the frame that
 						// nothing has written, and no value (walkActiveStack):
 						// one that names a place, though, is no old one, which
-						// a collection clears (S1). The handlers' tag word, 0's
+						// a collection clears. The handlers' tag word, 0's
 						// reference, is such a copy: they have it in a register
 						// that code they enter saves before it writes it.
 						ref := heap.Ref(uint32(word))

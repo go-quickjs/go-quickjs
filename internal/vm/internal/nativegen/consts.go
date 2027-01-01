@@ -19,7 +19,7 @@ var (
 	tagBase, tagUndefined, tagNull, tagBool, tagUninit uint64
 	tagDeletedKey, tagHole, heapRefPrefix              uint64
 	objectBits, stringBits, symbolBits, heapBigBits    uint64
-	accessorBits, cellBits, shortBigBase, canonicalNaN uint64
+	accessorBits, shortBigBase, canonicalNaN           uint64
 	mapDeleted, mapIterKeys                            uint64
 
 	// Engine heap header flags & kinds.
@@ -144,7 +144,7 @@ func loadConsts() {
 	tagBool, tagUninit = k("tagBool"), k("tagUninit")
 	tagDeletedKey, tagHole, heapRefPrefix = k("tagDeletedKey"), k("tagHole"), k("heapRefPrefix")
 	objectBits, stringBits, symbolBits = k("objectBits"), k("stringBits"), k("symbolBits")
-	heapBigBits, accessorBits, cellBits = k("heapBigBits"), k("accessorBits"), k("cellBits")
+	heapBigBits, accessorBits = k("heapBigBits"), k("accessorBits")
 	shortBigBase, canonicalNaN = k("shortBigBase"), k("canonicalNaN")
 	heapColorMask, heapColorYoung = uint8(k("heapColorMask")), uint8(k("heapColorYoung"))
 	heapFlagLogged, heapFlagCarded = uint8(k("heapFlagLogged")), uint8(k("heapFlagCarded"))

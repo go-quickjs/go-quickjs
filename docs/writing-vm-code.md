@@ -494,7 +494,7 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   look at the steps it made (`QJS_TEST_CHECKRUNS=1`, with `-v`), for with none it shows
   nothing of marks. A collection that is due brings the next poll about, so that
   counts of polls and ticks differ there (`countErrorf`).
-- **`QJS_GC_GAPS=1`**: has the blocks filled in the gaps between their objects
+- **`heap.Checks.Gaps`**, which a test sets: has the blocks filled in the gaps between their objects
   from the first collection on, as a heap of few survivors is, so that young
   objects lie on the lines of old ones; best with stress or poison.
 - **`QJS_GC_VERIFY_MINOR=N`**: before one of each N minor collections, looks

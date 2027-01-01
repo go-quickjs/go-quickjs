@@ -160,7 +160,6 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"symbolBits":    symbolBits,
 		"heapBigBits":   heapBigBits,
 		"accessorBits":  accessorBits,
-		"cellBits":      cellBits,
 		"shortBigBase":  shortBigBase,
 		"canonicalNaN":  canonicalNaN,
 

@@ -672,24 +672,6 @@ func wordTwos(neg bool, x uint64) (h, l uint64) {
 	return 0, x
 }
 
-// bigTwos is the low word of v, a BigInt, in two's complement, and its sign in
-// every bit of h: false where it has more than one word.
-func (r *Runtime) bigTwos(v Value) (h, l uint64, ok bool) {
-	if v.isShortBig() {
-		i := v.int64Big()
-		return uint64(i >> 63), uint64(i), true
-	}
-	if v.heapBigInt() == 0 {
-		return 0, 0, true
-	}
-	if bits.UintSize != 64 {
-		return 0, 0, false
-	}
-	o := r.bigObj(heap.Ref(v.heapBigInt()))
-	h, l = twosOf(o)
-	return h, l, o.Aux32 == 1
-}
-
 // twosBits is bitwise's for two BigInts of a word each, as most 64-bit
 // arithmetic has: past 50 bits each is an object of the heap's, and what
 // becomes of it here is made in one step, with no call but the allocation's

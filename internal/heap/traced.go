@@ -239,8 +239,8 @@ func (wt *WeakTable[K]) Delete(key K) {
 // Len returns the number of currently stored entries.
 func (wt *WeakTable[K]) Len() int { return len(wt.entries) }
 
-// RegisterWeakSweeper registers a weak-table sweep callback invoked during
-// Step 4 of every minor and major collection.
+// RegisterWeakSweeper registers a weak-table sweep callback that each
+// collection, minor and major, calls once it knows what lives.
 func (h *Heap) RegisterWeakSweeper(fn func(isMajor bool, isLive func(Ref) bool)) {
 	if fn != nil {
 		h.weakSweepers = append(h.weakSweepers, fn)

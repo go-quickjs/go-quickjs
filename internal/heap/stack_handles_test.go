@@ -249,7 +249,7 @@ func TestHeapClosedCell(t *testing.T) {
 
 // TestHeapHandleScopeAndAtoms verifies that HandleScope roots Values, Refs,
 // RecordNumbers, and dynamic Atom IDs across collections, clears stale slots
-// above scope marks (S1) on GC, and stops rooting once the scope closes.
+// above scope marks at a collection, and stops rooting once the scope closes.
 func TestHeapHandleScopeAndAtoms(t *testing.T) {
 	t.Parallel()
 

@@ -183,22 +183,6 @@ func (b *SafepointBuilder) Empty() bool {
 		len(b.SpillWords) == 0 && len(b.RawSpillWords) == 0
 }
 
-// SpillLive reports whether spill slot i holds a traceable reference at b.
-func (b *SafepointBuilder) SpillLive(i int) bool {
-	if uint(i) < 64 {
-		return b.SpillMask&(1<<uint(i)) != 0
-	}
-	return spillBit(b.SpillWords, i)
-}
-
-// SpillRaw reports whether spill slot i holds an untagged reference at b.
-func (b *SafepointBuilder) SpillRaw(i int) bool {
-	if uint(i) < 64 {
-		return b.RawSpillMask&(1<<uint(i)) != 0
-	}
-	return spillBit(b.RawSpillWords, i)
-}
-
 // spillBit is the bit of slot i, 64 or a later one, in words.
 func spillBit(words []uint64, i int) bool {
 	w := i/64 - 1

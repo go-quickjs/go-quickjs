@@ -828,7 +828,7 @@ one, not only where whole lines are free
   collection comes once they have grown by as much as is alive, or 4 MiB, and
   not at twice what they were.
 - `MemoryStats.GapMajors` counts the major collections after which gaps are
-  filled. `Checks.Gaps` (`QJS_GC_GAPS=1`) has them filled from the first
+  filled. `Checks.Gaps` has them filled from the first
   collection on, whatever is alive; a heap that poisons finds an object that
   lies in a gap (`checkGaps`), and `TestStressedPrograms` runs each program
   so. Where no stack is scanned, the beginnings are not known and no gap is
@@ -1236,7 +1236,7 @@ saves the registers the code uses [behind the
 frame](../internal/jit/README.md#the-backend) and does not know what they hold;
 the map of the call does, and a collection reads the words the map names and no
 other. They are the one place where a collection may leave a dead object's
-reference (S1), so the routine clears them before the code goes on: a later
+reference, so the routine clears them before the code goes on: a later
 frame laid over them would have it in a slot it has not written
 (`TestHeapSavedRegisters`, `TestHeapSavedRegistersLeaveNoWord`). A context's
 `GoArgs` are the like: a collection reads the operands of the call of Go being
@@ -3278,8 +3278,8 @@ limit has the size of its [cage](#when-memory-runs-out).
 Each check is a field of `heap.Checks`
 ([gc_checks.go](../internal/heap/gc_checks.go)), which a test gives its runtime
 (`testConfig`'s `heapChecks`, or `SetChecks` on a heap that stands);
-`QJS_GC_STRESS`, `QJS_HEAP_POISON`, `QJS_GC_VERIFY_MINOR`, `QJS_HEAP_VERIFY`
-and `QJS_GC_GAPS` only set the process's defaults, read once. `QJS_GC_IDLE=eager`
+`QJS_GC_STRESS`, `QJS_HEAP_POISON`, `QJS_GC_VERIFY_MINOR` and `QJS_HEAP_VERIFY`
+only set the process's defaults, read once. `QJS_GC_IDLE=eager`
 has every runtime collected [whenever its host is
 away](#a-collection-while-the-host-is-away) for some milliseconds.
 
@@ -3368,7 +3368,7 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    (`drainPromoted`). `TestMarkInSteps` runs scripts made for that so. The switch
    is for hunting a fault, and in no job of CI: the short tests under it take
    several times as long, and their scripts meet less of that loop.
-7. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
+7. **Gaps** (`Checks.Gaps`, which `TestStressedPrograms` sets): the blocks are [filled between their
    objects](#allocation) from the first collection on.
 8. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
    `heapSteps`): a mark in steps is opened at each Nth minor collection, a step

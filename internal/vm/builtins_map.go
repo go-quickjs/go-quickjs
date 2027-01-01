@@ -293,11 +293,6 @@ func (m *jsMap) lookup(k Value) int {
 	return j
 }
 
-// hashAt is the hash of entry j's key, which is live.
-func (m *jsMap) hashAt(j int) uint32 {
-	return keyHash(m.rt, m.entryKey(j))
-}
-
 // place gives entry j a slot in the index, which has a free one.
 func (m *jsMap) place(h uint32, j int) {
 	m.index[m.freeSlot(h)] = mapSlot{hash: h, at: int32(j + 1)}

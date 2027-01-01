@@ -5280,15 +5280,10 @@ func (c *a64Compiler) loadProtoPlainAt(dst, objPtr arm64.Reg) {
 	c.a.Bind(none)
 }
 
-// loadProto has dst be the prototype Object Ref of obj, which may be
-// dst, 0 for one with no shape, or, for one that keeps it in its first
-// property (FlagPoly), that value's Ref. As amd64's, it appends no cold path.
-func (c *a64Compiler) loadProto(dst, obj arm64.Reg) {
-	c.refToPtr(dst, obj)
-	c.loadProtoAt(dst, dst)
-}
-
-// loadProtoAt is loadProto of the object at address obj.
+// loadProtoAt has dst be the prototype Object Ref of the object at address
+// obj, which may be dst: 0 for one with no shape, or, for one that keeps it in
+// its first property (FlagPoly), that value's Ref. As amd64's, it appends no
+// cold path.
 func (c *a64Compiler) loadProtoAt(dst, obj arm64.Reg) {
 	none := c.a.NewLabel()
 	if c.enc.FlagPoly != 0 {

@@ -32,6 +32,11 @@ runtime dependencies.
   `internal/atomicwait`: the process's shared-memory waiters, shared by
   `Atomics` and wasm's `memory.atomic.wait`/`notify` so each engine's notify
   wakes the other's waiters.
+- `internal/heap`: the engine's own heap, outside Go's, which has a script's
+  objects, strings, cells and long BigInts, and its collector;
+  [docs/engine-heap-design.md](docs/engine-heap-design.md) says how it works.
+  A value is eight bytes, an object a 32-bit reference that Go's collector
+  does not see. `internal/gopace` paces Go's collector beside such heaps.
 - `internal/vm`: runtime semantics and built-ins; `Intl`, `Date`'s local time
   and `Temporal` bind [go-intl](https://github.com/go-quickjs/go-intl). The
   register interpreter runs all code, on native handlers on amd64 and arm64
@@ -308,7 +313,10 @@ run once, on the final code: the full suite with and without
 `-tags quickjs_jit`, test262's modes, and timing. A change to the register
 interpreter or its JIT path also runs the suite with `QJS_NONATIVE=1` on
 amd64 or arm64, and the 386 build and `TestLengthsPastAnInt32` (386 runs the
-Go table alone). A branch whose code is final goes to CI before it is timed.
+Go table alone). A change to `internal/heap`, or to code that holds or stores
+references, also runs `internal/heap`, `internal/vm` with
+`QJS_GC_STRESS=minor` and with `QJS_GC_STEPS=0`, and `internal/cmd/rootcheck`.
+A branch whose code is final goes to CI before it is timed.
 
 ```sh
 go test -race -count=1 -run TestIntlConcurrentRuntimes .   # concurrency, shared caches

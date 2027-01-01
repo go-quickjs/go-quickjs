@@ -1528,8 +1528,8 @@ func (h *Heap) collectMinor() {
 	v := &Visitor{h: h, isMajor: false, skipsOld: !h.lists()}
 	h.beginGoStack(false)
 
-	// Step 1: clear stale stack/handle slots (S1), drain queued host-root
-	// cleanups, trace strong roots and remembered old owners; drain worklist.
+	// Clear the stacks' and the handles' stale slots, run the cleanups of host
+	// roots, trace the strong roots and what is old and remembered.
 	h.DrainHostRootCleanups()
 	for _, st := range h.stacks {
 		st.prepareAndTrace(v, true)
@@ -1562,13 +1562,12 @@ func (h *Heap) collectMinor() {
 	h.drainWorklist(v)
 	h.scanOwners(v, h.IsLive)
 
-	// Step 2 & 3: ephemeron fixed-point loop.
+	// Tables of weak keys, until a round finds nothing.
 	if len(h.ephemerons) > 0 || len(remEphemerons) > 0 {
 		h.processEphemerons(v, remEphemerons)
 	}
 
-	// Step 4: run minor-GC verifier BEFORE clearing weak entries,
-	// then clear dead weak entries.
+	// The verifier looks before the dead entries of weak tables are cleared.
 	if h.cfg.VerifyMinor {
 		Ran.VerifyMinor.Add(1)
 		h.VerifyMinor()
@@ -1590,7 +1589,8 @@ func (h *Heap) collectMinor() {
 		h.profileSweep(false)
 	}
 
-	// Step 5a: release dead young externs & young LOS; promote live to old lists.
+	// Let go of the payloads and large objects that died young; those that live
+	// are old from here on.
 	for _, e := range h.youngExterns {
 		ref := e.owner
 		if h.isLiveHeader(h.Header(ref)) {
@@ -1615,7 +1615,7 @@ func (h *Heap) collectMinor() {
 	}
 	h.youngLOS = h.youngLOS[:0]
 
-	// Step 5b: drain remembered set, clear scanned cards, and rearm FlagLogged = 0.
+	// Nothing is remembered any more: the next store into what is old tells anew.
 	for _, owner := range h.remSet {
 		hdr := h.Header(owner)
 		hdr.Flags &^= FlagLogged
@@ -1625,7 +1625,7 @@ func (h *Heap) collectMinor() {
 	}
 	h.remSet = h.remSet[:0]
 
-	// Step 5c: detach bump/overflow cursors and sweep ONLY usedSinceGCBlocks.
+	// Sweep the blocks allocated from since the last collection, and no other.
 	h.curBlock = nil
 	h.cursor = 0
 	h.limit = 0
@@ -1694,8 +1694,8 @@ func (h *Heap) collectMinor() {
 	}
 	h.cage.unfence(h.cage.fences.keepsFenced())
 
-	// Step 5d: reset cycle accounting, adapt minorTrigger on high-survival
-	// workloads, update stats, reconcile limits.
+	// The next collection's goals: the nursery follows what survives, and the
+	// limits what is in use.
 	allocThisMinor := h.allocSinceMinor
 	if h.cfg.MinorTrigger > 0 && allocThisMinor > 0 {
 		if h.steps.on {

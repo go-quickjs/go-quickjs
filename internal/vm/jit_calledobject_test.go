@@ -3,14 +3,9 @@
 package vm
 
 import (
-	"os"
-	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -108,14 +103,6 @@ var f = Module(globalThis).f; for (var i = 0; i < 100; i++) f(i); f`))
 	} else if tw := tc.typedExt().twin; r.jitCalledObject(nil, uintptr(v.Object()), tw) != v.Object() {
 		t.Error("the twin's function is not the asm.js function, by its object alone")
 	}
-
-	// On the engine heap, closures live in funcData rather than an embedded
-	// scriptFuncObject; skip the legacy Go-heap closure-allocation source scan.
-	_ = os.ReadDir
-	_ = regexp.MustCompile
-	_ = unsafe.Sizeof(0)
-	_ = runtime.GC
-	_ = weak.Make[int]
 }
 
 // A function a native call found by its code, which gives its frame to
