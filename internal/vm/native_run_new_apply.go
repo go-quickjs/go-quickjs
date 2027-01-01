@@ -78,7 +78,7 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	}
 	// Past the frame record's four registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
-	if wb+2+len(args) > len(r.stack) {
+	if end := wb + 2 + len(args); end > r.stackEnd && !r.growStack(end) {
 		return 0
 	}
 	regNextFrameClear(r)
@@ -183,7 +183,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 	}
 	// Past the frame record's four registers (nativeRecord).
 	wb := r.stackTop + bytecode.RFrameRecRegs
-	if wb+2+len(args) > len(r.stack) {
+	if end := wb + 2 + len(args); end > r.stackEnd && !r.growStack(end) {
 		return 0
 	}
 	this := Undefined

@@ -183,6 +183,10 @@ type compiler struct {
 	// shares (goSaving), if any makes one.
 	saving     amd64.Label
 	savingUsed bool
+	// growing is the routine that has Go commit more of the VM's stack for
+	// a call that found no room (noRoom), once a call asks for it.
+	growing     amd64.Label
+	growingUsed bool
 	// stubSaving is saving for the calls of Go through a routine of their
 	// own (abi.Encoding's GoStubs) that save every register (stubSaving's
 	// callers), if any makes one.
@@ -312,6 +316,7 @@ const (
 	amd64ColdEdgePoll
 	amd64ColdLeafFail
 	amd64ColdPoolRefill
+	amd64ColdGrow
 	amd64ColdToInt32
 	amd64ColdCallGo
 	amd64ColdGoRestore
@@ -880,6 +885,11 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Jcc(amd64.CondNE, c.live)
 		c.liveCall(c.enc.BigFast)
 	}
+	if c.growingUsed {
+		c.a.Bind(c.growing)
+		c.mark("routine growing")
+		c.growingCall()
+	}
 	if c.callingUsed {
 		// Laid out just before saving, which it goes on to.
 		c.a.Bind(c.calling)
@@ -983,7 +993,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed || c.growingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is
@@ -2026,6 +2036,32 @@ func (c *compiler) runCold(i int) {
 		}
 		c.a.Jcc(amd64.CondNE, slow)
 		c.a.Jmp(it.l2)
+	case amd64ColdGrow:
+		c.a.Bind(it.l0)
+		again, fail := it.l1, it.l2
+		counts := c.budgetReg(c.budget) >= 0 || c2LoopOf(c.budget) >= 0
+		if counts {
+			// A loop's count is Go's over the call (goLeave, which takes
+			// scratchA and scratchB), and read again either way.
+			c.a.MovRR(scratchC, it.r)
+			c.goLeave()
+			c.a.MovRR(scratchB, scratchC)
+			again, fail = c.a.NewLabel(), c.a.NewLabel()
+		} else if it.r != scratchB {
+			c.a.MovRR(scratchB, it.r)
+		}
+		c.a.LeaLabel(scratchA, again)
+		c.a.LeaLabel(scratchC, fail)
+		c.a.Jmp(c.growing)
+		if counts {
+			c.a.Bind(again)
+			c.goBack(true)
+			c.a.Jmp(it.l1)
+			c.setOut(true)
+			c.a.Bind(fail)
+			c.goBack(true)
+			c.a.Jmp(it.l2)
+		}
 	case amd64ColdToInt32:
 		zero, positive := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(it.l0)
@@ -3891,7 +3927,14 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			c.a.OpImm(amd64.Add, scratchB, int32(t.LocalCount+t.MaxStack), true)
 		}
 		c.a.CmpMem(scratchB, regCtx, abi.OffStackEnd, true)
-		guard.jump(amd64.CondA)
+		if l, how := encodeGuard(v, guard); how == 0 {
+			guard.jump(amd64.CondA)
+		} else {
+			if how == 1 {
+				l = c.stubLabel(s, exitKind(v.Aux))
+			}
+			c.a.Jcc(amd64.CondA, c.noRoom(scratchB, l))
+		}
 		if t.Parent != 0 {
 			// A derived class's, made with its parent's code: the parent
 			// super() would read, the callee's prototype, still that one.
@@ -9336,7 +9379,7 @@ func (c *compiler) goCallWindow(v *ssa.Value, op uint64, guard guardTo, saving b
 	c.a.Lea(scratchC, scratchC, snap)
 	c.a.Lea(scratchB, scratchC, room)
 	c.a.CmpMem(scratchB, regCtx, abi.OffStackEnd, true)
-	c.a.Jcc(amd64.CondA, stub)
+	c.a.Jcc(amd64.CondA, c.noRoom(scratchB, stub))
 	c.a.ShiftImm(amd64.Shl, scratchC, 3, true)
 	c.a.AddMem(scratchC, regCtx, abi.OffStackBase)
 	c.a.MovQToX(xScratch2, scratchC)
@@ -10493,7 +10536,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
 	c.a.Load(scratchB, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-	c.a.Jcc(amd64.CondA, miss)
+	c.a.Jcc(amd64.CondA, c.noRoom(scratchA, miss))
 	if site.Window != 0 {
 		// And the arguments register code's call writes past the callee's
 		// window, which may be more than its registers (windowSetup).
@@ -10501,7 +10544,7 @@ func (c *compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int, ch
 		c.a.Load(scratchA, scratchA, 0)
 		c.a.OpImm(amd64.Add, scratchA, int32(2+site.Argc), true)
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-		c.a.Jcc(amd64.CondA, miss)
+		c.a.Jcc(amd64.CondA, c.noRoom(scratchA, miss))
 	}
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCallTarget), int32(target))
 	c.a.Jmp(checked)
@@ -10555,13 +10598,13 @@ func (c *compiler) tableCheck(v *ssa.Value, site *ssa.CallSite, target int, chec
 	c.a.Op(amd64.Add, scratchA, scratchB, true)
 	c.a.Load(scratchB, regCtx, abi.OffStackEnd)
 	c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-	c.a.Jcc(amd64.CondA, miss)
+	c.a.Jcc(amd64.CondA, c.noRoom(scratchA, miss))
 	if site.Window != 0 {
 		c.a.Load(scratchA, regCtx, abi.OffStackTop)
 		c.a.Load(scratchA, scratchA, 0)
 		c.a.OpImm(amd64.Add, scratchA, int32(2+site.Argc), true)
 		c.a.Op(amd64.Cmp, scratchA, scratchB, true)
-		c.a.Jcc(amd64.CondA, miss)
+		c.a.Jcc(amd64.CondA, c.noRoom(scratchA, miss))
 	}
 	c.a.StoreImm(c.kvr(), c.hvo(abi.LevelCallTarget), int32(target))
 	c.a.Jmp(checked)
@@ -10739,6 +10782,75 @@ func (c *compiler) callGo(v *ssa.Value, op uint64, keep int) {
 		}
 	}
 	c.goBack(left)
+}
+
+// noRoom is where the call under way goes that finds no room in the VM's
+// stack for what ends at slot end, a scratch register: out of line, to have
+// Go commit more of the stack (growingCall), the call then made again from
+// its start (callTop), which has written nothing yet and whose operands were
+// evaluated before it; to fail where there is no more. The code does not
+// leave: Go would go on in the level's own context, and make one for each
+// level below it, 20 KB apiece.
+func (c *compiler) noRoom(end amd64.Reg, fail amd64.Label) amd64.Label {
+	if c.callV == nil || c.enc.CallGo == 0 {
+		return fail
+	}
+	if !c.growingUsed {
+		c.growing, c.growingUsed = c.a.NewLabel(), true
+	}
+	none := c.a.NewLabel()
+	c.addCold(amd64Cold{kind: amd64ColdGrow, l0: none, l1: c.callTop, l2: fail, r: end, v: c.callV})
+	return none
+}
+
+// growingCall is the routine the code's calls that find no room in the VM's
+// stack share (noRoom): Go commits more of it, up to slot scratchB
+// (ssa.GoRefill of no pool), and it goes on at the address in scratchA,
+// where the call is made again, or, where there is no more to be had, at that
+// in scratchC, where it fails, with every register the code uses as it was.
+// They are kept past the frame's end, as savingCall keeps them, with
+// scratchC past them; Go, which runs nothing, puts nothing there.
+func (c *compiler) growingCall() {
+	vs := c.enc.ValueSize
+	c.frameOut()
+	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	at, n := c.snapshotDisp(), int32(len(gprs)+len(fprs))
+	for i, r := range gprs {
+		c.a.Store(c.kvr(), at+int32(i)*vs, amd64.Reg(r))
+	}
+	for i, r := range fprs {
+		c.a.StoreSD(c.kvr(), at+int32(len(gprs)+i)*vs, amd64.XReg(r))
+	}
+	c.a.Store(c.kvr(), at+n*vs, scratchC)
+	c.a.Store(regCtx, abi.OffExitBack, scratchA)
+	c.a.Store(regCtx, abi.OffGoArgs+goArgSize+goArgRef, scratchB)
+	c.a.StoreImm(regCtx, abi.OffGoArgs+goArgRef, 0)
+	c.storeImm(regCtx, abi.OffGoOp, uint64(ssa.GoRefill), scratchA)
+	c.storeImm(regCtx, abi.OffGoKeep, c.keepSlot(0), scratchA)
+	c.a.StoreImm(regCtx, abi.OffGoState, 0)
+	c.a.StoreImm(regCtx, abi.OffFrameMap, 0)
+	back, failed := c.a.NewLabel(), c.a.NewLabel()
+	c.a.LeaLabel(scratchA, back)
+	c.a.Store(regCtx, abi.OffGoResume, scratchA)
+	c.movImm(scratchA, c.enc.CallGo)
+	c.a.JmpReg(scratchA)
+	c.a.Bind(back)
+	c.a.Load(regLocals, regCtx, abi.OffLocals)
+	c.a.Load(regStack, regCtx, abi.OffStack)
+	c.a.Load(scratchC, c.kvr(), at+n*vs)
+	for i, r := range gprs {
+		c.a.Load(amd64.Reg(r), c.kvr(), at+int32(i)*vs)
+	}
+	for i, r := range fprs {
+		c.a.LoadSD(amd64.XReg(r), c.kvr(), at+int32(len(gprs)+i)*vs)
+	}
+	c.clearWords(c.kvr(), at, int(n)+1)
+	c.a.Load(scratchA, regCtx, abi.OffGoStatus)
+	c.a.Op(amd64.Test, scratchA, scratchA, true)
+	c.a.Jcc(amd64.CondNE, failed)
+	c.a.JmpMem(regCtx, abi.OffExitBack)
+	c.a.Bind(failed)
+	c.a.JmpReg(scratchC)
 }
 
 // refillOnEmpty, its pool's count in scratchB, goes on if the pool has an

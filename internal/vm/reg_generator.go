@@ -355,7 +355,7 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value)
 	n := int(c.numRegs)
 	base := r.stackTop
 	top := base + n
-	if top > len(r.stack) {
+	if top > r.stackEnd && !r.growStack(top) {
 		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
 	}
 	skip := jitResumeSkipped(g.cl)
@@ -871,7 +871,7 @@ func (r *Runtime) regAsyncRun(o Object, cl *closure, c *regCode, this Value, bas
 	r.heap.PinValue(Obj(p).HeapValue())
 	n := int(c.numRegs)
 	top := base + n
-	if r.frameDepth >= r.maxFrames || top > len(r.stack) {
+	if (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		r.rejectPromise(p, r.thrownValue(r.throwRangeError("maximum call stack size exceeded")))
 		r.heap.CloseHandleScope(sc)
 		return Obj(p)

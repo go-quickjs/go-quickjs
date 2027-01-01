@@ -75,7 +75,7 @@ func (r *Runtime) regSameTemplate(at *closure, e *regCallCache, o Object) bool {
 // an arrow that captures it.
 func (r *Runtime) regEnterW(o Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value) (Value, error) {
 	top := base + int(rc.numRegs)
-	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
+	if (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
 	saved := r.stackTop

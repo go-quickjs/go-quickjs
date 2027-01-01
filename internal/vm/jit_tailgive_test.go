@@ -286,7 +286,14 @@ func TestJITTailGiveRefused(t *testing.T) {
 			r.jitRegInvalidate(cl, e, "test", jitTierSite{})
 			return e
 		}},
-		{"room", "deepAG", func(_ *testing.T, r *Runtime) *jitRegEntry { r.jit.regRoom = uint64(len(r.stack)); return nil }},
+		{"room", "deepAG", func(t *testing.T, r *Runtime) *jitRegEntry {
+			// All of the stack: there is no more to ask for.
+			if !r.growStack(r.stackMax) {
+				t.Fatal("no more of the stack")
+			}
+			r.jit.regRoom = uint64(len(r.stack))
+			return nil
+		}},
 	}
 	test := func(t *testing.T) {
 		regNoInline(t)

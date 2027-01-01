@@ -3140,7 +3140,7 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 	}
 	if d.resume == 0 {
 		ipc = d.e.ipc(d.rpc)
-		if d.e.invalid || d.e.code == nil || ipc < 0 || !d.e.code.HasEntry(ipc) || d.wb+d.e.p.Regs+d.e.scratch+d.e.pastWindow() > len(r.stack) {
+		if d.e.invalid || d.e.code == nil || ipc < 0 || !d.e.code.HasEntry(ipc) || !r.stackRoom(d.wb+d.e.p.Regs+d.e.scratch+d.e.pastWindow()) {
 			if fe := r.jit.regFunction(d.e); fe != nil && !fe.invalid && fe.code != nil && d.f.cl.reg == d.c && d.rpc > 0 && regLoopAround(d.c, d.rpc) == d.rpc {
 				// A loop's header, which the code left at -- a poll
 				// that counted its work, a call Go finished there --
@@ -3302,7 +3302,7 @@ func (r *Runtime) jitRegEntersAt(e *jitRegEntry, wb, rpc int) bool {
 		return false
 	}
 	ipc := e.ipc(rpc)
-	return ipc >= 0 && e.code.HasEntry(ipc) && wb+e.p.Regs+e.scratch+e.frameEnd() <= len(r.stack)
+	return ipc >= 0 && e.code.HasEntry(ipc) && r.stackRoom(wb+e.p.Regs+e.scratch+e.frameEnd())
 }
 
 // jitRegThisBound reports whether native code may run f, its window at wb:
@@ -3473,6 +3473,7 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 	}
 	s := r.jit
 	exitPC := int(ctx.ExitPC)
+	r.jitStackNear()
 	// The frame as the interpreter may read it from here, its state
 	// written (jitRegOwnedDead).
 	r.jitRegOwnedDead(e, wb, exitPC)
@@ -5307,7 +5308,7 @@ made:
 	}
 	top := r.stackTop
 	end := top + 2 + argc
-	if end > len(r.stack) {
+	if end > r.stackEnd && !r.growStack(end) {
 		return false
 	}
 	at := 0
@@ -7085,7 +7086,7 @@ func (r *Runtime) RegNativeCall(fnv Value, args []Value, osr bool) RegNativeResu
 		this = r.globalThis
 	}
 	base := r.stackTop
-	if base+int(c.numRegs)+e.scratch+e.pastWindow() > len(r.stack) {
+	if !r.stackRoom(base + int(c.numRegs) + e.scratch + e.pastWindow()) {
 		return plain("no room")
 	}
 	m := min(int(c.params), len(args))

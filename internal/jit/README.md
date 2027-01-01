@@ -6591,11 +6591,13 @@ the VM's stack's top it leaves kept for the window's address where the call
 has one function. What the callee's code takes past its window -- its
 scratch slots, its loops' slots, its objects' homes -- is its compile's,
 no constant of its function, so the
-contexts' `StackEnd` is the VM's stack's length less the most any register
+contexts' `StackEnd` is the VM's stack's length, as far as it is committed
+(docs/calls.md, "The stack's room"), less the most any register
 code compiled takes past its window (the VM's `regRoom`,
-`jitStackRoom`), raised in every context before a code that takes more is
-callable: its frame fits past any window the check found room for. That
-counts the room its exits write its inlined callees' frames and its
+`jitStackRoom`), written in every context before a code that takes more is
+callable: its frame fits past any window the check found room for. A call
+that finds none has Go commit more of the stack and is made again (`mir`'s
+`noRoom`). The room past a code's window counts the room its exits write its inlined callees' frames and its
 loops' slots to (`ssa.Func`'s `FrameRoom`), so that no inlined call checks
 the stack (see [Inlining](#inlining), "The frame's room"). The
 link's room (`LinkFrame`) is what Go's entries make. The call's state leaves out the window's

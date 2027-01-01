@@ -228,7 +228,7 @@ func (g *armGen) linkCall(tail bool, fail, failN Label) {
 	a.Load(rD, rCtx, scr(sBase))
 	a.LoadS32(r8, r9, offRCNumRegs)
 	a.Op(Add, r8, r8, rD, true)
-	g.cmpMem(r8, rS, offRtStack+8)
+	g.cmpMem(r8, rS, offRtStackEnd)
 	a.BCond(HI, fail)
 	a.Load(rD, rK, abi.OffIn)
 	a.Load(rD, rD, abi.OffInDepth)

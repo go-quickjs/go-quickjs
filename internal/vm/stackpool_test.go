@@ -229,8 +229,8 @@ func TestStackEndInsideAllocation(t *testing.T) {
 	const size = 4096 + 17
 	for i := range 2 {
 		r := newTestRuntime(t, Config{StackSize: size})
-		if len(r.stack) != size || cap(r.stack) < size {
-			t.Fatalf("runtime %d: stack of length %d, capacity %d; want %d, >= %d", i, len(r.stack), cap(r.stack), size, size)
+		if !r.stackRoom(size) || r.stackRoom(size+1) || len(r.stack) != size || r.heapStack.Cap() <= size {
+			t.Fatalf("runtime %d: a stack of %d slots of %d, in %d; want %d in more", i, len(r.stack), r.stackMax, r.heapStack.Cap(), size)
 		}
 		r.Close()
 		r.ReleaseClosed()

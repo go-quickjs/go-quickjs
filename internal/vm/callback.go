@@ -118,7 +118,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	}
 	base := r.stackTop
 	top := base + int(c.numRegs)
-	if top > len(r.stack) {
+	if top > r.stackEnd && !r.growStack(top) {
 		return nil
 	}
 	// One the runtime keeps from an earlier built-in's call: a built-in

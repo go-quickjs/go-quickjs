@@ -913,7 +913,7 @@ func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
 	if o := r.plainArray(list); o != 0 && r.meter == nil {
 		elems := r.objElems(o) // gcroot: the array has them
 		n := len(elems)
-		if n <= len(r.stack)-r.stackTop &&
+		if n <= r.stackMax-r.stackTop &&
 			n <= interruptCheckInterval && !slices.ContainsFunc(elems, isHole) {
 			return callDenseArgs[struct{}](r, target, this, o, elems)
 		}
@@ -940,7 +940,7 @@ func (r *Runtime) argumentList(v Value) ([]Value, error) {
 	if !v.IsObject() {
 		return nil, r.throwTypeError("an argument list must be an object, not %s", v.Kind())
 	}
-	return r.arrayLikeToSlice(v, int64(len(r.stack)-r.stackTop))
+	return r.arrayLikeToSlice(v, int64(r.stackMax-r.stackTop))
 }
 
 // arrayToSlice reads an array-like into a Go slice.

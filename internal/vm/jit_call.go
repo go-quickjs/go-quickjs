@@ -258,7 +258,7 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 	}
 }
 
-// jitStackRoom writes into every context, and into what they share
+// jitStackRoom writes into the runtime (stackEnd), into every context, and into what they share
 // (jitShared), the end of the VM's stack native code checks a call's room
 // against (abi.Context's StackEnd): its length, less the most any register
 // code takes past its window (jitState's regRoom). A native call of
@@ -268,7 +268,18 @@ func (l *jitLink) regSet(s *jitState, e *jitRegEntry) {
 // (mir's frameSize).
 func (r *Runtime) jitStackRoom() {
 	s := r.jit
+	if s == nil {
+		return
+	}
+	r.stackEnd = max(0, len(r.stack)-int(s.regRoom))
 	end := r.jitStackEnd()
+	if len(r.stack) < r.stackMax {
+		// Go asks for more of the stack a little before native code finds too
+		// little: a callee's window can have more registers in optimized code
+		// than in Go's frame, and calls between the two had left native code
+		// each time.
+		r.stackEnd = max(0, r.stackEnd-stackSlack)
+	}
 	s.ssaShared.stackEnd = end
 	for _, c := range s.ssaCtxs {
 		c.StackEnd = end
@@ -278,13 +289,20 @@ func (r *Runtime) jitStackRoom() {
 	}
 }
 
+// jitStackNear asks for more of the stack where native code left it with a frame
+// that ends within stackSlack of the end native code checks. What a call of Go puts
+// past its frame may have had no room there, and Go, which needs none of it, would
+// make the call and ask for nothing: a loop in such a frame left native code at every
+// turn.
+func (r *Runtime) jitStackNear() {
+	if top := r.stackTop + stackSlack; len(r.stack) < r.stackMax && uint64(top) > r.jitStackEnd() {
+		r.growStack(top + int(r.jit.regRoom))
+	}
+}
+
 // jitStackEnd is the contexts' StackEnd (jitStackRoom).
 func (r *Runtime) jitStackEnd() uint64 {
-	n := uint64(len(r.stack))
-	if room := r.jit.regRoom; room < n {
-		return n - room
-	}
-	return 0
+	return uint64(max(0, len(r.stack)-int(r.jit.regRoom)))
 }
 
 // regLinkUpdate sets the link of the function whose key is key, if it has
@@ -5363,7 +5381,7 @@ func (r *Runtime) jitRegBuiltinMade(ctx *abi.Context, idx int, run *jitRegRun, c
 	argc := int(w.X())
 	top := r.stackTop
 	end := top + 2 + argc
-	if end > len(r.stack) {
+	if end > r.stackEnd && !r.growStack(end) {
 		return false
 	}
 	this := Undefined

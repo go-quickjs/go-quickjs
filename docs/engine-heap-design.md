@@ -1155,10 +1155,13 @@ are running or suspended lead to [what they hold](#webassembly).
 
 The value stack is a region of the cage, reserved at its largest size when the
 runtime is made and never swept, so an open cell can name a slot by `Ref`. On
-32-bit it is a mapping of its own. It is committed whole then too, but nothing
-is written to it, so that it takes the memory of the frames a script
-has had (`TestCommittedStackIsNotTouched`): a slot no frame has written is
-zero bits, the number +0.
+32-bit it is a mapping of its own. Its first 65,536 slots are committed then too, and
+more as calls come past them: twice as many each time, up to `Config.StackSize`
+(`Runtime.growStack`, [calls.md](calls.md#the-stacks-room)). Windows charges a process
+for what it has committed, used or not. Nothing is written to it, so that it takes the
+memory of the frames a script has had (`TestCommittedStackIsNotTouched`): a slot no
+frame has written is zero bits, the number +0. The collector reads and clears no slot
+past those committed.
 
 A call that returns clears nothing
 ([calls.md](calls.md#what-a-returned-call-leaves)), a frame finds its
@@ -2065,7 +2068,8 @@ rest, which else has 150 page faults (`Heap.keepsWarm`). The others keep nothing
 (`Heap.GiveFree`). A chunk with nothing alive goes back whole. In the others the free
 blocks' pages do, by themselves: the chunk stays committed, the blocks are taken like
 any free ones, and `CommittedHeapBytes` leaves them out. So do the pages of the value
-stack above its top, which a deep recursion had touched. Where the system refuses, or a
+stack above its top, which a deep recursion had touched, and those past its first 65,536
+slots are committed no longer (`Runtime.giveStack`). Where the system refuses, or a
 heap poisons what dies, they stay.
 
 **Go's heap** has garbage of the script's too, a few megabytes a runtime, and Go's

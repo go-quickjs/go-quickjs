@@ -519,14 +519,8 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.Op(Add, rC, rC, r8, true)
 	a.Store(rCtx, scr(sTop), rC)
 
-	// Check top <= len(r.stack) and top <= *ctx.stackComm (committed slots may
-	// round up to an OS page past a smaller configured Config.StackSize).
-	a.Load(r8, r9, offRtStack+8)
-	a.Cmp(rC, r8, true)
-	a.BCond(HI, bail)
-	a.Load(r8, rCtx, ncStackComm)
-	a.Cbz(r8, bail, true)
-	a.LoadU32(r8, r8, 0)
+	// Check top <= r.stackEnd.
+	a.Load(r8, r9, offRtStackEnd)
 	a.Cmp(rC, r8, true)
 	a.BCond(HI, bail)
 
@@ -1813,12 +1807,7 @@ func (g *armGen) applyW() {
 	a.AddImm(rT, rT, 4, true)    // wb
 	a.AddImm(rK, rT, 2, true)    // wb + 2
 	a.Op(Add, rK, rK, rV0, true) // end = wb + 2 + argc
-	a.Load(rS, r8, offRtStack+8) // len(r.stack)
-	a.Cmp(rK, rS, true)
-	a.BCond(GT, slowApply)
-	// Check committed stack slots (stackComm).
-	a.Load(rS, rCtx, ncStackComm)
-	a.LoadU32(rS, rS, 0)
+	a.Load(rS, r8, offRtStackEnd)
 	a.Cmp(rK, rS, true)
 	a.BCond(GT, slowApply)
 	// Raise r.stackHigh if end > stackHigh.

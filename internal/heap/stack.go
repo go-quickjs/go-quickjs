@@ -2,6 +2,10 @@ package heap
 
 import "unsafe"
 
+// StackInGo is whether a value stack's memory is of Go's heap, all of it from the first
+// (goMemory).
+const StackInGo = goMemory
+
 // ValueStack is a reserved, non-swept region of 8-byte Values (used for the
 // VM value stack and argStack). On 64-bit it lives inside the compressed cage
 // so open Cells can reference stack slots by 32-bit Ref; on 32-bit it is a
@@ -99,11 +103,26 @@ func (s *ValueStack) commitTo(needSlots uint32) error {
 // reuses a returned frame's finds what that left.
 func (s *ValueStack) Commit(n uint32) error { return s.commitTo(n) }
 
+// Shrink gives all but the first n slots back to the system, none of them in use or
+// written since the last collection, and reports whether it did. Commit has them again.
+func (s *ValueStack) Shrink(n uint32) bool {
+	page := max(osPageSize, 4096)
+	to := alignUp64(uint64(n)*ValueSize, page)
+	if goMemory || to >= s.commBytes || max(s.top, s.highWater, s.HighSeen) > n {
+		return false
+	}
+	c := s.h.cage
+	if c.hooks.decommit(s.mem[to:s.commBytes]) != nil {
+		return false
+	}
+	c.committedBytes -= s.commBytes - to
+	c.stackBytes -= s.commBytes - to
+	s.commBytes, s.commSlots = to, uint32(to/ValueSize)
+	return true
+}
+
 // Top returns the active top of the value stack.
 func (s *ValueStack) Top() uint32 { return s.top }
-
-// CommSlotsPtr returns a pointer to the committed slot count for native bounds checks.
-func (s *ValueStack) CommSlotsPtr() *uint32 { return &s.commSlots }
 
 // Cap returns the maximum reserved capacity in Value slots.
 func (s *ValueStack) Cap() uint32 { return s.capSlots }

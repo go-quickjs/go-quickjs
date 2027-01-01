@@ -160,6 +160,52 @@ func TestJITSlotBoundRecursionDepth(t *testing.T) {
 	})
 }
 
+// TestJITInlinedCallsReachTheDepthLimit: a recursion in code that inlined many calls,
+// whose native frames hold the callees' slots too, comes as deep as the interpreter's
+// frames let it, on the stack a runtime has by default.
+func TestJITInlinedCallsReachTheDepthLimit(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+function V(x, y) { this.x = x; this.y = y }
+V.prototype.add = function (o) { return new V(this.x + o.x, this.y + o.y) };
+V.prototype.scale = function (k) { return new V(this.x * k, this.y * k) };
+function go(n, p) {
+	if (n === 0) return p;
+	var q = p.add(new V(1, 2)).scale(0.5);
+	return go(n - 1, q)MORE.add(new V(n, 1)).scale(0.25);
+}
+for (var i = 0; i < 3000; i++) go(30, new V(0, 0));
+go(8150, new V(0, 0)).x`
+	for _, more := range []int{1, 3, 6} {
+		t.Run(fmt.Sprintf("%d calls", 6+2*more), func(t *testing.T) {
+			t.Parallel()
+			fn := compileForTest(t, strings.Replace(src, "MORE", strings.Repeat(".add(q).scale(0.5)", more), 1))
+			run := func(cfg Config) (Value, *Runtime) {
+				r := newTestRuntime(t, cfg)
+				if cfg.JIT {
+					jitDefaultsForTest(r)
+				}
+				v, err := r.Run(fn)
+				if err != nil {
+					t.Fatalf("with the JIT %v: %v", cfg.JIT, err)
+				}
+				return v, r
+			}
+			want, _ := run(Config{})
+			got, r := run(Config{JIT: true}.withNative(true))
+			if got != want {
+				t.Errorf("%v with the JIT, %v without", got.Number(), want.Number())
+			}
+			if e := jitRegEntryForTest(r, "go"); e == nil || e.life == nil || e.life.ssaStats.entries == 0 {
+				t.Errorf("go ran no native code: %+v", r.JITStats())
+			}
+		})
+	}
+}
+
 // slotDepthArgsSetup is slotDepthSetup's recursion in code that keeps
 // its arguments, each call giving two more than its formals: each frame
 // has its argument area past its registers (mir's argsEntry), five slots.

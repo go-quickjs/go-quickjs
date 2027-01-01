@@ -263,7 +263,7 @@ func (r *Runtime) regWhole(f *frame, c *regCode, wb, rpc int) (next int, ok bool
 // the argc arguments.
 func (r *Runtime) regLowerEnter(o Object, cl *closure, rc *regCode, base, argc int, args []Value, run func(f *frame) (Value, error)) (Value, error) {
 	top := base + int(rc.numRegs)
-	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
+	if (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
 	saved := r.stackTop
@@ -377,7 +377,7 @@ func (r *Runtime) RegLowerCall(fnv Value, args []Value, budget uint64) RegLowerR
 		this = r.globalThis
 	}
 	base := r.stackTop
-	if base+int(c.numRegs) > len(r.stack) {
+	if top := base + int(c.numRegs); top > r.stackEnd && !r.growStack(top) {
 		return plain("no room")
 	}
 	m := min(int(c.params), len(args))

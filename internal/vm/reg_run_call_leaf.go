@@ -37,7 +37,7 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 		// the rest of them unread; the body reads neither its callee's
 		// register nor its this's (regLeafLen).
 		m := min(int(c.params), len(args))
-		if base := r.stackTop; base+2+m <= len(r.stack) {
+		if base := r.stackTop; r.stackRoom(base + 2 + m) {
 			w := r.stack[base+2 : base+2+m : base+2+m]
 			for i, a := range args[:m] {
 				w[i] = a
@@ -70,7 +70,7 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 		this = r.globalThis
 	}
 	base := r.stackTop
-	if base+int(c.numRegs) > len(r.stack) || r.frameDepth >= r.maxFrames {
+	if top := base + int(c.numRegs); (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		// Asked before the window is written, which only a frame's entry
 		// raises the high water past.
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
@@ -150,7 +150,7 @@ func (r *Runtime) regLeafRun(o Object, cl *closure, c *regCode, base, argc int) 
 		return Undefined, false
 	}
 	top := base + int(c.numRegs)
-	if top > len(r.stack) {
+	if !r.stackRoom(top) {
 		return Undefined, false
 	}
 	if top > r.stackHigh {

@@ -28,6 +28,7 @@ func (*Runtime) jitBLTierOn() bool { return false }
 type megaTables struct{}
 
 func (*Runtime) jitMegaAway()            {}
+func (*Runtime) jitStackRoom()           {}
 func (*Runtime) jitMegaHold(*megaTables) {}
 func (*Runtime) jitMegaClear()           {}
 

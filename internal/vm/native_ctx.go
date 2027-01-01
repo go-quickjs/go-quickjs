@@ -337,12 +337,9 @@ type nativeCtx struct {
 	tierAt uintptr
 	// Engine heap fields:
 	// cageBase is Runtime.heap.Base(): addr = cageBase + (uint64(ref) << 3).
-	// stackComm points to Runtime.heapStack.commSlots (*uint32) so native
-	// call entry exits to Go when a new frame needs more committed pages.
 	// rememberObj and elemBarrier are non-collecting trampolines for
 	// StickyImmix write barriers; emptyStrVal is the full 8-byte Value of "".
 	cageBase    uintptr
-	stackComm   uintptr
 	rememberObj uintptr
 	elemBarrier uintptr
 	emptyStrVal uint64

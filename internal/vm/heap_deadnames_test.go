@@ -48,8 +48,11 @@ var (
 		reflect.TypeFor[upvalue](): true, reflect.TypeFor[accessor](): true, reflect.TypeFor[heap.Ref](): true,
 	}
 	// deadPassed are the types a walk passes over: a frame past the depth in
-	// use keeps what its last call left, and the stack its slots.
-	deadPassed = map[reflect.Type]bool{reflect.TypeFor[frame](): true, reflect.TypeFor[heap.ValueStack](): true}
+	// use keeps what its last call left, and the stack its slots, as does a frame's
+	// window, whose type has more slots than the stack may have committed.
+	deadPassed = map[reflect.Type]bool{
+		reflect.TypeFor[frame](): true, reflect.TypeFor[heap.ValueStack](): true, reflect.TypeFor[[1 << 16]Value](): true,
+	}
 	// deadFields are the fields it passes over, which nothing follows:
 	//   - the stack's slots, S1's (docs/engine-heap-design.md);
 	//   - the set of what the memory limit's last walk counted;

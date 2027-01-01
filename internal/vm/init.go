@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"time"
 
 	intl "github.com/go-quickjs/go-intl"
@@ -170,6 +171,11 @@ func New(cfg Config) *Runtime {
 	stackSize := cfg.StackSize
 	if stackSize <= 0 {
 		stackSize = defaultStackSize
+		if heap.StackInGo || bits.UintSize == 32 {
+			// Taken whole, or of an address space of 2 or 3 GB; and only ever by
+			// the interpreter, whose frames have room in half of it.
+			stackSize /= 2
+		}
 	}
 	maxFrames := cfg.MaxCallDepth
 	if maxFrames <= 0 {

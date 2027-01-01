@@ -90,9 +90,9 @@ func TestSmallRuntimeCommits(t *testing.T) {
 	st := r.heap.MemoryStats()
 	r.ReleaseClosed()
 	t.Logf("%d commits of %d KB, %d mappings released, %d minor and %d major collections", commits, committed>>10, released, st.MinorGCs, st.MajorGCs)
-	// The immortal strings, the value stack in two steps and one chunk.
-	if commits > 4 || committed > 6200<<10 {
-		countErrorf(t, "a small runtime commits %d KB in %d calls, want at most 6200 in 4", committed>>10, commits)
+	// The immortal strings, the value stack's first slots in two steps and one chunk.
+	if commits > 4 || committed > 2700<<10 {
+		countErrorf(t, "a small runtime commits %d KB in %d calls, want at most 2700 in 4", committed>>10, commits)
 	}
 	mappings := 1 // the cage
 	if chunkedHeap {

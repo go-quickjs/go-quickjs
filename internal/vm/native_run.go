@@ -525,9 +525,6 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 	ctx.funcType = (*[2]uintptr)(unsafe.Pointer(&fdType))[0]
 	var prType any = (*proxyData)(nil)
 	ctx.proxyType = (*[2]uintptr)(unsafe.Pointer(&prType))[0]
-	if r.heapStack != nil {
-		ctx.stackComm = uintptr(unsafe.Pointer(r.heapStack.CommSlotsPtr()))
-	}
 	ctx.rememberObj = nativeRememberObjAddr()
 	ctx.elemBarrier = nativeElemBarrierAddr()
 	ctx.null = tagNull

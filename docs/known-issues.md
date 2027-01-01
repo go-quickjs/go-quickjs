@@ -1537,35 +1537,19 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Where:** the JIT's native frames (`internal/jit/mir`, `internal/vm`'s
   `StackEnd`). Recursion is bounded by the number of frames
   (`WithMaxCallDepth`, 8,192 by default) and by the value stack all frames
-  share (`WithStackSize`, 524,288 slots by default). A native frame holds the
-  slots of its registers, of the values it keeps in memory and of the deepest
-  chain of callees its code inlined, and where those are many it takes more
-  than the stack has for each of 8,192 frames: some 70 slots in the function
-  below, 99 in one with 15 inlined method calls.
-- **Effect:** with the JIT, such a recursion throws `RangeError: maximum call
-  stack size exceeded` before the depth it reaches in the interpreter: after
-  7,501 calls of the function below, and after 5,306 of the one with 99
-  slots, where the interpreter makes 8,188 of either. The error can be
-  caught, and the depth is there again after it. Up to v0.50.1 a frame held
-  the slots of every inlined callee, not of the deepest chain alone.
-- **Repro:** with `--jit`:
-  ```js
-  function V(x, y) { this.x = x; this.y = y }
-  V.prototype.add = function (o) { return new V(this.x + o.x, this.y + o.y) }
-  V.prototype.scale = function (k) { return new V(this.x * k, this.y * k) }
-  function go(n, p) {
-    if (n === 0) return p
-    var q = p.add(new V(1, 2)).scale(0.5)
-    return go(n - 1, q).add(q).scale(0.5).add(new V(n, 1)).scale(0.25)
-  }
-  for (var i = 0; i < 3000; i++) go(30, new V(0, 0))
-  go(8000, new V(0, 0)).x
-  ```
-- **Expected:** 2285.7496598639455, as without the JIT.
-- **Note:** give the runtime a longer value stack: `WithStackSize(589824)`
-  (`qjs --stack-size 589824`) is enough for the function above to reach the
-  default depth, and 819,200 slots for the one that takes 99 a frame. A slot
-  is 8 bytes, 6.6 MB for the larger, for each runtime.
+  share (`WithStackSize`, 1,048,576 slots by default: 128 for each frame). A
+  native frame holds the slots of its registers, of the values it keeps in
+  memory and of the deepest chain of callees its code inlined.
+- **Effect:** with the JIT, a recursion whose native frames took more than 128
+  slots each would throw `RangeError: maximum call stack size exceeded` before
+  the depth it reaches in the interpreter, 8,188 calls. No function is known
+  that does: those with 8 to 46 inlined method calls reach that depth, where
+  one with 18 took 99 slots and ended after 5,306 calls on the shorter stack of
+  v0.50.1. With a `WithStackSize` of the host's own, or a deeper
+  `WithMaxCallDepth`, it can still be met. The error can be caught, and the depth
+  is there again after it.
+- **Note:** give the runtime a longer value stack: a slot is 8 bytes of address
+  space, of which the system backs what a script's calls have reached.
 - **Status:** open.
 
 ### KI-117 An element another agent adds to a growable SharedArrayBuffer reads undefined at first

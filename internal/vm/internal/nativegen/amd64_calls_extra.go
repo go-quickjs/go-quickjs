@@ -318,20 +318,14 @@ func (g *nativeGen) tailTo() {
 	a.Store(RDI, scr(sRC), RDX)
 	a.Store(RDI, scr(sV0), R8)
 	// The frame's window, its base in the stack (8-byte slots):
-	// check both len(r.stack) and committed slots (*ctx.stackComm).
+	// its end checked against r.stackEnd.
 	a.Load(RCX, RDI, ncRT)
 	a.MovRR(R9, R12)
 	a.OpMem(Sub, R9, RCX, offRtStack, true)
 	a.ShiftImm(Shr, R9, 3, true)
 	a.LoadS32(R8, RDX, offRCNumRegs)
 	a.Op(Add, R9, R8, true)
-	a.CmpMem(R9, RCX, offRtStack+8, true)
-	a.Jcc(CondA, g.exit)
-	a.Load(R8, RDI, ncStackComm)
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, g.exit)
-	a.LoadU32(R8, R8, 0)
-	a.Op(Cmp, R9, R8, true)
+	a.CmpMem(R9, RCX, offRtStackEnd, true)
 	a.Jcc(CondA, g.exit)
 	a.Store(RDI, scr(sTop), R9)
 	a.CmpMemImm8(RCX, offRtInterrupt, 1)

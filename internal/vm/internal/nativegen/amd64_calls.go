@@ -537,15 +537,8 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	a.Op(Add, RCX, R8, true)
 	a.Store(RDI, scr(sTop), RCX)
 
-	// Check top <= len(r.stack) and top <= *ctx.stackComm (committed slots may
-	// round up to an OS page past a smaller configured Config.StackSize).
-	a.CmpMem(RCX, R9, offRtStack+8, true)
-	a.Jcc(CondA, bail)
-	a.Load(R8, RDI, ncStackComm)
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, bail)
-	a.LoadU32(R8, R8, 0)
-	a.Op(Cmp, RCX, R8, true)
+	// Check top <= r.stackEnd.
+	a.CmpMem(RCX, R9, offRtStackEnd, true)
 	a.Jcc(CondA, bail)
 
 	// Check frameDepth < maxFrames and interrupt counter > 1.
@@ -1943,11 +1936,7 @@ func (g *nativeGen) applyW() {
 	a.OpImm(Add, RCX, 4, true) // wb
 	a.Lea(RDX, RCX, 2)         // wb + 2
 	a.Op(Add, RDX, R9, true)   // end
-	a.CmpMem(RDX, R8, offRtStack+8, true)
-	a.Jcc(CondA, slowApply)
-	a.Load(RAX, RDI, ncStackComm)
-	a.LoadU32(RAX, RAX, 0)
-	a.Op(Cmp, RDX, RAX, true)
+	a.CmpMem(RDX, R8, offRtStackEnd, true)
 	a.Jcc(CondA, slowApply)
 	hiOK := a.NewLabel()
 	a.CmpMem(RDX, R8, offRtStackHigh, true)

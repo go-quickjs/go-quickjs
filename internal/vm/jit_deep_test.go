@@ -227,6 +227,11 @@ func TestJITRecursionTakesNoContexts(t *testing.T) {
 	regDeepMarking(t, func(t *testing.T) {
 		rts := regDeepRuntimes(t, frames)
 		r := rts[0]
+		// All of the stack at once: where it grows, native code leaves for
+		// it, and Go makes views of the levels below.
+		if !r.growStack(r.stackMax) {
+			t.Fatal("no more of the stack")
+		}
 		regDeepCall(t, rts, "sum", Float(depth))
 		before := r.RegNativeStats()
 		for range 3 {

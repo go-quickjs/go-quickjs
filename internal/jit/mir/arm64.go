@@ -135,8 +135,10 @@ type a64Compiler struct {
 	bigLiveUsed, goCallBig bool
 	// saving is the routine every call of Go that saves every register
 	// shares (goSaving), if any makes one.
-	saving     arm64.Label
-	savingUsed bool
+	saving      arm64.Label
+	savingUsed  bool
+	growing     arm64.Label // as amd64's
+	growingUsed bool
 	// stubSaving and stubSavingUsed are amd64's.
 	stubSaving     arm64.Label
 	stubSavingUsed bool
@@ -226,6 +228,7 @@ const (
 	a64ColdEdgePoll
 	a64ColdLeafFail
 	a64ColdPoolRefill
+	a64ColdGrow
 	a64ColdToInt32
 	a64ColdGoRestore
 	a64ColdHolderMega
@@ -639,6 +642,10 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Cbnz(a64B, c.live, false)
 		c.liveCall(c.enc.BigFast)
 	}
+	if c.growingUsed {
+		c.a.Bind(c.growing)
+		c.growingCall()
+	}
 	if c.callingUsed {
 		// As amd64's: laid out just before saving.
 		c.a.Bind(c.calling)
@@ -707,7 +714,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	stubSnap := c.stubSavingUsed
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap || c.growingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -2023,6 +2030,31 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Load(a64B, a64Ctx, abi.OffGoStatus)
 		c.a.Cbnz(a64B, it.l1, true)
 		c.a.B(it.l2)
+	case a64ColdGrow:
+		c.a.Bind(it.l0)
+		again, fail := it.l1, it.l2
+		counts := c.budgetReg(c.budget) >= 0 || c2LoopOf(c.budget) >= 0
+		if counts {
+			// As amd64's: a loop's count is Go's over the call.
+			c.a.MovRR(a64C, it.r)
+			c.goLeave()
+			c.a.MovRR(a64B, a64C)
+			again, fail = c.a.NewLabel(), c.a.NewLabel()
+		} else if it.r != a64B {
+			c.a.MovRR(a64B, it.r)
+		}
+		c.a.Adr(a64A, again)
+		c.a.Adr(a64C, fail)
+		c.a.B(c.growing)
+		if counts {
+			c.a.Bind(again)
+			c.goBack(true)
+			c.a.B(it.l1)
+			c.setOut(true)
+			c.a.Bind(fail)
+			c.goBack(true)
+			c.a.B(it.l2)
+		}
 	case a64ColdToInt32:
 		zero, positive := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(it.l0)
@@ -5157,14 +5189,14 @@ func (c *a64Compiler) genericCheck(v *ssa.Value, site *ssa.CallSite, target int,
 	c.a.Op(arm64.Add, a64A, a64A, a64B, true)
 	c.a.Load(a64B, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64A, a64B, true)
-	c.a.BCond(arm64.HI, miss)
+	c.a.BCond(arm64.HI, c.noRoom(a64A, miss))
 	if site.Window != 0 {
 		// As amd64's: the arguments the call writes past the window.
 		c.a.Load(a64A, a64Ctx, abi.OffStackTop)
 		c.a.Load(a64A, a64A, 0)
 		c.a.AddImm(a64A, a64A, int64(2+site.Argc), true)
 		c.a.Cmp(a64A, a64B, true)
-		c.a.BCond(arm64.HI, miss)
+		c.a.BCond(arm64.HI, c.noRoom(a64A, miss))
 	}
 	c.movImm(a64B, uint64(target))
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCallTarget), a64B)
@@ -5195,13 +5227,13 @@ func (c *a64Compiler) tableCheck(v *ssa.Value, site *ssa.CallSite, target int, c
 	c.a.Op(arm64.Add, a64A, a64A, a64B, true)
 	c.a.Load(a64B, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64A, a64B, true)
-	c.a.BCond(arm64.HI, miss)
+	c.a.BCond(arm64.HI, c.noRoom(a64A, miss))
 	if site.Window != 0 {
 		c.a.Load(a64A, a64Ctx, abi.OffStackTop)
 		c.a.Load(a64A, a64A, 0)
 		c.a.AddImm(a64A, a64A, int64(2+site.Argc), true)
 		c.a.Cmp(a64A, a64B, true)
-		c.a.BCond(arm64.HI, miss)
+		c.a.BCond(arm64.HI, c.noRoom(a64A, miss))
 	}
 	c.movImm(a64B, uint64(target))
 	c.a.Store(c.kvr(), c.hvo(abi.LevelCallTarget), a64B)
@@ -6268,7 +6300,9 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		}
 		c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 		c.a.Cmp(a64B, a64A, true)
-		guard.jump(arm64.HI)
+		if l, ok := guard.label(); ok {
+			c.a.BCond(arm64.HI, c.noRoom(a64B, l))
+		}
 		if t.Parent != 0 {
 			// As amd64's: the callee's prototype still the parent.
 			c.loadProtoPlain(a64B, a64C)
@@ -12388,7 +12422,7 @@ func (c *a64Compiler) goCallWindow(v *ssa.Value, op uint64, saving bool, builtin
 	c.a.AddImm(a64B, a64D, room, true)
 	c.a.Load(a64A, a64Ctx, abi.OffStackEnd)
 	c.a.Cmp(a64B, a64A, true)
-	c.a.BCond(arm64.HI, stub)
+	c.a.BCond(arm64.HI, c.noRoom(a64B, stub))
 	c.a.Load(a64B, a64Ctx, abi.OffStackBase)
 	c.a.AddLsl(a64D, a64B, a64D, c.valueShift())
 	for i, x := range v.Args {
@@ -12450,6 +12484,68 @@ func (c *a64Compiler) callGo(v *ssa.Value, op uint64, keep int) {
 		}
 	}
 	c.goBack(left)
+}
+
+// noRoom is amd64's: where the call under way goes that finds no room in the
+// VM's stack for what ends at slot end.
+func (c *a64Compiler) noRoom(end arm64.Reg, fail arm64.Label) arm64.Label {
+	if c.callV == nil || c.enc.CallGo == 0 {
+		return fail
+	}
+	if !c.growingUsed {
+		c.growing, c.growingUsed = c.a.NewLabel(), true
+	}
+	none := c.a.NewLabel()
+	c.addCold(a64Cold{kind: a64ColdGrow, l0: none, l1: c.callTop, l2: fail, r: end, v: c.callV})
+	return none
+}
+
+// growingCall is amd64's: Go asked for more of the VM's stack, up to slot B,
+// the call made again at the address in A, or failing at that in C.
+func (c *a64Compiler) growingCall() {
+	vs := c.enc.ValueSize
+	c.frameOut()
+	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
+	at, n := c.snapshotDisp(), int32(len(gprs)+len(fprs))
+	for i, r := range gprs {
+		c.a.Store(c.kvr(), at+int32(i)*vs, arm64.Reg(r))
+	}
+	for i, r := range fprs {
+		c.a.StoreF(c.kvr(), at+int32(len(gprs)+i)*vs, arm64.FReg(r))
+	}
+	c.a.Store(c.kvr(), at+n*vs, a64C)
+	c.a.Store(a64Ctx, abi.OffExitBack, a64A)
+	c.a.Store(a64Ctx, abi.OffGoArgs+goArgSize+goArgRef, a64B)
+	c.a.Store(a64Ctx, abi.OffGoArgs+goArgRef, arm64.ZR)
+	c.movImm(a64A, uint64(ssa.GoRefill))
+	c.a.Store(a64Ctx, abi.OffGoOp, a64A)
+	c.movImm(a64A, c.keepSlot(0))
+	c.a.Store(a64Ctx, abi.OffGoKeep, a64A)
+	c.a.Store(a64Ctx, abi.OffGoState, arm64.ZR)
+	c.a.Store(a64Ctx, abi.OffFrameMap, arm64.ZR)
+	back, failed := c.a.NewLabel(), c.a.NewLabel()
+	c.a.Adr(a64A, back)
+	c.a.Store(a64Ctx, abi.OffGoResume, a64A)
+	c.movImm(a64A, c.enc.CallGo)
+	c.a.Br(a64A)
+	c.a.Bind(back)
+	c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
+	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
+	c.a.Load(a64Cage, a64Ctx, abi.OffCageBase)
+	c.a.Load(a64C, c.kvr(), at+n*vs)
+	for i, r := range gprs {
+		c.a.Load(arm64.Reg(r), c.kvr(), at+int32(i)*vs)
+	}
+	for i, r := range fprs {
+		c.a.LoadF(arm64.FReg(r), c.kvr(), at+int32(len(gprs)+i)*vs)
+	}
+	c.clearWords(c.kvr(), at, n+1)
+	c.a.Load(a64B, a64Ctx, abi.OffGoStatus)
+	c.a.Load(a64A, a64Ctx, abi.OffExitBack)
+	c.a.Cbnz(a64B, failed, true)
+	c.a.Br(a64A)
+	c.a.Bind(failed)
+	c.a.Br(a64C)
 }
 
 // refillOnEmpty, its pool's count in B, is amd64's: stub is the call's

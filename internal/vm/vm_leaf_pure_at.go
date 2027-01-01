@@ -40,7 +40,7 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 	}
 	rc := c.rc
 	base := r.stackTop + depth*bytecode.PureRegs
-	if base+bytecode.PureRegs > len(r.stack) {
+	if !r.stackRoom(base + bytecode.PureRegs) {
 		return Undefined, false
 	}
 	if base+bytecode.PureRegs > r.stackHigh {

@@ -164,19 +164,14 @@ func (g *armGen) genStep(mapStep, genObj Label) {
 	a.Store(rCtx, scr(sEnt), r8)
 	a.Bind(pcOK)
 	// The window at the stack's top, past its frame record's four
-	// 8-byte registers, with room in both len(r.stack) and *ctx.stackComm.
+	// 8-byte registers, with room for it (r.stackEnd).
 	a.Load(r9, rCtx, ncRT)
 	a.Load(rD, r9, offRtStackTop)
 	a.AddImm(rD, rD, int64(-recRet/8), true)
 	a.Store(rCtx, scr(sBase), rD)
 	a.LoadS32(r8, rC, offRCNumRegs)
 	a.Op(Add, r8, r8, rD, true)
-	g.cmpMem(r8, r9, offRtStack+8)
-	a.BCond(HI, g.exit)
-	a.Load(rD, rCtx, ncStackComm)
-	a.Cbz(rD, g.exit, true)
-	a.LoadU32(rD, rD, 0)
-	a.Cmp(r8, rD, true)
+	g.cmpMem(r8, r9, offRtStackEnd)
 	a.BCond(HI, g.exit)
 	// The depth for next's frame and the generator's, the interrupt
 	// budget, both frame records in the block at hand.

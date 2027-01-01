@@ -266,19 +266,14 @@ func (g *armGen) tailTo() {
 	a.Store(rCtx, scr(sRC), rD)
 	a.Store(rCtx, scr(sV0), r8)
 	// The frame's window, its base in the stack (8-byte slots):
-	// check both len(r.stack) and committed slots (*ctx.stackComm).
+	// its end checked against r.stackEnd.
 	a.Load(rC, rCtx, ncRT)
 	a.Load(rT, rC, offRtStack)
 	a.Op(Sub, r9, rRegs, rT, true)
 	a.ShiftImm(Lsr, r9, r9, 3, true)
 	a.LoadS32(rT, rD, offRCNumRegs)
 	a.Op(Add, r9, r9, rT, true)
-	g.cmpMem(r9, rC, offRtStack+8)
-	a.BCond(HI, g.exit)
-	a.Load(rT, rCtx, ncStackComm)
-	a.Cbz(rT, g.exit, true)
-	a.LoadU32(rT, rT, 0)
-	a.Cmp(r9, rT, true)
+	g.cmpMem(r9, rC, offRtStackEnd)
 	a.BCond(HI, g.exit)
 	a.Store(rCtx, scr(sTop), r9)
 	g.cmpMemImm(rC, offRtInterrupt, 1)

@@ -329,8 +329,8 @@ func TestJITDepthLimitInlined(t *testing.T) {
 					jitContextsWhole(t, r)
 					// The frames' limit is what ends each recursion here, not
 					// the stack's slots.
-					if high > len(r.stack)/2 {
-						t.Errorf("%d of the stack's %d slots used", high, len(r.stack))
+					if high > r.stackMax/2 {
+						t.Errorf("%d of the stack's %d slots used", high, r.stackMax)
 					}
 					if r.jitTest.breaks != nil {
 						return

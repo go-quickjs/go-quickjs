@@ -1139,7 +1139,7 @@ func (r *Runtime) jitRegGoCallInlined(ctx *abi.Context, idx int, run jitRegRun) 
 	}
 	top := r.stackTop
 	end := top + 2 + argc
-	if end > len(r.stack) {
+	if end > r.stackEnd && !r.growStack(end) {
 		return false
 	}
 	if run.e != nil && run.e.life != nil {

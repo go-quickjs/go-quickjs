@@ -115,7 +115,6 @@ var vmRawPointerFields = map[string]string{
 	"nativeCtx.miss":          "none: miss handler address",
 	"nativeCtx.cc":            "none: call cache pointer",
 	"nativeCtx.cageBase":      "none: engine-heap cage base address",
-	"nativeCtx.stackComm":     "none: ValueStack committed-slot counter pointer",
 	"nativeCtx.rememberObj":   "none: StickyImmix object-barrier trampoline address",
 	"nativeCtx.elemBarrier":   "none: StickyImmix element-barrier trampoline address",
 	"nativeCtx.heapCursor":    "none: address of Runtime.heap young bump cursor for native allocation",

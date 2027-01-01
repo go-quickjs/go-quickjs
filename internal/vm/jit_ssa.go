@@ -2775,7 +2775,7 @@ func jitHostCall(ctx *abi.Context) bool {
 				if r.gcYield.on && r.gcMarking() {
 					r.gcYieldNow()
 				}
-				return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+				return r.jitGoRefill(ctx)
 			case ssa.GoAdd:
 				// String concatenation or BigInt addition: reads operands alone,
 				// makes no frames or views.
@@ -3108,8 +3108,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoConcat:
 		return r.jitGoConcat(ctx)
 	case ssa.GoRefill:
-		// The pool's address, a constant of the code's, which keeps it.
-		return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+		return r.jitGoRefill(ctx)
 	case ssa.GoIterResult:
 		// A call of next's result object (mir's genNextCall), of the value
 		// and the done; its pool, the code's, filled again if it ran out.
@@ -6062,6 +6061,19 @@ type jitPoolSource struct {
 	site *propCache
 	// realm is made's realm.
 	realm *Realm
+}
+
+// jitGoRefill is a call of Go for more of what native code takes (ssa's
+// GoRefill): a pool's objects, its address, a constant of the code's, which
+// keeps it, the first operand; or, that nil, slots of the VM's stack up to
+// the second (mir's growingCall). It reports whether there are.
+func (r *Runtime) jitGoRefill(ctx *abi.Context) bool {
+	if pool := *(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); pool != nil {
+		return r.jitRefillPool(pool)
+	}
+	// Up to the end native code checks, or it would ask again for ever.
+	end := ctx.GoArgs[1].Ref
+	return r.growStack(int(end)) && uint64(end) <= r.jitStackEnd()
 }
 
 // jitRefillPool fills pool again, run out, with more objects (ssa's

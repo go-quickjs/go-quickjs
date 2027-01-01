@@ -115,7 +115,7 @@ func (g *nativeGen) jitCall(s jitCallSpec, cont, leaf, getter, fail Label) {
 	a.Store(R10, scr(sBase), RDX)
 	a.LoadS32(R8, R9, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
-	a.CmpMem(R8, RSI, offRtStack+8, true)
+	a.CmpMem(R8, RSI, offRtStackEnd, true)
 	a.Jcc(CondA, fail)
 	a.Load(RDX, RDI, abi.OffIn)
 	a.Load(RDX, RDX, abi.OffInDepth)

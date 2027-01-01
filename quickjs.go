@@ -452,7 +452,10 @@ func WithRandomSeed(seed int64) Option {
 //
 // This bounds recursion depth: exhausting it raises "maximum call stack size
 // exceeded" in the script, exactly as a browser engine does, rather than
-// overflowing the goroutine stack.
+// overflowing the goroutine stack. The slots are asked of the system as calls
+// come to need them. Where they end a recursion before WithMaxCallDepth does,
+// the depth it ends at can differ with the JIT, whose frames have sizes of
+// their own.
 func WithStackSize(slots int) Option {
 	return func(c *config) { c.stackSize = slots }
 }

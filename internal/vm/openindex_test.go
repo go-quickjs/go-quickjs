@@ -22,6 +22,9 @@ func TestOpenIndex(t *testing.T) {
 	const slots = 300
 	var x openIndex
 	lists := [2][]upvalue{}
+	if !r.stackRoom(1000 + 2*slots) {
+		t.Fatal("no room on the stack")
+	}
 	at := func(l, i int) heap.Ref { return r.heapStack.SlotRef(uint32(1000 + l*slots + i)) }
 	hits, none, others := 0, 0, 0
 	for range 200_000 {

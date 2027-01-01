@@ -545,7 +545,7 @@ func (r *Runtime) jitInWhyLeft(ctx *abi.Context, idx int, callee Value) int {
 		return jitInInterrupt
 	case depth/frameBlockSize >= len(r.frames):
 		return jitInBlock
-	case r.stackTop+2+int(c.numRegs) > len(r.stack):
+	case !r.stackRoom(r.stackTop + 2 + int(c.numRegs)):
 		return jitInRoom
 	case !r.jitInSeen(ctx, callee):
 		return jitInLearning

@@ -187,7 +187,7 @@ func nativeJITCall(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 	o, cl, rc := e.callee, e.cl, e.rc
 	argc := int(w.X())
 	top := base + int(rc.numRegs)
-	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
+	if (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		return st.done(r.throwRangeError("maximum call stack size exceeded"))
 	}
 	if r.interruptCounter--; r.interruptCounter <= 0 {

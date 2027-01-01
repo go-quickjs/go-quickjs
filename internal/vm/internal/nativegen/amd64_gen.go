@@ -194,20 +194,14 @@ func (g *nativeGen) genStep(mapStep, genObj Label) {
 	a.Store(RDI, scr(sEnt), R8)
 	a.Bind(pcOK)
 	// The window at the stack's top, past its frame record's four
-	// 8-byte registers, with room in both len(r.stack) and *ctx.stackComm.
+	// 8-byte registers, with room for it (r.stackEnd).
 	a.Load(R9, RDI, ncRT)
 	a.Load(RDX, R9, offRtStackTop)
 	a.OpImm(Add, RDX, -recRet/8, true)
 	a.Store(RDI, scr(sBase), RDX)
 	a.LoadS32(R8, RCX, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
-	a.CmpMem(R8, R9, offRtStack+8, true)
-	a.Jcc(CondA, g.exit)
-	a.Load(RDX, RDI, ncStackComm)
-	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondE, g.exit)
-	a.LoadU32(RDX, RDX, 0)
-	a.Op(Cmp, R8, RDX, true)
+	a.CmpMem(R8, R9, offRtStackEnd, true)
 	a.Jcc(CondA, g.exit)
 	// The depth for next's frame and the generator's, the interrupt
 	// budget, both frame records in the block at hand.

@@ -59,7 +59,7 @@ func (r *Runtime) regCall(callee, this Value, args []Value) (Value, error) {
 	}
 	base := r.stackTop
 	top := base + int(c.numRegs)
-	if top > len(r.stack) {
+	if top > r.stackEnd && !r.growStack(top) {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded")
 	}
 	r.stackTop = top
@@ -846,7 +846,7 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 		with = append(with[:len(with):len(with)], evalVars)
 	}
 	base := r.stackTop
-	if base+int(c.numRegs) > len(r.stack) {
+	if top := base + int(c.numRegs); top > r.stackEnd && !r.growStack(top) {
 		return Undefined, r.throwRangeError("maximum call stack size exceeded"), true
 	}
 	m := min(int(c.params), len(args))
@@ -885,7 +885,7 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 // window of, given the surroundings regRunFD found for it.
 func (r *Runtime) regEnterScoped(o Object, cl *closure, rc *regCode, base, argc int, args []Value, newTarget Value, thisRef *thisBinding, with []Object, evalVars Object) (Value, error) {
 	top := base + int(rc.numRegs)
-	if top > len(r.stack) || r.frameDepth >= r.maxFrames {
+	if (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
 		return Undefined, r.regEnterRefused(base, argc, nil)
 	}
 	saved := r.stackTop

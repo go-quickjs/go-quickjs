@@ -16,6 +16,7 @@ document is the design of the calls they share.
 
 - [The frame record](#the-frame-record)
 - [What a returned call leaves](#what-a-returned-call-leaves)
+- [The stack's room](#the-stacks-room)
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
 - [What `f.arguments` reads](#what-farguments-reads)
@@ -302,6 +303,47 @@ instruction has live, a native poll's nothing below the stack's top, and
 neither the callers'. And each native context keeps its last callee's cache
 entry (`jitE`) until its next call or the turn's end (`jitEntriesClean`).
 `TestSweepLetsEndedStatesGo` and `TestJITPollSweepLetsGo` hold the rest.
+
+## The stack's room
+
+The value stack is reserved at its largest size and committed in pieces
+(docs/engine-heap-design.md, "The value stack"): `Runtime.stack` is the
+part committed, `stackMax` its limit. A call checks its window's end once,
+against `Runtime.stackEnd`, whoever makes it: Go's entries, the native
+handlers, and optimized code by its copy in the context (`StackEnd`).
+`stackEnd` is the length of `Runtime.stack` less the most any optimized
+code compiled takes past its window (`jitState.regRoom`), so a window that
+fits leaves the callee's optimized code room as well.
+
+A handler leaves a call whose window does not fit to Go, as it leaves one at
+the frame limit. Go's check fails there too and asks for more
+(`growStack`): at least twice the slots, so that a stack comes to
+its limit in a few steps, each once. The stack's base stays where it is, so
+no address into it changes, and `setStack` writes the new end into the
+runtime and every context (`jitStackRoom`). Where the stack is at its limit
+the call is made while its window fits in `Runtime.stack`, and past that
+throws the RangeError; so it does where the system refuses the memory, and
+a later call asks again. Code that has counted what it takes past its
+window asks `stackRoom` instead. A list of arguments is measured against
+`stackMax`, not what is committed. A runtime at rest goes back to its first
+slots (`giveStack`).
+
+Optimized code that finds no room for a call it makes natively, or for the
+window of a built-in's it has Go make, has Go ask for more and makes the call
+again from its start, without leaving (mir's `noRoom`, whose cold path is a
+routine of the code's, `growingCall`; `ssa.GoRefill` of no pool, the VM's
+`jitGoRefill`). The call has written nothing by then and its operands were
+evaluated before it. It leaves only where there is no more to be had. Left
+there, Go would go on at the level, in the context of the level's own index,
+and make a context of 20 KB for each level below it
+(`TestJITStackGrowsInPlace`). A call in tail position, which takes no more
+stack than its frame has but for a larger window, still leaves.
+
+An optimized frame can end far past the window Go asks room for, by up to
+`regRoom` slots. Where it ends within `stackSlack` slots of `StackEnd`, a
+call of Go finds no room for its own window past it, while Go finds enough:
+so where native code leaves with such a frame all the same, Go asks for more
+of the stack (`jitStackNear`), and the next call has it.
 
 ## The plain call handlers
 

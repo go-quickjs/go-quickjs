@@ -19,16 +19,27 @@ import (
 // operands, so entering a call costs a bounds check and a slice reslice rather
 // than an allocation.
 //
-// The slice is allocated once at its full size and never grown. That is what
-// makes it safe for an upvalue to hold a *Value pointing into a live frame: the
-// backing array never moves. It also gives the sandbox its stack limit for
+// The stack is reserved once at its full size and committed in pieces. That is
+// what makes it safe for an upvalue to hold a *Value pointing into a live frame:
+// the backing array never moves. It also gives the sandbox its stack limit for
 // free, since exhausting the slice is exactly "maximum call stack size
 // exceeded".
 
 // defaultStackSize is the number of value slots available to all frames
-// together. At 8 bytes per slot this reserves 4 MiB of virtual space
-// (matching the pre-engine-heap 256K x 16-byte stack), committed lazily by the OS.
-const defaultStackSize = 512 * 1024
+// together: 128 for each frame of the default depth limit, so that the JIT's
+// frames, which hold the slots of the callees their code inlined too, reach that
+// limit as the interpreter's do. At 8 bytes a slot it takes 8 MiB of address space,
+// which the system backs only as deep as a script's calls have reached.
+const defaultStackSize = 128 * defaultCallDepthLimit
+
+// stackFirst is how many slots the system is asked for as a runtime is made, 512 KB
+// where a slot has 8 bytes: room for some 8,000 calls of small functions.
+// Windows charges a process for all it has asked for, used or not.
+const stackFirst = 64 * 1024
+
+// stackSlack is how many slots before the end that optimized code checks a call
+// against Go asks for more of the stack (jitStackRoom).
+const stackSlack = 256
 
 // callDepthLimit bounds recursion independently of the slot count, so that a
 // function with very few locals still cannot recurse without bound.

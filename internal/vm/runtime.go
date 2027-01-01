@@ -53,10 +53,12 @@ type Runtime struct {
 	// each one, so a construct nested inside another answers only for itself.
 	usedNewTargetProto bool
 
-	// stack backs every frame's locals and operands. It is allocated once at
-	// its full size and never grown, which is what lets an upvalue safely hold
-	// a pointer into a live frame's locals: the backing array never moves.
-	// Running out of it is exactly "maximum call stack size exceeded".
+	// stack backs every frame's locals and operands: the part of the value stack
+	// that the system has been asked for, its first slots at first and more as calls
+	// come past them (growStack), up to stackMax. It lies in an address range
+	// reserved whole, so it never moves, which is what lets an upvalue safely hold
+	// a pointer into a live frame's locals. Running out of the whole is exactly
+	// "maximum call stack size exceeded".
 	stack []Value
 	// stackTop is the first unused slot of stack.
 	stackTop int
@@ -67,6 +69,13 @@ type Runtime struct {
 	// it past what it writes first (stackWritten), or the frame it writes
 	// does.
 	stackHigh int
+	// stackEnd is what a call's window is checked against, in Go, by the native
+	// handlers and by the JIT's code (abi.Context's StackEnd): len(stack), less the
+	// most any of the JIT's code takes past its window (jitState's regRoom). A call
+	// past it is Go's to make, which has the stack grown first (growStack).
+	stackEnd int
+	// stackMax is how many slots the stack may have (Config's StackSize).
+	stackMax int
 	// frames is the call stack, held in blocks rather than in one array: a
 	// frame is large, the depth limit is high, and a runtime that never
 	// recurses should not pay for the whole limit up front. The blocks are
@@ -1996,7 +2005,7 @@ func (r *Runtime) checkInterruptInside() error {
 // would overflow the stack the call has none all the same: whether a script
 // comes to the RangeError is no matter of the counter.
 func (r *Runtime) checkDue(c *regCode) bool {
-	return r.interruptCounter <= 1 && r.frameDepth < r.maxFrames && r.stackTop+2+int(c.numRegs) <= len(r.stack)
+	return r.interruptCounter <= 1 && r.frameDepth < r.maxFrames && r.stackTop+2+int(c.numRegs) <= r.stackMax
 }
 
 // checkInterruptNow performs the actual check and rearms the counter.

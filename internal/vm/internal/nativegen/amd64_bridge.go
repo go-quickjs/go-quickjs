@@ -114,10 +114,8 @@ func (g *nativeGen) bridgeCheck() {
 	a.Jcc(CondGE, noCtx)
 	a.Bind(fits)
 	// Room past the window for the callee's frame as its code lays it
-	// and as Go expands it -- its registers and what any compile lays
-	// past them (vm's jitState regRoom, which native callers' StackEnd
-	// leaves below the stack's end): the handlers' check is of its
-	// registers alone.
+	// and as Go expands it: its registers up to stackEnd, which leaves
+	// what any compile lays past them (vm's jitState regRoom).
 	a.Load(RAX, RDI, scr(sWin))
 	a.OpMem(Sub, RAX, RSI, offRtStack, true)
 	a.ShiftImm(Shr, RAX, 3, true)
@@ -125,8 +123,7 @@ func (g *nativeGen) bridgeCheck() {
 	a.Load(RCX, RCX, offERC)
 	a.LoadS32(RCX, RCX, offRCNumRegs)
 	a.Op(Add, RAX, RCX, true)
-	a.OpMem(Add, RAX, R9, off("jitState.regRoom"), true)
-	a.CmpMem(RAX, RSI, offRtStack+8, true)
+	a.CmpMem(RAX, RSI, offRtStackEnd, true)
 	a.Jcc(CondA, fail)
 	// What the contexts share theirs, from this one on (jitShareContexts):
 	// the VM's stack and the callee's scope (vm's closure.scope).
@@ -1346,7 +1343,7 @@ func (g *nativeGen) jitIn() {
 	a.Store(R10, scr(sBase), RDX)
 	a.LoadS32(R8, R9, offRCNumRegs)
 	a.Op(Add, R8, RDX, true)
-	a.CmpMem(R8, RSI, offRtStack+8, true)
+	a.CmpMem(R8, RSI, offRtStackEnd, true)
 	a.Jcc(CondA, fail)
 	// The depth its frame is made at: past the level's frame, and those of
 	// the native levels below it, whose frames Go makes where it reads one

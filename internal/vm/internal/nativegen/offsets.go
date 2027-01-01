@@ -74,7 +74,6 @@ var (
 	ncThisRef     int32
 	ncMiss        int32
 	ncCageBase    int32
-	ncStackComm   int32
 	ncFuncType    int32
 	ncRememberObj int32
 	ncElemBarrier int32
@@ -185,6 +184,7 @@ var (
 	offRtStack      int32
 	offRtStackTop   int32
 	offRtStackHigh  int32
+	offRtStackEnd   int32
 	offRtFrameDepth int32
 	offRtFrameBase  int32
 	offRtFrameHigh  int32
@@ -375,7 +375,6 @@ func loadOffsets() {
 	ncThisRef = off("nativeCtx.thisRef")
 	ncMiss = off("nativeCtx.miss")
 	ncCageBase = off("nativeCtx.cageBase")
-	ncStackComm = off("nativeCtx.stackComm")
 	ncFuncType = off("nativeCtx.funcType")
 	ncRememberObj = off("nativeCtx.rememberObj")
 	ncElemBarrier = off("nativeCtx.elemBarrier")
@@ -480,6 +479,7 @@ func loadOffsets() {
 	offRtStack = rtRel(off("Runtime.stack"))
 	offRtStackTop = rtRel(off("Runtime.stackTop"))
 	offRtStackHigh = rtRel(off("Runtime.stackHigh"))
+	offRtStackEnd = rtRel(off("Runtime.stackEnd"))
 	offRtFrameDepth = rtRel(off("Runtime.frameDepth"))
 	offRtFrameBase = rtRel(off("Runtime.frameBase"))
 	offRtFrameHigh = rtRel(off("Runtime.frameHigh"))

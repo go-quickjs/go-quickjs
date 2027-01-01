@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"unsafe"
 	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
@@ -170,7 +169,8 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		r.heapClosed = true
 		return err
 	}
-	if err := st.Commit(uint32(stackSize)); err != nil {
+	first := min(stackSize, stackFirst)
+	if err := st.Commit(uint32(first)); err != nil {
 		h.Close()
 		r.heapClosed = true
 		return err
@@ -235,7 +235,8 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	}
 	st.MaxWindowEnd = r.maxStackWindowEnd
 	r.heapStack = st
-	r.stack = unsafe.Slice((*Value)(st.BasePtr()), stackSize)
+	r.stackMax = stackSize
+	r.setStack(first)
 	return nil
 }
 

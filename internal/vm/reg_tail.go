@@ -422,7 +422,7 @@ func (r *Runtime) regGive(f *frame, o Object, cl *closure, rc *regCode, wb int, 
 func (r *Runtime) regTailGives(f *frame, cl *closure, rc *regCode) bool {
 	return (f.regKind == regFrameCall || f.regKind == regFrameEnter && f.newTarget.IsUndefined()) &&
 		f.thisRef == nil && f.args == nil && f.withScopes == nil && f.evalVars == 0 &&
-		rc.wide && !rc.suspends && !rc.args && rc.locals == 0 && cl.fn.Strict && f.base+int(rc.numRegs) <= len(r.stack)
+		rc.wide && !rc.suspends && !rc.args && rc.locals == 0 && cl.fn.Strict && r.windowRoom(f.base+int(rc.numRegs))
 }
 
 // regTail is call_w or call_method_w of a call in tail position once the
