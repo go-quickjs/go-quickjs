@@ -45,7 +45,7 @@ func (r *Runtime) getProp(obj Object, key Atom, receiver Value) (Value, error) {
 				}
 			}
 		} else if cls != ClassObject {
-			if v, ok, err := r.getExoticNamed(o, key); ok || err != nil {
+			if v, ok, err := r.getExoticNamed(o, key, receiver); ok || err != nil {
 				return v, err
 			}
 		}
@@ -92,8 +92,8 @@ func (r *Runtime) getProp(obj Object, key Atom, receiver Value) (Value, error) {
 }
 
 // getExoticNamed handles the named properties that some classes synthesize
-// rather than store.
-func (r *Runtime) getExoticNamed(o Object, key Atom) (Value, bool, error) {
+// rather than store, of o, met by a read from receiver.
+func (r *Runtime) getExoticNamed(o Object, key Atom, receiver Value) (Value, bool, error) {
 	h := r.head(o)
 	switch headClass(h) {
 	case ClassArray:
@@ -107,14 +107,16 @@ func (r *Runtime) getExoticNamed(o Object, key Atom) (Value, bool, error) {
 			}
 		}
 	case ClassTypedArray:
-		if key == atomLength && !r.objGetOwn(o, atomLength).ok() {
-			if t, ok := r.objData(o).(*typedArrayData); ok {
-				// A view over a buffer that has gone is empty, not eight
-				// elements of nothing. The answer comes from the prototype's
-				// getter, so a property a script defines under the name is
-				// what is read instead.
-				return Int(t.count()), true, nil
+		if key == atomLength {
+			// The getter's answer with no call of it, where the read is from
+			// the typed array itself and would run a realm's own. Any other
+			// goes on to the table and up the chain.
+			if t, ok := r.objData(o).(*typedArrayData); ok && receiver.IsObject() && receiver.Object() == o {
+				if n, ok := r.typedLength(o, t); ok {
+					return Int(n), true, nil
+				}
 			}
+			return Undefined, false, nil
 		}
 		// A numeric key is answered from the buffer or not at all. It is never
 		// looked for up the prototype chain, which is what stops

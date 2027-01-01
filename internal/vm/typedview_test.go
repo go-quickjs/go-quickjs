@@ -67,7 +67,7 @@ func TestTypedViewCache(t *testing.T) {
 					t.Errorf("%s: view %d's copy is readonly %v, its buffer immutable %v", step, i, v.readonly, b.immutable)
 				}
 			}
-			r.cacheView(v)
+			r.cacheView(r.objProto(els[i].Object()), v)
 		}
 	}
 	check("made")

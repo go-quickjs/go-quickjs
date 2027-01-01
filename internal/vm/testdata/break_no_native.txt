@@ -111,6 +111,7 @@ TestJITVictimsTieByMade: calls the runtime's own functions, no script's code
 TestJITVictimsTotalOrder: calls the runtime's own functions, no script's code
 TestJITViewBackTakesTheDescription: calls the runtime's own functions, no script's code
 TestMappedArgumentsAreMarked: calls the runtime's own functions, no script's code
+TestMathOfNumbers: calls the runtime's own functions, no script's code
 TestMemoryWalksShareNoMark: runs its functions too few times for a compile
 TestNoSiteLeft: runs its functions too few times for a compile
 TestRegNativeFeedbackSelected: what the interpreter records and when it asks for a compile, before any

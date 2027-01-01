@@ -7878,3 +7878,43 @@ function method_make(n)
     }
     return s;
 }
+
+/* Calls that a function of the script's and one of Math's take in turn: of
+   three numbers, of an array's elements, and of a string among numbers,
+   which Math's function converts; and Math's functions of numbers and of
+   strings in turn. */
+function math_or_function(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += (j & 1 ? Math.max : extra_sum3)(j & 7, 2, 3);
+    global_res = s;
+    return n;
+}
+
+function math_or_function_spread(n)
+{
+    var j, s = 0, args = [1, 2, 3];
+    for (j = 0; j < n; j++)
+        s += (j & 1 ? Math.max : extra_sum3)(...args);
+    global_res = s;
+    return n;
+}
+
+function math_or_function_string(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += +(j & 1 ? Math.max : extra_sum3)(j & 7, "2", 3);
+    global_res = s;
+    return n;
+}
+
+function math_number_or_string(n)
+{
+    var j, s = 0, fns = [extra_sum3, Math.max, Math.hypot];
+    for (j = 0; j < n; j++)
+        s += +fns[j % 3](j & 7, j & 8 ? 2 : "2", 3);
+    global_res = Math.round(s);
+    return n;
+}

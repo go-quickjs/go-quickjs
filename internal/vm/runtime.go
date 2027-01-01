@@ -896,6 +896,10 @@ type Realm struct {
 	// recordID is this realm's RecordRealm ID in Runtime.heap.
 	recordID   uint32
 	recordDead bool
+	// typedLengthFn is the getter of %TypedArray%.prototype.length as the
+	// realm made it, whose answer a read of a typed array's length takes
+	// from the view (plainLength).
+	typedLengthFn Object
 	jitRealmFields
 	// primProps remembers where methods of primitives were found on their
 	// prototypes; see primProp. Being kilobytes long, after what native

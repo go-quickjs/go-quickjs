@@ -145,8 +145,10 @@ type typedArrayData struct {
 	// where it may store.
 	readonly bool
 	// noLength is set, as of epoch, where length is no answer to a read of
-	// the typed array's length: where gone or ownLength is. Native code then
-	// reads elements up to length, but leaves a read of the length to Go.
+	// the typed array's length: where gone or ownLength is, and where the
+	// getter such a read runs is not a realm's own (plainLength). Native
+	// code then reads elements up to length, but leaves a read of the length
+	// to Go.
 	noLength bool
 	// gone is set, as of epoch, for a view detached or out of its buffer,
 	// whose length Go gives and whose methods throw, and for one that
@@ -357,7 +359,7 @@ func (t *typedArrayData) getElem(i int) Value {
 	} else {
 		// A length-tracking view, or a fixed view whose storage has
 		// not been cached, as one made by the host may be.
-		st, _ := t.rt.objData(t.buffer).(*arrayBufferData)
+		st := t.storageNow()
 		if uint(i) >= uint(t.countIn(st)) {
 			return Undefined
 		}
@@ -425,7 +427,7 @@ func (r *Runtime) setElem(t *typedArrayData, i int, v Value) error {
 	if st != nil && !t.tracking && uint(i) < uint(t.fixedLength) && t.byteOffset+t.fixedLength<<shift <= len(st.bytes) {
 		// countIn's answer for a view of a fixed length, as in getElem.
 		off = t.byteOffset + i<<shift
-	} else if i < 0 || i >= t.countIn(st) {
+	} else if st = t.storageNow(); i < 0 || i >= t.countIn(st) {
 		// Writing out of range is silently ignored, which is what makes a
 		// typed array not grow.
 		return nil

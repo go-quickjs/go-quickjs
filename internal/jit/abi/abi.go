@@ -1359,7 +1359,9 @@ type GoCallState struct {
 	BigOff   bool
 	// LeafSeen marks a call the VM has made without a frame, a leaf's,
 	// and noted for the code's next compile (ssa.LeafFeedback), which
-	// makes it a call of its own (ssa.GoLeaf): once a call.
+	// makes it a call of its own (ssa.GoLeaf): once a call. A call of a
+	// Math function, no leaf, is so marked by its first, which the VM
+	// makes with a frame.
 	LeafSeen bool
 	// Unused, for a leaf's call (Leaf), says that nothing reads its result
 	// but, at most, whether it is truthy (ssa.CallSite's Unused): the leaf

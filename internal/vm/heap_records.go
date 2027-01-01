@@ -585,6 +585,7 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	visitObj(re.hasInstanceFn)
 	visitObj(re.regexpExecFn)
 	visitObj(re.applyFn)
+	visitObj(re.typedLengthFn)
 	visitObj(re.callFn)
 	visitObj(re.reflectConstructFn)
 	visitObj(re.objectToStringFn)

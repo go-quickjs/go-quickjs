@@ -860,12 +860,15 @@ type jitRealmFields struct {
 	jitSearches [jitSearchKinds]Object
 	// jitPlainSet is a filter of the refs of the leaves whose calls
 	// jitGoCallPlain makes without a frame (jitLeafOp, of the runtime's
-	// leafFns), which a call of Go is asked to be of before anything else
-	// of it is looked at: a bit for each ref's hash (jitPlainSlot),
-	// set for every leaf's -- where Date.now's calls had spent 7% of their
-	// time on a walk of eight -- and of a few others', which jitPlainCall
-	// then refuses.
-	jitPlainSet [4]uint64
+	// leafFns), and of Math's functions, whose calls of numbers it makes
+	// so (jitPlainMath), which a call of Go is asked to be of before
+	// anything else of it is looked at: a bit for each ref's hash
+	// (jitPlainSlot), set for each of theirs -- where Date.now's calls had
+	// spent 7% of their time on a walk of eight -- and of a few others',
+	// which jitPlainCall then refuses. A table of them, of 64,
+	// took 32 of them: the String methods' made 34, and two, by the order
+	// a map gave them, were called with frames.
+	jitPlainSet [8]uint64
 	// jitMapNexts are %MapIteratorPrototype%.next and
 	// %SetIteratorPrototype%.next, whose iterators a for...of's step
 	// native code makes walks itself (ssa.MapStepFeedback).
@@ -886,7 +889,7 @@ func (r *Runtime) jitRecordStrSearch(o Object) { r.strSearchFn = o }
 func (r *Runtime) jitRecordObjectValueOf(o Object) { r.objectValueOfFn = o }
 
 // jitPlainSlot is an object ref's bit in jitPlainSet.
-func jitPlainSlot(p uintptr) uint64 { return uint64(p) * 0x9e3779b97f4a7c15 >> 56 }
+func jitPlainSlot(p uintptr) uint64 { return uint64(p) * 0x9e3779b97f4a7c15 >> 55 }
 
 // The kinds of jitSearches: String.prototype's first, then Array's.
 const (
@@ -943,7 +946,18 @@ func (r *Runtime) recordJITSubstrings() {
 	if m := r.objGetOwn(r.global, r.atoms.intern("parseInt")); m.ok() && m.value().IsObject() {
 		r.jitParseInt = m.value().Object()
 	}
-	r.jitPlainSet = [4]uint64{}
+	r.jitPlainSet = [8]uint64{}
+	if m := r.objGetOwn(r.global, r.atoms.intern("Math")); m.ok() && m.value().IsObject() {
+		for _, v := range r.objVals(m.value().Object()) {
+			if !v.IsObject() {
+				continue
+			}
+			if fd := r.objFn(v.Object()); fd != nil && fd.mathOp != 0 {
+				s := jitPlainSlot(uintptr(v.Object()))
+				r.jitPlainSet[s>>6] |= 1 << (s & 63)
+			}
+		}
+	}
 	for _, o := range r.leafFns {
 		if fd := r.objFn(o); fd != nil && (jitLeafOp(fd.elemOp) || fd.elemOp == elemPush) {
 			s := jitPlainSlot(uintptr(o))

@@ -175,9 +175,10 @@ func jitGoInline(ctx *abi.Context) bool {
 // a frame (pureElemOp) -- a collection's lookup, addition or deletion on
 // its own kind of collection, a weak one's, Date.now, String(x) of a
 // primitive, hasOwnProperty, a push of other than one value, whose native
-// form native code learns for one alone (regBuiltinSite). A method call of
-// the realm's Function.prototype.call, G.call(recv, ...args), is G's call
-// of recv, as V8 reduces it: hasOwnProperty.call(o, k). The function is
+// form native code learns for one alone (regBuiltinSite) -- or a Math
+// function's of numbers (jitPlainMath). A method call of the realm's
+// Function.prototype.call, G.call(recv, ...args), is G's call of recv, as
+// V8 reduces it: hasOwnProperty.call(o, k). The function is
 // one of jitPlainSet's (jitGoCallPlain has asked jitPlainFn), a built-in
 // of this realm. It reports false for any other call, which the built-in,
 // called with its frame, is left to make.
@@ -205,7 +206,7 @@ func (r *Runtime) jitPlainCall(ctx *abi.Context, in jitInstr, n int) (Value, boo
 	}
 	fd := r.objFn(callee.Object())
 	if fd == nil || !jitLeafOp(fd.elemOp) && (fd.elemOp != elemPush || argc == 1) || fd.realm != nil && fd.realm != r.Realm {
-		return Undefined, false
+		return r.jitPlainMath(ctx, fd, first, argc)
 	}
 	if via && jitLeafOp(fd.elemOp) {
 		// Learned, the code compiled again calls G as a leaf's call
@@ -254,6 +255,106 @@ func jitLeafOp(op uint8) bool {
 		return false
 	}
 	return true
+}
+
+// jitPlainMath is the result of jitPlainCall's call of a function that is
+// no leaf of this realm's, of data fd, on the argc operands of ctx's call
+// of Go from first on: a Math function's of numbers (mathOfNumbers), of
+// this realm. It reports false for any other call, and for the first
+// at each call of the code's (abi.GoCallState's LeafSeen), which the way
+// with a frame makes: there the site's cache learns the function, by which
+// the code compiled again makes the call itself (mathIntrinsic).
+func (r *Runtime) jitPlainMath(ctx *abi.Context, fd *funcData, first, argc int) (Value, bool) {
+	if fd == nil || fd.mathOp == 0 || fd.realm != nil && fd.realm != r.Realm {
+		return Undefined, false
+	}
+	v, ok := r.mathOfNumbers(fd.mathOp, r.jitLeafArgs(ctx, first, argc))
+	if !ok {
+		return Undefined, false
+	}
+	if st := jitGoCallState(ctx); st != nil && !st.LeafSeen {
+		st.LeafSeen = true
+		return Undefined, false
+	}
+	return v, true
+}
+
+// mathOfNumbers is the result of the Math function op marks
+// (funcData.mathOp) of args where each of them is a number, which runs
+// nothing and cannot throw: as mathCall applies it, an argument left out
+// NaN, as undefined converts, and Math.max, Math.min and Math.hypot of any
+// count. It reports false where an argument is no number, for Math.hypot
+// of more than abi.MaxGoArgs, whose list the function makes, and for
+// BigInt and its asIntN and asUintN, whose marks are among Math's.
+func (r *Runtime) mathOfNumbers(op uint8, args []Value) (Value, bool) {
+	switch op {
+	case 0, mathBigInt, mathAsIntN, mathAsUintN:
+		return Undefined, false
+	}
+	for i := range args {
+		if !args[i].IsNumber() {
+			return Undefined, false
+		}
+	}
+	switch op {
+	case mathMax, mathMin:
+		if len(args) == 2 {
+			return r.mathCall(op, args)
+		}
+		best := inf(-1)
+		if op == mathMin {
+			best = inf(1)
+		}
+		for i := range args {
+			best = extremum2(best, args[i].Number(), op == mathMax)
+		}
+		return Float(best), true
+	case mathHypot:
+		var nums [abi.MaxGoArgs]float64
+		if len(args) > len(nums) {
+			return Undefined, false
+		}
+		for i := range args {
+			nums[i] = args[i].Number()
+		}
+		return Float(jsHypot(nums[:len(args)])), true
+	}
+	n := 1
+	if op > mathHypot {
+		// Math.pow, Math.atan2 and Math.imul.
+		n = 2
+	}
+	if len(args) < n {
+		given := [2]Value{Float(nan()), Float(nan())}
+		copy(given[:], args)
+		return r.mathCall(op, given[:n])
+	}
+	return r.mathCall(op, args[:n])
+}
+
+// jitSpreadMath makes, for native code, f(...a) of a Math function f of
+// the numbers that are a's elements (mathOfNumbers), where iterating a
+// gives them and runs nothing (jitDenseElems): the operands of ctx's call
+// of Go, a call_spread's, are f, its this and a. It reports false for any
+// other call.
+func (r *Runtime) jitSpreadMath(ctx *abi.Context) bool {
+	f := jitGoArg(ctx, 0)
+	if !f.IsObject() {
+		return false
+	}
+	fd := r.objFn(f.Object())
+	if fd == nil || fd.mathOp == 0 || fd.realm != nil && fd.realm != r.Realm {
+		return false
+	}
+	elems, ok := r.jitDenseElems(jitGoArg(ctx, 2))
+	if !ok {
+		return false
+	}
+	v, ok := r.mathOfNumbers(fd.mathOp, elems)
+	if ok {
+		*jitGoKept(ctx) = v
+	}
+	return ok
 }
 
 // jitForInPlain makes a for...in's cursor of the object native code passed
@@ -402,9 +503,9 @@ func (r *Runtime) jitNewPlain(ctx *abi.Context) bool {
 // jitMaybePlain reports, of a call of Go native code makes (ssa.GoCall),
 // in a few instructions, which inline where jitHostCall asks it, whether
 // jitGoCallPlain might make it: a for...in's cursor; a property's write;
-// or a call, or a method call, whose function's address has its bit in
-// jitPlainSet -- every leaf's, and a few others', which jitGoCallPlain
-// then refuses.
+// or a call, or a method call, whose function's reference has its bit in
+// jitPlainSet -- every leaf's and every Math function's, and a few
+// others', which jitGoCallPlain then refuses.
 func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 	switch kind := ctx.GoOp >> abi.GoOpKindShift & 0xff; kind {
 	case abi.GoCallSet, abi.GoCallGet, abi.GoCallOp, abi.GoCallForIn, abi.GoCallForOf, abi.GoCallStep, abi.GoCallRest:
@@ -424,8 +525,8 @@ func (r *Runtime) jitMaybePlain(ctx *abi.Context) bool {
 }
 
 // jitPlainFn reports whether ref, a call's function's reference, may be
-// one of the leaves jitPlainCall calls (jitPlainSet): true for each of
-// them, and for a few others, which jitPlainCall refuses.
+// one of the leaves and Math functions jitPlainCall calls (jitPlainSet):
+// true for each of them, and for a few others, which jitPlainCall refuses.
 func (r *Runtime) jitPlainFn(ref uintptr) bool {
 	s := jitPlainSlot(ref)
 	return r.jitPlainSet[s>>6]&(1<<(s&63)) != 0

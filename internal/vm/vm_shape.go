@@ -334,6 +334,10 @@ type protoCell struct {
 	// layouts not compared (jit.SSACode's Cells), which the cell's
 	// invalidation invalidates (cellBroken); nil for none.
 	deps *jitDeps
+	// typed says that a typed array of the chain has its length of a realm's
+	// own getter (plainLength), which the views' copies go by: the cell's
+	// invalidation makes them stale.
+	typed bool
 }
 
 // protoInfo is what an object used as a prototype by such an entry keeps,
@@ -361,6 +365,9 @@ func (info *protoInfo) invalidate() {
 		info.cell.valid = false
 		if d := info.cell.deps; d != nil {
 			cellBroken[struct{}](d)
+		}
+		if info.cell.typed && r != nil {
+			r.typedEpoch++
 		}
 		info.cell = &protoCell{valid: true}
 		users := info.users
@@ -877,6 +884,9 @@ func (r *Runtime) optimizeAsPrototype(o Object) {
 func (r *Runtime) objSetProto(o Object, p Object) {
 	if r.objFlags(o)&objElemsWatched != 0 && r.objProto(o) != p {
 		r.elemsBroken(o)
+	}
+	if r.objClass(o) == ClassTypedArray {
+		r.protoMoved(o)
 	}
 	s := r.objShape(o)
 	switch {

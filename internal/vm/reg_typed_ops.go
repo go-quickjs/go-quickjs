@@ -975,7 +975,10 @@ func (h *asmHeap) at(r *Runtime) {
 	}
 	t := h.view
 	if t.epoch != r.typedEpoch {
-		r.cacheView(t)
+		// Not whether a read of the array's length gives the view's, which
+		// the next such read finds (typedLength).
+		t.rt = r
+		t.cacheView(r.typedEpoch)
 	}
 	h.base, h.len = t.data, uintptr(t.length)*h.size
 	if h.base == nil || t.gone {

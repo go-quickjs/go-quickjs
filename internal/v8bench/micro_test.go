@@ -722,3 +722,25 @@ func TestIntegerMicrobenchmarks(t *testing.T) {
 		}
 	}
 }
+
+// TestMathOrFunctionMicrobenchmarks checks the results of the tests of
+// calls that a function and one of Math's take in turn, Node's.
+func TestMathOrFunctionMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`math_or_function(24) + ':' + global_res`, "24:150"},
+		{`math_or_function_spread(24) + ':' + global_res`, "24:108"},
+		{`math_or_function_string(24) + ':' + global_res`, "24:3930"},
+		{`math_number_or_string(24) + ':' + global_res`, "24:1819"},
+	} {
+		v, err := rt.Eval(tc.src)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s = %v, %v; want %q", tc.src, v, err, tc.want)
+		}
+	}
+}

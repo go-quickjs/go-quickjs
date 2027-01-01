@@ -990,6 +990,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		}
 		return Int(t.count()), nil
 	})
+	r.typedLengthFn = r.accessorGetter(r.objGetOwn(p, atomLength).value().accessorPair())
 	r.defGetter(p, "byteLength", func(rt *Runtime, this Value, args []Value) (Value, error) {
 		t, err := rt.typedArrayDataOf(this, "byteLength")
 		if err != nil {

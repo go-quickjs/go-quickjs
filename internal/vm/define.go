@@ -392,6 +392,12 @@ func (r *Runtime) installProperty(o Object, key Atom, d *propDesc, cur *propDesc
 	// A descriptor that says nothing about the value defines one holding
 	// undefined, so the starting point is undefined rather than the zero Value
 	// -- which is the number zero.
+	if key == atomLength && cur != nil && cur.isAccessor() {
+		// Another getter in the pair leaves the layout as it is, but not
+		// what the chains through o give a typed array's length
+		// (plainLength).
+		r.objShape(o).protoChanged()
+	}
 	merged := propDesc{value: Undefined}
 	if cur != nil {
 		merged = *cur

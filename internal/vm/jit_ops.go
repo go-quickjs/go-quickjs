@@ -671,6 +671,22 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			}
 		}
 		return false
+	case bytecode.RCallSpread:
+		// f(...a) of one of Math's functions (jitSpreadMath), asked for
+		// first by f's own mark: most calls that come here are of others,
+		// and are made on the frame. Not by f's reference, as a call's is
+		// (jitPlainSet): the filter takes about one function in six for
+		// one of its own, by where it was allocated, and jitSpreadMath
+		// would be called to refuse each call of it.
+		f := jitGoArg(ctx, 0)
+		if !f.IsObject() {
+			return false
+		}
+		if fd := r.objFn(f.Object()); fd == nil || fd.mathOp == 0 {
+			return false
+		}
+		w := regAt(c.code, rpc)
+		return n == 3 && w.X() == bytecode.RCallSpreadIterable && w.C() == 0 && r.jitSpreadMath(ctx)
 	case bytecode.RCopyDataProps:
 		in.Op = bytecode.OpCopyDataProps
 	case bytecode.RArraySpread:

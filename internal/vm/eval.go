@@ -278,13 +278,14 @@ const (
 // not called. It asks at a proxy, a module's namespace, whose read may
 // evaluate the module, and a mapped arguments object.
 func (r *Runtime) plainProp(o Object, key Atom) (Value, int) {
+	receiver := Obj(o)
 	for ; o != 0; o = r.objProto(o) {
 		if r.objClass(o) != ClassObject {
 			if r.objClass(o) == ClassProxy || r.objClass(o) == ClassModuleNamespace || r.objFlags(o)&objMappedArguments != 0 {
 				return Undefined, propAsk
 			}
 			if !key.IsIndex() {
-				if v, ok, err := r.getExoticNamed(o, key); err != nil {
+				if v, ok, err := r.getExoticNamed(o, key, receiver); err != nil {
 					return Undefined, propAsk
 				} else if ok {
 					return v, propPlain
