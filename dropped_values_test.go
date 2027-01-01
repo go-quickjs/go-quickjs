@@ -24,13 +24,19 @@ import (
 // 816 to 1,600 with ten held, and of eight runtimes' arrays and closures 817 and 853.
 // Typed arrays, whose buffers are Go's, had up to 1,280 on 3 CPUs with three busy threads
 // while the host did not wait for them, and have up to 621.
+//
+// A process that collects at every safepoint (apitest.Forced) pays several times as much for
+// each value, and has less of them at once: of 100 values up to 72 MB with 12 busy processes
+// on 8 CPUs. Where no cycle of Go's is asked for and the host waits for none it has 208 to
+// 256 of the strings and up to 236 of the arrays. Of 400 it came to 712 then, below the bound
+// that other processes have.
 func TestDroppedValuesDoNotPileUp(t *testing.T) {
 	// Serial: goes by when Go's collector runs.
 	percent := []metrics.Sample{{Name: "/gc/gogc:percent"}}
 	if metrics.Read(percent); percent[0].Value.Uint64() == math.MaxUint64 {
 		t.Skip("Go's collector is off")
 	}
-	const size, values = 4 << 20, 400 // 1.6 GB in all
+	const size = 4 << 20
 	for _, c := range []struct{ name, src string }{
 		{"strings", fmt.Sprintf(`"x".repeat(%d)`, size)},
 		{"arrays", fmt.Sprintf(`new Array(%d).fill(1.5)`, size/8)},
@@ -64,6 +70,10 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 					defer rt.Close()
 					rts = append(rts, rt)
 				}
+				values, limit := 400, use.most // 1.6 GB in all
+				if c.name != "typed arrays" {
+					values, limit = apitest.Fewer(values, 100), uint64(apitest.Fewer(int(limit), 150))
+				}
 				ring := make([]quickjs.Value, use.ring)
 				most := uint64(0)
 				for i := range values {
@@ -83,8 +93,8 @@ func TestDroppedValuesDoNotPileUp(t *testing.T) {
 					time.Sleep(use.pause)
 				}
 				t.Logf("%d MB in use at most", most>>20)
-				if most > use.most<<20 {
-					t.Errorf("%d MB in use, %d at most wanted", most>>20, use.most)
+				if most > limit<<20 {
+					t.Errorf("%d MB in use, %d at most wanted", most>>20, limit)
 				}
 			})
 		}
