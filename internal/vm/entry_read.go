@@ -114,11 +114,22 @@ func (r *Runtime) beginRead() bool {
 		r.take()
 	}
 	r.entryDepth++
-	if r.unwound != nil || r.awaitsEnd() || r.heap == nil || r.heapClosed || !r.heap.Quiet() && (r.entryDepth == 1 || !r.heap.Makes(false)) {
-		r.leaveRead()
-		return false
+	if r.unwound != nil || r.atEnd != 0 || r.heap == nil || r.heapClosed || !r.heap.Quiet() {
+		return r.beginWithin()
 	}
 	return true
+}
+
+// beginWithin is beginRead's answer where something waits: within another call it may be for
+// that one's end alone.
+//
+//go:noinline
+func (r *Runtime) beginWithin() bool {
+	if r.entryDepth != 1 && r.unwound == nil && !r.awaitsEnd() && r.heap != nil && !r.heapClosed && r.heap.Makes(false) {
+		return true
+	}
+	r.leaveRead()
+	return false
 }
 
 func (r *Runtime) leaveRead() {
@@ -132,7 +143,9 @@ func (r *Runtime) leaveRead() {
 // ended abnormally, for all that follows (EntryGuard.Exit).
 func (r *Runtime) endRead(read *bool) {
 	if *read {
-		r.leaveRead()
+		if r.entryDepth--; r.entryDepth == 0 {
+			r.giveUp()
+		}
 		return
 	}
 	r.readBroke(recover())
