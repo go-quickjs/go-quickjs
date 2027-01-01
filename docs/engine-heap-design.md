@@ -1085,7 +1085,7 @@ object. Each write that these would miss says so:
 | a record | `TouchRecord` |
 | an inline cache | its place on `youngCaches` |
 | compiled code and what it learned | its place on `jitYoung` |
-| a value the host is given | the chunk its slot lies in: how many had been given in all with the last there (`rootChunk.given`, `TestHostRootsAreSeenOnce`) |
+| a value the host is given | its slot: how many had been given in all before it (`hostRootSlot.no`), and the chunk of slots, by the last there (`rootChunk.given`, `TestHostRootsAreSeenOnce`) |
 | another root | nobody: every collection visits it |
 
 ### Payloads

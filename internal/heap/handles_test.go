@@ -75,9 +75,10 @@ func TestHandlesAreSeenOnce(t *testing.T) {
 	}
 }
 
-// TestHostRootsAreSeenOnce: a minor collection is given the values of the chunks of slots
-// in which one was given since the last collection of its kind, one that took a slot let
-// go of among them, and of no other; a major one is given all.
+// TestHostRootsAreSeenOnce: a minor collection is given the values that the host was given
+// since the last collection of its kind, those that took a slot let go of among them, and no
+// other; a major one is given all. The numbers they go by are as good where their low 32 bits
+// come round.
 func TestHostRootsAreSeenOnce(t *testing.T) {
 	t.Parallel()
 	for _, major := range []bool{false, true} {
@@ -96,6 +97,7 @@ func TestHostRootsAreSeenOnce(t *testing.T) {
 			}
 			return h.NewHostRoot(StringValue(ref))
 		}
+		h.hostRoots.made = 1 << 20
 		cells := make([]*RootCell, n)
 		for i := range cells {
 			cells[i] = give(i)
@@ -114,17 +116,28 @@ func TestHostRootsAreSeenOnce(t *testing.T) {
 		check("collected", 0)
 		h.ReleaseHostRoot(cells[2*rootSlots])
 		cells[2*rootSlots] = give(2 * rootSlots)
-		check("one slot given anew", rootSlots)
-		if major {
-			h.CollectMajor()
-		}
-		h.CollectMinor()
-		check("collected again", 0)
-		for i, c := range cells {
-			if got := h.CopyGo(h.hostRoots.at(c.slot).val.Ref()); got != text(i) {
-				t.Fatalf("major %v: value %d is %q", major, i, got)
+		check("one slot given anew", 1)
+		again := func(what string) {
+			t.Helper()
+			if major {
+				h.CollectMajor()
+			}
+			h.CollectMinor()
+			check(what, 0)
+			for i, c := range cells {
+				if got := h.CopyGo(h.hostRoots.at(c.slot).val.Ref()); got != text(i) {
+					t.Fatalf("major %v, %s: value %d is %q", major, what, i, got)
+				}
 			}
 		}
+		again("collected again")
+		h.hostRoots.made, h.hostRoots.visited = 1<<32-2, 1<<32-2
+		for _, i := range []int{1, rootSlots, 3 * rootSlots, n - 1} {
+			h.ReleaseHostRoot(cells[i])
+			cells[i] = give(i)
+		}
+		check("given as the numbers come round", 4)
+		again("collected after that")
 		runtime.KeepAlive(cells)
 	}
 }

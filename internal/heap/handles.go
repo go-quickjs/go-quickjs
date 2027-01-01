@@ -300,7 +300,7 @@ type hostRootTable struct {
 	dropped          uint64               // the bytes of those freed since then
 	asks             valuesAsked
 	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
-	visited          uint64 // and as the last minor collection visited them (traceHostRoots)
+	visited          uint64 // and as the last minor collection visited those given until then (traceHostRoots)
 	given, givenThen uint64 // how many of those made were no realm's, and by the last major collection
 	freed            uint64 // how many were freed, all told
 	freedOld         uint64 // of those not young when they were (isYoung)
@@ -1366,9 +1366,10 @@ func (h *Heap) markHostRoots(v *Visitor) {
 	h.steps.older = max(h.steps.older, older)
 }
 
-// traceHostRoots visits the host's values: a minor collection's those alone that lie in a
-// chunk which was given one since the last. What that one visited is old, as a slot's value
-// is never another until the slot is given anew.
+// traceHostRoots visits the host's values: a minor collection's those alone that were given
+// since the last. What that one visited is old, as a slot's value is never another until the
+// slot is given anew, which has another number then. One that was broken out of its group
+// since has one too, and is visited once more.
 func (h *Heap) traceHostRoots(v *Visitor) {
 	t := &h.hostRoots
 	visited := uint64(0)
@@ -1384,7 +1385,9 @@ func (h *Heap) traceHostRoots(v *Visitor) {
 		}
 		slots := t.chunks[c].slots
 		for i := range slots {
-			if s := &slots[i]; s.inUse {
+			// How long ago it was given is told by the low 32 bits: one that has been there
+			// for longer than those go may be visited again.
+			if s := &slots[i]; s.inUse && uint64(uint32(t.made)-s.no) <= t.made-visited {
 				v.VisitValue(s.val)
 			}
 		}
