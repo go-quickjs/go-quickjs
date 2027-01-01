@@ -72,7 +72,8 @@ func TestDeadTemplatesAreCollected(t *testing.T) {
 		if most > runs*3/2 || st.MajorGCs == 0 {
 			countErrorf(t, "jit %v, tick %v: %d templates are held at once of %d made, after %d major collections", jit, c.tick, most, 3*runs, st.MajorGCs)
 		}
-		if slow && steps.Opened == 0 {
+		// The process's stress may have every collection a major one at a stroke.
+		if slow && steps.Opened == 0 && heapChecksDefault.Stress != heap.StressMajor {
 			t.Errorf("jit %v, tick %v: no mark is made in steps", jit, c.tick)
 		}
 		if bytes > c.limit {
