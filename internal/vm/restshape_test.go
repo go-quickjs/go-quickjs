@@ -2,7 +2,8 @@ package vm
 
 import (
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // restShapeSrc takes objects of many layouts apart with patterns of a rest

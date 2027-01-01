@@ -5,11 +5,11 @@ package vm
 import (
 	"slices"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Dependencies: what compiled code assumed in place of checking it.

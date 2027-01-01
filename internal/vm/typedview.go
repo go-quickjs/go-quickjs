@@ -3,9 +3,9 @@ package vm
 import (
 	"slices"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Where a typed array's elements are and how many, which Go reads of its data

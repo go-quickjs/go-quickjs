@@ -2,7 +2,8 @@ package vm
 
 import (
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // spreadShapeSrc spreads sources of every kind into empty literals and into

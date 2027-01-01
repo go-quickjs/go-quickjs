@@ -5,11 +5,11 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // compileText compiles src, a script, with its text, which a function whose

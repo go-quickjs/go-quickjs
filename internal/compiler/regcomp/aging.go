@@ -4,10 +4,10 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // ASTGroup is the functions of one compile whose ASTs are let go of

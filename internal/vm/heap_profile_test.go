@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // stackCounts is how many objects each stack of s allocated, by the names and

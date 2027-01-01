@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestJITParkedCalleeDeepRead compiles callers of a function whose code is

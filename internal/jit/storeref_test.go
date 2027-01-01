@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // storeRefPairs is how many pointers storeRefProgram moves at an entry:

@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // A runtime the JIT placed code in is collected once its host drops it,

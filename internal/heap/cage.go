@@ -695,6 +695,10 @@ func (c *cage) free() uint64 {
 // hasRoom says n more bytes leave the reserve, if it is not being spent.
 func (c *cage) hasRoom(n uint64) bool {
 	c.settleWarm()
+	return c.leaves(n) || c.finishAside() && c.leaves(n)
+}
+
+func (c *cage) leaves(n uint64) bool {
 	free := c.free()
 	return n <= free && (c.spent || free-n >= c.reserve)
 }

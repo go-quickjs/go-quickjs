@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // breakTests is, by test, what QJS_JIT_STRESS's break=N counted in the

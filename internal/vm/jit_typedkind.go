@@ -4,10 +4,10 @@ package vm
 
 import (
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The element types of the typed arrays an element read or write of a

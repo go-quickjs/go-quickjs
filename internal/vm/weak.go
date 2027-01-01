@@ -2,9 +2,9 @@ package vm
 
 import (
 	"errors"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Weak references and FinalizationRegistry backed directly by Runtime.heap's
@@ -80,7 +80,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	if isMajor {
 		r.layoutTables.recount(r.heap)
 	}
-	if r.heap.Checked() {
+	if r.heap.Checked() && (isMajor || r.checksAll()) {
 		r.verifyShared()
 	}
 	r.sweepJITWeak(isMajor, isLive)
@@ -187,7 +187,7 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		r.young.cachesForget()
 	} else {
 		r.sweepYoungCaches(isLive)
-		if r.heap.Poisons() {
+		if r.heap.Poisons() && r.checksAll() {
 			r.checkCachesSwept(isLive)
 		}
 	}

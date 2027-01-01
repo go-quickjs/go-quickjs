@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // A write that adds its property along its transition to an object with

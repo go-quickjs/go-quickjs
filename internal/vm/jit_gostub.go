@@ -5,7 +5,6 @@ package vm
 import (
 	"reflect"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-intl/date"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -13,6 +12,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 const (

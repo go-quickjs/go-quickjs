@@ -5,7 +5,8 @@ import (
 	"maps"
 	"runtime"
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // turnCachesBack has r hold what its last turn's end let go of, as the next

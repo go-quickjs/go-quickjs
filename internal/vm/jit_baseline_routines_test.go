@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
 	"github.com/go-quickjs/go-quickjs/internal/vm/internal/baselinegen"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // blRoutinesSrc stores references by every routine of the process's that

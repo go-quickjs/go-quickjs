@@ -9,9 +9,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // idleTestClock is a clock of a test's for the looks at an idle runtime: each

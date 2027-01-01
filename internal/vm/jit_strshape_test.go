@@ -6,7 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestJITContextKeepsStringShape checks that the shape a context has of

@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"slices"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The backend for this target is compiled in.

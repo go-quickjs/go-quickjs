@@ -4,9 +4,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // A shape is an object's layout -- the keys of its property table, their

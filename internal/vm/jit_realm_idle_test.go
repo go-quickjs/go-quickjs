@@ -36,6 +36,9 @@ func testClocks(t *testing.T, r *Runtime) (pass func(time.Duration)) {
 	return func(d time.Duration) { tick += uint64(d / jitEpochTime) }
 }
 
+// idleClocksForTest is testClocks for tests that are built without the JIT, too.
+func idleClocksForTest(t *testing.T, r *Runtime) { testClocks(t, r) }
+
 // TestJITIdleFunctionsLetGo is TestIdleFunctionsLetGo with the JIT, whose
 // flush lets go of the functions' code first.
 func TestJITIdleFunctionsLetGo(t *testing.T) {
@@ -895,3 +898,5 @@ func TestJITIdleStressLooks(t *testing.T) {
 		}
 	}
 }
+
+func init() { idleSeenForTest = func(k *idleKeep) (n, room int) { return len(k.seen), cap(k.seen) } }

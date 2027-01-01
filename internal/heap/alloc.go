@@ -931,7 +931,7 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
 	h.noteCycle()
 	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
-	if err != nil && h.cage.unfence(0) {
+	if err != nil && (h.cage.finishAside() || h.cage.unfence(0)) {
 		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
 	}
 	if err != nil && h.spaceSpent() {

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sync/atomic"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -14,6 +13,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Native calls between register functions (docs/register-interpreter.md,

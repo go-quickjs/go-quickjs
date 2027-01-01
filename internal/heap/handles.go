@@ -6,10 +6,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // --- HandleScope (rooted Go code) ---
@@ -249,7 +249,8 @@ type hostRootTable struct {
 	own              uint64 // of which as much is known not to be what the host has dropped
 	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
 	lookAt           uint64 // and what had been allocated as the cycle of Go's it follows began
-	largeThen        uint64 // the large objects' bytes then
+	largeThen        uint64 // the large objects' and the payloads' bytes then (largeInUse)
+	payloads         uint64 // the payloads' bytes at the last collection
 	cycles           uint64 // the cycles asked for that had begun when last looked at (noteCycle),
 	cycleAt          uint64 // what had been allocated as the last did, or none's: math.MaxUint64
 	cycleWas         uint64 // and as the one before it did
@@ -391,7 +392,8 @@ func (h *Heap) noteAlive() {
 	}
 	t.own, t.givenThen = min(t.own, t.alive), t.given
 	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
-	t.largeThen = h.largeObjectBytes
+	t.payloads = h.externs.goBytes
+	t.largeThen = h.largeInUse()
 	h.noteGoal()
 	if !goMemory {
 		// What lies on Go's heap its collector counts itself.
@@ -469,38 +471,62 @@ func (h *Heap) noteGoal() {
 	t := &h.hostRoots
 	t.goal = math.MaxUint64
 	if !goMemory {
-		t.goal = gopace.Goal(t.own, h.externs.goBytes)
+		n, onGo := h.grown(), h.externs.goBytes
+		dropped := min(n, onGo)
+		h.goPace.MayBeDropped(dropped)
+		t.goal = gopace.Goal(t.own - min(t.own, onGo-dropped))
 	}
 	h.noteGrown()
 }
 
 // grown is how much of the heap may be the host's dropped values: what the last major
-// collection found alive beyond the script's own, and by how much the large objects have
-// grown since, of which a minor one has freed the young that died.
+// collection found alive beyond the script's own, and by how much the large objects and the
+// payloads have grown since, of which a minor one has freed the young that died.
 func (h *Heap) grown() uint64 {
 	t := &h.hostRoots
 	if t.given == t.givenThen {
 		return t.alive - t.own
 	}
-	return t.alive - t.own + h.largeObjectBytes - min(h.largeObjectBytes, t.largeThen)
+	return t.alive - t.own + h.largeGrown()
 }
+
+func (h *Heap) largeGrown() uint64 {
+	n := h.largeInUse()
+	return n - min(n, h.hostRoots.largeThen)
+}
+
+// largeInUse is what the large objects have in use, and the payloads, which lie on Go's
+// heap. A buffer that the host has dropped takes two cycles of Go's: one finds the value
+// dead, and the buffer, which its object still has, alive; by that Go sets the goal of the
+// next, which frees it. The payloads count as the last collection left them: most of what a
+// script makes since is its own garbage, and one that makes many small buffers would be
+// collected at each cycle of Go's, however little it is given.
+func (h *Heap) largeInUse() uint64 { return h.largeObjectBytes + h.hostRoots.payloads }
 
 const (
 	// lookLeast is the least that large objects grow by for a major collection to be due
 	// that tells what of them is alive (lookDue).
 	lookLeast = 16 << 20
-	// behindLeast is the least that may be the host's dropped values for it to wait.
+	// behindLeast is the least that may be the host's dropped values for it to wait. What of
+	// them is on Go's heap counts a quarter: Go's own pace is for that, and where its cycles
+	// get a CPU a host that drops buffers comes to less, and need not be held up. From 64 MB
+	// on it took twice as long on a machine with nothing else to do.
 	behindLeast = 64 << 20
 	// waitMost is the longest it waits at a time.
 	waitMost = 10 * time.Millisecond
 )
 
 // noteGrown is after each collection. A host is behind once what it may have dropped has
-// come to the goal, and behindLeast: the cycle asked for on the way there is late.
+// come to the goal, and to behindLeast: the cycle asked for on the way there is late. Of
+// buffers and other payloads what the hosts of all the process's heaps may have dropped
+// counts, since they lie on the one heap of Go's; but a host that has less than
+// MajorMinBytes here does not wait for the others.
 func (h *Heap) noteGrown() {
 	t := &h.hostRoots
 	n := h.grown()
-	t.behind = t.goal != math.MaxUint64 && n >= max(t.goal, behindLeast)
+	onGo := min(n, h.externs.goBytes)
+	here, all := n-onGo, h.goPace.MayBeDropped(onGo)
+	t.behind = t.goal != math.MaxUint64 && n >= h.cfg.MajorMinBytes && here+all >= t.goal && here+all/4 >= behindLeast
 }
 
 // lookDue reports, as a large object is allocated and after a minor collection, whether a
@@ -510,7 +536,7 @@ func (h *Heap) noteGrown() {
 // what that one found. While a cycle asked for is under way there is nothing to ask for.
 func (h *Heap) lookDue() bool {
 	t := &h.hostRoots
-	return t.given != t.givenThen && h.largeObjectBytes-min(h.largeObjectBytes, t.largeThen) >= max(t.goal/8, lookLeast) &&
+	return t.given != t.givenThen && h.largeGrown() >= max(t.goal/8, lookLeast) &&
 		h.grown() >= t.goal/4*3 && !gopace.Collecting()
 }
 
@@ -522,7 +548,7 @@ func (h *Heap) lookDue() bool {
 // has it take. Go's own collector has who allocates help it.
 func (h *Heap) waitDue(turns uint64) bool {
 	t := &h.hostRoots
-	return t.behind && h.totalAllocated-t.waitedAt >= turns*max(t.goal/32, h.cfg.MajorMinBytes)
+	return t.behind && h.totalAllocated+h.externAllocated-t.waitedAt >= turns*max(t.goal/32, h.cfg.MajorMinBytes)
 }
 
 // waitForGo waits for the cycle under way that was asked for, or asks for one, for no
@@ -538,7 +564,7 @@ func (h *Heap) waitForGo() bool {
 	start := spanclock.Now()
 	over := gopace.Await(waitMost)
 	h.stats.WaitedMost = max(h.stats.WaitedMost, uint64(spanclock.Now()-start))
-	t.waitedAt = h.totalAllocated
+	t.waitedAt = h.totalAllocated + h.externAllocated
 	if !over {
 		return false
 	}

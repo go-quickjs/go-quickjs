@@ -10,7 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The parkings of a runtime its slots are checked after (jitParkedCheck):

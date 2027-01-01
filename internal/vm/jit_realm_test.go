@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // jitRealmProgram makes each kind of value native code makes from a pool or

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"weak"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // releasedStackChild marks TestClosedRuntimeLeavesNothing's process.

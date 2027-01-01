@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // typedKindNames are the typed arrays' constructors of the element types

@@ -8,7 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 const regexpNativeSetup = `

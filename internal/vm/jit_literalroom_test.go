@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 func TestJITLiteralArrayRoomWeakPools(t *testing.T) {

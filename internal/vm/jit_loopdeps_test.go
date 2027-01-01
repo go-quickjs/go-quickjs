@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // loopDepsSrc's work runs a loop which, at each turn, pushes onto a new

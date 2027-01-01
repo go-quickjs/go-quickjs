@@ -40,9 +40,9 @@ type jitIdleKeep struct{}
 // jitLimitLook lets go of nothing: a look without the JIT comes at each cycle.
 func (*Runtime) jitLimitLook() bool { return false }
 
-func (*idleKeep) jitNote(*closureCode) {}
-func (*Runtime) jitIdleLook(*idleKeep) {}
-func (*closureCode) jitRanFrameless()  {}
+func (*idleKeep) jitNote(*Runtime, *closureCode) {}
+func (*Runtime) jitIdleLook(*idleKeep)           {}
+func (*closureCode) jitRanFrameless()            {}
 
 type jitRealmFields struct{}
 

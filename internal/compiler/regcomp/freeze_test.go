@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/ast"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // frozenProgramForTest is a program of n functions, each making another, not

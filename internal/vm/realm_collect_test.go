@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // realmsAlive collects until no more of refs go, a turn of the runtime's

@@ -1734,6 +1734,7 @@ func (h *Heap) collectMinor() {
 	h.busy = false
 	h.reconcileLimit()
 
+	h.hostRoots.payloads = h.externs.goBytes
 	h.noteGrown()
 	h.maybeScheduleBackgroundGoGC()
 
@@ -2124,7 +2125,8 @@ func (h *Heap) collectMajor() {
 		defer func() { f.off = false }()
 	}
 	warmLOS := h.warmLOS(true)
-	if h.late.on = inSteps && h.givesBackLate(); h.late.on {
+	keepLOS, aside := warmLOS, !inSteps && h.givesBackAside()
+	if h.late.on = inSteps && h.givesBackLate(); h.late.on || aside {
 		h.late.large, warmLOS = warmLOS, math.MaxUint64
 	} else {
 		h.cage.trimWarm(warmLOS)
@@ -2148,6 +2150,9 @@ func (h *Heap) collectMajor() {
 	}
 	h.oldLOS = liveLOS
 	h.youngLOS = h.youngLOS[:0]
+	if aside {
+		h.cage.trimAside(keepLOS)
+	}
 
 	// Sweep all blocks across all committed chunks and decommit empty chunks.
 	h.freeBlocks = h.freeBlocks[:0]

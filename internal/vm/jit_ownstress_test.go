@@ -6,7 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Under a stress (QJS_JIT_STRESS) a test that .github/vm-stress-times.txt

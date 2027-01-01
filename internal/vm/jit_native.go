@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -19,6 +18,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Native code made from register code (docs/register-interpreter.md,

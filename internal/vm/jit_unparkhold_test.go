@@ -7,7 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // jitUnparkHoldCase is what parked code holds of x, a function, which the

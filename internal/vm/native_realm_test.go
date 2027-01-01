@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The native handlers and realms: a frame's context (nativeCtx) is made

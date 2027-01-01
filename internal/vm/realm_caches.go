@@ -1,6 +1,6 @@
 package vm
 
-import "weak"
+import weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 
 // The caches a runtime holds only while turns run.
 //

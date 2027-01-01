@@ -7,9 +7,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // A runtime that its host leaves alone is collected all the same (heap.Heap's
@@ -234,7 +234,7 @@ func (r *Runtime) askIdle() {
 		r.lookIn(idleLook)
 		// Or sooner, where the host drops what the call gave it.
 		w, after, clock := weak.Make(r), r.idle.after, r.idle.clock
-		f := func() { lookAfter(w, after, idleDrop, clock) }
+		f := func() { lookAgain(w, after, idleDrop, clock) }
 		r.idle.rest.Store(&f)
 	}
 }
@@ -243,22 +243,25 @@ func (r *Runtime) askIdle() {
 // again for as long as lookIdle says so, in place of any look asked for before.
 func (r *Runtime) lookIn(d time.Duration) {
 	r.idle.clock++
-	lookAfter(weak.Make(r), r.idle.after, d, r.idle.clock)
+	lookAfter(r, weak.Make(r), r.idle.after, d, r.idle.clock)
 }
 
-// lookAfter has the look numbered clock made at w's runtime once d has gone by.
-func lookAfter(w weak.Pointer[Runtime], after func(d time.Duration, f func()), d time.Duration, clock uint32) {
-	r := w.Value()
-	if r == nil {
-		return
+// lookAgain is lookAfter for the runtime w names, if it is there still.
+func lookAgain(w weak.Pointer[Runtime], after func(d time.Duration, f func()), d time.Duration, clock uint32) {
+	if r := w.Value(); r != nil {
+		lookAfter(r, w, after, d, clock)
 	}
+}
+
+// lookAfter has the look numbered clock made at r, which w names, once d has gone by.
+func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, f func()), d time.Duration, clock uint32) {
 	look := func() {
 		if r := w.Value(); r != nil {
 			dropped := func(clock uint32) func() {
-				return func() { lookAfter(w, after, idleDrop, clock) }
+				return func() { lookAgain(w, after, idleDrop, clock) }
 			}
 			if next, clock := r.lookIdle(clock, dropped); next != 0 {
-				lookAfter(w, after, next, clock)
+				lookAfter(r, w, after, next, clock)
 			}
 		}
 	}

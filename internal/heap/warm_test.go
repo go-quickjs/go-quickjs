@@ -1,6 +1,8 @@
 package heap
 
 import (
+	"bytes"
+	"math"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,12 @@ import (
 // large objects it found dead, and nothing alive.
 func warmed(t *testing.T, hooks *ReserveHooks) *Heap {
 	t.Helper()
+	return warmedWith(t, hooks, nil)
+}
+
+// warmedWith is warmed with a heap that takes marks for whether Go's collector marks.
+func warmedWith(t *testing.T, hooks *ReserveHooks, marks func() bool) *Heap {
+	t.Helper()
 	if is64Bit != 1 {
 		t.Skip("on 32 bits each large object is a mapping of its own")
 	}
@@ -19,6 +27,7 @@ func warmed(t *testing.T, hooks *ReserveHooks) *Heap {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
+	h.GoMarks = marks
 	for range 12 {
 		if _, err := h.AllocRawArray(4 << 20); err != nil {
 			t.Fatal(err)
@@ -118,6 +127,174 @@ func TestWarmMemoryOfManyHeaps(t *testing.T) {
 	last.Close()
 	if n := was - warmAll.Load(); n != kept || kept == 0 {
 		t.Errorf("a heap that kept %d bytes warm took %d from the sum as it closed", kept, n)
+	}
+}
+
+// TestWarmMemoryIsLeftWhileGoMarks: none of that is looked for while Go's collector marks,
+// where to read a weak pointer may wait for the marking's end, but after it.
+func TestWarmMemoryIsLeftWhileGoMarks(t *testing.T) {
+	// Serial: the bound is the process's, and other heaps' memory counts.
+	unfenced(t, "it keeps no memory for its next use")
+	marks := true
+	goMarks := func() bool { return marks }
+	var idle []*Heap
+	for range 3 {
+		idle = append(idle, warmedWith(t, nil, goMarks)) // 144 MB, over the bound
+	}
+	used := warmedWith(t, nil, goMarks)
+	left := func() (n int) {
+		// The first look says what they have touched since the one before, and each
+		// comes with more warm memory than there was at the last.
+		for range 2 {
+			warmedWith(t, nil, goMarks)
+			if _, err := used.AllocRawArray(4 << 20); err != nil {
+				t.Fatal(err)
+			}
+			used.CollectMajor()
+		}
+		for _, h := range idle {
+			if h.cage.warmBytes() != 0 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := left(); n != len(idle) {
+		t.Errorf("%d of %d idle heaps keep their warm memory while Go marks", n, len(idle))
+	}
+	if marks = false; left() != 0 {
+		t.Error("an idle heap keeps its warm memory once Go does not mark")
+	}
+}
+
+// TestTrimmedAside: what a major collection at a stroke has more of than stays warm goes
+// back to the system on another goroutine: as much is committed then as where the
+// collection gives it back itself, and what is allocated there is zero. A heap that is
+// closed meanwhile waits for no more than one piece.
+func TestTrimmedAside(t *testing.T) {
+	t.Parallel()
+	unfenced(t, "it keeps no memory for its next use")
+	if is64Bit != 1 || goMemory {
+		t.Skip("each large object is a mapping of its own")
+	}
+	// dead is a heap with 96 MB of large objects that are found dead.
+	dead := func(hooks *ReserveHooks) *Heap {
+		h, err := New(Config{Hooks: hooks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roots []Ref
+		h.TraceRoots = func(v *Visitor) {
+			for _, r := range roots {
+				v.VisitRef(r)
+			}
+		}
+		for range 24 {
+			ref, err := h.AllocRawArray(4 << 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for b := h.RawArrayBytes(ref); len(b) != 0; b = b[min(len(b), 4<<10):] {
+				b[0] = 1 // each page
+			}
+			roots = append(roots, ref)
+		}
+		h.CollectMajor() // they are old, and
+		h.losWarm, h.losBefore = 0, 0
+		roots = nil
+		h.losWarmAt = h.totalAllocated
+		h.CollectMajor() // none has been allocated since
+		return h
+	}
+	atOnce, h := dead(&ReserveHooks{}), dead(nil)
+	defer atOnce.Close()
+	defer h.Close()
+	w := &h.cage.warm
+	for running := true; running; runtime.Gosched() {
+		w.mu.Lock()
+		running = w.aside
+		w.mu.Unlock()
+	}
+	if w.gone == nil {
+		t.Error("nothing went back on another goroutine")
+	}
+	h.cage.settleWarm()
+	if got, want := h.cage.committedBytes, atOnce.cage.committedBytes; got != want {
+		t.Errorf("%d MB are committed, want the %d MB that are at once", got>>20, want>>20)
+	}
+	if got, want := h.cage.free(), atOnce.cage.free(); got != want {
+		t.Errorf("%d bytes of the cage are free, want %d", got, want)
+	}
+	for range 24 {
+		ref, err := h.AllocRawArray(4 << 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := h.RawArrayBytes(ref); bytes.Count(b, []byte{0}) != len(b) {
+			t.Fatal("a new object is not zero")
+		}
+	}
+	h.VerifyHeap()
+
+	for range 8 {
+		h := dead(nil)
+		h.Close()
+		if w := &h.cage.warm; w.giving || len(w.going) != 0 {
+			t.Error("a heap that is closed still gives memory back")
+		}
+	}
+}
+
+// TestTrimmedAsideIsThereInNeed: what is to go back on another goroutine that has not run
+// yet is there for a heap that finds no room else, and is not touched once the heap is closed.
+func TestTrimmedAsideIsThereInNeed(t *testing.T) {
+	t.Parallel()
+	unfenced(t, "it keeps no memory for its next use")
+	if is64Bit != 1 || goMemory {
+		t.Skip("each large object is a mapping of its own")
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.cage
+	w := &c.warm
+	const size = 4 << 20
+	c.reserve = c.free() - 64*size
+	// fill is how many spans there is room for, which are all freed then, for another
+	// goroutine to give back.
+	fill := func() (n int) {
+		var refs []Ref
+		var mems [][]byte
+		for {
+			ref, mem, _, err := c.allocLOSSpan(size, true)
+			if err != nil {
+				break
+			}
+			if mem[0] != 0 || mem[size-1] != 0 {
+				t.Error("memory that was given back is not zero")
+			}
+			mem[0], mem[size-1] = 1, 1
+			refs, mems = append(refs, ref), append(mems, mem)
+		}
+		for i, ref := range refs {
+			c.freeLOSSpan(ref, mems[i], nil, math.MaxUint64)
+		}
+		c.trimAside(0)
+		if len(w.going) == 0 {
+			t.Error("nothing is to go back on another goroutine")
+		}
+		return len(refs)
+	}
+	w.aside, w.given.L = true, &w.mu // as if giveAside had yet to begin
+	for range 3 {
+		if n := fill(); n != 64 {
+			t.Errorf("room for %d objects of 4 MB, want 64", n)
+		}
+	}
+	h.Close()
+	if c.giveAside(); w.gone != nil {
+		t.Error("the memory of a closed heap was given back")
 	}
 }
 

@@ -586,6 +586,9 @@ func (h *Heap) freeLarge(e *losEntry, warm uint64) {
 		poisonRegion(h.cage.ptrAt(e.ref), uintptr(e.allocSz))
 	}
 	h.cage.freeLOSSpan(e.ref, e.mem, e.raw, warm)
+	if h.GoMarks == nil || !h.GoMarks() {
+		warmOver()
+	}
 	// A list of large objects may have e past its end still, and the memory
 	// may be Go's.
 	e.mem, e.raw = nil, nil

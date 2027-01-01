@@ -4,9 +4,9 @@ package vm
 
 import (
 	"encoding/binary"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // BigInt64Arrays and BigUint64Arrays read natively: an element read that

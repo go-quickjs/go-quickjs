@@ -24,8 +24,8 @@ import (
 //
 // A major goes by the templates that live, and starts the lists anew as a
 // minor does (sweepJITWeak). A heap that poisons what it frees walks all of
-// it before each minor, where a young object in what is not listed is a panic
-// (checkJITListed), and a verifying walk (heap's VerifyMinor) visits all of
+// it before each minor (of a large program's, some: checksAll), where a young
+// object in what is not listed is a panic (checkJITListed), and a verifying walk (heap's VerifyMinor) visits all of
 // it as well.
 type jitYoung struct {
 	entries []*jitRegEntry

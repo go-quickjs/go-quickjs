@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 func init() {

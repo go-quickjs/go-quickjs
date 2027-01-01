@@ -3,10 +3,10 @@ package vm
 import (
 	"maps"
 	"math/bits"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Literals with the same keys, in any code of a realm, have one root.

@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
@@ -27,6 +26,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/propread"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/vm/baselineroutines"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The baseline tier's compiler (internal/jit/baseline): a template's

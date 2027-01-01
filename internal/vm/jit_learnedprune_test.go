@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // learnedPruneSetup is a function of sites call sites, called a run at a

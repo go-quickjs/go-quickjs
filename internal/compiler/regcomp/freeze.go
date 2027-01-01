@@ -4,10 +4,10 @@ import (
 	"runtime"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Freezing: when functions no call has run go into blocks (frozenBlock), and

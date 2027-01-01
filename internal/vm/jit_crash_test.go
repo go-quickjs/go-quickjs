@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The package's tests' runtimes panic where a compile crashes (crash.Error,

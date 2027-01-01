@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestJITVictimsTotalOrder: what makeRoom reclaims is in one order however

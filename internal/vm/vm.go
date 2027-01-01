@@ -1897,7 +1897,7 @@ func (r *Runtime) getPrivate(o Object, key, name Atom) (Value, error) {
 func (r *Runtime) templateObject(fn *bytecode.Function, idx int) Object {
 	table := r.templateCache
 	sites := table[uintptr(unsafe.Pointer(fn))]
-	if sites == nil || sites.fn.Value() != fn {
+	if sites == nil || sites.of != unsafe.SliceData(fn.Templates) {
 		sites = newTemplateSites[struct{}](r.Realm, table, fn, make([]Object, len(fn.Templates)))
 	}
 	cache := sites.objects

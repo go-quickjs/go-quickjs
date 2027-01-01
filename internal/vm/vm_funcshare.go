@@ -266,7 +266,8 @@ func (r *Runtime) setHome(o, home Object) {
 }
 
 // verifyShared panics where a function has written what others share, at each
-// collection of a heap that checks itself.
+// collection of a heap that checks itself, but minor ones that checksAll leaves
+// out.
 func (r *Runtime) verifyShared() {
 	r.sharedChecked++
 	if why := r.sharedFault(); why != "" {

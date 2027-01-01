@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 //go:linkname runtimeFindObject runtime.findObject

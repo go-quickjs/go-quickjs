@@ -25,6 +25,11 @@ func (h *Heap) givesBackLate() bool {
 	return is64Bit == 1 && !h.poisons() && !h.nearLimit && !h.givingBack && !h.cage.spent && !h.steps.idle && h.cage.fences == nil
 }
 
+// givesBackAside reports whether a major collection at a stroke may leave that to another
+// goroutine (trimAside). It does not leave it to the minor collections, as the last step
+// does: one is made as a turn ends, for a host that may not call again (TurnEnded).
+func (h *Heap) givesBackAside() bool { return h.givesBackLate() && h.cage.hooks == nil }
+
 // giveBackLate is a minor collection's part of that, once its blocks are swept, and
 // reports whether it gave back any blocks, which are on the list of the free ones
 // still.

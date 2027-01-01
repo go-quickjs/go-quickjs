@@ -5,10 +5,10 @@ import (
 	"math"
 	"slices"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/sourcemap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // What a realm or a runtime keeps of code that has gone.
@@ -29,10 +29,14 @@ import (
 //
 // The table is by the function's address, and fn says whose the entry is, an
 // address being a new function's once the last is collected: a site in a loop
-// pays a lookup and a read of fn, where a weak.Make for the key at each
-// evaluation would ask the function's span for its handle, under its lock.
+// pays a lookup and a comparison of the function's templates, which are at one address for
+// as long as the entry holds them, where a weak.Make for the key at each evaluation would
+// ask the function's span for its handle, under its lock, and a read of fn would wait
+// where Go's marking is about to end (package weakref). A copy of a function has the
+// same templates, but the only ones that run are asm.js's (asmTwin), which has none.
 type templateSites struct {
 	fn      weak.Pointer[bytecode.Function]
+	of      *bytecode.TemplateStrings
 	objects []Object
 	dead    bool // goneFn's
 }
@@ -51,7 +55,7 @@ func newTemplateSites[_ any](re *Realm, table map[uintptr]*templateSites, fn *by
 		maps.DeleteFunc(table, func(_ uintptr, s *templateSites) bool { return s.fn.Value() == nil })
 		re.templatesAt = int32(min(2*len(table), math.MaxInt32))
 	}
-	s := &templateSites{fn: weak.Make(fn), objects: objects}
+	s := &templateSites{fn: weak.Make(fn), of: unsafe.SliceData(fn.Templates), objects: objects}
 	table[uintptr(unsafe.Pointer(fn))] = s
 	return s
 }

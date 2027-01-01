@@ -5,7 +5,8 @@ package vm
 import (
 	"slices"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The calls' targets the learning holds weakly (jitInline, jitTarget):

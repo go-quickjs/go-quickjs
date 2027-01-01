@@ -3,10 +3,10 @@ package vm
 import (
 	"strconv"
 	"strings"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/sourcemap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Stack traces through source maps, as Node's --enable-source-maps writes

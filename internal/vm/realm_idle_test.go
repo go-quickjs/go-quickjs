@@ -267,3 +267,50 @@ func TestIdleSuspended(t *testing.T) {
 		t.Errorf("the async function logged %q, want 1,2,3", got)
 	}
 }
+
+// idleSeenForTest is the length and the room of the JIT's list.
+var idleSeenForTest func(k *idleKeep) (n, room int)
+
+// TestIdleListWaitsForNoMark: the list of the functions that were given their code is not
+// looked through while Go's collector marks: a weak pointer read as the marking is about to end waits for
+// that. It grows, and is looked through when it is next full.
+func TestIdleListWaitsForNoMark(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, jit := range []bool{false, true} {
+		if jit && !jitBuilt {
+			continue
+		}
+		r := newTestRuntime(t, Config{JIT: jit})
+		defer r.Close()
+		marks := true
+		r.heap.GoMarks = func() bool { return marks }
+		k := &r.weakMapRegistry().idle
+		size := func() (n, room int) {
+			if jit {
+				return idleSeenForTest(k)
+			}
+			return len(k.ran), cap(k.ran)
+		}
+		note := func() { r.idleNote(&closureCode{ic: make([]propCache, 2)}) }
+		note()
+		for n, room := size(); n < room; n, room = size() {
+			note()
+		}
+		n, _ := size()
+		runtime.GC() // which finds all of them dead
+		if note(); true {
+			if got, room := size(); got != n+1 || room <= n {
+				t.Errorf("jit %v: %d of %d are left while Go marks, want all", jit, got, n+1)
+			}
+		}
+		for n, room := size(); n < room; n, room = size() {
+			note()
+		}
+		runtime.GC()
+		marks = false
+		note()
+		if got, _ := size(); got > 2 { // the stack may name the last
+			t.Errorf("jit %v: %d are left once it does not mark, want those that live", jit, got)
+		}
+	}
+}

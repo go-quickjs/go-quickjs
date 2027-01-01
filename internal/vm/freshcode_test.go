@@ -5,9 +5,9 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // freshCodeRuns runs n scripts made by src, each compiled anew, as a host's

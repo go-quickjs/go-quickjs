@@ -3,10 +3,10 @@ package vm
 import (
 	"encoding/binary"
 	"slices"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Profiles of the engine's heap (docs/engine-heap-design.md, "Profiles"): which

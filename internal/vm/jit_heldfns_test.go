@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // heldFnsGen is a generator function with a generator of its own to step:

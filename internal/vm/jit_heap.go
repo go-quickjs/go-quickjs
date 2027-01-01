@@ -9,12 +9,12 @@ import (
 	"slices"
 	"sync"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Engine-heap GC root tracing and weak sweeping for JIT structures

@@ -1,6 +1,6 @@
 package vm
 
-import "weak"
+import weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 
 // The sites' caches of functions that no longer run.
 //
@@ -51,12 +51,14 @@ func (r *Runtime) idleNote(cc *closureCode) {
 	cc.regTaken = false
 	k := &r.weakMapRegistry().idle
 	if jitBuilt && r.jitCounting() {
-		k.jitNote(cc)
+		k.jitNote(r, cc)
 		return
 	}
-	if len(k.ran) == cap(k.ran) {
+	if len(k.ran) == cap(k.ran) && !r.heap.GoMarks() {
 		// A turn that goes on and on takes no look: what it made and
-		// dropped meanwhile is let go of here.
+		// dropped meanwhile is let go of here. Not while Go's collector marks,
+		// where the list grows: who reads a weak pointer as the marking is about
+		// to end waits for that end, and a turn had stood still for 30 ms and more.
 		k.ran = idleLive(k.ran)
 	}
 	k.ran = append(k.ran, weak.Make(cc))
@@ -75,7 +77,9 @@ func idleLive(l []weak.Pointer[closureCode]) []weak.Pointer[closureCode] {
 }
 
 // idleLook is a look, as a turn ends with no frame running, if one of the
-// collector's cycles has ended since the last.
+// collector's cycles has ended since the last. While the next one marks it is put off, as it
+// reads a weak pointer for each function (package weakref), but once two have ended: near
+// a memory limit Go marks all the time, and there the looks are for.
 func (r *Runtime) idleLook() {
 	m := r.weakMaps
 	if m == nil {
@@ -83,7 +87,7 @@ func (r *Runtime) idleLook() {
 	}
 	k := &m.idle
 	e := gcEpoch.Load()
-	if e == k.at {
+	if e == k.at || e-k.at == 1 && r.heap.GoMarks() {
 		return
 	}
 	k.at = e

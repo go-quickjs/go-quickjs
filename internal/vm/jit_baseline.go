@@ -8,11 +8,11 @@ import (
 	"slices"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The baseline tier (internal/jit/README.md, "The baseline tier"): a

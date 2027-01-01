@@ -6,7 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // TestBaselineAdoptMakesNoHandle has a template's first run ask for its

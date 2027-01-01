@@ -7,7 +7,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // blLookWays are the looks at all the baseline code there are, each letting

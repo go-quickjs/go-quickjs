@@ -22,6 +22,8 @@ import (
 // processes on 8 CPUs and marks in steps. And they are below what the fault made
 // of the strings, arrays and closures: 1,176 to 1,600 at once, 856 to 1,600 with pauses,
 // 816 to 1,600 with ten held, and of eight runtimes' arrays and closures 817 and 853.
+// Typed arrays, whose buffers are Go's, had up to 1,280 on 3 CPUs with three busy threads
+// while the host did not wait for them, and have up to 621.
 func TestDroppedValuesDoNotPileUp(t *testing.T) {
 	// Serial: goes by when Go's collector runs.
 	percent := []metrics.Sample{{Name: "/gc/gogc:percent"}}

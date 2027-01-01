@@ -730,7 +730,7 @@ func TestJITLearningCancelsWarmUpWithheld(t *testing.T) {
 	if life == nil || !life.warming {
 		t.Fatalf("f is not spending its budget after 3 calls: %+v", life)
 	}
-	jitRegTierMark(cl, life, jitFeedbackMark(cl))
+	jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 	sum := jitFeedbackSumForTest(cl)
 	second()
 	if jitFeedbackSumForTest(cl) != sum {

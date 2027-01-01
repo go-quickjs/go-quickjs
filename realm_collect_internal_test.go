@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/vm"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // realmsLeft collects until no more of refs go, a script of the runtime's

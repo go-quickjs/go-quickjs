@@ -7,12 +7,12 @@ import (
 	"math"
 	"slices"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Tier-up from the register interpreter (docs/register-interpreter.md,
@@ -778,7 +778,7 @@ func (r *Runtime) jitRegCallTier(cl *closure, c *regCode) *jitRegEntry {
 		// the interpreter's.
 		if life.tierBudget -= work; life.tierBudget <= 0 {
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
-			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 			r.jitMarkTaken(cl)
 		}
 		r.jitRegArm(cl, c)
@@ -1079,7 +1079,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// (idleRefeed).
 			life.refeed = life.tierBudget
 		}
-		jitRegTierMark(cl, life, jitFeedbackMark(cl))
+		jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 		r.jitMarkTaken(cl)
 		if r.jitCallThreshold > 1 && !r.jitRegWarmUp(cl, c, life, work) {
 			return nil
@@ -1138,7 +1138,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// in a run whose JIT memory was full. Code for a frame's loop
 			// asked for by its urgency waits the same.
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
-			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 			r.jitMarkTaken(cl)
 			if frameOnly {
 				life.osrBudget = life.tierBudget
@@ -1165,7 +1165,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			// call of Go, until the code was installed: the waiting
 			// slower than the interpreter.
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
-			jitRegTierMark(cl, life, jitFeedbackMark(cl))
+			jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 			r.jitMarkTaken(cl)
 		}
 		// Or not handed over, the background with as many compiles as it
@@ -1285,7 +1285,7 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 		if life.tierChanged && m == life.tierChangeMark && refeed-life.tierChange <= jitBudgetForFeedback {
 			// All its caches learned after was in the work that feeds them
 			// again.
-			jitRegTierMark(cl, life, m)
+			jitRegTierMark(cl.closureCode, life, m)
 			r.jitMarkTaken(cl)
 			return true
 		}
@@ -1298,7 +1298,7 @@ func (r *Runtime) jitRegWarmUp(cl *closure, c *regCode, life *jitEntry, work int
 			// raise counts from here.
 			left -= max(life.tierChange-life.tierBudget, 0)
 		}
-		jitRegTierMark(cl, life, m)
+		jitRegTierMark(cl.closureCode, life, m)
 		r.jitMarkTaken(cl)
 		if left > 0 {
 			life.tierBudget = left
@@ -1337,11 +1337,10 @@ func (r *Runtime) jitICChanged(cl *closure, learns uint32) {
 }
 
 // jitRegTierMark makes m, the mark of cl's caches (jitFeedbackMark,
-// jitLearnedMark), life's tierMark, and cl's template the one it was
+// jitLearnedMark), life's tierMark, and cc, cl's template, the one it was
 // taken from (tierMarkOf); no change of its caches is noted since.
-func jitRegTierMark(cl *closure, life *jitEntry, m uint64) {
-	life.tierMark, life.tierMarkOf = m, weak.Make(cl.closureCode)
-	life.tierChanged = false
+func jitRegTierMark(cc *closureCode, life *jitEntry, m uint64) {
+	life.tierMark, life.tierMarkOf, life.tierChanged = m, weak.Make(cc), false
 }
 
 // jitMarkTaken calls the test's markTaken, if any, where the tier has
@@ -1370,7 +1369,7 @@ func jitRegMarkMoved(cl *closure, life *jitEntry, m uint64) bool {
 		return false
 	}
 	if life.tierMarkOf.Value() != cl.closureCode {
-		jitRegTierMark(cl, life, m)
+		jitRegTierMark(cl.closureCode, life, m)
 		return false
 	}
 	return true
@@ -1438,7 +1437,7 @@ func (r *Runtime) jitRegInvalidate(cl *closure, e *jitRegEntry, why string, at j
 				// function's tiering requests and its budget.
 				life.requested = false
 				life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
-				jitRegTierMark(cl, life, jitFeedbackMark(cl))
+				jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 				r.jitMarkTaken(cl)
 			}
 			if h := r.jitTierHook(); h != nil {
@@ -1532,7 +1531,7 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 	spent := r.jitRegSpent(c, e) + pending
 	if !life.learning {
 		life.learning, life.tierBase = true, spent
-		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
+		jitRegTierMark(cl.closureCode, life, jitLearnedMark(cl, life))
 		r.jitMarkTaken(cl)
 		life.tierBudget, life.tierLearned = jitRegBudget(r.jitCallThreshold, c), jitLearnedCount(life)
 		return false
@@ -1547,7 +1546,7 @@ func (r *Runtime) jitRegLearnedDueWith(cl *closure, e *jitRegEntry, limit int, p
 		// was compiled again for both.
 		life.tierBudget = max(life.tierBudget-(spent-life.tierBase), jitRegBudget(r.jitICThreshold, c))
 		life.tierBase, life.tierLearned = spent, n
-		jitRegTierMark(cl, life, jitLearnedMark(cl, life))
+		jitRegTierMark(cl.closureCode, life, jitLearnedMark(cl, life))
 		r.jitMarkTaken(cl)
 		return false
 	}

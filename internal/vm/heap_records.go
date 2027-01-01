@@ -5,10 +5,10 @@ import (
 	"math"
 	"sync/atomic"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Record tables for shapes, closure templates, realms, modules, and regCode

@@ -7,7 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The memory of dead large objects that a collection leaves committed for the
@@ -18,9 +19,13 @@ import (
 // such memory, and gives back what has not been touched for warmIdle. Go makes a
 // cycle every two minutes in a process that does nothing.
 //
-// This is the only thing done to a heap by another goroutine than its
-// runtime's. It touches the list of the warm spans, under its lock, and their
-// memory, in which no object lies. What else there is to account for it leaves
+// What a major collection at a stroke has more of than is to stay warm goes back by a
+// goroutine of the cage's own (trimAside), since the script need not wait for the
+// system to take it.
+//
+// These two are the only things done to a heap by another goroutine than its
+// runtime's. They touch the list of the warm spans, under its lock, and
+// memory in which no object lies. What else there is to account for they leave
 // to the heap, in gone, which the heap takes up as it next looks for room or
 // collects (settleWarm).
 
@@ -47,9 +52,14 @@ type warmSpans struct {
 	mu    sync.Mutex
 	spans []cageSpan  // sorted and coalesced
 	bytes uint64      // what they hold
-	gone  []cageSpan  // given back by giveBackIdle, and still counted as committed
+	gone  []cageSpan  // given back by another goroutine, and still counted as committed
 	left  atomic.Bool // there are any in gone
 	uses  uint32      // counts what the heap does with spans
+
+	going  []cageSpan // no longer warm, for giveAside to give back
+	aside  bool       // it runs
+	giving bool       // and is in a call of the system, without the lock
+	given  sync.Cond  // that has ended
 
 	listed bool      // it is in warmCages
 	seen   uint32    // uses at the last look
@@ -113,6 +123,9 @@ func lookAtWarm(now time.Time) {
 // spans. Where all heaps' have come to warmMost, those that have not been
 // touched since the last look go back. What is left is in use, and the next look
 // comes with an eighth of warmMost more.
+//
+// Not while Go's collector marks: who reads a weak pointer as its marking is about to
+// end waits for that end, and a turn had stood still for 30 ms and more.
 func warmOver() {
 	if warmAll.Load() < max(warmNext.Load(), warmMost) {
 		return
@@ -217,6 +230,9 @@ func (c *cage) takeGone() {
 // closeWarm has no other goroutine touch the cage's memory from here on.
 func (c *cage) closeWarm() {
 	c.warm.mu.Lock()
+	for c.warm.going = nil; c.warm.giving; {
+		c.warm.given.Wait()
+	}
 	c.warm.spans, c.warm.gone = nil, nil
 	c.addWarm(-int64(c.warm.bytes))
 	c.warm.mu.Unlock()
@@ -272,13 +288,15 @@ func (c *cage) keepWarm(sp cageSpan, most uint64) bool {
 	c.addWarm(int64(sp.size))
 	c.watchWarm()
 	w.mu.Unlock()
-	warmOver()
 	return true
 }
 
 // trimWarm gives the warm spans back to the system, but for those whose pages it
-// does not take, until most bytes are left.
-func (c *cage) trimWarm(most uint64) { c.trimWarmBy(most, math.MaxUint64) }
+// does not take, until most bytes are left, and what another goroutine has yet to.
+func (c *cage) trimWarm(most uint64) {
+	c.finishAside()
+	c.trimWarmBy(most, math.MaxUint64)
+}
 
 // trimWarmBy is trimWarm for by bytes at the most, and returns how many it was. A
 // span of more than that is given back in parts, from its end.
@@ -311,6 +329,94 @@ func (c *cage) trimWarmBy(most, by uint64) (gave uint64) {
 	}
 	w.spans = kept
 	return gave
+}
+
+// trimAside is trimWarm on another goroutine, for a script that would wait: the system
+// takes a millisecond or more for 8 MB. What is to go is neither warm nor free from here on, and
+// counts as committed until it has gone.
+func (c *cage) trimAside(most uint64) {
+	w := &c.warm
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bytes <= most {
+		return
+	}
+	w.uses++
+	kept := w.spans[:0]
+	for _, sp := range w.spans {
+		n := uint64(0)
+		if w.bytes > most {
+			n = min(alignUp64(w.bytes-most, warmPart), sp.size)
+			w.going = append(w.going, cageSpan{off: sp.off + sp.size - n, size: n})
+			c.addWarm(-int64(n))
+		}
+		if sp.size -= n; sp.size != 0 {
+			kept = append(kept, sp)
+		}
+	}
+	w.spans = kept
+	if !w.aside {
+		w.aside, w.given.L = true, &w.mu
+		go c.giveAside()
+	}
+}
+
+// finishAside gives back here what trimAside put by and giveAside has not come to, once the
+// piece under way has gone, and reports whether there was any: a heap that finds no room
+// does not go without that.
+func (c *cage) finishAside() bool {
+	w := &c.warm
+	w.mu.Lock()
+	some := w.giving || len(w.going) != 0
+	for w.giving {
+		w.given.Wait()
+	}
+	for _, sp := range w.going {
+		c.giveSpan(sp, c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]))
+	}
+	w.going = nil
+	w.mu.Unlock()
+	c.settleWarm()
+	return some
+}
+
+// giveSpan notes, with the warm spans' lock held, that sp went back to the system, or that
+// the system did not take it: it is warm again.
+func (c *cage) giveSpan(sp cageSpan, err error) {
+	w := &c.warm
+	if err != nil {
+		w.spans = insertSpan(w.spans, sp)
+		c.addWarm(int64(sp.size))
+		return
+	}
+	w.gone = append(w.gone, sp)
+	w.left.Store(true)
+	c.owner.set.gaveBack(sp.size)
+}
+
+// giveAside gives back what trimAside put by, lateBytes at a time, so that who closes the
+// heap waits for no more (closeWarm). What the system does not take is warm again.
+func (c *cage) giveAside() {
+	w := &c.warm
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for len(w.going) != 0 {
+		last := &w.going[len(w.going)-1]
+		n := min(last.size, lateBytes)
+		sp := cageSpan{off: last.off + last.size - n, size: n}
+		if last.size -= n; last.size == 0 {
+			w.going = w.going[:len(w.going)-1]
+		}
+		w.giving = true
+		w.mu.Unlock()
+		err := c.hooks.decommit(c.mem[sp.off : sp.off+sp.size])
+		w.mu.Lock()
+		w.giving = false
+		c.giveSpan(sp, err)
+		w.given.Broadcast()
+	}
+	w.aside = false
+	runtime.KeepAlive(c.owner)
 }
 
 // warmPart is what the parts of a span that is not given back at once are multiples

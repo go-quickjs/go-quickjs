@@ -141,6 +141,8 @@ type Heap struct {
 	soon             bool   // what Soon reports, as of the last look, and
 	live             uint64 // what Go's last cycle had found alive then
 
+	dropped atomic.Uint64 // MayBeDropped's last
+
 	// What the looks of others read.
 	holds atomic.Uint64 // the memory it has (Holds)
 	busy  atomic.Bool   // it has grown in a host's call that is not over
@@ -279,6 +281,15 @@ func letBegin() {
 	}
 }
 
+// mayBeDropped is what all heaps have told of that (MayBeDropped).
+var mayBeDropped atomic.Uint64
+
+// MayBeDropped tells how much of what h keeps on Go's heap its host may have dropped, and
+// reports how much all heaps' hosts may have, h's among it.
+func (h *Heap) MayBeDropped(n uint64) (all uint64) {
+	return mayBeDropped.Add(n - h.dropped.Swap(n))
+}
+
 // Close tells that h is gone, on any goroutine, once or more.
 func (h *Heap) Close() {
 	pace.mu.Lock()
@@ -288,6 +299,7 @@ func (h *Heap) Close() {
 	}
 	h.gone = true
 	pace.inUse -= h.inUse
+	h.MayBeDropped(0)
 	last := len(pace.heaps) - 1
 	pace.heaps[h.at] = pace.heaps[last]
 	pace.heaps[h.at].at = h.at
@@ -301,11 +313,11 @@ var goalsAsked atomic.Uint64
 // GoalsAsked is how often Goal has read Go's figures.
 func GoalsAsked() uint64 { return goalsAsked.Load() }
 
-// Goal is how much a heap of whose memory own is known to be alive, onGo of it on Go's
-// heap, may grow by with what may be a host's dropped values before a cycle of Go's is
-// due for them: GOGC percent of that and of what is alive on Go's heap. It is
-// math.MaxUint64 with GOGC=off.
-func Goal(own, onGo uint64) uint64 {
+// Goal is how much the heaps may grow by with what may be a host's dropped values before a
+// cycle of Go's is due for them: GOGC percent of what is known to be alive, own on one's
+// own heap and on Go's what its last cycle found, but for what may be dropped of that, and
+// what has died since (Dropped). It is math.MaxUint64 with GOGC=off.
+func Goal(own uint64) uint64 {
 	goalsAsked.Add(1)
 	r := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/heap/live:bytes"}}
 	metrics.Read(r)
@@ -313,7 +325,10 @@ func Goal(own, onGo uint64) uint64 {
 	if percent == math.MaxUint64 {
 		return percent
 	}
-	return max(mulPercent64(addSat64(own, live-min(live, onGo)), percent), mulPercent64(goMinHeap, percent))
+	pace.mu.Lock()
+	dead := addSat64(mayBeDropped.Load(), addSat64(pace.dropped, pace.told))
+	pace.mu.Unlock()
+	return max(mulPercent64(addSat64(own, live-min(live, dead)), percent), mulPercent64(goMinHeap, percent))
 }
 
 // Await waits until no cycle asked for is under way, for as long as most at the

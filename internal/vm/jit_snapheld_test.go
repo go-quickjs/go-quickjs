@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Every compile the package's tests make from a snapshot is held to this: what

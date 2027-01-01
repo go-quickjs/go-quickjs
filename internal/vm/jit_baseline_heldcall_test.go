@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"math"
 	"testing"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // heldCallCase is a program of three functions made by body with a number

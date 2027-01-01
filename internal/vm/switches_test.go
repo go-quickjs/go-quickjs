@@ -9,7 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"unsafe"
-	"weak"
+
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // A test runs its runtimes in a mode other than the process's -- by the

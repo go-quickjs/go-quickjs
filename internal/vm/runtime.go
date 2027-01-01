@@ -7,7 +7,6 @@ import (
 
 	"sync/atomic"
 	"time"
-	"weak"
 
 	intl "github.com/go-quickjs/go-intl"
 	"github.com/go-quickjs/go-intl/date"
@@ -15,6 +14,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // Runtime holds all state for one JavaScript world: the intern table, the

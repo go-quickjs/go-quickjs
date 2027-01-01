@@ -20,7 +20,7 @@ func TestCatchUp(t *testing.T) {
 	if goMemory {
 		t.Skip("the heap lies on Go's, whose collector is paced by it")
 	}
-	if gopace.Goal(0, 0) > 1<<40 {
+	if gopace.Goal(0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
 	// gate, while it is held, keeps h's own cycles from beginning.
@@ -164,7 +164,7 @@ func newDroppingHost(t *testing.T, steps StepMode) *droppingHost {
 	if goMemory {
 		t.Skip("the heap lies on Go's, whose collector is paced by it")
 	}
-	if gopace.Goal(0, 0) > 1<<40 {
+	if gopace.Goal(0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
 	d := &droppingHost{t: t, text: strings.Repeat("x", droppedSize)}
@@ -210,6 +210,115 @@ func (d *droppingHost) cycle(during func()) {
 	during()
 	d.gate.Unlock()
 	over()
+}
+
+// bufferSize is what each of giveBuffers' says it has on Go's heap.
+const bufferSize = 16 << 20
+
+// giveBuffers is n objects that the host is given and holds, each with a payload that is
+// charged as a buffer.
+func (d *droppingHost) giveBuffers(n int) (cells []*RootCell) {
+	d.t.Helper()
+	for range n {
+		ref, err := d.h.AllocExotic(KindExotic, 0, 0, 0)
+		if err != nil {
+			d.t.Fatal(err)
+		}
+		d.h.AttachExtern(ref, new([64]byte), bufferSize)
+		cells = append(cells, d.h.NewHostRoot(ObjectValue(ref)))
+	}
+	return cells
+}
+
+// TestCatchUpWithBuffers: what a host may have dropped of buffers, which lie on Go's heap,
+// it waits for as for large objects, and again once it has been given more.
+func TestCatchUpWithBuffers(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	d := newDroppingHost(t, StepMode{})
+	h := d.h
+	h.CollectMajor()
+	cells := d.giveBuffers(1)
+	if n := h.grown(); n >= bufferSize {
+		t.Errorf("%d bytes may have been dropped of a buffer that may be garbage", n)
+	}
+	h.CollectMinor()
+	if n := h.grown(); n < bufferSize {
+		t.Errorf("%d bytes may have been dropped with a buffer of 16 MB", n)
+	}
+	cells = append(cells, d.giveBuffers(11)...)
+	if h.CollectMinor(); h.hostRoots.behind {
+		t.Error("behind with 192 MB of buffers, which are Go's to pace")
+	}
+	cells = append(cells, d.giveBuffers(8)...)
+	if h.CollectMinor(); !h.hostRoots.behind {
+		t.Fatal("not behind with 320 MB of buffers")
+	}
+	d.gate.Lock()
+	defer func() { d.gate.TryLock(); d.gate.Unlock() }()
+	for n, was := 0, gopace.Begun(); gopace.Begun() == was; n++ { // one of the pace's may be under way
+		if n == 1000 {
+			t.Fatal("never waits")
+		}
+		h.hostRoots.waitedAt = 0
+		h.CatchUp()
+	}
+	h.hostRoots.waitedAt = 0
+	waits := h.stats.CatchUps
+	for range 3 {
+		h.CatchUp()
+	}
+	if n := h.stats.CatchUps - waits; n != 1 {
+		t.Errorf("waited %d times with nothing allocated, want 1", n)
+	}
+	cells = append(cells, d.giveBuffers(5)...)
+	if h.CatchUp(); h.stats.CatchUps-waits != 2 {
+		t.Errorf("waited %d times by 80 MB later, want 2", h.stats.CatchUps-waits)
+	}
+	d.gate.Unlock()
+	runtime.KeepAlive(cells)
+	cells = nil
+	for n := 0; h.hostRoots.behind; n++ {
+		if n == 1000 {
+			t.Fatal("behind for good")
+		}
+		h.hostRoots.waitedAt = 0
+		h.CatchUp()
+	}
+	if n := h.MemoryStats().GoExternalBytes; n >= 8*bufferSize {
+		t.Errorf("%d MB of buffers are left of what was dropped", n>>20)
+	}
+}
+
+// TestCatchUpOfManyHeaps: what the hosts of all heaps may have dropped of buffers counts, not
+// each heap's by itself, as they lie on the one heap of Go's; but one with next to nothing does not wait for the others.
+func TestCatchUpOfManyHeaps(t *testing.T) {
+	// Serial: asks for collections, which the process's pace answers one at a time.
+	var held []*RootCell
+	var hosts []*droppingHost
+	for range 8 {
+		d := newDroppingHost(t, StepMode{})
+		d.h.CollectMajor()
+		held = append(held, d.giveBuffers(3)...)
+		d.h.CollectMinor()
+		hosts = append(hosts, d)
+	}
+	small := newDroppingHost(t, StepMode{}).h
+	small.CollectMajor()
+	small.CollectMinor()
+	last := hosts[len(hosts)-1].h
+	if last.CollectMinor(); !last.hostRoots.behind {
+		t.Error("not behind with 48 MB of 384 in all")
+	}
+	if small.hostRoots.behind {
+		t.Error("a heap with nothing of the host's is behind")
+	}
+	for _, d := range hosts[:len(hosts)-1] {
+		d.h.Close()
+	}
+	if last.CollectMinor(); last.hostRoots.behind {
+		t.Error("behind by what heaps had that are closed")
+	}
+	runtime.KeepAlive(held)
 }
 
 // TestDroppedInACycleIsNotKept: what a host was given while a cycle of Go's ran is alive

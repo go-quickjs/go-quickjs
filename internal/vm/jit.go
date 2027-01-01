@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
@@ -24,6 +23,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // jitCacheBytes is the JIT's budget (jitBudget) in a runtime without a
@@ -2274,6 +2274,9 @@ type jitState struct {
 	compileTime            time.Duration
 	compiling              int
 	draining               bool
+	// goneDue says that the code of functions a cycle of the collector's found
+	// dead is to go yet (flush).
+	goneDue bool
 	// onSpot, while set, has a runtime that compiles in the background
 	// compile on the spot (jitInBackground): a typed link's compile the
 	// background has no room for (jitTypedLinked).
@@ -3304,9 +3307,18 @@ func (s *jitState) flush() {
 		// cache's clocks are held (seesCollections): the room it makes is
 		// the collector's timing's, which a run that is to make the same
 		// compiles as another may not see.
-		if s.seesCollections() {
+		//
+		// It reads a weak pointer for each, which may wait while the next
+		// cycle marks (package weakref): it is put off then, until that has
+		// ended at the latest.
+		due := s.seesCollections()
+		s.goneDue = due && !s.goneDue && s.rt.heap.GoMarks()
+		if due && !s.goneDue {
 			s.regDropGone()
 		}
+	} else if s.goneDue && !s.rt.heap.GoMarks() {
+		s.goneDue = false
+		s.regDropGone()
 	}
 	tick := s.flushNow()
 	if tick != s.jobsTick {

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math/rand/v2"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -549,6 +550,22 @@ func (r *Runtime) cacheRefs(f func(kind string, cl *closure, i int, c *propCache
 		}
 		cc.jitCallFeedRefs(func(i int, o Object) { f("the JIT's call feedback", cl, i, nil, o) })
 	}
+}
+
+// checksAll reports whether a check that goes over what every function has
+// learned is made at the minor collection under way. A runtime with many
+// functions makes each such check at one of so many collections, drawn anew at
+// each, so that its time does not grow with both: a test of 23,000 functions
+// spent half its time on them. A heap under stress makes them all.
+//
+// So a run without stress that finds nothing says less of a large program.
+// With a store planted that now and then did not list its property cache, 60 of
+// 102 runtimes with many functions found it before they ended, and each of the
+// small ones; what the JIT learned and did not list no large one had, so that
+// nothing is shown of checkJITListed there.
+func (r *Runtime) checksAll() bool {
+	n := len(r.templateTable) / 256
+	return n < 2 || r.heap.Stressed() || rand.IntN(n) == 0
 }
 
 // checkCachesListed panics where a function's cache names a young object

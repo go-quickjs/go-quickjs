@@ -7,9 +7,9 @@ import (
 	"slices"
 	"sync/atomic"
 	"unsafe"
-	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 // The tree's count (shapeTree.count) paces its sweeps, as a collector's

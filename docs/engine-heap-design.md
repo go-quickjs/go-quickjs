@@ -284,12 +284,17 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   `TestLastStepLeavesPagesToMinors`, `TestLatePagesAreUsedFirst`). Where memory is
   short, or the heap is to be made small, all of it goes at once
   (`TestLatePagesGoAtOnceWhereMemoryIsShort`).
+- A major collection at a stroke leaves them no such work, since one is made as a turn
+  ends, after which the host may not call again. What it has too much of dead large objects
+  another goroutine gives back, 8 MB at a time (`trimAside`, `TestTrimmedAside`): the
+  system takes a millisecond or more for each, and a script that dropped arrays of 8 MB
+  had waited for 160 MB of them in a turn. Where memory is short it waits as before.
 - What is kept of the large objects goes back also where the runtime is no
   longer called, and so collects nothing. After each cycle of Go's collector, of
   which a process that does nothing makes one every two minutes, the goroutine
   of the cleanups looks at the heaps that keep such memory (`lookAtWarm`), and
-  gives back what its heap has not touched for ten seconds. It is the one thing
-  that another goroutine does to a heap: the list of these spans has a lock,
+  gives back what its heap has not touched for ten seconds. This and the piece
+  before are all that another goroutine does to a heap: the list of these spans has a lock,
   no object lies in them, and what else there is to account for waits for the
   heap to look for room or to collect (`settleWarm`,
   `TestIdleWarmMemoryGoesBack`, `TestWarmMemoryGivenBackInUse`).
@@ -2034,6 +2039,25 @@ runtimes in that time. One that adds to it past the bound has those looked at
 that have not touched theirs since the last look, which then lose it
 (`TestWarmMemoryOfManyHeaps`).
 
+**What can wait reads no weak pointers while Go's collector marks.** Who reads one as
+that marking is about to end stands still until it has ended, on a busy machine for 30 to
+270 ms, and collections of this heap come when Go marks, as dropped values are found by
+it. So neither the look above nor the lists of idle functions are gone through then, nor
+the JIT's code of functions that are gone
+(`TestWarmMemoryIsLeftWhileGoMarks`, `TestIdleListWaitsForNoMark`). The engine reads weak
+pointers through package [weakref](../internal/weakref/weakref.go), which is package `weak`
+but in a build with the verifier's tag, where it counts who reads one. What does so in a
+host's turns is few and known (`TestVerifyWeakReadsOfTurns`):
+
+| Reads weak pointers | When |
+|---|---|
+| Spare memory of the process's other heaps (`warmOver`), the lists of idle functions as they fill (`idleNote`, `jitNote`), dropped host values (`SweepDroppedHostRoots`) and the poll for Go's cycles (`PollGoGC`) | not while Go marks |
+| Idle functions at the end of the turn after a cycle (`idleLook`), the JIT's code of functions that are gone (`regDropGone`) | not while Go marks, but once a second cycle has ended: near a memory limit Go marks all the time |
+| Caches that the turn before let go of (`turnCachesTake`) | once a turn, for some turns after one that asked for them |
+| Collections of this heap: tables by function, the JIT's caches, layouts | each; one wait for each cycle of Go's at the most |
+| Compiles, installs and invalidations of the JIT; a table that doubles; a layout that a collection had let go of, at its next use | as they come |
+| Freezing and aging of syntax trees, the idle timer's looks, snapshots, the verifier's checks | on other goroutines, or in no turn |
+
 **A runtime that is left alone is collected whole**, small garbage and all, on a timer's
 goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in
 it](#a-collection-while-the-host-is-away). Past a megabyte allocated since memory was
@@ -2827,6 +2851,34 @@ longer drives. Four things go by its cycles all the same, and package
   for it: 10 ms at a time, as it calls in or at a large allocation, and again
   after a thirty-second of the goal more (`waitDue`, `TestCatchUp`,
   `TestDroppedValuesBesideALargeGoHeap`).
+- **Buffers dropped** count with the large objects in all this, though they lie on Go's
+  heap: Go frees one two cycles after the host has dropped it, the first of which finds
+  it alive by its object, and sets the goal of the second by that. So a goal takes
+  nothing on Go's heap for alive that may be such a buffer (`Goal`), and the host waits
+  for them as well, from 256 MB on: Go's own pace is for them, and where its cycles get a
+  CPU a host comes to less (`TestCatchUpWithBuffers`). As they lie on the one heap of
+  Go's, what the hosts of all the process's heaps may have dropped of them counts
+  together (`MayBeDropped`, `TestCatchUpOfManyHeaps`). They count as the last collection
+  left them: a script that makes many small ones, most of them garbage of its own, is not
+  collected for that, nor waits. Go's collector by itself has nobody wait whose cycle
+  does not get a CPU: a host that dropped 400 arrays of 4 MB in 50 ms had all of them on
+  Go's heap, as it has where the engine's objects are Go's.
+
+  What it costs a host that drops 400 arrays of 4 MB, 1.6 GB in all, in ms of wall time
+  and of CPU, the middle of 12 runs on 8 CPUs of a machine in use and of 15 runs beside
+  three busy threads on 3 CPUs; and the most that is in use, of 100 runs beside those
+  threads. On Go's heap are all the engine's objects at 28c9c49a0, before there was this one.
+
+  | | 8 CPUs: before | now | on Go's heap | 3 busy CPUs: before | now | on Go's heap | in use: before | now |
+  |---|---|---|---|---|---|---|---|---|
+  | one runtime | 238/193 | 198/206 | 335/228 | 191/168 | 251/200 | 410/278 | 1,148 MB | 512 MB |
+  | ten arrays held | 164/204 | 175/202 | 248/187 | 189/170 | 256/224 | 222/187 | 1,128 MB | 528 MB |
+  | eight runtimes | 234/214 | 169/235 | 213/239 | 195/179 | 252/207 | 49/48 | 889 MB | 621 MB |
+
+  So a host pays nothing that can be measured where Go's cycles get their CPUs, and some
+  30 to 35% where they do not, in two to four waits. That is the price of the memory: on
+  Go's heap eight runtimes are done in 49 ms there because nearly all of the 1.6 GB is
+  kept, four cycles having run.
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs
