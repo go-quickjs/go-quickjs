@@ -780,6 +780,20 @@ func (k *factScratch) setIn(t uint8, at int32, x placeFact) {
 	tab[at] = x
 }
 
+// clearProperty forgets the cell and its contents when a check
+// establishes a new shape. A fresh place has nothing to undo.
+func (k *factScratch) clearProperty(p int32) {
+	if k.cells[p].v != nil {
+		k.setCell(p, fact{})
+	}
+	if k.tagged[p].v != nil {
+		k.setIn(factTagged, p, placeFact{})
+	}
+	if k.numbers[p].v != nil {
+		k.setIn(factNumbers, p, placeFact{})
+	}
+}
+
 // setKinds makes not the kinds the value of ID x is known not to be,
 // logged for the walk to undo.
 func (k *factScratch) setKinds(x int, not uint16) {
@@ -1979,21 +1993,20 @@ func (k *factScratch) bindingStored(v *Value) {
 // and value.
 func (k *factScratch) property(v *Value) {
 	obj, shape := root(v.Args[0]).ID, v.Const.Bits
-	known := k.shapeOf(obj) == shape
+	i := k.slot(obj)
+	known := k.shapeAt(i) == shape
 	if known {
 		v.Known = true
 		k.counts.Shapes++
 	} else {
-		k.set(obj, k.found(shape))
+		k.setAt(i, k.found(shape))
 	}
 	ccls := k.cellClass(shape, v.Index)
 	p := k.place(obj, 0, placeInfo{cls: ccls, wide: fieldsClass, index: memoryClass, all: memoryClass})
 	if !known {
 		// Checked here: what was known of the place, under a shape the
 		// object may not have kept, is what is found now.
-		k.setCell(p, fact{})
-		k.setIn(factTagged, p, placeFact{})
-		k.setIn(factNumbers, p, placeFact{})
+		k.clearProperty(p)
 	}
 	switch v.Op {
 	case OpPropCell:
@@ -2005,7 +2018,7 @@ func (k *factScratch) property(v *Value) {
 			k.counts.Cells++
 			return
 		}
-		o := k.found(shape)
+		o := k.vals[i].shape
 		k.setCell(p, fact{v: v, shape: shape, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
 		k.placeOf[v.ID] = p + 1
 	case OpPropRead:
@@ -2253,16 +2266,16 @@ func (k *factScratch) casesRead(v *Value) {
 		return
 	}
 	tag := polyTag | uint64(id)
-	known := k.shapeOf(obj) == tag
+	i := k.slot(obj)
+	s := k.shapeAt(i)
+	known := s == tag
 	p := k.place(obj, tag, placeInfo{cls: k.polys[id].cell, wide: fieldsClass, index: memoryClass, all: memoryClass})
 	if !known {
-		if k.shapeOf(obj) != 0 {
+		if s != 0 {
 			return
 		}
-		k.set(obj, k.found(tag))
-		k.setCell(p, fact{})
-		k.setIn(factTagged, p, placeFact{})
-		k.setIn(factNumbers, p, placeFact{})
+		k.setAt(i, k.found(tag))
+		k.clearProperty(p)
 	}
 	switch v.Op {
 	case OpPropCell:
@@ -2272,7 +2285,7 @@ func (k *factScratch) casesRead(v *Value) {
 			k.counts.Cases++
 			return
 		}
-		o := k.found(tag)
+		o := k.vals[i].shape
 		k.setCell(p, fact{v: v, shape: tag, cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
 		k.placeOf[v.ID] = p + 1
 	case OpPropRead:
@@ -2410,9 +2423,7 @@ func (k *factScratch) holderRead(v *Value) {
 			o := k.found(uint64(x.Shape))
 			k.setCell(k.holderPlace(x), fact{shape: uint64(x.Shape), cls: o.cls, ver: o.ver, mem: o.mem, wide: o.wide})
 		}
-		k.setCell(p, fact{})
-		k.setIn(factTagged, p, placeFact{})
-		k.setIn(factNumbers, p, placeFact{})
+		k.clearProperty(p)
 	}
 	// A protected table needs only the receiver's check. Leave the
 	// lookup above intact: only a read we emit takes the dependency,
