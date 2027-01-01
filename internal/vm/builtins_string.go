@@ -682,7 +682,17 @@ func (r *Runtime) padString(thisStr thisStrFunc, this Value, args []Value, atSta
 // padTo is s padded with pad at its start or its end to target units, s itself
 // where it has them.
 func (r *Runtime) padTo(s, pad String, target float64, atStart bool) (Value, error) {
-	if target <= float64(r.strLen(s)) || r.strLen(pad) == 0 {
+	var sLen, sBytes uint32
+	var sFlags uint16
+	if s != 0 {
+		sLen, sBytes, sFlags = r.refs.StringMeta(heap.Ref(s))
+	}
+	var pLen uint32
+	var pFlags uint16
+	if pad != 0 {
+		pLen, _, pFlags = r.refs.StringMeta(heap.Ref(pad))
+	}
+	if target <= float64(sLen) || pLen == 0 {
 		return Str(s), nil
 	}
 	// Past a string's length only now, as StringPad has it: the filler
@@ -690,28 +700,28 @@ func (r *Runtime) padTo(s, pad String, target float64, atStart bool) (Value, err
 	if target > maxStringLength {
 		return Undefined, r.throwStringLength()
 	}
-	need := int(target) - r.strLen(s)
+	need := int(target) - int(sLen)
 	if err := r.reserveInHeap(need * 3); err != nil {
 		return Undefined, err
 	}
-	if r.strASCII(pad) {
+	if pFlags&heap.StrFlagASCII != 0 {
 		return Str(r.padASCII(s, r.strFlatView(pad), need, atStart)), nil
 	}
-	return Str(r.padWide(s, pad, need, atStart)), nil
+	return Str(r.padWide(s, pad, int(sLen), int(sBytes), sFlags, int(pLen), pFlags, need, atStart)), nil
 }
 
-func (r *Runtime) padWide(s, pad String, need int, atStart bool) String {
+func (r *Runtime) padWide(s, pad String, sLen, sBytes int, sFlags uint16, pLen int, pFlags uint16, need int, atStart bool) String {
 	var filler String
-	if need <= r.strLen(pad) {
-		if need < r.strLen(pad) && need+r.strLen(s) < ropeThreshold/3 && !r.strStartsLow(s) && !r.strEndsHigh(s) {
+	if need <= pLen {
+		if need < pLen && need+sLen < ropeThreshold/3 && sFlags&(heap.StrFlagStartsLow|heap.StrFlagEndsHigh) == 0 {
 			return r.padPrefix(s, pad, need, atStart)
 		}
 		filler = r.kept(pad, r.strSubstring(pad, 0, need))
 	} else {
-		n, tail := need/r.strLen(pad), need%r.strLen(pad)
-		if n > 1 && tail < ropeThreshold && r.strByteLen(s) < ropeThreshold &&
-			!(atStart && r.strStartsLow(s) || !atStart && r.strEndsHigh(s)) {
-			return r.padRepeated(s, pad, n, tail, atStart)
+		n, tail := need/pLen, need%pLen
+		if n > 1 && tail < ropeThreshold && sBytes < ropeThreshold &&
+			!(atStart && sFlags&heap.StrFlagStartsLow != 0 || !atStart && sFlags&heap.StrFlagEndsHigh != 0) {
+			return r.padRepeated(s, pad, sLen, pLen, pFlags, n, tail, atStart)
 		}
 		sc := r.heap.OpenHandleScope()
 		defer r.heap.CloseHandleScope(sc)
@@ -1375,15 +1385,11 @@ func (r *Runtime) repeatFlatString(s String, g string, n int) String {
 	return out
 }
 
-func (r *Runtime) padRepeated(s, pad String, n, tail int, start bool) String {
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinValue(Str(s).HeapValue())
-	r.heap.PinValue(Str(pad).HeapValue())
+func (r *Runtime) padRepeated(s, pad String, sLen, pLen int, pFlags uint16, n, tail int, start bool) String {
 	g := r.strFlatView(pad)
 	sv := r.strFlatView(s)
 	full := len(g) * n
-	joins := r.strEndsHigh(pad) && r.strStartsLow(pad)
+	joins := pFlags&heap.StrFlagEndsHigh != 0 && pFlags&heap.StrFlagStartsLow != 0
 	if joins {
 		full -= 2 * (n - 1)
 	}
@@ -1400,7 +1406,7 @@ func (r *Runtime) padRepeated(s, pad String, n, tail int, start bool) String {
 			to -= 4
 		}
 	}
-	outLen := r.strLen(s) + r.strLen(pad)*n + tail
+	outLen := sLen + pLen*n + tail
 	out, b := r.newFlatUTF8(size, outLen, 0)
 	body := b
 	if !start {
@@ -1419,7 +1425,7 @@ func (r *Runtime) padRepeated(s, pad String, n, tail int, start bool) String {
 	if start {
 		copy(b[len(body):], sv)
 	}
-	r.heap.FinishFlatUTF8(heap.Ref(out), uint32(outLen), textEnds(r.strFlatView(out)))
+	r.heap.FinishFlatUTF8(heap.Ref(out), uint32(outLen), textEnds(unsafe.String(unsafe.SliceData(b), len(b))))
 	return out
 }
 

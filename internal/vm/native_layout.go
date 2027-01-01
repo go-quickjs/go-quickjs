@@ -187,6 +187,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"heapFlatUTF8DataOffset": uint64(heap.FlatUTF8DataOffset),
 		"heapStringHdrSize":      uint64(heap.StringHdrSize),
 		"strFlagASCII":           uint64(heap.StrFlagASCII),
+		"strFlagBuilding":        uint64(heap.StrFlagBuilding),
 
 		"maxStringLength": maxStringLength,
 		"nativeAppendMax": nativeAppendMax,

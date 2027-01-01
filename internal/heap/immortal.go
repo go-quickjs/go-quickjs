@@ -13,6 +13,7 @@ const (
 	StrFlagEndsHigh  uint16 = 1 << 1
 	StrFlagStartsLow uint16 = 1 << 2
 	StrFlagBuilding  uint16 = 1 << 3
+	StrFlagPrefix    uint16 = 1 << 4
 	StrFlagTailed    uint16 = 1 << 5
 	StrFlagNearRead1 uint16 = 1 << 8
 	StrFlagNearRead2 uint16 = 1 << 9

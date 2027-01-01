@@ -92,6 +92,11 @@ func (r *Runtime) newDateObjectAt(proto Object, t float64) Object {
 // parseDate is Date.parse of s: an ASCII string read from its bytes
 // (date.Environment's ParseASCII), any other from its UTF-16 code units.
 func (r *Runtime) parseDate(s String) float64 {
+	if s != 0 {
+		if flat := r.refs.FlatASCII(heap.Ref(s)); flat != "" {
+			return r.dateEnv().ParseASCII(flat) // keeps nothing of it
+		}
+	}
 	if !r.strASCII(s) || r.heap.CachedUnits16View(heap.Ref(s)) != nil {
 		return r.dateEnv().Parse(r.strCodeUnits(s))
 	}

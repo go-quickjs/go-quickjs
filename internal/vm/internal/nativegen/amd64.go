@@ -245,6 +245,17 @@ func (g *nativeGen) numOr(x XReg, off Reg, miss Label) {
 	a.LoadSDIdx(x, R12, off, 0)
 }
 
+// numMem loads the float64 at register offset off into x, or jumps to miss if
+// tagged, leaving &R[off] in R9 so a read-modify-write handler can store back
+// without a second SIB address calculation.
+func (g *nativeGen) numMem(x XReg, off Reg, miss Label) {
+	a := g.a
+	a.LeaIdx(R9, R12, off, 1, 0)
+	a.CmpMem(R10, R9, 0, true)
+	a.Jcc(CondBE, miss)
+	a.LoadSD(x, R9, 0)
+}
+
 // canon canonicalizes NaN in x to CanonicalNaN so negative quiet NaNs cannot
 // alias tag bits.
 func (g *nativeGen) canon(x XReg) {
@@ -734,9 +745,13 @@ func (g *nativeGen) arith(op SSE, kind int) {
 		a.SSEOp(op, 0, 1)
 	case 2:
 		g.decA(RDX)
-		g.num(0, RDX)
+		g.numMem(0, RDX, g.exit)
 		a.LoadSD(1, RDI, ncOne)
 		a.SSEOp(op, 0, 1)
+		g.canon(0)
+		a.StoreSD(R9, 0, 0)
+		g.next()
+		return
 	}
 	g.canon(0)
 	g.storeA(0)
@@ -745,12 +760,12 @@ func (g *nativeGen) arith(op SSE, kind int) {
 func (g *nativeGen) postStep(op SSE) {
 	a := g.a
 	g.decB(RSI)
-	g.num(0, RSI)
+	g.numMem(0, RSI, g.exit)
 	a.MovQX(1, 0)
 	a.LoadSD(2, RDI, ncOne)
 	a.SSEOp(op, 1, 2)
 	g.canon(1)
-	a.StoreSDIdx(R12, RSI, 1, 0, 1)
+	a.StoreSD(R9, 0, 1)
 	g.storeA(0)
 }
 
@@ -958,19 +973,19 @@ func (g *nativeGen) stepCmp(kind int, cond Cond, dec bool) {
 	a := g.a
 	tk, partner := a.NewLabel(), a.NewLabel()
 	g.decA(RDX)
-	g.num(0, RDX)
-	// StepK(x) = int8(x<<1) >> 1 (signed 7-bit step in low 7 bits of X).
-	a.LoadU8(RCX, RBX, 1)
-	a.ShiftImm(Shl, RCX, 57, true)
+	g.numMem(0, RDX, g.exit)
+	// StepK(x) = int8(x<<1) >> 1 (signed 7-bit step in bits 8..14 of RAX).
+	a.MovRR(RCX, RAX)
+	a.ShiftImm(Shl, RCX, 49, true)
 	a.ShiftImm(Sar, RCX, 57, true)
 	a.Cvtsi2sd(2, RCX, true)
 	a.SSEOp(AddSD, 0, 2)
 	g.canon(0)
-	a.StoreSDIdx(R12, RDX, 1, 0, 0)
+	a.StoreSD(R9, 0, 0)
 	switch kind {
 	case 0: // reg B
 		g.decB(RSI)
-		g.numOr(1, RSI, partner)
+		g.numMem(1, RSI, partner)
 	case 1: // imm SB
 		g.immSB(RCX)
 		a.Cvtsi2sd(1, RCX, true)

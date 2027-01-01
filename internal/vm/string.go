@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bignum"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -829,6 +830,36 @@ func (r *Runtime) strEdgeUnit(s String, first bool) uint16 {
 }
 
 func (r *Runtime) strCharCodeAt(s String, i int) int {
+	if s == 0 {
+		return -1
+	}
+	sh := (*heap.StringHeader)(r.refs.Ptr(heap.Ref(s)))
+	switch sh.Kind {
+	case heap.KindFlatASCIIString:
+		if uint(i) >= uint(sh.Length) {
+			return -1
+		}
+		return int(*(*byte)(unsafe.Add(unsafe.Pointer(sh), heap.StringHdrSize+uintptr(i))))
+	case heap.KindFlatUTF8String:
+		ul := int(sh.Length)
+		if uint(i) >= uint(ul) {
+			return -1
+		}
+		view := unsafe.String((*byte)(unsafe.Add(unsafe.Pointer(sh), heap.FlatUTF8DataOffset)), sh.ByteLen)
+		if int(sh.ByteLen) == 3*ul {
+			b := view[3*i : 3*i+3]
+			return int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63)
+		}
+		if *(*heap.Ref)(unsafe.Add(unsafe.Pointer(sh), heap.StringHdrSize)) == heap.RefNull {
+			if c := nearPointHdr(sh, view, ul, i); c >= 0 {
+				if c > 0xffff {
+					c, _ = utf16.EncodeRune(c)
+				}
+				return int(c)
+			}
+		}
+		return int(r.strUnits(s)[i])
+	}
 	ul, bl, f := r.refs.StringMeta(heap.Ref(s))
 	if i < 0 || i >= int(ul) {
 		return -1
@@ -853,6 +884,40 @@ func (r *Runtime) strCharCodeAt(s String, i int) int {
 }
 
 func (r *Runtime) strCodePointAt(s String, i int) rune {
+	if s == 0 {
+		return -1
+	}
+	sh := (*heap.StringHeader)(r.refs.Ptr(heap.Ref(s)))
+	switch sh.Kind {
+	case heap.KindFlatASCIIString:
+		if uint(i) >= uint(sh.Length) {
+			return -1
+		}
+		return rune(*(*byte)(unsafe.Add(unsafe.Pointer(sh), heap.StringHdrSize+uintptr(i))))
+	case heap.KindFlatUTF8String:
+		ul := int(sh.Length)
+		if uint(i) >= uint(ul) {
+			return -1
+		}
+		view := unsafe.String((*byte)(unsafe.Add(unsafe.Pointer(sh), heap.FlatUTF8DataOffset)), sh.ByteLen)
+		if int(sh.ByteLen) == 3*ul {
+			b := view[3*i : 3*i+3]
+			return rune(int(b[0]&15)<<12 | int(b[1]&63)<<6 | int(b[2]&63))
+		}
+		if *(*heap.Ref)(unsafe.Add(unsafe.Pointer(sh), heap.StringHdrSize)) == heap.RefNull {
+			if c := nearPointHdr(sh, view, ul, i); c >= 0 {
+				return c
+			}
+		}
+		u := r.strUnits(s)
+		c := rune(u[i])
+		if utf16.IsSurrogate(c) && i+1 < len(u) {
+			if cp := utf16.DecodeRune(c, rune(u[i+1])); cp != utf8.RuneError {
+				return cp
+			}
+		}
+		return c
+	}
 	ul, bl, f := r.refs.StringMeta(heap.Ref(s))
 	if i < 0 || i >= int(ul) {
 		return -1

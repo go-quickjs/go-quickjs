@@ -301,7 +301,7 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 			}
 			r.storeUpval(r.upvalAt(callee, uint32(w.BC())), regs[w.A()])
 		case bytecode.RStrFreeze:
-			// Engine-heap strings are immutable; freeze is a no-op.
+			r.strFreeze(regs[w.A()])
 		case bytecode.RJmp:
 			pc += int(int32(w.BC()))
 		case bytecode.RJmpF:

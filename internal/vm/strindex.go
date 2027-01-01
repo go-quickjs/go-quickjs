@@ -13,10 +13,14 @@ import (
 // farther in, leave the caller to make the units that native code can read
 // directly.
 func (r *Runtime) nearPoint(s String, text string, length, i int) rune {
+	return nearPointHdr(r.heap.StringHdr(heap.Ref(s)), text, length, i)
+}
+
+func nearPointHdr(sh *heap.StringHeader, text string, length, i int) rune {
 	if i >= 8 && length-i > 8 {
 		return -1
 	}
-	if sh := r.heap.StringHdr(heap.Ref(s)); sh != nil {
+	if sh != nil {
 		if sh.Aux16&heap.StrFlagBuilding != 0 {
 			return -1
 		}

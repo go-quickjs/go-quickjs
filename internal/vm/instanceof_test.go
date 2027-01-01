@@ -213,3 +213,70 @@ func TestInstanceOfKnownEntry(t *testing.T) {
 		t.Error("refilling the changed constructor kept the old prototype slot")
 	}
 }
+
+// instanceOfSitesSrc has sites that each kept the prototype slot of a plain
+// constructor meet what has none to go by, or whose answer has changed: a
+// Symbol.hasInstance, a bound function, a proxy as the constructor, the value or
+// a link of its chain, a chain grown or cut, a prototype replaced or that is no
+// object. Each form of the operation has a site of its own.
+const instanceOfSitesSrc = `var G, out = [];
+function said(f, v, c) { try { G = c; return String(f(v, c)) } catch (e) { return e.name } }
+// Each case has sites of its own, warm for a plain constructor and its instance.
+function check(name, change) {
+	var sites = ["return v instanceof c", "if (v instanceof c) return 1; return 0", "return v instanceof G", "return !(v instanceof c)"].map(function (s) { return (0, eval)("(function (v, c) { " + s + " })") });
+	class P {} class C extends P {}
+	var v = new C(), got = [];
+	for (var f of sites) for (var i = 0; i < 300; i++) said(f, v, C);
+	for (var pair of change(C, v, P)) for (var f of sites) { said(f, v, C); got.push(said(f, pair[0], pair[1])); }
+	out.push(name + ": " + got.join());
+}
+check("hasInstance of its own", (C, v) => [[v, class { static [Symbol.hasInstance]() { return false } }], [1, class { static [Symbol.hasInstance]() { return 7 } }]]);
+check("hasInstance given late", (C, v, P) => { Object.defineProperty(P, Symbol.hasInstance, { value: x => x === 1, configurable: true }); return [[v, C], [1, C]] });
+check("bound", (C, v) => [[v, C.bind()], [{}, C.bind(1)], [v, function () {}.bind()]]);
+check("bound later of the same layout", (C, v) => { var B = C.bind(); return [[v, B], [v, C], [new B, B]] });
+check("proxy of the constructor", (C, v) => [[v, new Proxy(C, {})], [{}, new Proxy(C, {})], [v, new Proxy(C, { get(t, k) { return k === "prototype" ? Array.prototype : t[k] } })]]);
+check("proxy as the value", (C, v) => [[new Proxy(v, {}), C], [new Proxy(v, { getPrototypeOf() { return null } }), C], [new Proxy({}, { getPrototypeOf() { return C.prototype } }), C]]);
+check("a revoked proxy in the chain", (C, v) => { var r = Proxy.revocable({}, {}); var o = Object.create(r.proxy); r.revoke(); return [[o, C], [r.proxy, C], [v, C]] });
+check("a revoked proxy as prototype", (C, v) => { var r = Proxy.revocable({}, {}); function F() {} F.prototype = r.proxy; var o = Object.create(r.proxy); r.revoke(); return [[v, F], [o, F]] });
+check("the chain grows", (C, v) => { var o = v; for (var i = 0; i < 40; i++) o = Object.create(o); var m = Object.create(null); Object.setPrototypeOf(C.prototype, m); var a = [[o, C], [v, C], [v, Object]]; return a });
+check("the chain is cut", (C, v, P) => { Object.setPrototypeOf(v, P.prototype); return [[v, C], [v, P], [Object.create(v), P]] });
+check("another prototype", (C, v) => { function F() {} var o = new F; var w = F.prototype; F.prototype = {}; return [[o, F], [new F, F], [Object.create(w), F]] });
+check("no object as prototype", (C, v) => { function F() {} F.prototype = 1; function N() {} N.prototype = null; return [[v, F], [1, F], [v, N], [v, () => 1], [v, Math.max]] });
+check("a bound function with a prototype", (C, v) => { var n = 0; var F = function () {}.bind(); Object.defineProperty(F, "prototype", { get() { n++; return C.prototype } }); return [[v, F]] });
+check("primitives and callables", (C, v) => [[1, C], ["s", C], [null, C], [undefined, C], [1n, C], [Symbol(), C], [v, {}], [v, 1], [v, null]]);
+out.join("\n");`
+
+// Node's answers.
+const instanceOfSitesWant = `hasInstance of its own: false,0,false,true,true,1,true,false
+hasInstance given late: false,0,false,true,true,1,true,false
+bound: true,1,true,false,false,0,false,true,false,0,false,true
+bound later of the same layout: true,1,true,false,true,1,true,false,true,1,true,false
+proxy of the constructor: true,1,true,false,false,0,false,true,TypeError,TypeError,TypeError,TypeError
+proxy as the value: true,1,true,false,false,0,false,true,true,1,true,false
+a revoked proxy in the chain: TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,true,1,true,false
+a revoked proxy as prototype: false,0,false,true,true,1,true,false
+the chain grows: true,1,true,false,true,1,true,false,false,0,false,true
+the chain is cut: false,0,false,true,true,1,true,false,true,1,true,false
+another prototype: false,0,false,true,true,1,true,false,false,0,false,true
+no object as prototype: TypeError,TypeError,TypeError,TypeError,false,0,false,true,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+a bound function with a prototype: false,0,false,true
+primitives and callables: false,0,false,true,false,0,false,true,false,0,false,true,false,0,false,true,false,0,false,true,false,0,false,true,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError`
+
+func TestInstanceOfAtWarmSites(t *testing.T) {
+	t.Parallel()
+	for name, cfg := range map[string]Config{
+		"handlers": Config{}.withNative(true), "table": Config{}.withNative(false), "JIT": {JIT: true},
+	} {
+		if cfg.JIT && !jitBuilt {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, cfg)
+			r.SetEvaluator(captureEvaluator)
+			if got := stressRun(t, r, instanceOfSitesSrc); got != instanceOfSitesWant {
+				t.Error(firstDifference(got, instanceOfSitesWant))
+			}
+		})
+	}
+}

@@ -1178,3 +1178,87 @@ func TestPrefixHeadAndSuffixEncoding(t *testing.T) {
 		t.Fatalf("prepended text: %q", got)
 	}
 }
+
+// TestPrefixBuilderInPlaceAndFreeze verifies that repeated prependString calls
+// promote to an in-place prefix head, double the buffer cleanly, isolate
+// frozen snapshots, and handle self-prepend and surrogate joins.
+func TestPrefixBuilderInPlaceAndFreeze(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+
+	// Promote past ropeThreshold and strAppendRopes, then double across many prepends.
+	s := r.newString("tail")
+	want := "tail"
+	var snap String
+	snapWant := ""
+	for i := range 200 {
+		chunk := "abcdef"
+		if i%5 == 0 {
+			chunk = "éx"
+		}
+		p := r.newString(chunk)
+		var err error
+		s, err = r.prependString(p, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = chunk + want
+		if i == 50 {
+			if r.heap.Header(heap.Ref(s)).Aux16&(heap.StrFlagBuilding|heap.StrFlagPrefix) != heap.StrFlagBuilding|heap.StrFlagPrefix {
+				t.Fatalf("iter %d: expected active prefix builder", i)
+			}
+			snap = s
+			snapWant = want
+			r.strFreeze(Str(snap))
+		}
+	}
+	if got := r.strGo(s); got != want {
+		t.Fatalf("final len=%d want len=%d", len(got), len(want))
+	}
+	if got := r.strGo(snap); got != snapWant {
+		t.Fatalf("frozen snapshot mutated: got len=%d want len=%d", len(got), len(snapWant))
+	}
+
+	// Self-prepend must freeze and produce the doubled string.
+	self, err := r.prependString(s, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.strGo(self); got != want+want {
+		t.Fatalf("self-prepend mismatch: got len=%d want len=%d", len(got), 2*len(want))
+	}
+
+	// Surrogate join across a prefix boundary produces one code point.
+	sr := r.newString("\xed\xb0\x80" + strings.Repeat("x", 80))
+	for range 4 {
+		sr, err = r.prependString(r.newString("a"), sr)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sr, err = r.prependString(r.newString("\xed\xa0\x80"), sr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.strLen(sr); got != 86 {
+		t.Fatalf("surrogate prepend len = %d, want 86", got)
+	}
+	// Check JS-level snapshot isolation via RStrFreeze in the interpreter.
+	v, err := r.Run(compileForTest(t, `
+		(function() {
+			var r = "";
+			var saved = [];
+			for (var i = 0; i < 60; i++) {
+				r = "abcdef" + r;
+				if (i === 20 || i === 40) saved.push(r);
+			}
+			return saved[0].length + "," + saved[1].length + "," + r.length + "," + (saved[0] === "abcdef".repeat(21)) + "," + (saved[1] === "abcdef".repeat(41));
+		})()`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, wantJS := r.strGo(v.String()), "126,246,360,true,true"; got != wantJS {
+		t.Fatalf("JS snapshot isolation: got %q, want %q", got, wantJS)
+	}
+}

@@ -393,9 +393,11 @@ func (r *Runtime) regAppend(f *frame, c *regCode, k *regKept, regs *[1 << 16]Val
 	return err
 }
 
-// regPrepend computes R[A] = R[B] + R[A]. Its separate instantiation
-// keeps the buffer update out of the ordinary append handler and
-// the hot register interpreter code that follows it.
+// regPrepend computes R[A] = R[B] + R[A], as a rope: growing the string in
+// place, as native code does (prependString), had taken as much time here,
+// where Go is called for each, and a tenth more CPU time, for the buffers Go
+// collects. Its separate instantiation keeps it out of the ordinary append
+// handler and the hot register interpreter code that follows it.
 //
 //go:noinline
 func regPrepend[_ any](r *Runtime, w bytecode.RInstr, regs *[1 << 16]Value) error {
@@ -404,7 +406,10 @@ func regPrepend[_ any](r *Runtime, w bytecode.RInstr, regs *[1 << 16]Value) erro
 	var err error
 	if prefix.IsString() && suffix.IsString() {
 		p, s := prefix.String(), suffix.String()
-		s, err = r.prependString(p, s)
+		if jitBuilt {
+			r.strFreeze(suffix) // native code may have been growing it
+		}
+		s, err = r.concat(p, s)
 		v = Str(s)
 	} else {
 		v, err = r.add(prefix, suffix)

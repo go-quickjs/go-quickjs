@@ -313,9 +313,8 @@ func (g *armGen) objectFromVal(ptrDst, refDst, val Reg, miss Label) {
 	a.Op(Eor, rT, val, rObjBits, true)
 	a.ShiftImm(Lsr, rJ, rT, 32, true)
 	a.Cbnz(rJ, miss, true)
-	a.Cbz(rT, miss, false)
-	a.MovRR32(refDst, rT)
-	a.AddUxtw(ptrDst, rCage, rT, 3)
+	a.MovRR32(refDst, val)
+	a.AddUxtw(ptrDst, rCage, val, 3)
 }
 
 // storeStackTop writes top to rt.stackTop and raises rt.stackHigh if top
@@ -345,8 +344,7 @@ func (g *armGen) objectPtr(ptrDst, addr Reg) {
 	a.Op(Eor, rT, r9, rObjBits, true)
 	a.ShiftImm(Lsr, rJ, rT, 32, true)
 	a.Cbnz(rJ, g.exit, true)
-	a.Cbz(rT, g.exit, false)
-	a.AddUxtw(ptrDst, rCage, rT, 3)
+	a.AddUxtw(ptrDst, rCage, r9, 3)
 }
 
 func (g *armGen) callRememberObj(owner Reg, done Label) {

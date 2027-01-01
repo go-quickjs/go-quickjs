@@ -218,3 +218,49 @@ func TestAllocWithExtern(t *testing.T) {
 		}
 	}
 }
+
+// A string's buffer on Go's heap that is made larger as the string grows, at
+// its end or at its beginning, counts as allocated by what it has grown, for
+// the collection that lets go of it to come.
+func TestExternStringGrowthCounts(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		alloc func(h *Heap) (Ref, error)
+		grow  func(h *Heap, ref Ref, buf []byte)
+	}{
+		"appended to": {
+			func(h *Heap) (Ref, error) { return h.AllocExternBuilder(make([]byte, 100, 4096), 100, StrFlagASCII) },
+			func(h *Heap, ref Ref, buf []byte) { h.ReplaceExternBuilderBuf(ref, buf[:100]) },
+		},
+		"prepended to": {
+			func(h *Heap) (Ref, error) { return h.AllocExternPrefix(make([]byte, 4096), 3996, 100, StrFlagASCII) },
+			func(h *Heap, ref Ref, buf []byte) { h.ReplaceExternPrefixBuf(ref, buf, len(buf)-100) },
+		},
+	} {
+		h, err := New(Config{MinorTrigger: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		asked := 0
+		h.OnDue = func(int) { asked++ }
+		ref, err := c.alloc(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		was, onGo := h.externAllocated, h.externs.goBytes
+		c.grow(h, ref, make([]byte, 64<<10))
+		if got := h.externAllocated - was; got != 60<<10 {
+			t.Errorf("%s: a buffer of 4 KB made one of 64 counts %d bytes, want %d", name, got, 60<<10)
+		}
+		if got := h.externs.goBytes - onGo; got != 60<<10 {
+			t.Errorf("%s: the heap says it has %d bytes more on Go's, want %d", name, got, 60<<10)
+		}
+		if asked != 0 {
+			t.Errorf("%s: a collection is due after 64 KB", name)
+		}
+		if c.grow(h, ref, make([]byte, 1<<20)); asked == 0 {
+			t.Errorf("%s: no collection is due after 1 MB", name)
+		}
+	}
+}

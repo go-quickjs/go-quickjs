@@ -50,7 +50,7 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 	scan, next, found, loop, yes, no, store :=
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(),
 		a.NewLabel(), a.NewLabel(), a.NewLabel()
-	check, miss, value := a.NewLabel(), a.NewLabel(), a.NewLabel()
+	miss, value := a.NewLabel(), a.NewLabel()
 	if !known {
 		g.decC(RDX)
 		g.objectOr(RSI, R8, RDX, R9, onExit)
@@ -73,68 +73,70 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 	a.Imul(RCX, R8)
 	a.Op(Add, RCX, R15, true)
 	// Fast path: cached instanceProto slot on the site (instanceOfSite),
-	// falling back to reading Symbol.hasInstance from the site's propCache.
-	a.Jmp(check)
-	g.late = append(g.late, func() { g.instanceOfSite(check, miss, value, onExit) })
-	a.Bind(miss)
-	g.instanceOfReadSlot(RSI, onExit)
-	// Symbol.hasInstance must equal the running realm's hasInstanceFn.
-	a.Load(R8, RCX, 0)
-	a.Load(R9, RDI, ncRT)
-	a.Load(R9, R9, offRtRealm)
-	a.AddMem(R9, RDI, off("nativeCtx.hasInst"))
-	a.LoadU32(R9, R9, 0)
-	a.Op(Test, R9, R9, false)
-	a.Jcc(CondE, onExit)
-	a.OpMem(Or, R9, RDI, ncObjBits, true)
-	a.Op(Cmp, R8, R9, true)
-	a.Jcc(CondNE, onExit)
-	// A function, not bound.
-	a.Load(RSI, RDI, scr(sE))
-	g.checkUnboundFunc(RSI, onExit)
-	// Its own prototype, a data property holding an object: its key
-	// found in its table, of at most 16 keys, its values in the object
-	// or apart.
-	a.LoadU32(R8, RSI, offHdrAux32)
-	a.Load(R9, RDI, ncRT)
-	a.CmpMem(R8, R9, offRtShapeTable+8, true)
-	a.Jcc(CondAE, onExit)
-	a.Load(R9, R9, offRtShapeTable)
-	a.LoadIdx(R9, R9, R8, 8, 0)
-	a.Op(Test, R9, R9, true)
-	a.Jcc(CondE, onExit)
-	a.LoadU32(RDX, R9, offShapeN)
-	a.OpImm(Cmp, RDX, 16, false)
-	a.Jcc(CondA, onExit)
-	a.Load(R9, R9, offShapeKeys)
-	a.Op(Xor, RCX, RCX, true)
-	a.Bind(scan)
-	a.Op(Cmp, RCX, RDX, true)
-	a.Jcc(CondAE, onExit)
-	a.LeaIdx(R8, R9, RCX, uint8(sizePropKey), 0)
-	a.LoadU32(RAX, R8, offPKKey)
-	a.OpImm(Cmp, RAX, atomPrototype, false)
-	a.Jcc(CondNE, next)
-	a.LoadU8(RAX, R8, offPKFlags)
-	a.OpImm(And, RAX, propOddKey, false)
-	a.Jcc(CondE, found)
-	a.Jmp(onExit)
-	a.Bind(next)
-	a.OpImm(Add, RCX, 1, true)
-	a.Jmp(scan)
-	a.Bind(found)
-	a.LoadU32(R8, RSI, offObjVals)
-	a.Op(Test, R8, R8, false)
-	a.Jcc(CondE, onExit)
-	g.refToPtr(R8, R8, R9)
-	a.LoadIdx(R9, R8, RCX, 8, 0)
-	a.Load(R8, RDI, ncObjBits)
-	a.Op(Xor, R8, R9, true)
-	a.MovRR32(RCX, R8)
-	a.Op(Cmp, R8, RCX, true)
-	a.Jcc(CondNE, onExit)
-	a.Op(Test, RCX, RCX, false)
-	a.Jcc(CondE, onExit)
+	// falling straight through to value on a hit; miss path is out of line.
+	g.instanceOfSite(miss, onExit)
+	g.late = append(g.late, func() {
+		a.Bind(miss)
+		g.instanceOfReadSlot(RSI, onExit)
+		// Symbol.hasInstance must equal the running realm's hasInstanceFn.
+		a.Load(R8, RCX, 0)
+		a.Load(R9, RDI, ncRT)
+		a.Load(R9, R9, offRtRealm)
+		a.AddMem(R9, RDI, off("nativeCtx.hasInst"))
+		a.LoadU32(R9, R9, 0)
+		a.Op(Test, R9, R9, false)
+		a.Jcc(CondE, onExit)
+		a.OpMem(Or, R9, RDI, ncObjBits, true)
+		a.Op(Cmp, R8, R9, true)
+		a.Jcc(CondNE, onExit)
+		// A function, not bound.
+		a.Load(RSI, RDI, scr(sE))
+		g.checkUnboundFunc(RSI, onExit)
+		// Its own prototype, a data property holding an object: its key
+		// found in its table, of at most 16 keys, its values in the object
+		// or apart.
+		a.LoadU32(R8, RSI, offHdrAux32)
+		a.Load(R9, RDI, ncRT)
+		a.CmpMem(R8, R9, offRtShapeTable+8, true)
+		a.Jcc(CondAE, onExit)
+		a.Load(R9, R9, offRtShapeTable)
+		a.LoadIdx(R9, R9, R8, 8, 0)
+		a.Op(Test, R9, R9, true)
+		a.Jcc(CondE, onExit)
+		a.LoadU32(RDX, R9, offShapeN)
+		a.OpImm(Cmp, RDX, 16, false)
+		a.Jcc(CondA, onExit)
+		a.Load(R9, R9, offShapeKeys)
+		a.Op(Xor, RCX, RCX, true)
+		a.Bind(scan)
+		a.Op(Cmp, RCX, RDX, true)
+		a.Jcc(CondAE, onExit)
+		a.LeaIdx(R8, R9, RCX, uint8(sizePropKey), 0)
+		a.LoadU32(RAX, R8, offPKKey)
+		a.OpImm(Cmp, RAX, atomPrototype, false)
+		a.Jcc(CondNE, next)
+		a.LoadU8(RAX, R8, offPKFlags)
+		a.OpImm(And, RAX, propOddKey, false)
+		a.Jcc(CondE, found)
+		a.Jmp(onExit)
+		a.Bind(next)
+		a.OpImm(Add, RCX, 1, true)
+		a.Jmp(scan)
+		a.Bind(found)
+		a.LoadU32(R8, RSI, offObjVals)
+		a.Op(Test, R8, R8, false)
+		a.Jcc(CondE, onExit)
+		g.refToPtr(R8, R8, R9)
+		a.LoadIdx(R9, R8, RCX, 8, 0)
+		a.Load(R8, RDI, ncObjBits)
+		a.Op(Xor, R8, R9, true)
+		a.MovRR32(RCX, R8)
+		a.Op(Cmp, R8, RCX, true)
+		a.Jcc(CondNE, onExit)
+		a.Op(Test, RCX, RCX, false)
+		a.Jcc(CondE, onExit)
+		a.Jmp(value)
+	})
 	// The value: a primitive is no instance; an object's prototypes are
 	// walked, a proxy's trap left to Go. targetProto Ref is in RCX.
 	a.Bind(value)
@@ -224,9 +226,8 @@ func (g *nativeGen) instanceOfBody(branch, known bool) {
 // checked, and its prototype read anew, then walked for at value. With
 // no slot, or another shape, it falls back to miss for Symbol.hasInstance
 // lookup through the site's propCache.
-func (g *nativeGen) instanceOfSite(check, miss, value, onExit Label) {
+func (g *nativeGen) instanceOfSite(miss, onExit Label) {
 	a := g.a
-	a.Bind(check)
 	a.LoadU16(RDX, RCX, offPCInstanceProto)
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondE, miss)
@@ -254,7 +255,6 @@ func (g *nativeGen) instanceOfSite(check, miss, value, onExit Label) {
 	a.Jcc(CondNE, onExit)
 	a.Op(Test, RCX, RCX, false)
 	a.Jcc(CondE, onExit)
-	a.Jmp(value)
 }
 
 // instanceOfReadSlot resolves the Symbol.hasInstance slot at site RCX on

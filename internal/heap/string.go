@@ -313,7 +313,11 @@ func (h *Heap) stringFlatViewSlow(ref Ref) (string, bool) {
 				if es.ByteLen == 0 {
 					return "", true
 				}
-				return unsafe.String(unsafe.SliceData(d), es.ByteLen), true
+				start := 0
+				if es.Aux16&StrFlagPrefix != 0 {
+					start = int(es.Aux32)
+				}
+				return unsafe.String(&d[start], es.ByteLen), true
 			}
 			return "", true
 		case KindSliceString:
@@ -532,7 +536,11 @@ func (h *Heap) CopyGo(ref Ref) string {
 		case string:
 			return d
 		case []byte:
-			return string(d[:es.ByteLen])
+			start := 0
+			if es.Aux16&StrFlagPrefix != 0 {
+				start = int(es.Aux32)
+			}
+			return string(d[start : start+int(es.ByteLen)])
 		}
 		return ""
 	}

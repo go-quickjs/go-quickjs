@@ -2025,6 +2025,7 @@ func rhSetPrivate(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState)
 // rhStrFreeze is str_freeze: a read of a binding an append grows, which
 // what read it may keep: only a string an append owns is written.
 func rhStrFreeze(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+	st.r.strFreeze(regs[w.A()])
 	return pc + 1
 }
 

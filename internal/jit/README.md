@@ -949,6 +949,13 @@ takes the string frozen on the edge where `t` is assigned: the next append
 makes another string, which the loop builds on in. Any other value that is
 makes the web no builder's, and each of its additions a string.
 
+A binding prepended to, `s = x + s`, needs no loop and no web: the compiler
+knows that the binding alone holds its string, and freezes it at each read
+(`str_freeze`). Its additions are calls of the VM's routine for them
+(stringgen's `RoutineAdd`), which copies x before the text in place where the
+string has a head with the room, and leaves the first ones and each doubling of
+the buffer to Go (`prependString`).
+
 Native code converts a number to a string itself, as V8's NumberToString
 does, wherever a script converts one: `x + ""` and `"" + x`, `String(x)`,
 `x.toString()`, a template of one part, and a string's append of a number

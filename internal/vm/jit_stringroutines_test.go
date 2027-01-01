@@ -438,6 +438,15 @@ func TestJITStringAddRoutines(t *testing.T) {
 			if r.jit.strNative-beforeNat < 350 {
 				t.Fatalf("marking=%v: ownedPairMemo(200) ran only %d native adds", marking, r.jit.strNative-beforeNat)
 			}
+			// Verify hot prefixLoop stays predominantly in native RoutineAdd.
+			beforeNat = r.jit.strNative
+			beforeStub = r.jit.goStub
+			if _, err := r.Run(compileForTest(t, "prefixLoop(200)")); err != nil {
+				t.Fatal(err)
+			}
+			if r.jit.strNative-beforeNat < 180 {
+				t.Fatalf("marking=%v: prefixLoop(200) ran only %d native adds (goStub=%d)", marking, r.jit.strNative-beforeNat, r.jit.goStub-beforeStub)
+			}
 		})
 	}
 }

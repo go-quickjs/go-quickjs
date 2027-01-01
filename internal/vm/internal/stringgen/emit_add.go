@@ -157,15 +157,260 @@ func (e *emitter) emitRoutineAdd() {
 	m.Jmp(plainPath)
 
 	// =========================================================================
-	// Path 1: GoOpPrefix — prependString(p, s) == r.concat(p, s)
+	// Path 1: GoOpPrefix — prepend flat string p onto writable prefix head s
 	// =========================================================================
 	m.Bind(prefixPath)
+	const prefixMask = int32(heap.StrFlagBuilding | heap.StrFlagPrefix)
+	const prefixKeepFlags = int32(heap.StrFlagEndsHigh | heap.StrFlagBuilding | heap.StrFlagPrefix)
 	m.Load(r3, r7, e.offCtxGoArgs+e.offGoArgNum)
 	e.emitUnboxString(r3, r9, r2, e.bailAdd) // r9 = pRef
 	m.Load(r3, r7, e.offCtxGoArgs+16+e.offGoArgNum)
 	e.emitUnboxString(r3, r10, r2, e.bailAdd) // r10 = sRef
-	m.MovImm(r11, 1)                          // usePairMemo = 1
+	m.Op(aluCmp, r9, r10, false)
+	m.Jcc(condE, e.bailAdd)
+
+	e.emitLoadCageBase(r2)
+	e.emitDerefRef(r4, r9, r2)  // r4 = pPtr
+	e.emitDerefRef(r5, r10, r2) // r5 = sPtr
+
+	// If s is not yet a prefix builder, handle short flat joins natively,
+	// bail to Go to ramp up / create a prefix head for <= strTailLongest,
+	// or make a rope directly for huge chunks.
+	prefixIsBuilder := m.NewLabel()
+	m.LoadU16(r3, r5, e.offStrAux16)
+	m.OpImm(aluAnd, r3, prefixMask, false)
+	m.OpImm(aluCmp, r3, prefixMask, false)
+	m.Jcc(condE, prefixIsBuilder)
+	m.LoadU32(r0, r4, e.offStrByteLen)
+	m.LoadU32(r1, r5, e.offStrByteLen)
+	m.MovRR(r3, r0)
+	m.Op(aluAdd, r3, r1, true)
+	prefixPair := m.NewLabel()
+	m.OpImm(aluCmp, r3, int32(e.ropeThreshold), true)
+	m.Jcc(condB, prefixPair)
+	m.OpImm(aluCmp, r0, int32(e.strTailLongest), true)
+	m.Jcc(condBE, e.bailAdd)
+	m.Bind(prefixPair)
+	m.MovImm(r11, 1) // usePairMemo = 1
 	m.Jmp(strPairCheck)
+
+	// s has StrFlagBuilding | StrFlagPrefix.
+	m.Bind(prefixIsBuilder)
+	prefixPNonEmpty := m.NewLabel()
+	m.LoadU32(r0, r4, e.offStrLength)
+	m.Op(aluTest, r0, r0, false)
+	m.Jcc(condNE, prefixPNonEmpty)
+	e.emitStoreKeepResult(r10)
+	m.Jmp(e.finishReturn)
+	m.Bind(prefixPNonEmpty)
+
+	// Length limit check.
+	m.LoadU32(r1, r5, e.offStrLength)
+	m.Op(aluAdd, r0, r1, true)
+	m.MovImm(r3, e.maxStringLength-64)
+	m.Op(aluCmp, r0, r3, true)
+	m.Jcc(condA, e.bailAdd)
+
+	// Resolve head hPtr into r8: sPtr if KindExternString, else sPtr.Left.
+	prefixNotFlat := m.NewLabel()
+	prefixHaveHead := m.NewLabel()
+	m.LoadU8(r3, r5, e.offStrKind)
+	m.OpImm(aluCmp, r3, int32(heap.KindExternString), false)
+	m.Jcc(condNE, prefixNotFlat)
+	m.MovRR(r8, r5)
+	m.Jmp(prefixHaveHead)
+
+	m.Bind(prefixNotFlat)
+	m.OpImm(aluCmp, r3, int32(heap.KindConsString), false)
+	m.Jcc(condNE, e.bailAdd)
+	m.LoadU32(r8, r5, e.offConsLeft)
+	e.emitDerefRef(r8, r8, r2)
+	m.LoadU8(r3, r8, e.offStrKind)
+	m.OpImm(aluCmp, r3, int32(heap.KindExternString), false)
+	m.Jcc(condNE, e.bailAdd)
+
+	m.Bind(prefixHaveHead)
+	// Headroom check: p.ByteLen <= h.Aux32.
+	m.LoadU32(r0, r4, e.offStrByteLen)
+	m.LoadU32(r3, r8, e.offStrAux32)
+	m.Op(aluCmp, r0, r3, true)
+	m.Jcc(condA, e.bailAdd)
+
+	// Fast path: FlatASCIIString prepended onto an ASCII prefix head needs
+	// no surrogate check, no Aux16 updates, and no scratch subroutine calls.
+	prefixGeneral := m.NewLabel()
+	m.LoadU8(r3, r4, e.offStrKind)
+	m.OpImm(aluCmp, r3, int32(heap.KindFlatASCIIString), false)
+	m.Jcc(condNE, prefixGeneral)
+	m.LoadU16(r3, r8, e.offStrAux16)
+	m.OpImm(aluTest, r3, int32(heap.StrFlagASCII), false)
+	m.Jcc(condE, prefixGeneral)
+
+	// Decrement h.Aux32 and h.DataPtr by p.ByteLen (r0 >= 1).
+	m.LoadU32(r3, r8, e.offStrAux32)
+	m.Op(aluSub, r3, r0, false)
+	m.Store32(r8, e.offStrAux32, r3)
+	m.Load(r3, r8, e.offExternData)
+	m.Op(aluSub, r3, r0, true)
+	m.Store(r8, e.offExternData, r3)
+
+	// Inline copy r0 bytes from r1 (pPtr+StringHdrSize) to r3 (new h.DataPtr).
+	m.Lea(r1, r4, heap.StringHdrSize)
+	m.MovRR(r7, r0)
+	preAsciiMulti := m.NewLabel()
+	preAsciiCopied := m.NewLabel()
+	m.OpImm(aluCmp, r7, 1, true)
+	m.Jcc(condNE, preAsciiMulti)
+	m.LoadU8(r2, r1, 0)
+	m.Store8(r3, 0, r2)
+	m.Jmp(preAsciiCopied)
+
+	m.Bind(preAsciiMulti)
+	preLt8 := m.NewLabel()
+	preLt4 := m.NewLabel()
+	m.OpImm(aluCmp, r7, 8, true)
+	m.Jcc(condB, preLt8)
+	preLp8 := m.NewLabel()
+	preTl8 := m.NewLabel()
+	m.Bind(preLp8)
+	m.OpImm(aluCmp, r7, 8, true)
+	m.Jcc(condBE, preTl8)
+	m.Load(r2, r1, 0)
+	m.Store(r3, 0, r2)
+	m.OpImm(aluAdd, r3, 8, true)
+	m.OpImm(aluAdd, r1, 8, true)
+	m.OpImm(aluSub, r7, 8, true)
+	m.Jmp(preLp8)
+	m.Bind(preTl8)
+	m.Op(aluAdd, r1, r7, true)
+	m.Op(aluAdd, r3, r7, true)
+	m.Load(r2, r1, -8)
+	m.Store(r3, -8, r2)
+	m.Jmp(preAsciiCopied)
+
+	m.Bind(preLt8)
+	m.OpImm(aluCmp, r7, 4, true)
+	m.Jcc(condB, preLt4)
+	m.LoadU32(r2, r1, 0)
+	m.Store32(r3, 0, r2)
+	m.Op(aluAdd, r1, r7, true)
+	m.Op(aluAdd, r3, r7, true)
+	m.LoadU32(r2, r1, -4)
+	m.Store32(r3, -4, r2)
+	m.Jmp(preAsciiCopied)
+
+	m.Bind(preLt4)
+	m.LoadU16(r2, r1, 0)
+	m.Store16(r3, 0, r2)
+	m.Op(aluAdd, r1, r7, true)
+	m.Op(aluAdd, r3, r7, true)
+	m.LoadU16(r2, r1, -2)
+	m.Store16(r3, -2, r2)
+
+	m.Bind(preAsciiCopied)
+	// Update h.ByteLen and h.Length (and s if rope prefix builder).
+	m.LoadU32(r2, r8, e.offStrByteLen)
+	m.Op(aluAdd, r2, r0, false)
+	m.Store32(r8, e.offStrByteLen, r2)
+	m.LoadU32(r2, r8, e.offStrLength)
+	m.Op(aluAdd, r2, r0, false)
+	m.Store32(r8, e.offStrLength, r2)
+	preAsciiDone := m.NewLabel()
+	m.Op(aluCmp, r5, r8, true)
+	m.Jcc(condE, preAsciiDone)
+	m.LoadU32(r2, r5, e.offStrByteLen)
+	m.Op(aluAdd, r2, r0, false)
+	m.Store32(r5, e.offStrByteLen, r2)
+	m.LoadU32(r2, r5, e.offStrLength)
+	m.Op(aluAdd, r2, r0, false)
+	m.Store32(r5, e.offStrLength, r2)
+	m.Bind(preAsciiDone)
+	e.emitStoreKeepResult(r10)
+	m.Jmp(e.finishReturn)
+
+	// General prefix path: UTF-8/Slice/Extern p or non-ASCII head.
+	// r4=pPtr, r5=sPtr, r8=hPtr, r0=pByteLen, r2=cageBase.
+	m.Bind(prefixGeneral)
+	m.OpImm(aluCmp, r0, int32(e.strTailLongest), true)
+	m.Jcc(condA, e.bailAdd)
+	preNoSurr := m.NewLabel()
+	m.LoadU16(r3, r4, e.offStrAux16)
+	m.OpImm(aluTest, r3, int32(heap.StrFlagEndsHigh), false)
+	m.Jcc(condE, preNoSurr)
+	m.LoadU16(r3, r8, e.offStrAux16)
+	m.OpImm(aluTest, r3, int32(heap.StrFlagStartsLow), false)
+	m.Jcc(condNE, e.bailAdd)
+	m.Bind(preNoSurr)
+
+	m.MovRR(r7, r5)  // r7 = sPtr
+	m.MovRR(r9, r8)  // r9 = hPtr
+	m.MovRR(r10, r4) // r10 = pPtr
+	m.MovRR(r3, r4)  // r3 = pPtr; r2 = cageBase
+	preDataBack := m.NewLabel()
+	m.LeaLabel(r8, preDataBack)
+	m.Jmp(e.strDataSub)
+	m.Bind(preDataBack)
+	m.Op(aluTest, r2, r2, false)
+	m.Jcc(condNE, e.bailAdd)
+	// r5 = pData, r7 = sPtr, r9 = hPtr, r10 = pPtr.
+	m.LoadU32(r6, r10, e.offStrByteLen)
+	m.LoadU32(r3, r9, e.offStrAux32)
+	m.Op(aluSub, r3, r6, false)
+	m.Store32(r9, e.offStrAux32, r3)
+	m.Load(r4, r9, e.offExternData)
+	m.Op(aluSub, r4, r6, true)
+	m.Store(r9, e.offExternData, r4)
+	preCopyBack := m.NewLabel()
+	m.LeaLabel(r8, preCopyBack)
+	m.Jmp(e.copyBytesSub)
+	m.Bind(preCopyBack)
+
+	m.LoadU32(r0, r10, e.offStrByteLen)
+	m.LoadU32(r1, r10, e.offStrLength)
+	m.LoadU16(r2, r10, e.offStrAux16)
+
+	m.LoadU32(r3, r9, e.offStrByteLen)
+	m.Op(aluAdd, r3, r0, false)
+	m.Store32(r9, e.offStrByteLen, r3)
+	m.LoadU32(r3, r9, e.offStrLength)
+	m.Op(aluAdd, r3, r1, false)
+	m.Store32(r9, e.offStrLength, r3)
+	m.LoadU16(r3, r9, e.offStrAux16)
+	m.MovRR(r4, r3)
+	m.OpImm(aluAnd, r4, prefixKeepFlags, false)
+	m.Op(aluAnd, r3, r2, false)
+	m.OpImm(aluAnd, r3, flagASCII, false)
+	m.Op(aluOr, r4, r3, false)
+	m.MovRR(r3, r2)
+	m.OpImm(aluAnd, r3, flagStartsLow, false)
+	m.Op(aluOr, r4, r3, false)
+	m.Store16(r9, e.offStrAux16, r4)
+
+	preGenDone := m.NewLabel()
+	m.Op(aluCmp, r7, r9, true)
+	m.Jcc(condE, preGenDone)
+	m.LoadU32(r3, r7, e.offStrByteLen)
+	m.Op(aluAdd, r3, r0, false)
+	m.Store32(r7, e.offStrByteLen, r3)
+	m.LoadU32(r3, r7, e.offStrLength)
+	m.Op(aluAdd, r3, r1, false)
+	m.Store32(r7, e.offStrLength, r3)
+	m.LoadU16(r3, r7, e.offStrAux16)
+	m.MovRR(r4, r3)
+	m.OpImm(aluAnd, r4, prefixKeepFlags, false)
+	m.Op(aluAnd, r3, r2, false)
+	m.OpImm(aluAnd, r3, flagASCII, false)
+	m.Op(aluOr, r4, r3, false)
+	m.MovRR(r3, r2)
+	m.OpImm(aluAnd, r3, flagStartsLow, false)
+	m.Op(aluOr, r4, r3, false)
+	m.Store16(r7, e.offStrAux16, r4)
+
+	m.Bind(preGenDone)
+	m.Load(r2, rS, e.offSsSaveCtx)
+	m.LoadU32(r10, r2, e.offCtxGoArgs+16+e.offGoArgNum)
+	e.emitStoreKeepResult(r10)
+	m.Jmp(e.finishReturn)
 
 	// =========================================================================
 	// Path 2: GoOpOwned — strAppend(a, b) == r.concat(a, b)

@@ -32,7 +32,7 @@ var (
 	heapKindFlatASCII, heapKindFlatUTF8, heapKindConsString       uint8
 	heapKindThinString, heapKindExternString, heapKindSliceString uint8
 	heapFlatUTF8DataOffset, heapStringHdrSize                     int32
-	strFlagASCII                                                  uint16
+	strFlagASCII, strFlagBuilding                                 uint16
 
 	KindUndefined, KindNull, KindBool, KindString, KindSymbol, KindObject, KindBigInt Kind
 )
@@ -159,6 +159,7 @@ func loadConsts() {
 	heapFlatUTF8DataOffset = int32(k("heapFlatUTF8DataOffset"))
 	heapStringHdrSize = int32(k("heapStringHdrSize"))
 	strFlagASCII = uint16(k("strFlagASCII"))
+	strFlagBuilding = uint16(k("strFlagBuilding"))
 	for _, c := range []struct {
 		p    *Kind
 		name string

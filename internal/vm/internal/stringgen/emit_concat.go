@@ -166,6 +166,7 @@ type emitter struct {
 	goOpPrefix        uint64
 	maxStringLength   uint64
 	ropeThreshold     uint64
+	strTailLongest    uint64
 	longJoinPart      uint64
 	concatMemoSlots   uint64
 	concatMemoJudged  uint64
@@ -343,6 +344,7 @@ func newEmitter(arch string, l *Layout) (*emitter, error) {
 	e.goOpPrefix = r.konst("goOpPrefix")
 	e.maxStringLength = r.konst("maxStringLength")
 	e.ropeThreshold = r.konst("ropeThreshold")
+	e.strTailLongest = r.konst("strTailLongest")
 	e.longJoinPart = r.konst("longJoinPart")
 	e.concatMemoSlots = r.konst("concatMemoSlots")
 	e.concatMemoJudged = r.konst("concatMemoJudged")
