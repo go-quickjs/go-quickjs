@@ -665,6 +665,28 @@ func goCall(ctx *abi.Context) uintptr {
 	return ctx.GoResume
 }
 
+// stackRoom is where native code asks for more of the VM's stack (entry_*.s),
+// and stackRoomAddr its address.
+func stackRoom()
+func stackRoomAddr() uintptr
+
+// StackRoom is where native code jumps to ask for more of the VM's stack
+// (abi.Encoding's StackRoom).
+func StackRoom() uint64 { return uint64(stackRoomAddr()) }
+
+// HostRoom has the VM's stack hold slots up to end for native code's calls, the
+// VM's as HostCall is, and reports whether it does. It runs nothing and reads
+// nothing of what the code has in registers, a loop's count among it.
+var HostRoom func(ctx *abi.Context, end uint64) bool
+
+// stackRoomGo is what stackRoom calls: it returns where the code goes on.
+func stackRoomGo(ctx *abi.Context, end uint64, again uintptr) uintptr {
+	if HostRoom != nil && HostRoom(ctx, end) {
+		return again
+	}
+	return ctx.ExitBack
+}
+
 // WeakPool is a weak pointer to p, which a list of pools keeps (the VM's
 // arrayRooms) without keeping the pools or their code. It is made here,
 // past the layout lock's anchor ExpandGoCall, so that its instantiation

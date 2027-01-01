@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 )
@@ -43,6 +44,21 @@ func needSync(t *testing.T) {
 	if !syncsFetch {
 		t.Skip("code waits for no synchronization on this architecture; the quickjs_verify tag has it do so")
 	}
+}
+
+// allRan gives a its range, every page of it as if it had held code.
+func allRan(t *testing.T, a *Arena) {
+	t.Helper()
+	r, err := a.grow(chunkBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writeWindows && !r.ran.all {
+		if err := makeExecutable(r.mem); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.ran.all = true
 }
 
 // panicOf is what f panics with, "" for nothing.
@@ -89,10 +105,7 @@ func TestFetchSyncLeftOut(t *testing.T) {
 				a = NewReusingArena()
 			}
 			// Every page of the arena's as if it had held code.
-			if _, err := a.grow(chunkBytes); err != nil {
-				t.Fatal(err)
-			}
-			a.mem.rangesOf()[0].ran.all = true
+			allRan(t, a)
 			fetchSyncs.mu.Lock()
 			at, publish := c.place(a)
 			got := panicOf(publish)
@@ -179,10 +192,7 @@ func TestFetchSyncFails(t *testing.T) {
 	t.Parallel()
 	needSync(t)
 	a := NewArena()
-	if _, err := a.grow(chunkBytes); err != nil {
-		t.Fatal(err)
-	}
-	a.mem.rangesOf()[0].ran.all = true
+	allRan(t, a)
 	refused := errors.New("refused")
 	a.mem.fault = func(call sysCall, _ []byte) error {
 		if call == sysSyncFetch {
@@ -245,17 +255,6 @@ func TestFreshPages(t *testing.T) {
 		t.Logf("%s", out)
 		return
 	}
-	if writeWindows {
-		// Every page of the arena's is executable from its making.
-		f, err := NewArena().place(storeConst(1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if f.at == 0 {
-			t.Fatal("code in memory executable from its making waits for no synchronization")
-		}
-		return
-	}
 	code := storeConst(1)
 	if checksFetch {
 		// The record the checking builds keep finds each of the mistakes a
@@ -270,10 +269,21 @@ func TestFreshPages(t *testing.T) {
 		if got := panicOf(func() { wrong.place(code) }); !strings.Contains(got, "made executable 2 times") {
 			t.Fatalf("code in a page that ran before, placed as fresh: panic %q", got)
 		}
+		wrong.mem.wrong = 0
+		if writeWindows {
+			// Its page filled, so that the batch is on the next.
+			if _, err := wrong.place(make([]byte, os.Getpagesize()-2*codeAlign)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		wrong.mem.wrong = wrongOrder
 		if got := panicOf(func() { wrong.placeApart([][]byte{code}) }); !strings.Contains(got, "were flushed before it was sealed") {
 			t.Fatalf("code sealed before its flush: panic %q", got)
 		}
+	}
+	if writeWindows {
+		freshInWindows(t)
+		return
 	}
 	// The arena's goroutine is held before it makes a spare, so that the
 	// chunk given back below is one, and not a third.
@@ -383,4 +393,242 @@ func TestFreshPages(t *testing.T) {
 		a.ReleaseEmpty()
 	}
 	t.Logf("the addresses given back came again: %v", same)
+}
+
+// freshInWindows is TestFreshPages where code is written in a thread's
+// window: a page is executable once code in it was sealed, for good, code in
+// one that is waits, and code goes on the next page where that leaves little
+// of the page before it.
+func freshInWindows(t *testing.T) {
+	page := os.Getpagesize()
+	run := func(what string, a *Arena, fresh bool, codes ...[]byte) [][]byte {
+		t.Helper()
+		var f flushed[[][]byte]
+		var err error
+		if len(codes) > 1 {
+			f, err = a.placeApart(codes)
+		} else {
+			var one flushed[[]byte]
+			one, err = a.place(codes[0])
+			f = flushed[[][]byte]{[][]byte{one.code}, one.at}
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if (f.at == 0) != fresh {
+			t.Fatalf("%s: waits for synchronization %d, fresh is to be %v", what, f.at, fresh)
+		}
+		if err := a.synchronize(f.at, f.code...); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range f.run() {
+			var out uint64
+			enterRaw(&c[0], unsafe.Pointer(&out))
+			if out != 7 {
+				t.Fatalf("%s: code %d stored %d", what, i, out)
+			}
+		}
+		return f.code
+	}
+	// code is n bytes that store 7.
+	code := func(n int) []byte { return append(storeConst(7), make([]byte, n-len(storeConst(7)))...) }
+	at := func(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }
+
+	// A range the system makes no page executable in later is mapped so
+	// whole, and everything waits.
+	refused := NewArena()
+	refused.mem.fault = func(call sysCall, _ []byte) error {
+		if call == sysExecutable {
+			return errors.New("refused")
+		}
+		return nil
+	}
+	run("the first code where pages cannot be made executable", refused, false, code(64))
+	run("a long one", refused, false, code(3*page))
+	run("a batch", refused, false, code(page), code(64))
+	if !refused.mem.rangesOf()[0].ran.all {
+		t.Fatal("a range mapped executable is not counted as run")
+	}
+
+	for _, reuse := range []bool{false, true} {
+		a := NewArena()
+		if reuse {
+			a = NewReusingArena()
+		}
+		var held [][]byte
+		var first uintptr
+		// put places codes, off bytes past the first code, or, with none given,
+		// anywhere.
+		put := func(what string, fresh bool, off int, codes ...[]byte) {
+			t.Helper()
+			got := run(what, a, fresh, codes...)
+			if held = append(held, got...); first == 0 {
+				first = at(got[0])
+			}
+			if b := at(got[0]); off >= 0 && b != first+uintptr(off) {
+				t.Fatalf("%s at %#x, want %d past %#x", what, b, off, first)
+			}
+		}
+		put("the first code", true, 0, code(64))
+		put("a second", false, 64, code(64))
+		put("a long one", false, 128, code(8*page))
+		// Three pages of the ten may go unused, less what they have.
+		put("a small one after it", true, 9*page, code(64))
+		put("a batch", true, 10*page, code(64), code(64))
+		if !reuse {
+			put("a small one with a quarter left unused", false, 10*page+128, code(64))
+			if left := a.open.left; left != 2*page-128-64 {
+				t.Fatalf("%d bytes left unused", left)
+			}
+		} else {
+			put("a small one in what was left unused", false, 8*page+128, code(64))
+		}
+
+		// A page the system refuses to make executable holds no code, and
+		// is asked for again.
+		refuse := true
+		a.mem.fault = func(call sysCall, _ []byte) error {
+			if call == sysExecutable && refuse {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		if _, err := a.place(code(2 * page)); err == nil {
+			t.Fatal("placed in pages the system does not make executable")
+		}
+		refuse = false
+		put("the same once it does", false, -1, code(2*page))
+
+		// A chunk given back is not a spare: the next is one that never ran.
+		for _, c := range held {
+			if err := a.release(c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := a.Chunks(); n != 0 {
+			t.Fatalf("%d chunks left", n)
+		}
+		held = nil
+		put("code after every chunk was given back", true, -1, code(64))
+		if err := a.release(held[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Once a range that held code is given back, the addresses of the next
+	// may be its, and all its code waits.
+	a := NewArena()
+	c := run("code in an arena to be closed", a, true, code(64))
+	if err := a.release(c[0]); err != nil {
+		t.Fatal(err)
+	}
+	for a.ReleaseEmpty(); a.Ranges() != 0; a.ReleaseEmpty() {
+		runtime.Gosched()
+	}
+	b := NewArena()
+	run("code in another arena after a range was given back", b, false, code(64))
+	run("a long one there", b, false, code(3*page))
+}
+
+// TestRunWhileWritten has threads run code in a page as soon as it is placed
+// there, and while more is placed beside it: the first access of a page made
+// executable since it was mapped is the placing's own (enterPages). Without
+// that, macOS fails an access of theirs with a bus error, which ends the
+// process.
+func TestRunWhileWritten(t *testing.T) {
+	t.Parallel()
+	if !writeWindows {
+		t.Skip("no code is placed in a page while code in it runs")
+	}
+	pages := 2000
+	if testing.Short() {
+		pages = 500
+	}
+	for _, c := range []struct {
+		name string
+		make func(t *testing.T) *Arena
+	}{
+		{"a runtime's arena", func(*testing.T) *Arena { return NewArena() }},
+		{"a module's arena", func(*testing.T) *Arena { return NewReusingArena() }},
+		{"a range whose addresses ran", func(t *testing.T) *Arena { a := NewArena(); allRan(t, a); return a }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			runWhileWritten(t, c.make(t), pages)
+		})
+	}
+}
+
+// runWhileWritten is TestRunWhileWritten in a, over as many pages.
+func runWhileWritten(t *testing.T, a *Arena, pages int) {
+	page := os.Getpagesize()
+	var cur atomic.Pointer[byte]
+	var stop atomic.Bool
+	var runs atomic.Int64
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			var out uint64
+			for !stop.Load() {
+				p := cur.Load()
+				if p == nil {
+					continue
+				}
+				for range 200 {
+					enterRaw(p, unsafe.Pointer(&out))
+				}
+				if out != 7 {
+					t.Errorf("stored %d", out)
+				}
+				runs.Add(1)
+			}
+		})
+	}
+	code := storeConst(7)
+	for range pages {
+		// On a page of its own, since the code before filled its page.
+		c, err := a.placeApart([][]byte{code, make([]byte, page-4096-codeAlign)})
+		if err == nil {
+			err = a.synchronize(c.at, c.code...)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur.Store(&c.run()[0][0])
+		for n := runs.Load(); runs.Load() < n+4; {
+		}
+		// As if as much was left unused as may be: the rest of the page.
+		a.open.left = 1 << 30
+		if _, err := placeRun(a, append(storeConst(6), make([]byte, 4096-codeAlign)...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+}
+
+// TestLeavesRest checks how much an arena leaves unused for its code to wait
+// for no thread.
+func TestLeavesRest(t *testing.T) {
+	t.Parallel()
+	page := os.Getpagesize()
+	a := &Arena{}
+	for _, c := range []struct {
+		used, left, free, rest int
+		want                   bool
+	}{
+		{0, 0, 0, 64, false},
+		{page, 0, 0, page / restShare, true},
+		{page, 0, 0, page/restShare + 64, false},
+		{page - 64, 0, 0, page / restShare, true},
+		{8 * page, page, 0, page, true},
+		{8 * page, page, 64, page, false},
+		{8 * page, page + 64, 0, page, false},
+	} {
+		// In two chunks, the first a page's.
+		a.chunks = []*chunk{{used: min(c.used, page)}, {used: max(c.used-page, 0), left: c.left, free: []span{{0, c.free}}}}
+		if got := a.leavesRest(c.rest); got != c.want {
+			t.Errorf("%d bytes used, %d left and %d free: %d more left %v, want %v", c.used, c.left, c.free, c.rest, got, c.want)
+		}
+	}
 }

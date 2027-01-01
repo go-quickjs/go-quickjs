@@ -65,6 +65,9 @@ type chunk struct {
 	mem  []byte
 	used int // bytes handed out, from the start
 	live int // bytes still owned
+	// left is the bytes left unused at the ends of pages, for the code after
+	// them to begin on pages that never ran (placeFrom), below used.
+	left int
 	// reserved counts the reservations in the chunk not yet placed or
 	// cancelled (ReserveApart), code being made in it: it is not unmapped
 	// while one is.
@@ -304,6 +307,7 @@ func (a *Arena) place(instructions []byte) (flushed[[]byte], error) {
 		}
 		return none, err
 	}
+	c.left += start - c.used
 	c.used = start + n
 	c.live += len(code)
 	a.ownPages(c, start+shift, len(code), 1)
@@ -314,21 +318,21 @@ func (a *Arena) place(instructions []byte) (flushed[[]byte], error) {
 // that hold no code placed before them: a batch's first code starts in the
 // first page past everything placed in the chunk code is packed into, or in a
 // new chunk, as far into it as apartPad says, and the batch's later codes
-// follow it; code longer than a
-// chunk has one of its own, as place gives it. Where code is written in a
-// thread's window (writeWindows), which leaves every page executable for the
-// other threads, the batch starts right after the code before it. Code of
-// the arena may run on other threads meanwhile, since writing the batch
-// takes none of it from them. Code placed later never shares those pages
-// while they are written, the arena being locked; place may later share the
-// batch's last page, under its own rule.
+// follow it; code longer than a chunk has one of its own, as place gives it.
+// Where code is written in a thread's window (writeWindows), which leaves
+// every page executable that was for the other threads, the batch starts
+// where place would have it. Code of the arena may run on other threads
+// meanwhile, since writing the batch takes none of it from them. Code placed
+// later never shares those pages while they are written, the arena being
+// locked; place may later share the batch's last page, under its own rule.
 //
 // The pages may have been executable before: a chunk may have held code
-// since released, and MAP_JIT memory is executable from its making. Then
-// the codes may not be fetched yet, nor any of them where one may not
-// (synchronize). The slices it returns are as place's; on an error none is placed. A reusing arena keeps the
-// space between its chunk's code and the batch's first page for later
-// code, and ignores FirstOffset and LineOffset, as its place does.
+// since released, and where the batch starts right after other code, its
+// first page does. Then the codes may not be fetched yet, nor any of them
+// where one may not (synchronize). The slices it returns are as place's; on
+// an error none is placed. A reusing arena keeps the space between its
+// chunk's code and the batch's first page for later code, and ignores
+// FirstOffset and LineOffset, as its place does.
 func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
 	var none flushed[[][]byte]
 	for _, instructions := range list {
@@ -349,25 +353,27 @@ func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
 	page := os.Getpagesize()
 	// A segment is the run of the batch's codes in one chunk, written
 	// through its pages at once: from used, what the chunk had handed out
-	// before it, which a failed batch gives back.
+	// before it, which a failed batch gives back, with what was left unused.
 	type segment struct {
 		c        *chunk
 		from, to int
 		first    int
 		used     int
+		left     int
 		pages    []byte
 		sealed   bool
 	}
 	var segs []segment
-	// apart is where a batch may begin past a chunk's code at used: the
-	// next page, which no thread runs code in -- or, where code is written
-	// in a thread's window (writeWindows), which makes no page unexecutable
-	// for the other threads, right after it.
-	apart := func(used int) int {
+	// apart is where a batch may begin past c's code: the next page, which
+	// no thread runs code in -- or, where code is written in a thread's
+	// window (writeWindows), which makes no page unexecutable for the other
+	// threads, right after it, unless it goes without a wait on the next
+	// (placeFrom).
+	apart := func(c *chunk) int {
 		if writeWindows {
-			return used
+			return a.placeFrom(c, c.used)
 		}
-		return alignUp(used, page)
+		return alignUp(c.used, page)
 	}
 	out := make([][]byte, len(list))
 	// undo gives the batch's space back. Each chunk hands out from where it
@@ -396,7 +402,7 @@ func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
 				sealed = append(sealed, s.c)
 				continue
 			}
-			s.c.used = s.used
+			s.c.used, s.c.left = s.used, s.left
 		}
 		var errs []error
 		for k, s := range segs {
@@ -414,11 +420,14 @@ func (a *Arena) placeApart(list [][]byte) (flushed[[][]byte], error) {
 		if k := len(segs); k > 0 && !segs[k-1].c.own && segs[k-1].c.used+n <= len(segs[k-1].c.mem) {
 			c = segs[k-1].c
 			start = c.used
-		} else if o := a.open; o != nil && apart(o.used)+a.apartPad(n, len(o.mem)-apart(o.used))+n <= len(o.mem) {
+		} else if o := a.open; o != nil && apart(o)+a.apartPad(n, len(o.mem)-apart(o))+n <= len(o.mem) {
 			c = o
-			start = apart(c.used)
+			start = apart(c)
 			start += a.apartPad(n, len(c.mem)-start)
-			segs = append(segs, segment{c: c, from: start, first: i, used: c.used})
+			segs = append(segs, segment{c: c, from: start, first: i, used: c.used, left: c.left})
+			if !a.reuse {
+				c.left += start - c.used
+			}
 		} else {
 			mem, err := a.takeChunks(alignUp(n, chunkBytes))
 			if err != nil {

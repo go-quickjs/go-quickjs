@@ -1,7 +1,6 @@
 package mir
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 
@@ -111,12 +110,19 @@ const (
 	wayStore
 )
 
+// The parts of an event as a number: its place, its kind, 3 bits, and its index.
+const (
+	wayPosShift  = 32
+	wayKindShift = 29
+)
+
 // wayBlock is a stretch of code that is entered at its start alone: its events,
 // where it goes, and whether it is a way in from outside.
 type wayBlock struct {
 	from, to int
 	succs    []int32
 	in       bool
+	falls    bool // it goes on to the next
 }
 
 // checkWays checks the slots and panics with the first that is not stored to.
@@ -125,31 +131,38 @@ func (c *core) checkWays() {
 	if c.spills == 0 {
 		return
 	}
-	var es []wayEvent
+	// In the order of their places, those of one place in that of their kinds,
+	// and of one kind as they were noted: each a number, which sorts sooner.
+	at64 := make([]uint64, 0, len(w.in)+len(w.binds)+len(w.slots)+len(w.jumps)+len(w.ends))
+	note := func(pos int32, kind uint8, i int) {
+		at64 = append(at64, uint64(uint32(pos))<<wayPosShift|uint64(kind)<<wayKindShift|uint64(i))
+	}
 	for i, p := range w.in {
-		es = append(es, wayEvent{p, wayIn, int32(i)})
+		note(p, wayIn, i)
 	}
 	last := int32(0)
 	for i, b := range w.binds {
-		es = append(es, wayEvent{b.pos, wayLabel, int32(i)})
+		note(b.pos, wayLabel, i)
 		last = max(last, b.label)
 	}
 	for i, s := range w.slots {
 		if s.load {
-			es = append(es, wayEvent{s.pos, wayLoad, int32(i)})
+			note(s.pos, wayLoad, i)
 		} else {
-			es = append(es, wayEvent{s.pos, wayStore, int32(i)})
+			note(s.pos, wayStore, i)
 		}
 	}
 	for i, j := range w.jumps {
-		es = append(es, wayEvent{j.pos, wayGo, int32(i)})
+		note(j.pos, wayGo, i)
 	}
 	for i, p := range w.ends {
-		es = append(es, wayEvent{p, wayEnd, int32(i)})
+		note(p, wayEnd, i)
 	}
-	slices.SortStableFunc(es, func(a, b wayEvent) int {
-		return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.kind, b.kind))
-	})
+	slices.Sort(at64)
+	es := make([]wayEvent, len(at64))
+	for i, x := range at64 {
+		es[i] = wayEvent{int32(x >> wayPosShift), uint8(x >> wayKindShift & 7), int32(x & (1<<wayKindShift - 1))}
+	}
 	// The blocks: one begins at a label, at a way in, and past a jump.
 	also := make(map[int32][]int32)
 	for _, a := range w.also {
@@ -161,10 +174,7 @@ func (c *core) checkWays() {
 	bs := []wayBlock{{in: true}}
 	begin := func(i int, falls bool) {
 		b := &bs[len(bs)-1]
-		b.to = i
-		if falls {
-			b.succs = append(b.succs, int32(len(bs)))
-		}
+		b.to, b.falls = i, falls
 		bs = append(bs, wayBlock{from: i})
 	}
 	goes := true  // the block being made goes on to the next
@@ -187,21 +197,26 @@ func (c *core) checkWays() {
 		}
 	}
 	bs[len(bs)-1].to = len(es)
+	// Where they go, one block's after another's: most go to one or two.
+	succs := make([]int32, 0, 2*len(bs))
 	for i := range bs {
-		b := &bs[i]
-		if b.from == b.to {
-			continue
+		b, from := &bs[i], len(succs)
+		if b.falls {
+			succs = append(succs, int32(i+1))
 		}
-		e := es[b.to-1]
-		if e.kind != wayGo {
-			continue
-		}
-		l := w.jumps[e.at].label
-		for _, l := range append([]int32{l}, also[l]...) {
-			if l <= last && at[l] != 0 {
-				b.succs = append(b.succs, at[l]-1)
+		if b.from != b.to && es[b.to-1].kind == wayGo {
+			to := func(l int32) {
+				if l <= last && at[l] != 0 {
+					succs = append(succs, at[l]-1)
+				}
+			}
+			l := w.jumps[es[b.to-1].at].label
+			to(l)
+			for _, l := range also[l] {
+				to(l)
 			}
 		}
+		b.succs = succs[from:len(succs):len(succs)]
 	}
 	words := (c.spills + 63) / 64
 	if len(bs)*words > waySteps {

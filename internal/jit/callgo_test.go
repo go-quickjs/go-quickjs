@@ -22,6 +22,7 @@ func init() {
 		}
 		return false
 	}
+	HostRoom = func(ctx *abi.Context, end uint64) bool { return (*(*func(uint64) bool)(ctx.Host))(end) }
 }
 
 // grow recurses n frames of 1 KiB each, to make the goroutine's stack grow
@@ -112,6 +113,64 @@ func TestNativeCallsGo(t *testing.T) {
 	}
 	if frames < 3 {
 		t.Fatalf("traceback of %d frames", frames)
+	}
+}
+
+// Native code that asks for more of the VM's stack goes on where it said, or in
+// the context's ExitBack where there is none, with every register as it was,
+// whatever the Go in between did: filled them, grew the goroutine's stack,
+// collected.
+func TestStackRoomKeepsRegisters(t *testing.T) {
+	// Serial: collects.
+	a := NewArena()
+	place := func(program func() ([]byte, error)) []byte {
+		code, err := program()
+		if err != nil {
+			t.Fatal(err)
+		}
+		placed, err := placeRun(a, code)
+		if err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { a.release(placed) })
+		return placed
+	}
+	room, junk := place(roomProgram), place(junkProgram)
+	for _, more := range []bool{true, false} {
+		asked := uint64(0)
+		host := func(end uint64) bool {
+			asked = end
+			grow(64)
+			runtime.Callers(1, make([]uintptr, 64))
+			runtime.GC()
+			enterNative(&junk[0], new(abi.Context))
+			return more
+		}
+		words := make([]uint64, 2*roomRegs)
+		for i := range roomRegs {
+			words[i] = uint64(i+1) * 0x0123_4567_89ab
+		}
+		ctx := new(abi.Context)
+		ctx.Host = unsafe.Pointer(&host)
+		ctx.GoArgs[0].Num = uint64(uintptr(unsafe.Pointer(&words[0])))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			enterNative(&room[0], ctx)
+		}()
+		<-done
+		if asked != 1000 || (ctx.Ret == 0) != more {
+			t.Errorf("slot %d asked for, want 1000; status %d with more %v", asked, ctx.Ret, more)
+		}
+		for i := range roomRegs {
+			want := words[i]
+			if runtime.GOARCH == "amd64" && i < 2 {
+				want = 0 // RAX and RCX, less what they held
+			}
+			if got := words[roomRegs+i]; got != want {
+				t.Errorf("more %v: register %d is %#x after, want %#x", more, i, got, want)
+			}
+		}
 	}
 }
 

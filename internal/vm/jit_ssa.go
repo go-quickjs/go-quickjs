@@ -105,6 +105,7 @@ var jitEncoding = abi.Encoding{
 	LinkTailRoutine:   jitLinkTailAddr(),
 	GoStubs:           jitGoStubs(),
 	StoreRef:          jit.StoreRef(),
+	StackRoom:         jit.StackRoom(),
 	CPU:               abi.HostCPU(),
 	ShapeKeys:         int32(unsafe.Offsetof(shape{}.keys)),
 	ShapeLen:          int32(unsafe.Offsetof(shape{}.n)),
@@ -2729,7 +2730,7 @@ type jitTarget struct {
 const jitNativeCallers = 8
 
 func init() {
-	jit.HostCall = jitHostCall
+	jit.HostCall, jit.HostRoom = jitHostCall, jitHostRoom
 	jitStackHighLowered = jitForgetHighSeen
 	jitReturnedToHost = jitReturned
 }
@@ -2784,7 +2785,7 @@ func jitHostCall(ctx *abi.Context) bool {
 				if r.gcYield.on && r.gcMarking() {
 					r.gcYieldNow()
 				}
-				return r.jitGoRefill(ctx)
+				return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
 			case ssa.GoAdd:
 				// String concatenation or BigInt addition: reads operands alone,
 				// makes no frames or views.
@@ -3117,7 +3118,8 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoConcat:
 		return r.jitGoConcat(ctx)
 	case ssa.GoRefill:
-		return r.jitGoRefill(ctx)
+		// The pool's address, a constant of the code's, which keeps it.
+		return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
 	case ssa.GoIterResult:
 		// A call of next's result object (mir's genNextCall), of the value
 		// and the done; its pool, the code's, filled again if it ran out.
@@ -6072,17 +6074,12 @@ type jitPoolSource struct {
 	realm *Realm
 }
 
-// jitGoRefill is a call of Go for more of what native code takes (ssa's
-// GoRefill): a pool's objects, its address, a constant of the code's, which
-// keeps it, the first operand; or, that nil, slots of the VM's stack up to
-// the second (mir's growingCall). It reports whether there are.
-func (r *Runtime) jitGoRefill(ctx *abi.Context) bool {
-	if pool := *(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)); pool != nil {
-		return r.jitRefillPool(pool)
-	}
+// jitHostRoom is jit.HostRoom: the stack grown for native code's call whose window
+// ends at slot end.
+func jitHostRoom(ctx *abi.Context, end uint64) bool {
+	r := (*Runtime)(ctx.Host)
 	// Up to the end native code checks, or it would ask again for ever.
-	end := ctx.GoArgs[1].Ref
-	return r.growStack(int(end)) && uint64(end) <= r.jitStackEnd()
+	return r.growStack(int(end)) && end <= r.jitStackEnd()
 }
 
 // jitRefillPool fills pool again, run out, with more objects (ssa's

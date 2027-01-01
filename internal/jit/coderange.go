@@ -166,9 +166,10 @@ func (a *Arena) grow(need int) (*codeRange, error) {
 	}
 	size := rangeFor(a.budget, need, reserved)
 	var mem []byte
+	var ran bool
 	var err error
 	for {
-		if mem, err = reserveCode(size); err == nil {
+		if mem, ran, err = a.mem.reserve(size); err == nil {
 			break
 		}
 		if size/2 < need {
@@ -178,10 +179,8 @@ func (a *Arena) grow(need int) (*codeRange, error) {
 	}
 	n := len(mem) / chunkBytes
 	r := &codeRange{mem: mem, base: uintptr(unsafe.Pointer(unsafe.SliceData(mem))), state: make([]uint8, n), live: make([]atomic.Uint32, n)}
-	// Read once the range is reserved: giveBack sets it before a range
-	// whose addresses this one could have is given back.
-	r.ran.all = syncsFetch && rangesRan.Load()
-	if r.ran.all {
+	r.ran.all = ran
+	if ran {
 		// All its code waits for the threads.
 		fetchSyncReady()
 	}
@@ -256,8 +255,8 @@ func (m *arenaMem) giveBack() {
 // writable, in one of the arena's ranges: a spare where n is a chunk's
 // and the arena has one, else the first run of free chunks long enough,
 // in a range reserved for it where none has one; but not chunks that ran
-// code while others are free and the system is not ready to synchronize the
-// threads (avoids). a.mem.mu is held.
+// code while others are free and code had better not wait for the threads
+// (avoids). a.mem.mu is held.
 func (a *Arena) takeChunks(n int) ([]byte, error) {
 	a.mem.drain = false
 	k := n / chunkBytes
@@ -362,7 +361,7 @@ func (a *Arena) giveChunks(mem []byte) error {
 		r.live[i].Store(0)
 	}
 	m := a.mem
-	if k == 1 && prefaults && len(m.spares) < spareChunks {
+	if k == 1 && prefaults && len(m.spares) < spareChunks && !m.outrun(r, mem) {
 		if err := m.readySpare(mem); err == nil {
 			r.state[at] = chunkSpare
 			m.spares = append(m.spares, chunkRef{r, at})
@@ -382,6 +381,18 @@ func (a *Arena) giveChunks(mem []byte) error {
 		r.state[i] = chunkFree
 	}
 	return nil
+}
+
+// outrun says a chunk given back is no spare: it ran code, and where code is
+// written in a thread's window, the spares are made of chunks that never did
+// while there are any, in which code waits for no thread (fetchsync.go).
+// m.mu is held.
+func (m *arenaMem) outrun(r *codeRange, mem []byte) bool {
+	if !writeWindows || r.neverRan(mem) {
+		return false
+	}
+	fresh, _ := m.freshRun(1)
+	return fresh != nil
 }
 
 // Prefill has the arena's goroutine make its spare chunks ahead of its
@@ -422,12 +433,21 @@ func (m *arenaMem) fill() {
 		m.mu.Lock()
 		c := chunkRef{i: -1}
 		if !m.released && !m.drain && len(m.spares) < spareChunks {
-			for _, r := range m.rangesOf() {
-				if i := r.freeRun(1); i >= 0 {
-					c = chunkRef{r, i}
-					r.state[i] = chunkFilling
-					break
+			if writeWindows {
+				// Code in a chunk that never ran waits for no thread.
+				c.r, c.i = m.freshRun(1)
+			}
+			if c.r == nil {
+				c.i = -1
+				for _, r := range m.rangesOf() {
+					if i := r.freeRun(1); i >= 0 {
+						c = chunkRef{r, i}
+						break
+					}
 				}
+			}
+			if c.i >= 0 {
+				c.r.state[c.i] = chunkFilling
 			}
 		}
 		if c.i < 0 {
@@ -592,7 +612,7 @@ func (m *arenaMem) readySpare(mem []byte) error {
 	}
 	trapFill(mem)
 	if writeWindows {
-		return m.protect(mem, true)
+		return m.shut(mem)
 	}
 	return nil
 }

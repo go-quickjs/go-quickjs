@@ -9,9 +9,8 @@ import (
 	"unsafe"
 )
 
-// syncsFetch is true: MAP_JIT memory is executable from its making, for
-// every thread that does not write it, so code in it always waits for the
-// threads to be synchronized (seal).
+// syncsFetch is true: code waits for the threads to be synchronized but
+// where its pages never were executable (seal).
 const syncsFetch = true
 
 func fetchSyncReady() bool { return true }

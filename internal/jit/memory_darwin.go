@@ -3,7 +3,10 @@
 package jit
 
 import (
+	"os"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -16,10 +19,20 @@ import (
 // that thread alone -- every other thread goes on executing the arena's
 // code meanwhile -- and pthread_jit_write_protect_np(1) closes, the
 // written range published to instruction fetch by sys_icache_invalidate.
-// A placing is a window and a flush, not an mprotect of its pages each
-// way, and the window is the thread's: the goroutine keeps its thread
-// (runtime.LockOSThread) while it is open, so that nothing else runs on
-// that thread then, and Go code never executes the arena's.
+// A placing in pages that hold code is a window and a flush, not an mprotect
+// of its pages each way, and the window is the thread's: the goroutine keeps
+// its thread (runtime.LockOSThread) while it is open, so that nothing else
+// runs on that thread then, and Go code never executes the arena's.
+//
+// A range is mapped readable and writable alone, and a page of it is made
+// executable, for good, as the first code in it is sealed: code in pages
+// that never were executable waits for no thread (fetchsync.go). XNU gives a
+// MAP_JIT mapping the right to be made so later, and never takes it back:
+// vm_map_protect lets memory mapped for a JIT be writable and executable at
+// once, and refuses any change of pages that are (osfmk/vm/vm_map.c). Apple
+// does not promise the first, so the process tries it once, on a page of its
+// own (executableLater); where that is refused, a range is mapped executable
+// whole, and all code in it waits (arenaMem's reserve).
 //
 // MAP_JIT needs no entitlement in a process without the hardened runtime,
 // which an unsigned or ad-hoc-signed binary is (Go's linker signs darwin
@@ -29,7 +42,7 @@ import (
 // refuses a hardened process, entitled or not (policy_darwin.go).
 
 // writeWindows says code is written in a thread's window (protectCode with
-// executable false opens it), pages as mapped included.
+// executable false opens it), and that pages once executable stay so.
 const writeWindows = true
 
 // chunkBytes is a megabyte: a placing rarely maps memory anew, each map a
@@ -38,11 +51,23 @@ const writeWindows = true
 const chunkBytes = 1 << 20
 
 // reserveCode maps size bytes as MAP_JIT memory for an arena's code range
-// (coderange.go), at once: a MAP_JIT mapping is readable, writable and
-// executable from its making, and its pages take memory only as they are
-// first written.
+// (coderange.go), at once, readable and writable, not yet executable
+// (makeExecutable). Its pages take memory only as they are first written.
 func reserveCode(size int) ([]byte, error) {
+	return unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_JIT)
+}
+
+// reserveExecutable maps size bytes as reserveCode does, executable too from
+// the start.
+func reserveExecutable(size int) ([]byte, error) {
 	return unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_JIT)
+}
+
+// makeExecutable makes pages reserveCode mapped, and that are not executable
+// yet, so. They stay writable, by a thread that opens its window. The system
+// refuses pages that are executable already.
+func makeExecutable(pages []byte) error {
+	return unix.Mprotect(pages, unix.PROT_READ|unix.PROT_WRITE|unix.PROT_EXEC)
 }
 
 // commitCode takes back a chunk's pages decommitted before (MADV_FREE_REUSE),
@@ -75,10 +100,40 @@ func undiscardCode(pages []byte) { _ = unix.Madvise(pages, unix.MADV_FREE_REUSE)
 // releaseCode gives a code range back.
 func releaseCode(mem []byte) error { return unix.Munmap(mem) }
 
+// enterPages has the system enter pages just made executable in the page
+// table as what they are now, by a write of a word of each, what it holds,
+// in the thread's open window. Until a page's first access since, it is there
+// as before, not executable, and the access's fault changes that. Where two
+// threads come at once, macOS 26.5.2 fails one, as if the page were not
+// executable: a bus error, in each of 60 processes of TestRunWhileWritten
+// without this, in none with it. So no thread knows of the page before.
+func enterPages(pages []byte) {
+	for at := 0; at < len(pages); at += os.Getpagesize() {
+		w := (*uint32)(unsafe.Pointer(&pages[at]))
+		atomic.StoreUint32(w, atomic.LoadUint32(w))
+	}
+}
+
+// executableLater says the system makes pages of MAP_JIT memory executable
+// that were not mapped so. It is tried once, and the page it is tried on is
+// kept, so that no range has its address after it was executable.
+var executableLater = sync.OnceValue(func() bool {
+	page, err := reserveCode(os.Getpagesize())
+	if err != nil {
+		return false
+	}
+	if makeExecutable(page) != nil {
+		_ = releaseCode(page)
+		return false
+	}
+	return true
+})
+
 // protectCode opens the calling thread's window onto the arena's code,
 // the goroutine kept on its thread until it closes it, or closes it.
 // pages are any of the arena's: the window is the thread's, for all of
-// them.
+// them that are executable; those that are not yet need none
+// (makeExecutable).
 func protectCode(pages []byte, executable bool) error {
 	if !executable {
 		runtime.LockOSThread()

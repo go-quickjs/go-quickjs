@@ -240,6 +240,7 @@ TestJITRegGoCallDepth 3
 TestJITRegLongFrameApart 3
 TestJITRehomeAtPolls 3
 TestJITRetriedLoopJudgedInRunsFromTheStart 3
+TestJITStackGrowsInPlace 3
 TestStrAppendRandom 3
 TestArrayRoomRandom 2
 TestAsmJITRecursionContexts 2

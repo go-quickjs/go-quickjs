@@ -714,7 +714,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	stubSnap := c.stubSavingUsed
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap || c.growingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),
@@ -2032,29 +2032,12 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.B(it.l2)
 	case a64ColdGrow:
 		c.a.Bind(it.l0)
-		again, fail := it.l1, it.l2
-		counts := c.budgetReg(c.budget) >= 0 || c2LoopOf(c.budget) >= 0
-		if counts {
-			// As amd64's: a loop's count is Go's over the call.
-			c.a.MovRR(a64C, it.r)
-			c.goLeave()
-			c.a.MovRR(a64B, a64C)
-			again, fail = c.a.NewLabel(), c.a.NewLabel()
-		} else if it.r != a64B {
+		if it.r != a64B {
 			c.a.MovRR(a64B, it.r)
 		}
-		c.a.Adr(a64A, again)
-		c.a.Adr(a64C, fail)
+		c.a.Adr(a64A, it.l1)
+		c.a.Adr(a64C, it.l2)
 		c.a.B(c.growing)
-		if counts {
-			c.a.Bind(again)
-			c.goBack(true)
-			c.a.B(it.l1)
-			c.setOut(true)
-			c.a.Bind(fail)
-			c.goBack(true)
-			c.a.B(it.l2)
-		}
 	case a64ColdToInt32:
 		zero, positive := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(it.l0)
@@ -12509,7 +12492,7 @@ func (c *a64Compiler) callGo(v *ssa.Value, op uint64, keep int) {
 // noRoom is amd64's: where the call under way goes that finds no room in the
 // VM's stack for what ends at slot end.
 func (c *a64Compiler) noRoom(end arm64.Reg, fail arm64.Label) arm64.Label {
-	if c.callV == nil || c.enc.CallGo == 0 {
+	if c.callV == nil || c.enc.StackRoom == 0 {
 		return fail
 	}
 	if !c.growingUsed {
@@ -12520,51 +12503,11 @@ func (c *a64Compiler) noRoom(end arm64.Reg, fail arm64.Label) arm64.Label {
 	return none
 }
 
-// growingCall is amd64's: Go asked for more of the VM's stack, up to slot B,
+// growingCall is amd64's: the VM asked for more of its stack, up to slot B,
 // the call made again at the address in A, or failing at that in C.
 func (c *a64Compiler) growingCall() {
-	vs := c.enc.ValueSize
-	c.frameOut()
-	gprs, fprs := c.usedRegs(c.gprs, false), c.usedRegs(c.fprs, true)
-	at, n := c.snapshotDisp(), int32(len(gprs)+len(fprs))
-	for i, r := range gprs {
-		c.a.Store(c.kvr(), at+int32(i)*vs, arm64.Reg(r))
-	}
-	for i, r := range fprs {
-		c.a.StoreF(c.kvr(), at+int32(len(gprs)+i)*vs, arm64.FReg(r))
-	}
-	c.a.Store(c.kvr(), at+n*vs, a64C)
-	c.a.Store(a64Ctx, abi.OffExitBack, a64A)
-	c.a.Store(a64Ctx, abi.OffGoArgs+goArgSize+goArgRef, a64B)
-	c.a.Store(a64Ctx, abi.OffGoArgs+goArgRef, arm64.ZR)
-	c.movImm(a64A, uint64(ssa.GoRefill))
-	c.a.Store(a64Ctx, abi.OffGoOp, a64A)
-	c.movImm(a64A, c.keepSlot(0))
-	c.a.Store(a64Ctx, abi.OffGoKeep, a64A)
-	c.a.Store(a64Ctx, abi.OffGoState, arm64.ZR)
-	c.a.Store(a64Ctx, abi.OffFrameMap, arm64.ZR)
-	back, failed := c.a.NewLabel(), c.a.NewLabel()
-	c.a.Adr(a64A, back)
-	c.a.Store(a64Ctx, abi.OffGoResume, a64A)
-	c.movImm(a64A, c.enc.CallGo)
-	c.a.Br(a64A)
-	c.a.Bind(back)
-	c.a.Load(a64Locals, a64Ctx, abi.OffLocals)
-	c.a.Load(a64Stack, a64Ctx, abi.OffStack)
-	c.a.Load(a64Cage, a64Ctx, abi.OffCageBase)
-	c.a.Load(a64C, c.kvr(), at+n*vs)
-	for i, r := range gprs {
-		c.a.Load(arm64.Reg(r), c.kvr(), at+int32(i)*vs)
-	}
-	for i, r := range fprs {
-		c.a.LoadF(arm64.FReg(r), c.kvr(), at+int32(len(gprs)+i)*vs)
-	}
-	c.clearWords(c.kvr(), at, n+1)
-	c.a.Load(a64B, a64Ctx, abi.OffGoStatus)
-	c.a.Load(a64A, a64Ctx, abi.OffExitBack)
-	c.a.Cbnz(a64B, failed, true)
-	c.a.Br(a64A)
-	c.a.Bind(failed)
+	c.a.Store(a64Ctx, abi.OffExitBack, a64C)
+	c.movImm(a64C, c.enc.StackRoom)
 	c.a.Br(a64C)
 }
 

@@ -4,6 +4,7 @@ package jit
 
 import (
 	"math"
+	"os"
 	"runtime"
 	"slices"
 	"testing"
@@ -87,8 +88,14 @@ func TestLongCodePlaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if d := uintptr(unsafe.Pointer(&next.code[0])) - uintptr(unsafe.Pointer(&small.code[0])); d != uintptr(small.Size()) {
-		t.Fatalf("the function after the long ones is %d bytes past the first, which takes %d", d, small.Size())
+	// Right after the first, or on the page after it, where that has it wait
+	// for no thread (leavesRest).
+	want := small.Size()
+	if writeWindows {
+		want = os.Getpagesize()
+	}
+	if d := int(uintptr(unsafe.Pointer(&next.code[0])) - uintptr(unsafe.Pointer(&small.code[0]))); d != want {
+		t.Fatalf("the function after the long ones is %d bytes past the first, want %d", d, want)
 	}
 	run(small, 1)
 	run(next, 2)

@@ -210,6 +210,7 @@ TestJITKeepCellsPerValue 9
 TestJITLoopOfDeadCallback 9
 TestJITLooseLayoutsLearned 9
 TestJITRegExpGlueReplaceSemantics 9
+TestJITStackGrowsInPlace 9
 TestJITTailGiveRefused 9
 TestJITTypedArrays 9
 TestRegNativeConcurrent 9

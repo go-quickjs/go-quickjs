@@ -3006,6 +3006,11 @@ type Encoding struct {
 	// say, which native code leaves to Go; ClassFunction a function's, every
 	// object with a function's data.
 	ClassProxy, ClassFunction uint8
+	// StackRoom is where native code jumps to ask for more of the VM's stack
+	// (mir's noRoom): the slot a call needs in amd64's R11, where to make the
+	// call again in RAX, and where to go if there is no more in the context's
+	// ExitBack; arm64's R16 and R15. It keeps every other register.
+	StackRoom uint64
 }
 
 // MaxScan bounds the table native code searches for a key.

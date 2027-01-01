@@ -54,6 +54,91 @@ TEXT ·storeRef(SB), NOSPLIT|NOFRAME, $0-0
 	ADJSP $-40
 	JMP AX
 
+// stackRoom is where native code asks for more of the VM's stack, for a call
+// that found no room (abi.Encoding's StackRoom): the slot it needs in R11, where
+// to go on with it there in AX, its context in DI, and in the context's ExitBack
+// where to go without. It is a function that the Go function that entered the
+// code called, as callGo is, calling stackRoomGo, which says where to go on; it
+// gives back every register but R11, so that no code saves one for it.
+//
+// The registers in its frame are not pointers to Go (NO_LOCAL_POINTERS), as
+// what code keeps in its spill slots over callGo is none that Go's collector
+// sees: of what the code holds over a call (ssa.Type), a value is in the VM's
+// own heap, and an address of Go's memory is of something that the code, the
+// context or the VM holds as well. The call that asks is made again from its
+// start, or fails, so that nothing its checks had in a scratch register is
+// used after.
+TEXT ·stackRoom(SB), NOSPLIT|NOFRAME, $0-0
+	ADJSP $248
+	NO_LOCAL_POINTERS
+	MOVQ DI, 32(SP)
+	MOVQ AX, 40(SP)
+	MOVQ CX, 48(SP)
+	MOVQ DX, 56(SP)
+	MOVQ SI, 64(SP)
+	MOVQ BX, 72(SP)
+	MOVQ R8, 80(SP)
+	MOVQ R9, 88(SP)
+	MOVQ R10, 96(SP)
+	MOVQ R12, 104(SP)
+	MOVQ R13, 112(SP)
+	MOVQ R15, 120(SP)
+	MOVSD X0, 128(SP)
+	MOVSD X1, 136(SP)
+	MOVSD X2, 144(SP)
+	MOVSD X3, 152(SP)
+	MOVSD X4, 160(SP)
+	MOVSD X5, 168(SP)
+	MOVSD X6, 176(SP)
+	MOVSD X7, 184(SP)
+	MOVSD X8, 192(SP)
+	MOVSD X9, 200(SP)
+	MOVSD X10, 208(SP)
+	MOVSD X11, 216(SP)
+	MOVSD X12, 224(SP)
+	MOVSD X13, 232(SP)
+	MOVSD X14, 240(SP)
+	MOVQ DI, 0(SP)
+	MOVQ R11, 8(SP)
+	MOVQ AX, 16(SP)
+	CALL ·stackRoomGo(SB)
+	MOVQ 24(SP), R11
+	MOVQ 32(SP), DI
+	MOVQ 40(SP), AX
+	MOVQ 48(SP), CX
+	MOVQ 56(SP), DX
+	MOVQ 64(SP), SI
+	MOVQ 72(SP), BX
+	MOVQ 80(SP), R8
+	MOVQ 88(SP), R9
+	MOVQ 96(SP), R10
+	MOVQ 104(SP), R12
+	MOVQ 112(SP), R13
+	MOVQ 120(SP), R15
+	MOVSD 128(SP), X0
+	MOVSD 136(SP), X1
+	MOVSD 144(SP), X2
+	MOVSD 152(SP), X3
+	MOVSD 160(SP), X4
+	MOVSD 168(SP), X5
+	MOVSD 176(SP), X6
+	MOVSD 184(SP), X7
+	MOVSD 192(SP), X8
+	MOVSD 200(SP), X9
+	MOVSD 208(SP), X10
+	MOVSD 216(SP), X11
+	MOVSD 224(SP), X12
+	MOVSD 232(SP), X13
+	MOVSD 240(SP), X14
+	ADJSP $-248
+	JMP R11
+
+// stackRoomAddr is stackRoom's address.
+TEXT ·stackRoomAddr(SB), NOSPLIT, $0-8
+	LEAQ ·stackRoom(SB), AX
+	MOVQ AX, ret+0(FP)
+	RET
+
 // framePointer is its caller's frame pointer, BP: a frameless function's
 // is its caller's.
 TEXT ·framePointer(SB), NOSPLIT|NOFRAME, $0-8

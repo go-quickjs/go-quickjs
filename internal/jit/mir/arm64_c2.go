@@ -329,7 +329,8 @@ func (c *a64Compiler) c2Routine(l arm64.Label) bool {
 		c.elemBarrierUsed && l == c.elemBarrier ||
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
-		c.stringAddUsed && l == c.stringAddStr || c.stringFormUsed && l == c.stringForm || c.c2RtOf(l)
+		c.stringAddUsed && l == c.stringAddStr || c.stringFormUsed && l == c.stringForm ||
+		c.growingUsed && l == c.growing || c.c2RtOf(l)
 }
 
 // c2RtOf is amd64's.

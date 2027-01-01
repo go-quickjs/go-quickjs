@@ -1,5 +1,10 @@
 package jit
 
+import (
+	"errors"
+	"os"
+)
+
 // An arena's calls of the system go through its arenaMem, so that a test
 // can have them fail (arenaMem's fault). The wrappers are kept out of
 // line, and in a file after exit.go: arena.go and coderange.go lie in the
@@ -17,6 +22,7 @@ const (
 	sysPageDiscard                // discardCode: released pages of a chunk in use given back
 	sysFlush                      // flushCode
 	sysSyncFetch                  // syncThreads, with no pages
+	sysExecutable                 // makeExecutable
 )
 
 // sysFault fails an arena's calls of the system, a test's (arenaMem's
@@ -74,7 +80,8 @@ func (m *arenaMem) flush(code []byte) error {
 }
 
 // protect is protectCode of pages, as m's fault has it. It alone makes
-// pages executable, and marks them (ranPages).
+// pages of a range executable, and marks them (ranPages): where code is
+// written in a thread's window, those of pages that are not yet (openPages).
 //
 //go:noinline
 func (m *arenaMem) protect(pages []byte, executable bool) error {
@@ -86,9 +93,89 @@ func (m *arenaMem) protect(pages []byte, executable bool) error {
 				noteRan(pages)
 			}
 		}
+		if writeWindows && executable {
+			if perr := m.openPages(pages); err == nil {
+				err = perr
+			}
+		}
 		if perr := protectCode(pages, executable); err == nil {
 			err = perr
 		}
 	}
 	return err
+}
+
+// shut closes the window protect opened to write mem, which holds no code:
+// it makes no page executable.
+func (m *arenaMem) shut(mem []byte) error {
+	err := m.fault.at(sysProtect, mem)
+	if perr := protectCode(mem, true); err == nil {
+		err = perr
+	}
+	return err
+}
+
+// openPages makes those of pages executable that are not yet, and marks
+// them: in a range mapped executable, none. A run of them the system refuses
+// stays as it was, and is not marked. The thread's window is open.
+func (m *arenaMem) openPages(pages []byte) error {
+	if checksFetch {
+		noteRan(pages)
+	}
+	r := m.rangeOf(pages)
+	if r.ran.all {
+		return nil
+	}
+	page := os.Getpagesize()
+	for from := 0; from < len(pages); {
+		if !r.neverRan(pages[from:][:page]) {
+			from += page
+			continue
+		}
+		to := from + page
+		for to < len(pages) && r.neverRan(pages[to:][:page]) {
+			to += page
+		}
+		run := pages[from:to]
+		if err := m.fault.at(sysExecutable, run); err != nil {
+			return err
+		}
+		if err := makeExecutable(run); err != nil {
+			return err
+		}
+		if m.wrong != wrongEntry {
+			enterPages(run)
+		}
+		r.mark(run)
+		from = to
+	}
+	return nil
+}
+
+// reserve is reserveCode of size bytes, and whether its pages may have been
+// executable, at these addresses: a range reserved after one that held code
+// was given back (rangesRan). Where code is written in a thread's window,
+// such a range is executable whole, and so is every range where the system
+// makes no page executable that was not mapped so (executableLater): all
+// their code waits.
+//
+//go:noinline
+func (m *arenaMem) reserve(size int) (mem []byte, ran bool, err error) {
+	if writeWindows && (m.fault.at(sysExecutable, nil) != nil || !executableLater()) {
+		mem, err = reserveExecutable(size)
+		return mem, true, err
+	}
+	mem, err = reserveCode(size)
+	if err != nil {
+		return nil, false, err
+	}
+	// Read once the range is reserved: giveBack sets it before a range
+	// whose addresses this one could have is given back.
+	ran = syncsFetch && rangesRan.Load()
+	if writeWindows && ran {
+		if err := makeExecutable(mem); err != nil {
+			return nil, false, errors.Join(err, releaseCode(mem))
+		}
+	}
+	return mem, ran, nil
 }

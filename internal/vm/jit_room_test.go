@@ -4,7 +4,6 @@ package vm
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -185,8 +184,7 @@ var growsInPlaceCases = []struct{ name, setup string }{
 		function f(n) { return new B(n >> 1).v }`},
 	{"apply", `function g(n) { return n ? h(n - 1, 1) + 1 : 0 } function h() { return g.apply(this, arguments) } function f(n) { return g(n >> 1) }`},
 	{"call's call", `function g(n) { return n ? g.call(this, n - 1) + 1 : 0 } function f(n) { return g.call({}, n) }`},
-	{"by turns", `const fs = [n => n ? fs[n & 7](n - 1) + 1 : 0, n => n ? fs[n & 7](n - 1) + 2 : 0, n => n ? fs[n & 7](n - 1) + 3 : 0, n => n ? fs[n & 7](n - 1) + 4 : 0,
-		n => n ? fs[n & 7](n - 1) + 5 : 0, n => n ? fs[n & 7](n - 1) + 6 : 0, n => n ? fs[n & 7](n - 1) + 7 : 0, n => n ? fs[n & 7](n - 1) + 8 : 0];
+	{"by turns", `const fs = [n => n ? fs[n % 3](n - 1) + 1 : 0, n => n ? fs[n % 3](n - 1) + 2 : 0, n => n ? fs[n % 3](n - 1) + 3 : 0];
 		function f(n) { return fs[1](n) }`},
 	// Of built-ins, now and then, from a loop that counts its turns in a register,
 	// each recursion begun at another slot than the last.
@@ -203,11 +201,17 @@ var growsInPlaceCases = []struct{ name, setup string }{
 // commit more and makes the call again (mir's noRoom). It had left there: Go
 // went on in the level's own context and made one for each level below, so that
 // a runtime's first recursion of 7,000 levels had made 4,096 of them, 84 MB,
-// which it kept.
+// which it kept. The recursions here begin a few levels before the end of the
+// first slots.
 func TestJITStackGrowsInPlace(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
+	}
+	const levels, before = 200, 1200
+	times := 12
+	if !countsJudged() {
+		times = 3 // each level's calls collect, with all of the stack to look at
 	}
 	for _, c := range growsInPlaceCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -220,26 +224,42 @@ func TestJITStackGrowsInPlace(t *testing.T) {
 				return r.strGo(v.String())
 			}
 			const warm = "; for (let i = 0; i < 4000; i++) f(6 + (i & 1)); ''"
-			plain := newTestRuntime(t, Config{})
+			// Room for the recursions past the first slots, and for few more
+			// levels where one has no end.
+			cfg := Config{StackSize: stackFirst + 24_000}
+			plain := newTestRuntime(t, cfg)
 			run(plain, c.setup+warm)
-			// deep is a runtime after a dozen deep recursions, and what they
-			// came to: with all of its stack from the start, or its first
-			// slots at the start of each.
+			want := make([]string, times)
+			for k := range want {
+				want[k] = run(plain, fmt.Sprintf("'' + f(%d)", levels+k))
+			}
+			// deep is a runtime after its deep recursions, and what they came
+			// to: with all of its stack from the start, or its first slots at
+			// the start of each.
 			type cost struct{ contexts, bytes, left int }
 			deep := func(whole bool) (*Runtime, cost) {
-				r := jitRuntimeForTest(t, Config{JIT: true})
+				cfg := cfg
+				cfg.JIT = true
+				r := jitRuntimeForTest(t, cfg)
 				jitDefaultsForTest(r)
+				// at calls f(n) from room slots before the first slots' end.
+				r.defMethod(r.global, "at", 3, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+					top := rt.stackTop
+					rt.stackTop = stackFirst - int(args[0].Number())
+					defer func() { rt.stackTop = top }()
+					return rt.Call(args[1], Undefined, args[2:3])
+				})
 				run(r, c.setup+warm)
-				if len(r.stack) != stackFirst || whole && !r.growStack(r.stackMax-10_000) {
+				if len(r.stack) != stackFirst || whole && !r.growStack(stackFirst+1) {
 					t.Fatalf("the stack has %d slots before, want %d", len(r.stack), stackFirst)
 				}
 				st, contexts := r.RegNativeStats(), len(r.jit.ssaCtxs)
-				// Each a slot or a few further on, past the slots there are at
-				// another of a level's calls.
-				for n := 7000; n < 7012; n++ {
-					src := "'' + f(" + strconv.Itoa(n) + ")"
-					if got, want := run(r, src), run(plain, src); got != want {
-						t.Errorf("%s: %s, want %s", src, got, want)
+				// Each further on, past the slots there are at another of a
+				// level's calls.
+				for k := range times {
+					src := fmt.Sprintf("'' + at(%d, f, %d)", before-37*k, levels+k)
+					if got := run(r, src); got != want[k] {
+						t.Errorf("%s: %s, want %s", src, got, want[k])
 					}
 					if len(r.stack) <= stackFirst {
 						t.Fatalf("%s: the stack never grew: the test tests nothing", src)
@@ -254,7 +274,7 @@ func TestJITStackGrowsInPlace(t *testing.T) {
 			}
 			_, whole := deep(true)
 			r, got := deep(false)
-			if got.contexts > whole.contexts+4 || got.left > whole.left+4 {
+			if got.contexts > whole.contexts || got.left > whole.left {
 				t.Errorf("%+v: the contexts made, the bytes they hold, and the times the code left; with room from the start %+v", got, whole)
 			}
 			// Without end, it is refused as the interpreter refuses it.

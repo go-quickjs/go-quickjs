@@ -32,6 +32,11 @@ func syncThreads() error { return ErrUnavailable }
 // writeWindows is false: no code is written in this build.
 const writeWindows = false
 
+func reserveExecutable(int) ([]byte, error) { return nil, ErrUnavailable }
+func makeExecutable([]byte) error           { return ErrUnavailable }
+func enterPages([]byte)                     {}
+func executableLater() bool                 { return false }
+
 // chunkBytes is arena.go's, in a build that maps none.
 const chunkBytes = 64 << 10
 

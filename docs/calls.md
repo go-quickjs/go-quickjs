@@ -330,14 +330,14 @@ slots (`giveStack`).
 
 Optimized code that finds no room for a call it makes natively, or for the
 window of a built-in's it has Go make, has Go ask for more and makes the call
-again from its start, without leaving (mir's `noRoom`, whose cold path is a
-routine of the code's, `growingCall`; `ssa.GoRefill` of no pool, the VM's
-`jitGoRefill`). The call has written nothing by then and its operands were
-evaluated before it. It leaves only where there is no more to be had. Left
-there, Go would go on at the level, in the context of the level's own index,
-and make a context of 20 KB for each level below it
-(`TestJITStackGrowsInPlace`). A call in tail position, which takes no more
-stack than its frame has but for a larger window, still leaves.
+again from its start, without leaving (mir's `noRoom`; package jit's assembly
+routine `stackRoom`, which keeps the code's registers in a frame of Go's own
+stack, and `HostRoom`, the VM's `jitHostRoom`). The call has written nothing by
+then and its operands were evaluated before it. It leaves only where there is no
+more to be had. Left there, Go would go on at the level, in the context of the
+level's own index, and make a context of 20 KB for each level below it
+(`TestJITStackGrowsInPlace`). A call in tail position, which takes no more stack
+than its frame has but for a larger window, still leaves.
 
 An optimized frame can end far past the window Go asks room for, by up to
 `regRoom` slots. Where it ends within `stackSlack` slots of `StackEnd`, a

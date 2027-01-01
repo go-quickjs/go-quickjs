@@ -181,8 +181,8 @@ func init() {
 		unsafe.Offsetof((*jitRxPiece)(nil).kind) != 0 ||
 		unsafe.Offsetof((*jitRxPiece)(nil).lo) != 8 ||
 		unsafe.Offsetof((*jitState)(nil).enc) != 9056 ||
-		unsafe.Offsetof((*jitState)(nil).rx) != 11056 ||
-		unsafe.Offsetof((*jitState)(nil).rxNative) != 11064 ||
+		unsafe.Offsetof((*jitState)(nil).rx) != 11064 ||
+		unsafe.Offsetof((*jitState)(nil).rxNative) != 11072 ||
 		unsafe.Offsetof((*jitTestConfig)(nil).goCallWork) != 80 ||
 		unsafe.Offsetof((*jitTestConfig)(nil).rxStop) != 104 ||
 		unsafe.Offsetof((*legacyRegExpStatics)(nil).bufs) != 16 ||

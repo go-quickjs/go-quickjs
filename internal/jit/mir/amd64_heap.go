@@ -3,6 +3,7 @@ package mir
 import (
 	"fmt"
 	"runtime"
+	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
@@ -64,7 +65,7 @@ func (c *compiler) objectAddr(dst, word amd64.Reg) {
 		c.a.ShiftImm(amd64.Rol, word, 32, true) // ZF stays the comparison's
 		c.a.Jcc(amd64.CondE, ok)
 		c.a.Bind(bad)
-		_, _, line, _ := runtime.Caller(2)
+		line := callerLine(2)
 		c.a.Ud2()
 		c.movImm(scratchA, uint64(line))
 		c.a.Bind(ok)
@@ -151,10 +152,26 @@ func (c *compiler) checkRef(ref amd64.Reg) {
 	c.a.Op(amd64.Test, ref, ref, false)
 	c.a.ShiftImm(amd64.Rol, ref, 32, true) // ZF stays the test's
 	c.a.Jcc(amd64.CondE, ok)
-	_, _, line, _ := runtime.Caller(2)
+	line := callerLine(2)
 	c.a.Ud2()
 	c.movImm(scratchA, uint64(line))
 	c.a.Bind(ok)
+}
+
+// callerLines has the lines callerLine has answered, by the return address:
+// the emitter asks at some hundred places, tens of thousands of times.
+var callerLines sync.Map
+
+// callerLine is the line runtime.Caller(skip) gives where callerLine is called.
+func callerLine(skip int) int {
+	var pc [1]uintptr
+	runtime.Callers(skip+2, pc[:])
+	if line, ok := callerLines.Load(pc[0]); ok {
+		return line.(int)
+	}
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	callerLines.Store(pc[0], f.Line)
+	return f.Line
 }
 
 // ptrToRef turns a 64-bit cage address in ptr into its zero-extended 32-bit
@@ -211,7 +228,7 @@ func (c *compiler) checkRefSet(ref amd64.Reg) {
 	ok := c.a.NewLabel()
 	c.a.Op(amd64.Test, ref, ref, true)
 	c.a.Jcc(amd64.CondNE, ok)
-	_, _, line, _ := runtime.Caller(2)
+	line := callerLine(2)
 	c.a.Ud2()
 	c.movImm(scratchA, uint64(line))
 	c.a.Bind(ok)
@@ -229,7 +246,7 @@ func (c *compiler) checkPlain(x *ssa.Value, w amd64.Reg) {
 	c.a.CmpImm16(w, uint16(c.enc.HeapRefPrefix))
 	c.a.ShiftImm(amd64.Rol, w, 48, true) // ZF stays the comparison's
 	c.a.Jcc(amd64.CondNE, ok)
-	_, _, line, _ := runtime.Caller(1)
+	line := callerLine(1)
 	c.a.Ud2()
 	c.movImm(scratchA, uint64(line))
 	c.a.Bind(ok)

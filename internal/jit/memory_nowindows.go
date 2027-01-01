@@ -2,6 +2,8 @@
 
 package jit
 
+import "errors"
+
 // writeWindows is false: code is written by pages made writable
 // (protectCode), and pages as mapped are writable already.
 const writeWindows = false
@@ -14,3 +16,12 @@ const writeWindows = false
 // At 64 KB the baseline tier's placing had been 0.063 to 0.095 µs an
 // instruction of its first runs, at 256 KB 0.043 to 0.058.
 const chunkBytes = 256 << 10
+
+// reserveExecutable, makeExecutable, enterPages and executableLater are for
+// write windows alone.
+func reserveExecutable(int) ([]byte, error) { return nil, errNoWindows }
+func makeExecutable([]byte) error           { return errNoWindows }
+func enterPages([]byte)                     {}
+func executableLater() bool                 { return false }
+
+var errNoWindows = errors.New("jit: no write windows")

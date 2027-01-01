@@ -1162,18 +1162,19 @@ What the work found that the architecture above does not yet place.
   marking, should a program reach one: its records' flag
   (`abi.RecordVirtual` in the immediate the exit's code stores) and
   `exitDeferred` refusing a VirtualWord constant, so that it is a record.
-- **Hardened darwin processes.** Refused (internal/jit/README.md,
-  "Darwin policy"): with `com.apple.security.cs.allow-jit` a hardened
-  process may map one `MAP_JIT` region, and the tier maps one for each
-  arena. Running them natively would take one process-wide `MAP_JIT`
-  reservation that every arena's chunks come from: reserved once, at the
-  first arena's placing and for every runtime's budget together, with no
-  range added as one fills, its chunks taken and given back by arenas
-  under a lock of the process's, and `CodeWord` finding a chunk's arena
-  by the chunk. It needs a Mac to test: a test binary signed with the
+- **Hardened darwin processes.** Refused (internal/jit/README.md, "Darwin
+  policy"): with `com.apple.security.cs.allow-jit` a hardened process may map
+  one `MAP_JIT` region, and the tier maps one for each arena. (macOS 26.5.2
+  mapped a second one for a program signed so, and made its pages executable
+  later; Apple's documents promise neither.) Running them natively would take
+  one process-wide `MAP_JIT` reservation that every arena's chunks come from:
+  reserved once, at the first arena's placing and for every runtime's budget
+  together, with no range added as one fills, its chunks taken and given back
+  by arenas under a lock of the process's, and `CodeWord` finding a chunk's
+  arena by the chunk. It needs a Mac to test: a test binary signed with the
   hardened runtime and the entitlement (`codesign --options runtime
-  --entitlements`), as `TestDarwinHardenedRuntimeRefused` signs one
-  without it.
+  --entitlements`), as `TestDarwinHardenedRuntimeRefused` signs one without
+  it.
 - **Megamorphic named reads and writes in Go.** Open, to be counted
   again. A property read or write native code leaves to Go -- a
   megamorphic site's miss, or an accessor the code does not inline nor

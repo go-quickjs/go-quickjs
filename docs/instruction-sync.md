@@ -82,8 +82,9 @@ with an `isb`, "Discard any instructions fetched from the old mapping"
 What never ran is a fact the arena keeps (`ranPages`):
 
 - a bit a page of each range, set by `arenaMem.protect`, the one place that
-  makes pages executable, and never cleared while the range is reserved: not by
-  a release, a discard, a decommit, nor as the chunk becomes a spare;
+  makes a range's pages executable, and never cleared while the range is
+  reserved: not by a release, a discard, a decommit, nor as the chunk becomes a
+  spare;
 - `rangesRan`, for the whole process: once any arena gives back a range that
   held code, the system may hand those addresses out again, so every range
   reserved later counts as having run, whole.
@@ -95,9 +96,40 @@ that unmapping, through our reservation, commit, write, flush and seal, with no
 interrupt, system call or thread switch on that core in between. Nothing in the
 architecture forbids that. A Go program without cgo unloads no code on Linux.
 
-On macOS no page is ever fresh: `MAP_JIT` memory is executable from its making,
-for every thread but the one that has its write window open. There all code
-waits for 3's second half.
+### On macOS
+
+`MAP_JIT` memory can be mapped executable from the start, for every thread but
+the one that has its write window open: then no page is ever fresh. So a range
+is mapped readable and writable alone, and pages are made executable one run at
+a time, as the first code in them is sealed: written, flushed, `mprotect`. The
+argument is Linux's, and so are `ranPages` and `rangesRan`. XNU allows it:
+`vm_map_protect` (`osfmk/vm/vm_map.c`) lets memory mapped for a JIT become
+writable and executable at once, and refuses any later change of such pages.
+Hence what differs from Linux:
+
+- **A page stays executable for good.** Code placed in one later is written in
+  the thread's window, while other threads run the code beside it, and waits.
+- **Apple does not promise it.** The process tries it once, on a page it keeps
+  (`executableLater`). Where that is refused, ranges are mapped executable as
+  they are made, and all code waits. An ad hoc signed program under the
+  hardened runtime with `com.apple.security.cs.allow-jit` alone was tried on
+  macOS 26.5.2: the call works there too. Without that entitlement `MAP_JIT`
+  itself is refused. (The JIT refuses hardened processes anyway,
+  `policy_darwin.go`.)
+- **The placing makes the first access** (`enterPages`), a write of a word that
+  the page holds already. After `mprotect` the page table still says not
+  executable, until a fault mends it. Where two threads fault at once, to run
+  code there or to write more in a window, macOS 26.5.2 fails one with a bus
+  error: `TestRunWhileWritten` ended so in each of 60 processes, and in none of
+  60 with the write. Why is not known: the open source of XNU does not show it.
+- **Pages are chosen for it.** Every wait visits each thread. So a placing
+  begins on a page that never ran, the rest of the one before it left unused,
+  while no more than a quarter of the arena's pages is left so (`leavesRest`);
+  and chunks that never ran are taken before those that did, which are given
+  back rather than kept as spares. The share bounds the cost: ten thousand
+  functions of 1.8 KB take 24 MB, where packed they take 18, and with a page
+  for each they would take 146. A program of ten functions takes one page
+  more.
 
 ## Every thread synchronized
 
@@ -221,7 +253,10 @@ A Neoverse-V3 with Linux 7.0, four CPUs, 4 KB pages; medians of two passes:
 Many running threads on many cores are not measured: the call interrupts each
 CPU that runs a thread of the process, and there were four.
 
-An Apple M5 Max, one short run, the machine in light use:
+On an Apple M5 Max a wait takes 16 us at the median in a process of 6 threads,
+38 beside 2 busy goroutines and 190 to 300 beside 8, with single ones of 10 ms.
+That is why code goes on pages that never ran there. One short run of the call
+alone, the machine in light use:
 
 | `thread_get_state` of all, median, other threads: | 1 | 4 | 16 | 64 |
 |---|---:|---:|---:|---:|
@@ -231,10 +266,33 @@ An Apple M5 Max, one short run, the machine in light use:
 The last figure is the weak case: a process with 16 running threads pays 0.7 ms
 a placing, and every thread is stopped for it. The collector's workers are such
 threads while it marks. By these figures Web Tooling's synchronizations would
-take 17 ms on that Linux machine with three threads running, and on the M5 Max
-0.23 s with four, 4.6 s with sixteen.
+take 17 ms on that Linux machine with three threads running.
 
-No timing of a whole program with this in place has been made.
+On the M5 Max, Octane, a process a run, against the same build with no wait at
+all (twelve rounds in turns on the spot, twenty in the background; the median of
+the times, and the median of the rounds' differences):
+
+| | on the spot | in the background |
+|---|---|---|
+| every placing waits, as before | +4.1 %, +2.8 % | +5.2 %, +4.6 % |
+| pages that never ran, a quarter left unused | +0.2 %, -0.8 % | +2.6 %, +1.8 % |
+| the same without its waits | | +1.5 %, +0.9 % |
+| a page for each placing, executable from the start, no wait | | +1.1 %, +0.7 % |
+
+On the spot 206 placings of 1,509 are left that wait, 4.6 ms where it was 32.
+In the background it is 113 on the runtime's thread, 2.0 ms, and 162 on the
+compiler's, 7.8 ms, where it was 173 and 1,347, 3.6 and 67 ms. So of the 2 %
+left there about half is these 275 waits, and the rest that the code lies on
+more pages, as the last line's does; these shares are about as large as the
+noise, 1 % either way. Web Tooling's 6,500 waits are 2,600: it uses its 128 MB of addresses
+up, and chunks used again wait.
+
+The memory, by a replay of each program's placings: Octane holds 2.2 MB more
+code at the mean and Web Tooling 7.1 MB, 0.5 % and 0.8 % of their processes'
+400 and 890 MB. The footprints the system gives differ by less than two runs
+of one build do. Web Tooling's resident memory grew more, from about 940 MB to
+980: probably pages given back (`MADV_FREE_REUSABLE`), which stay resident until
+the system wants them, but that is not proved.
 
 ## Other ways
 

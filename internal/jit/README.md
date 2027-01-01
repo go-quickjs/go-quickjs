@@ -8733,16 +8733,17 @@ executable memory, the runtime marks the JIT unavailable for good.
   arena runs on other threads, for the WebAssembly JIT's compiles in the
   background and the workers' of register code: from a page boundary past
   everything placed in the last chunk, or in a new chunk, on pages no code
-  is in, the codes of one call together (on darwin right after the code
-  before them); code placed after packs after them as usual. Those pages
-  may have been executable before: a chunk used again held code, and
-  MAP_JIT memory is executable from its making. Under `LayoutSeed` a
+  is in, the codes of one call together (on darwin as `PlaceRaw` would place
+  them, since there code is written while other code in its page runs); code
+  placed after packs after them as usual. Those pages may have been
+  executable before: a chunk used again held code. Under `LayoutSeed` a
   batch begins a drawn offset under 4 KiB past its page boundary, as a
   chunk's first code does, so that a benchmark's placements move the code
   compiled in the background too.
 - A chunk is given back to its range when the last function in it is
   released: kept committed as a spare, writable and filled with traps, up
-  to two of them, so that the next placing writes no fresh page, or
+  to two of them, so that the next placing writes no fresh page (on darwin
+  only once no chunk is left that never held code), or
   decommitted (`VirtualFree`'s `MEM_DECOMMIT` on windows, `madvise` and
   `PROT_NONE` on linux, `MADV_FREE_REUSABLE` on darwin, whose MAP_JIT range
   is mapped whole at its making and committed by first touch). A goroutine
@@ -8770,25 +8771,27 @@ executable memory, the runtime marks the JIT unavailable for good.
   for all that wait. Where Linux refuses `membarrier`, no native code is
   placed (`policy_linux_arm64.go`). Code in pages that never ran, at
   addresses that never did, waits for nothing, being flushed before it is
-  sealed; darwin's pages are executable from their making, and its code
-  always waits. On a CPU whose exception return is no context
+  sealed. On darwin such a page is made executable once, for good, and a
+  placing begins on one, the rest of the page before it left unused, while no
+  more than a quarter of the arena's pages is left so (`leavesRest`).
+  On a CPU whose exception return is no context
   synchronization event, for which XNU can be built, the argument for
   darwin has a hole. [docs/instruction-sync.md](../../docs/instruction-sync.md)
   gives the rule, its grounds, what remains and what it costs.
 
-  What would come next is for darwin, where every placing waits: a runtime's
-  own code need not, if the reader synchronizes. Each way into native code,
-  a return from a call of Go as much as an entry, would compare the thread
-  it is on (`TPIDRRO_EL0`) with the one the runtime last synchronized on, and
-  pass an `isb` where they differ; installing code would forget that thread.
-  An entry is no such event by itself: Go may go on with a goroutine on
-  another thread without entering the kernel. V8 has the thread that runs an
-  isolate's JavaScript flush its code, and JavaScriptCore has the thread that
-  installs a worker's code pass an `isb`: each has one thread run a runtime,
-  so neither has its writer wait. For WebAssembly's code, which other threads
-  reach from code already running, V8 lets them run the old code meanwhile,
-  and JavaScriptCore synchronizes them once, for gates whose direct branch a
-  new tier rewrites; here the writer would go on waiting.
+  What would come next is for darwin, where each wait stops every thread that
+  runs: a runtime's own code need not wait, if the reader synchronizes. Each
+  way into native code, a return from a call of Go as much as an entry, would
+  compare the thread it is on (`TPIDRRO_EL0`) with the one the runtime last
+  synchronized on, and pass an `isb` where they differ; installing code would
+  forget that thread. An entry is no such event by itself: Go may go on with a
+  goroutine on another thread without entering the kernel. V8 has the thread
+  that runs an isolate's JavaScript flush its code, and JavaScriptCore has the
+  thread that installs a worker's code pass an `isb`: each has one thread run
+  a runtime, so neither has its writer wait. For WebAssembly's code, which
+  other threads reach from code already running, V8 lets them run the old code
+  meanwhile, and JavaScriptCore synchronizes them once, for gates whose direct
+  branch a new tier rewrites; here the writer would go on waiting.
 - Linux on arm64 does what libgcc's `__clear_cache` does
   (`flush_linux_arm64.s`): `CTR_EL0`, which Linux lets user space read,
   gives the smallest data and instruction lines and whether either step is
@@ -8804,10 +8807,12 @@ executable memory, the runtime marks the JIT unavailable for good.
 
 **Darwin policy.** The tier refuses hardened or code-signing-enforced
 processes (`ErrUnavailable`, `policy_darwin.go`), entitled or not: under
-the hardened runtime, `com.apple.security.cs.allow-jit` lets a process map
-one `MAP_JIT` region, and the tier maps one for each arena (each runtime's,
-each reusing arena's, and more as a range fills; `memory_darwin.go`'s
-`reserveCode`). Linux has no policy of its own to ask
+the hardened runtime, Apple's documents say,
+`com.apple.security.cs.allow-jit` lets a process map one `MAP_JIT` region,
+and the tier maps one for each arena (each runtime's, each reusing arena's,
+and more as a range fills; `memory_darwin.go`'s `reserveCode`). macOS 26.5.2
+mapped a second one for a program so signed; the refusal stays, since that
+is not promised. Linux has no policy of its own to ask
 (`policy_linux_arm64.go`).
 
 **Not the script's memory.** The memory meter never counts the JIT, so a
