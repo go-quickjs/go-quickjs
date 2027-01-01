@@ -2,11 +2,15 @@ package quickjs_test
 
 import (
 	"context"
+	"math"
+	"runtime"
 	"testing"
+	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/apitest"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestEveryWayAValueComesIsCounted: each value that names something in the runtime's heap
@@ -151,5 +155,66 @@ func TestReadingAsksForCycles(t *testing.T) {
 	}
 	if made := h.MemoryStats().HostRootsGiven - was.HostRootsGiven; made != uint64(n) {
 		t.Errorf("%d reads gave %d values", n, made)
+	}
+}
+
+// TestNoWaitOutlastsTheContext: a call that waits as it ends for a cycle of Go's that is late
+// waits no longer than its context lasts, which it may have been given for the whole of it or
+// for a run that was over just before.
+func TestNoWaitOutlastsTheContext(t *testing.T) {
+	// Serial: holds a cycle of Go's that was asked for.
+	gate, over := make(chan struct{}), make(chan struct{})
+	pace := gopace.NewHeap()
+	defer pace.Close()
+	for !pace.Collect(func() { <-gate; close(over) }, nil) {
+		time.Sleep(time.Millisecond) // another's is under way
+	}
+	defer func() { close(gate); <-over }()
+	rt := quickjs.New()
+	defer rt.Close()
+	h := apitest.Heap(rt)
+	var end func()
+	if err := rt.Set("end", func() { heap.LateForTest(h); end() }); err != nil {
+		t.Fatal(err)
+	}
+	ends := evalIn(t, rt, `(function () { end() })`)
+	const most = 10 * time.Millisecond
+	for _, way := range []struct {
+		name string
+		call func(ctx context.Context) error
+	}{
+		{"Eval", func(ctx context.Context) error { _, err := rt.EvalContext(ctx, `end()`); return err }},
+		{"Call", func(ctx context.Context) error { _, err := ends.CallContext(ctx); return err }},
+	} {
+		// took is how long the call waited, its context having ended within it or not.
+		took := func(ended bool) time.Duration {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			end = func() {
+				if ended {
+					cancel()
+				}
+			}
+			was := h.MemoryStats()
+			if err := way.call(ctx); err != nil && !ended {
+				t.Fatalf("%s: %v", way.name, err)
+			}
+			s := h.MemoryStats()
+			if n := s.GaveWay - was.GaveWay; n > 1 || n == 0 && !ended {
+				t.Errorf("%s, its context ended %t: waited %d times, want once", way.name, ended, n)
+			}
+			return time.Duration(s.GaveWayFor - was.GaveWayFor)
+		}
+		runtime.GC() // one of Go's own that is under way, or due, would end the wait
+		if d := took(false); d < most {
+			t.Errorf("%s: waited %v for a cycle that does not begin, want %v", way.name, d, most)
+		}
+		short := time.Duration(math.MaxInt64)
+		for range 5 { // other threads may have the CPU for so long
+			short = min(short, took(true))
+		}
+		if short >= most {
+			t.Errorf("%s: waited %v though its context had ended", way.name, short)
+		}
 	}
 }

@@ -280,7 +280,13 @@ func (r *Runtime) entrySafepoint() {
 //
 //go:noinline
 func (r *Runtime) catchUp() bool {
-	if r.heapClosed || r.noGC != 0 || r.stopped != nil || r.heap.Spent() || !r.mayCollect() || !r.heap.CatchUpCalled() {
+	if r.heapClosed || r.noGC != 0 || r.stopped != nil || r.heap.Spent() || !r.mayCollect() {
+		return false
+	}
+	if r.ctxDone != nil {
+		r.heap.LateUntil(r.ctxDone)
+	}
+	if !r.heap.CatchUpCalled() {
 		return false
 	}
 	r.armGoGCCanary()

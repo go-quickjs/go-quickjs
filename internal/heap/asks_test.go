@@ -37,6 +37,12 @@ func (a *asking) read() *RootCell {
 	return a.h.NewHostRoot(a.v)
 }
 
+// distance is how many bytes of values are due a cycle now.
+func (a *asking) distance() uint64 {
+	dist, _ := a.h.valuesDistance()
+	return dist
+}
+
 // asked is how many cycles were asked for, once none is under way.
 func (a *asking) asked() uint64 {
 	for gopace.Collecting() {
@@ -71,7 +77,7 @@ func TestValuesAskForACycle(t *testing.T) {
 	a := newAsking(t)
 	a.cycle()
 	for round := range 3 {
-		dist := a.h.valuesDistance()
+		dist := a.distance()
 		if dist < askLeast || dist > 2*askLeast {
 			t.Fatalf("round %d: the distance is %d with next to nothing alive, want %d or little more", round, dist, askLeast)
 		}
@@ -161,7 +167,7 @@ func TestKeptValuesPutOffTheNext(t *testing.T) {
 	}
 	a.h.CycleSeen()
 	runtime.GC()
-	if live, dist := gopace.Live(), a.h.valuesDistance(); live < n*48 || dist > askLeast+1<<20 {
+	if live, dist := gopace.Live(), a.distance(); live < n*48 || dist > askLeast+1<<20 {
 		t.Errorf("the distance is %d with %d values of which nothing is known, and %d bytes alive on Go's heap; want %d", dist, n, live, askLeast)
 	}
 	a.h.CycleSeen()
@@ -178,7 +184,7 @@ func TestKeptValuesPutOffTheNext(t *testing.T) {
 	}
 	a.cycle()
 	want := 2 * uint64(n) * (cellBytes + weakBytes)
-	if sure, dist := a.h.hostRoots.sure, a.h.valuesDistance(); sure != n || dist < want {
+	if sure, dist := a.h.hostRoots.sure, a.distance(); sure != n || dist < want {
 		t.Errorf("%d values are known to be kept and the distance is %d, want %d and %d", sure, dist, n, want)
 	}
 	if got := uint64(a.until(1<<22, nil)) * a.h.hostRoots.weight(); got+slack < want || got > want+want/4 {
@@ -188,7 +194,7 @@ func TestKeptValuesPutOffTheNext(t *testing.T) {
 	kept = nil
 	a.cycle()
 	a.cycle()
-	if sure, dist := a.h.hostRoots.sure, a.h.valuesDistance(); sure > 64 || dist > askLeast+1<<20 {
+	if sure, dist := a.h.hostRoots.sure, a.distance(); sure > 64 || dist > askLeast+1<<20 {
 		t.Errorf("once they are dropped %d are known to be kept and the distance is %d, want 0 and %d", sure, dist, askLeast)
 	}
 }
@@ -278,7 +284,7 @@ func TestDistanceGoesByTheHeap(t *testing.T) {
 	h.CollectMajor()
 	runtime.GC()
 	percent := gopace.Goal(1<<30, 0) >> 20 // of 1024 MB
-	if dist, want := h.valuesDistance(), uint64(own)/1024*percent; dist < want || dist > want+want/4 {
+	if dist, want := a.distance(), uint64(own)/1024*percent; dist < want || dist > want+want/4 {
 		t.Errorf("the distance is %d with %d bytes of the script's own, want %d or little more", dist, own, want)
 	}
 }

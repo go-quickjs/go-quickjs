@@ -278,10 +278,13 @@ func (l *singleCells) cut(n int) {
 
 // valuesAsked is from where on values count for the next cycle of Go's (askForValues).
 type valuesAsked struct {
-	made      uint64 // how many had been made as the last cycle that is known of began to mark,
-	allocated uint64 // and what had been allocated (madeAll)
-	last      uint64 // the bytes there were since as the distance was last reckoned
-	lookedAt  uint64 // what had been spent as AskOften last looked (spent)
+	made      uint64          // how many had been made as the last cycle that is known of began to mark,
+	allocated uint64          // and what had been allocated (madeAll)
+	last      uint64          // the bytes there were since as the distance was last reckoned
+	lookedAt  uint64          // what had been spent as AskOften last looked (spent)
+	distance  uint64          // the distance as it was last reckoned, 0 with GOGC=off
+	late      bool            // the cycle asked for is late for what has been given meanwhile (noteLate),
+	until     <-chan struct{} // and the call that is to wait for it ends with that (LateUntil)
 }
 
 type hostRootTable struct {
@@ -740,9 +743,9 @@ func (h *Heap) CatchUp() bool {
 	return h.waitDue(1) && !h.closed && h.waitForGo() && h.collectDropped()
 }
 
-// Behind reports whether the host is behind Go's collector (noteGrown), and so whether
+// Behind reports whether the host is behind Go's collector (noteGrown, noteLate), and so whether
 // CatchUpCalled is to be asked.
-func (h *Heap) Behind() bool { return h.hostRoots.behind }
+func (h *Heap) Behind() bool { return h.hostRoots.behind || h.hostRoots.asks.late }
 
 // CatchUpCalled is CatchUp as a call of the host's ends that no other is under. A host that
 // makes its values without a script comes to no turn, and had Go's collector as far behind
@@ -751,8 +754,16 @@ func (h *Heap) Behind() bool { return h.hostRoots.behind }
 // found nothing dropped yet may be one that keeps all it is given, and does not wait. Where
 // others have the CPU no cycle ends within a wait, which gains nothing then: after two in a
 // row it is tried at every so many cycles alone.
+//
+// Where a cycle is late for the values themselves it lets that mark instead (giveWay).
 func (h *Heap) CatchUpCalled() bool {
 	t := &h.hostRoots
+	if t.asks.late {
+		until := t.asks.until
+		t.asks.late, t.asks.until = false, nil
+		h.giveWay(until)
+		return false // one wait a call
+	}
 	if t.found == 0 || h.madeAll() == t.enteredAt || gopace.Collecting() && gopace.Ended()+1 == t.waitedFor ||
 		t.inVain > 1 && gopace.Ended()+1 < t.waitedFor+tryAgain {
 		return false
@@ -1109,6 +1120,8 @@ const (
 	// weakBytes is a weak pointer's: the handle, Go's record of it beside the object, and
 	// what has it here.
 	weakBytes = 64 + uint64(unsafe.Sizeof(singleCell{}))
+	// objectLeast is what a value takes in the heap, at the least to speak of.
+	objectLeast = 64
 )
 
 const (
@@ -1117,6 +1130,8 @@ const (
 	askLeast, askValues = 16 << 20, 4096
 	// askEvery is how much is spent (spent) from one look whether a cycle is due to the next.
 	askEvery = groupBytes / 8
+	// lateLeast is the least that may be dropped for a cycle to be late.
+	lateLeast = 24 << 20
 	// askAgain is how much more there is for the distance to be reckoned again, which reads
 	// Go's figures and goes through the chunks.
 	askAgain = 1 << 20
@@ -1147,14 +1162,14 @@ func (t *hostRootTable) unknownBytes() uint64 {
 // to be kept, for where one is kept for longer than the distance each group is broken up
 // that has one, which costs several times what giving a value does; and askLeast.
 //
-// With GOGC=off it is askLeast.
-func (h *Heap) valuesDistance() uint64 {
+// With GOGC=off it is askLeast, and no cycle is ever late.
+func (h *Heap) valuesDistance() (dist uint64, paced bool) {
 	t := &h.hostRoots
 	goal := gopace.Goal(t.own, t.unknownBytes())
 	if goal == math.MaxUint64 {
-		return askLeast
+		return askLeast, false
 	}
-	return max(goal, 2*uint64(t.sure)*(cellBytes+weakBytes), askLeast)
+	return max(goal, 2*uint64(t.sure)*(cellBytes+weakBytes), askLeast), true
 }
 
 // spent is what has been allocated, and the values given, by what they cost: a host that
@@ -1171,6 +1186,7 @@ func (h *Heap) AskOften() {
 	h.hostRoots.asks.lookedAt = n
 	h.sample()
 	h.askForValues()
+	h.noteLate()
 }
 
 // askForValues asks for a cycle of Go's once the values given since the last began to mark
@@ -1188,7 +1204,11 @@ func (h *Heap) askForValues() {
 	if made < askValues || n < askLeast || n-a.last < askAgain && a.last != 0 {
 		return
 	}
-	if a.last = n; n < h.valuesDistance() {
+	dist, paced := h.valuesDistance()
+	if a.last, a.distance = n, dist; !paced {
+		a.distance = 0
+	}
+	if n < dist {
 		return
 	}
 	if 2*(t.found-t.foundThen) >= uint64(t.liveCount) && !gopace.Collecting() && h.noGC == 0 {
@@ -1196,6 +1216,64 @@ func (h *Heap) askForValues() {
 		h.setDue()
 	}
 	h.triggerBackgroundGoGC()
+}
+
+// noteLate has the host's call wait as it ends (giveWay) where the cycle asked for is under
+// way yet, and what may have been dropped has come to a quarter more than the distance. That
+// is so with one CPU alone: Go's collector has a quarter of it, and begins when the host's
+// turn on it is over, 10 ms later. The host is given 100,000 values in that time, which that
+// cycle takes for alive. What it then finds dead is used again once it is swept, by a
+// goroutine that lets the host run after each span. Where there are more CPUs the cycle has
+// one of them. In a bubble of synctest's the clock stands while others run.
+func (h *Heap) noteLate() {
+	t := &h.hostRoots
+	a := &t.asks
+	if a.late || h.cfg.NoWaits || a.distance == 0 || !gopace.Collecting() {
+		return
+	}
+	unknown := t.unknownBytes() + objectLeast*uint64(max(0, t.liveCount-t.sure))
+	a.late = unknown >= max(lateLeast, a.distance+a.distance/4) && runtime.GOMAXPROCS(0) == 1 && !gopace.InBubble()
+}
+
+// LateUntil is that the call of the host's under way is over, or as good as, and for that
+// one ends with done, which may be nil: it waits no longer for a cycle that is late.
+func (h *Heap) LateUntil(done <-chan struct{}) {
+	if a := &h.hostRoots.asks; a.late {
+		a.until = done
+	}
+}
+
+// giveWay lets the cycle under way that was asked for have the CPU until it has marked, or
+// swept if it had marked before, for no longer than waitMost, and not once until is closed.
+// It sleeps: a goroutine that yields has the CPU again at once, where no other waits for it,
+// and the collector only what it is due. What the mark has found dropped goes before the
+// collection that is made as the call ends, where one is due: that one would mark it all,
+// and another be due once it is let go of.
+func (h *Heap) giveWay(until <-chan struct{}) {
+	start := spanclock.Now()
+	tick := time.NewTimer(0)
+	defer tick.Stop()
+	cycles := gopace.Cycles()
+	for gopace.Collecting() && gopace.Cycles() == cycles {
+		left := waitMost - time.Duration(spanclock.Now()-start)
+		if left <= 0 {
+			break
+		}
+		tick.Reset(min(left, 200*time.Microsecond))
+		select {
+		case <-tick.C:
+			continue
+		case <-until:
+		}
+		break
+	}
+	if gopace.Cycles() != cycles {
+		h.hostRoots.lookedAt = math.MaxUint64 // the next look does not wait for the cycle to be told of
+	}
+	took := uint64(spanclock.Now() - start)
+	h.stats.GaveWay++
+	h.stats.GaveWayFor += took
+	h.stats.GaveWayMost = max(h.stats.GaveWayMost, took)
 }
 
 // markHostRoots visits the host's values for a major collection, but for the youngest
@@ -1299,3 +1377,6 @@ func RootSlotForTest(cell *RootCell) uint32 { return cell.slot }
 
 // LookInMarkForTest is how many cycles are to be counted for a look while Go marks (Looks).
 func LookInMarkForTest(h *Heap) uint64 { return h.hostRoots.when.at }
+
+// LateForTest has the cycle that was asked for be late (noteLate).
+func LateForTest(h *Heap) { h.hostRoots.asks.late = true }

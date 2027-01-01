@@ -359,6 +359,9 @@ func (r *Runtime) SetContext(ctx context.Context) {
 	if ctx != nil {
 		done = ctx.Done()
 	}
+	if r.heap != nil {
+		r.heap.LateUntil(r.ctxDone) // that of a call which ends here
+	}
 	r.ctx, r.ctxDone, r.ctxErr, r.edgeStamp = nil, done, nil, 0
 	r.given = givenContext{ctx, done}
 	if ctx != nil {

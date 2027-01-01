@@ -67,6 +67,9 @@ type MemoryStats struct {
 	HostRootsGiven        uint64 // how many values the host was given, all told
 	CatchUps              uint64 // how often the host waited for a cycle of Go's (waitForGo)
 	WaitedMost            uint64 // the longest of those waits, in nanoseconds
+	GaveWay               uint64 // how often the host let a cycle of Go's mark as its call ended (giveWay),
+	GaveWayFor            uint64 // for how long, all told, in nanoseconds,
+	GaveWayMost           uint64 // and the longest
 	MinorSurvivorBytes    uint64
 	LastMajorLiveCount    uint64
 	CardsScanned          uint64

@@ -181,7 +181,7 @@ func (h *Heap) OfGos() uint64 {
 // ends without one, and notes that call (CalledSince).
 func (h *Heap) Quiet() bool {
 	h.called = true
-	return !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.idleWanted || h.hostRoots.groups.left != 0) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
+	return !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || h.idleWanted || h.hostRoots.asks.late || h.hostRoots.groups.left != 0) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
 }
 
 // Waits reports whether anything may wait for a safepoint, for a call of the host's that
@@ -212,7 +212,7 @@ func (h *Heap) Waited() {
 // are held off none is made at its end.
 func (h *Heap) Makes(outermost bool) bool {
 	h.called = true
-	return h.noGC != 0 || !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || outermost && h.idleWanted) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
+	return h.noGC != 0 || !(h.gcDue || h.majorDue || h.markDue || h.quietDue || h.steps.on || outermost && (h.idleWanted || h.hostRoots.asks.late)) && h.cfg.Stress == 0 && !h.bgGoGCDone.Load()
 }
 
 // Asked reports whether a Safepoint would collect, or let go of what the host

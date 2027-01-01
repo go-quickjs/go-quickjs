@@ -3611,6 +3611,33 @@ longer drives. Some things go by its cycles all the same, and package
   time back and has it come to somewhat more memory; and a host of which Go has found no
   value dropped does not wait, as it may keep all it is given (`TestCatchUpAsACallEnds`, `TestHostWithoutTurnsWaits`). `WithGCYield(false)`
   turns every one of these waits off (`Config.NoWaits`).
+- **A cycle that is late for the values themselves**, with one CPU (`noteLate`, `giveWay`).
+  Go's collector has a quarter of it there, and begins when the host's turn on it is over,
+  10 ms after it was asked: a host is given 100,000 values by then, all of which that cycle
+  takes for alive. What it then finds dead is used again once it is swept, by a goroutine
+  that lets the host run after each span, for a turn each time. So where the cycle is under
+  way yet, and what may have been dropped comes to a quarter more than the distance, and to
+  24 MB, the host sleeps as its outermost call ends until it has marked, or swept if it had
+  marked before, for 10 ms at the most and no longer than the call's context lasts
+  (`TestLateCycleIsGivenTheCPU`, `TestLateByHowMuch`, `TestNoWaitOutlastsTheContext`). A
+  call waits once, for this or as above, and the next for this only once a cycle is late
+  again, so that of 24 MB of values one call waits. Where a collection is due as that call
+  ends, what the mark has found dropped goes before it, though Go tells of a cycle some
+  time after it has marked: that collection would mark it all, and another be due once it
+  is let go of (`TestWaitedForMarkIsLookedAt`). A host never waits within a script's run,
+  nor where there are more CPUs, with `GOGC=off`, with `WithGCYield(false)` or in a bubble
+  of `synctest`'s, where the clock stands (`TestNoCycleIsLate`).
+
+  What the host waits for is the cycle's mark, which has the CPU meanwhile and would have
+  had it later: no time is lost but for the switch. How much of its time that is goes by
+  how much Go has to mark, which is by what the host keeps. One that makes or reads values
+  as fast as it can waited for 9 to 11 % of its time where it kept one in 32, the last
+  20,000 or 100,000 of them, and for 18 to 21 % where it kept one in 4, the last 100,000.
+  The longest wait took 20 ms, as the host is given the CPU back when another goroutine's
+  turn on it is over, and 31 beside another process that wanted the CPU as well. Where it
+  kept none it waited for next to nothing. That is for
+  millions of values a second: a host waits once in 24 MB of them at the most, some 200,000
+  values, so that one which makes a call now and then waits once in so many, if at all.
 - **Buffers dropped** count with the large objects in all this, though they lie on Go's
   heap: Go frees one two cycles after the host has dropped it, the first of which finds
   it alive by its object, and sets the goal of the second by that. So a goal takes
