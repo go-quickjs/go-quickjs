@@ -1,0 +1,1155 @@
+package heap
+
+import (
+	"errors"
+	"math"
+	"reflect"
+	"runtime"
+	"slices"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+)
+
+const (
+	// is64Bit is 1 where an address has 64 bits, and a heap lies in one cage,
+	// and 0 where it has 32, and a heap is of chunks mapped one by one:
+	// WebAssembly's have 32, though its words have 64.
+	is64Bit  = wide * (1 - narrow)
+	wide     = math.MaxInt >> 62 & 1 // 1 where a word has 64 bits
+	refShift = 3 * is64Bit           // 3 on 64-bit (8-byte align -> 32 GiB), 0 on 32-bit
+
+	BlockSize = 32 << 10 // 32 KiB Immix block
+	BlockMask = BlockSize - 1
+	// ChunkSize is what a heap takes at a time: 2 MiB, 64 blocks. On
+	// WebAssembly, where what is taken is used though nothing touches it, it is
+	// 512 KiB, about what the globals need.
+	ChunkSize = 2 << 20 >> (2 * narrow)
+
+	MaxCageBytes    = uint64(32) << 30 // 32 GiB max addressed by uint32 Ref << 3
+	MinCageBytes    = uint64(64) << 20 // 64 MiB minimum fallback cage on 64-bit
+	LimitMinCage    = uint64(256) << 20
+	DefaultMaxLive  = 512               // >512 live runtimes scale reservation by 16 TiB / N
+	Shared47BitPool = uint64(16) << 40  // 16 TiB budget across many runtimes
+	ImmortalOffset  = uint64(64) << 10  // 64 KiB..128 KiB reserved for read-only immortal pages
+	HeapStartOffset = uint64(128) << 10 // heap chunks start at 128 KiB (aligned to 64 KiB everywhere)
+)
+
+// ErrMemoryLimit reports that the runtime exceeded its memory limit or exhausted its cage.
+var ErrMemoryLimit = errors.New("out of memory: the runtime's memory limit was exceeded")
+
+var (
+	osPageSize   = uint64(osPage())
+	liveRuntimes atomic.Int64
+)
+
+// ReserveHooks allows tests to inject reservation sizes, simulated live runtime
+// counts, or failures without mutating package-global state.
+type ReserveHooks struct {
+	Reserve          func(size uint64) ([]byte, error)
+	MapChunk         func(size uint64) ([]byte, error)
+	Commit           func(mem []byte) error // asked before the system is, to refuse
+	Decommit         func(mem []byte) error
+	ProtectReadOnly  func(mem []byte) error
+	Release          func(mem []byte) error
+	LiveRuntimeCount func() int64
+	OnRelease        func(base uintptr, size uint64)
+	// AddressSpace is how many more bytes the process may map.
+	AddressSpace func() uint64
+	// MaxCageBytes overrides the target 64-bit cage size (or 32-bit soft cap)
+	// for fast deterministic exhaustion tests without changing package globals.
+	MaxCageBytes uint64
+}
+
+func (h *ReserveHooks) reserve(size uint64) ([]byte, error) {
+	if h != nil && h.Reserve != nil {
+		return h.Reserve(size)
+	}
+	return osReserve(size)
+}
+
+func (h *ReserveHooks) mapChunk(size uint64) ([]byte, error) {
+	if h != nil && h.MapChunk != nil {
+		return h.MapChunk(size)
+	}
+	return osMapChunk(size)
+}
+
+func (h *ReserveHooks) commit(mem []byte) error {
+	if h != nil && h.Commit != nil {
+		if err := h.Commit(mem); err != nil {
+			return err
+		}
+	}
+	return osCommit(mem)
+}
+
+func (h *ReserveHooks) decommit(mem []byte) error {
+	if h != nil && h.Decommit != nil {
+		return h.Decommit(mem)
+	}
+	return osDecommit(mem)
+}
+
+func (h *ReserveHooks) protectReadOnly(mem []byte) error {
+	if h != nil && h.ProtectReadOnly != nil {
+		return h.ProtectReadOnly(mem)
+	}
+	return osProtectReadOnly(mem)
+}
+
+func (h *ReserveHooks) release(mem []byte) error {
+	if h != nil && h.OnRelease != nil && len(mem) > 0 {
+		h.OnRelease(sliceBase(mem), uint64(len(mem)))
+	}
+	if h != nil && h.Release != nil {
+		return h.Release(mem)
+	}
+	return osRelease(mem)
+}
+
+func (h *ReserveHooks) addressSpace() uint64 {
+	if h != nil && h.AddressSpace != nil {
+		return h.AddressSpace()
+	}
+	return osAddressSpace()
+}
+
+func (h *ReserveHooks) liveCount() int64 {
+	if h != nil && h.LiveRuntimeCount != nil {
+		return h.LiveRuntimeCount()
+	}
+	return liveRuntimes.Load()
+}
+
+// mappingEntry describes one OS mapping owned by a runtime.
+type mappingEntry struct {
+	base  uintptr
+	raw   []byte // exact slice passed to osRelease
+	view  []byte // aligned usable view within raw (may equal raw)
+	isLOS bool
+}
+
+// mappingSet is the standalone descriptor attached to mappingOwner's cleanup.
+// It holds no reference to *Heap or *Runtime so cleanup can run if a
+// runtime is abandoned without Close().
+type mappingSet struct {
+	mu       sync.Mutex
+	released bool
+	counted  bool
+	hooks    *ReserveHooks
+	entries  []mappingEntry
+	pace     *gopace.Heap // the entry of the heap that has the mappings
+}
+
+// setPace says which heap ends as the mappings are released.
+func (s *mappingSet) setPace(p *gopace.Heap) {
+	s.mu.Lock()
+	s.pace = p
+	s.mu.Unlock()
+}
+
+func (s *mappingSet) add(e mappingEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.released {
+		return
+	}
+	if goMemory && s.hooks == nil {
+		// Go's collector frees it with the heap. s, which the cleanup of an
+		// abandoned runtime holds, must not: where a script or a host's loop
+		// is all that runs, as on WebAssembly, cleanups wait.
+		e.raw, e.view = nil, nil
+	}
+	s.entries = append(s.entries, e)
+}
+
+func (s *mappingSet) remove(base uintptr) (mappingEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, e := range s.entries {
+		if e.base == base {
+			last := len(s.entries) - 1
+			s.entries[i] = s.entries[last]
+			s.entries[last] = mappingEntry{}
+			s.entries = s.entries[:last]
+			return e, true
+		}
+	}
+	return mappingEntry{}, false
+}
+
+// count says whether the runtime s is of counts as alive.
+func (s *mappingSet) count(alive bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.released || s.counted == alive {
+		return
+	}
+	if s.counted = alive; alive {
+		liveRuntimes.Add(1)
+	} else {
+		liveRuntimes.Add(-1)
+	}
+}
+
+// releaseAll releases every mapping in s exactly once (idempotent).
+func (s *mappingSet) releaseAll() {
+	s.mu.Lock()
+	if s.released {
+		s.mu.Unlock()
+		return
+	}
+	s.released = true
+	entries := s.entries
+	s.entries = nil
+	counted := s.counted
+	s.counted = false
+	hooks := s.hooks
+	pace := s.pace
+	s.mu.Unlock()
+
+	if pace != nil {
+		pace.Close()
+	}
+	if counted {
+		liveRuntimes.Add(-1)
+	}
+	for _, e := range entries {
+		_ = hooks.release(e.raw)
+	}
+}
+
+// mappingOwner is the Go-heap object kept live via runtime.KeepAlive across
+// accesses into mapped storage.
+type mappingOwner struct {
+	set     *mappingSet
+	cleanup runtime.Cleanup
+}
+
+func newMappingOwner(hooks *ReserveHooks, countLive bool) *mappingOwner {
+	if runtime.GOARCH == "wasm" {
+		// To the cleanups of heaps dropped: nothing stops a goroutine there,
+		// so that one that makes runtimes and drops them, without waiting for
+		// anything, would have none of their memory back.
+		runtime.Gosched()
+	}
+	if countLive {
+		liveRuntimes.Add(1)
+	}
+	set := &mappingSet{
+		hooks:   hooks,
+		counted: countLive,
+	}
+	owner := &mappingOwner{set: set}
+	owner.cleanup = runtime.AddCleanup(owner, func(ms *mappingSet) {
+		ms.releaseAll()
+	}, set)
+	return owner
+}
+
+func (o *mappingOwner) close() {
+	if o == nil {
+		return
+	}
+	o.cleanup.Stop()
+	o.set.releaseAll()
+	runtime.KeepAlive(o)
+}
+
+// mappingDirEntry is a sorted address-range entry for 32-bit debug validation
+// and unmapping.
+type mappingDirEntry struct {
+	base  uintptr
+	slice []byte
+}
+
+// mappingDir stores noncontiguous OS mappings sorted by base address.
+type mappingDir struct {
+	entries []mappingDirEntry
+}
+
+func (d *mappingDir) insert(mem []byte) {
+	if len(mem) == 0 {
+		return
+	}
+	base := sliceBase(mem)
+	i := sort.Search(len(d.entries), func(i int) bool {
+		return d.entries[i].base >= base
+	})
+	d.entries = append(d.entries, mappingDirEntry{})
+	copy(d.entries[i+1:], d.entries[i:])
+	d.entries[i] = mappingDirEntry{base: base, slice: mem}
+}
+
+func (d *mappingDir) remove(base uintptr) {
+	i := sort.Search(len(d.entries), func(i int) bool {
+		return d.entries[i].base >= base
+	})
+	if i < len(d.entries) && d.entries[i].base == base {
+		copy(d.entries[i:], d.entries[i+1:])
+		d.entries[len(d.entries)-1] = mappingDirEntry{}
+		d.entries = d.entries[:len(d.entries)-1]
+	}
+}
+
+// ValidateAndSlice validates [addr, addr+extent) in overflow-safe uint64
+// arithmetic. It rejects Ref(0), addresses below base before
+// subtraction, wraparound sums, and out-of-range offsets. For extent == 0,
+// it requires off <= len(slice) and returns an empty slice without forming
+// &slice[len(slice)].
+func (d *mappingDir) ValidateAndSlice(addr uintptr, extent uint64) ([]byte, bool) {
+	if addr == 0 {
+		return nil, false
+	}
+	// Find the last entry with base <= addr.
+	i := sort.Search(len(d.entries), func(i int) bool {
+		return d.entries[i].base > addr
+	})
+	if i == 0 {
+		return nil, false
+	}
+	e := d.entries[i-1]
+	if addr < e.base {
+		return nil, false
+	}
+	off := uint64(addr) - uint64(e.base)
+	n := uint64(len(e.slice))
+	if extent == 0 {
+		if off > n {
+			return nil, false
+		}
+		return e.slice[:0], true
+	}
+	if off >= n || extent > n-off {
+		return nil, false
+	}
+	start := int(off)
+	end := start + int(extent)
+	return e.slice[start:end], true
+}
+
+// cageSpan is a free virtual range inside the 64-bit cage's LOS region.
+type cageSpan struct {
+	off  uint64
+	size uint64
+}
+
+// cageChunk tracks one 2 MiB chunk of 64 Immix blocks.
+type cageChunk struct {
+	off       uint64 // offset in 64-bit cage (0 on 32-bit)
+	slot      int    // which of the cage's slots it has, on 32-bit
+	base      uintptr
+	mem       []byte // 2 MiB aligned usable view
+	raw       []byte // full OS mapping on 32-bit (for osRelease)
+	committed bool
+	usedBlks  int          // number of blocks currently allocated/live in this chunk
+	blocks    []*blockMeta // its blocks that have been used, the lowest first, of 64
+}
+
+// cage manages virtual address space and OS chunks/spans for one Heap.
+type cage struct {
+	owner *mappingOwner
+	hooks *ReserveHooks
+
+	// 64-bit cage state.
+	raw          []byte
+	mem          []byte // aligned [0 : reservedSize]
+	basePtr      unsafe.Pointer
+	baseAddr     uintptr
+	reservedSize uint64
+	first        uint64       // the first chunk's offset (firstChunk)
+	firstRef     Ref          // and as a reference
+	chunkNext    uint64       // next uncommitted chunk offset (grows up from first)
+	losFloor     uint64       // lowest LOS offset (grows down from objectsEnd)
+	stackFloor   uint64       // where the value stacks begin, reserved before any large object
+	chunkReady   bool         // the first chunk is committed already, and zero (cage.keep)
+	freeLOSSpans []cageSpan   // coalesced decommitted LOS spans in [losFloor, objectsEnd)
+	freeLOSBytes uint64       // what they hold
+	reserve      uint64       // what stays free of the cage until it is spent (Heap.spaceSpent)
+	spent        bool         // the reserve is being used
+	warmLOSSpans []cageSpan   // committed LOS spans cached across minor cycles (64-bit)
+	warmLOSBytes uint64       // total bytes currently held in warmLOSSpans
+	chunks       []*cageChunk // all created chunks (64-bit and 32-bit)
+	decommChunks []*cageChunk // decommitted chunks (64-bit only) available to recommit
+
+	// 32-bit single-base state and mapping directory.
+	firstChunkPtr  unsafe.Pointer
+	firstChunkAddr uintptr
+	dir            mappingDir
+	slots          chunkSlots
+
+	// Accounting.
+	committedBytes uint64
+	stackBytes     uint64 // the part that is the value stacks', most of it touched by nothing
+	maxBytes32     uint64 // the most a 32-bit runtime maps
+}
+
+func targetCageSize(hooks *ReserveHooks) uint64 {
+	return targetCageSizeFor(hooks, hooks.liveCount())
+}
+
+func targetCageSizeFor(hooks *ReserveHooks, n int64) uint64 {
+	if is64Bit == 0 {
+		return 0
+	}
+	if hooks != nil && hooks.MaxCageBytes > 0 {
+		return alignUp64(hooks.MaxCageBytes, ChunkSize)
+	}
+	maxCage := MaxCageBytes
+	if raceMaxCageBytes > 0 && raceMaxCageBytes < maxCage {
+		maxCage = raceMaxCageBytes
+	}
+	if n > DefaultMaxLive {
+		per := Shared47BitPool / uint64(n)
+		per = alignDown64(per, ChunkSize)
+		if per > maxCage {
+			per = maxCage
+		}
+		if per < MinCageBytes {
+			per = MinCageBytes
+		}
+		return per
+	}
+	return maxCage
+}
+
+// maxCage32 is the most a runtime maps on a 32-bit platform, half of the
+// address space a process is sure of there, 2 GiB, or WebAssembly's 4: Go's
+// heap has the rest, whose allocator ends the process where it finds none.
+const maxCage32 = 1 << 30 << wide
+
+func newCage(hooks *ReserveHooks) (*cage, error) {
+	var want uint64
+	if is64Bit == 1 && hooks == nil {
+		// Check the kept-cage store before allocating a mappingOwner and
+		// registering its cleanup, which a cache hit immediately discards.
+		want = targetCageSizeFor(nil, liveRuntimes.Load()+1)
+		if space := hooks.addressSpace(); want > space/2 {
+			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
+		}
+		if kept := takeKeptCage(want); kept != nil {
+			return kept, nil
+		}
+	}
+	owner := newMappingOwner(hooks, hooks == nil || hooks.LiveRuntimeCount == nil)
+	c := &cage{
+		owner: owner,
+		hooks: hooks,
+	}
+	if is64Bit == 0 {
+		if hooks != nil && hooks.MaxCageBytes > 0 {
+			c.maxBytes32 = hooks.MaxCageBytes
+		} else {
+			c.maxBytes32 = maxCage32
+			if space := hooks.addressSpace(); space/2 < maxCage32 {
+				c.maxBytes32 = max(space/2, LimitMinCage)
+			}
+		}
+		c.reserve = min(alignDown64(c.maxBytes32/8, ChunkSize), maxReserve)
+		// Map a 1-page anchor kept until close() so firstChunkPtr stays valid
+		// even when every 2 MiB chunk and LOS span is released back to the OS.
+		anchorSz := osPageSize
+		if anchorSz < 4096 {
+			anchorSz = 4096
+		}
+		anchor, err := hooks.mapChunk(anchorSz)
+		if err != nil {
+			owner.close()
+			return nil, err
+		}
+		anchorBase := sliceBase(anchor)
+		c.firstChunkPtr = unsafe.Pointer(unsafe.SliceData(anchor))
+		c.firstChunkAddr = anchorBase
+		owner.set.add(mappingEntry{base: anchorBase, raw: anchor, view: anchor})
+		if err := initImmortal32(); err != nil {
+			owner.close()
+			return nil, err
+		}
+		c.dir.insert(immortalState.mem32)
+		return c, nil
+	}
+
+	// The rest of the program lives in the same address space, Go's heap and
+	// other runtimes among it: where that is small -- a limit is set on it, or
+	// a try fails -- the cage takes half of what there is, or less.
+	if want == 0 {
+		want = targetCageSize(hooks)
+		if space := hooks.addressSpace(); want > space/2 {
+			want = max(alignDown64(space/2, ChunkSize), MinCageBytes)
+		}
+	}
+	minCage := MinCageBytes
+	if hooks != nil && hooks.MaxCageBytes > 0 && want < minCage {
+		minCage = want
+	}
+	var (
+		raw     []byte
+		resSize uint64
+		lastErr error
+	)
+	for sz := want; sz >= minCage; {
+		r, err := hooks.reserve(sz + cageRoom(sz))
+		if half := alignDown64(sz/2, ChunkSize); err == nil && lastErr != nil && half >= minCage {
+			_ = hooks.release(r)
+			sz = half
+			r, err = hooks.reserve(sz + cageRoom(sz))
+		}
+		if err == nil {
+			raw = r
+			resSize = sz
+			break
+		}
+		lastErr = err
+		if sz == minCage {
+			break
+		}
+		next := alignDown64(sz/2, ChunkSize)
+		if next < minCage {
+			next = minCage
+		}
+		sz = next
+	}
+	if raw == nil {
+		owner.close()
+		if lastErr == nil {
+			lastErr = ErrMemoryLimit
+		}
+		return nil, lastErr
+	}
+
+	rawBase := sliceBase(raw)
+	alignedBase := cageBase(rawBase, resSize)
+	pad := uint64(alignedBase - rawBase)
+	view := raw[pad : pad+resSize]
+
+	c.raw = raw
+	c.mem = view
+	c.baseAddr = alignedBase
+	c.basePtr = unsafe.Pointer(unsafe.SliceData(view))
+	c.reservedSize = resSize
+	c.start()
+
+	owner.set.add(mappingEntry{
+		base: rawBase,
+		raw:  raw,
+		view: view,
+	})
+	if err := c.installImmortal64(); err != nil {
+		owner.close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// halfWord is what the lower half of a word counts.
+const halfWord = 1 << 32
+
+// cageRoom is what is reserved beyond a cage of size bytes, to place it in.
+func cageRoom(size uint64) uint64 {
+	if size < 2*halfWord {
+		return osReserveAlign
+	}
+	return osReserveAlign + halfWord
+}
+
+// cageBase is where a cage of size bytes begins in a reservation of cageRoom
+// more: half way between two multiples of 4 GiB, where there is room for it.
+//
+// A variable of 32 bits lies in a word whose upper half nothing may have
+// written, with that of an address that was there before, and a scan of the
+// stack has to read the word as an address. The addresses a frame had are
+// mostly of the value stack, at the cage's end, or of the first chunks, and
+// the numbers mostly small, of either sign: from here both lead out of the
+// heap. In a cage that began and ended anywhere such a word, in one of the
+// interpreter's frames, kept a dropped string of 20 MB in 17 of 300 processes.
+func cageBase(raw uintptr, size uint64) uintptr {
+	if size < 2*halfWord {
+		return uintptr(alignUp64(uint64(raw), osReserveAlign))
+	}
+	return uintptr(alignUp64(uint64(raw)+halfWord/2, halfWord) - halfWord/2)
+}
+
+// tagRefs is the first of the references that are the high halves of values:
+// of every value that is no number, whose tag has the 12 bits of a negative
+// NaN, and of a negative int32's 32 bits down to -1<<20.
+const tagRefs = 0xFFF0_0000
+
+// objectsEnd is where a 64-bit cage of the given size ends for objects: below
+// tagRefs. A scan of the stack reads each half of a word as a reference to
+// any byte of an object, and the words of the engine's frames are full of
+// values, of small negative numbers and of register code's instructions, whose
+// last operand, a jump back among them, is their highest 16 bits. The large
+// objects lie from the cage's end down, and one of 400 MB there was kept by an
+// instruction in the frame of the interpreter's loop for as long as the script
+// ran, with what it refers to. What is given up is 8 MB of addresses.
+func objectsEnd(size uint64) uint64 {
+	return min(size, uint64(tagRefs)<<refShift)
+}
+
+// start lays out a 64-bit cage none of whose addresses are taken: a new one,
+// and a kept one for the next heap.
+func (c *cage) start() {
+	c.first = firstChunk(c.reservedSize)
+	c.firstRef = Ref(c.first >> refShift)
+	c.chunkNext = c.first
+	c.losFloor = objectsEnd(c.reservedSize)
+	c.stackFloor = c.losFloor
+	c.reserve = min(alignDown64(c.reservedSize/8, ChunkSize), maxReserve)
+}
+
+func (c *cage) close() {
+	if c == nil {
+		return
+	}
+	// Clear directory entries before unmapping.
+	c.dir.entries = nil
+	c.owner.close()
+}
+
+// ptrAt returns an unsafe.Pointer to offset/address ref inside the cage or
+// 32-bit chunks. On 32-bit, uses single-base unsafe.Add from the first chunk
+// (docs/engine-heap-design.md "How Go code reaches the heap").
+//
+//go:nosplit
+func (c *cage) ptrAt(ref Ref) unsafe.Pointer {
+	if is64Bit == 1 {
+		return unsafe.Add(c.basePtr, uintptr(ref)<<refShift)
+	}
+	// 32-bit: ref is the raw address. A signed delta from firstChunkAddr
+	// reaches chunks both above and below the first chunk with one addition,
+	// and passes checkptr=2 because the result lies outside Go's heap, stacks
+	// and data (on WebAssembly it is in Go's heap, in another object of it).
+	return unsafe.Add(c.firstChunkPtr, int(uintptr(ref)-c.firstChunkAddr))
+}
+
+// addrOf converts a Ref to its raw uintptr address.
+func (c *cage) addrOf(ref Ref) uintptr {
+	if is64Bit == 1 {
+		return c.baseAddr + (uintptr(ref) << refShift)
+	}
+	return uintptr(ref)
+}
+
+// refOf converts a raw uintptr address inside the cage/chunks back to a Ref.
+func (c *cage) refOf(addr uintptr) Ref {
+	if is64Bit == 1 {
+		return Ref((addr - c.baseAddr) >> refShift)
+	}
+	return Ref(addr)
+}
+
+// maxReserve bounds the reserve of a cage, an eighth of a small one.
+const maxReserve = 64 << 20
+
+// free is how many bytes of the cage nothing takes, of whichever kind.
+func (c *cage) free() uint64 {
+	if is64Bit == 0 {
+		return c.maxBytes32 - min(c.committedBytes, c.maxBytes32)
+	}
+	return c.losFloor - c.chunkNext + uint64(len(c.decommChunks))*ChunkSize + c.freeLOSBytes
+}
+
+// hasRoom says n more bytes leave the reserve, if it is not being spent.
+func (c *cage) hasRoom(n uint64) bool {
+	free := c.free()
+	return n <= free && (c.spent || free-n >= c.reserve)
+}
+
+// acquireChunk obtains a committed 2 MiB chunk of 64 32-KiB blocks.
+func (c *cage) acquireChunk() (*cageChunk, error) {
+	if is64Bit == 1 {
+		if !c.hasRoom(ChunkSize) {
+			return nil, ErrMemoryLimit
+		}
+		if n := len(c.decommChunks); n > 0 {
+			ch := c.decommChunks[n-1]
+			c.decommChunks[n-1] = nil
+			c.decommChunks = c.decommChunks[:n-1]
+			if err := c.hooks.commit(ch.mem); err != nil {
+				c.decommChunks = append(c.decommChunks, ch)
+				return nil, err
+			}
+			ch.committed = true
+			c.committedBytes += ChunkSize
+			return ch, nil
+		}
+		if c.chunkNext+ChunkSize > c.losFloor {
+			return nil, ErrMemoryLimit
+		}
+		off := c.chunkNext
+		mem := c.mem[off : off+ChunkSize]
+		if c.chunkReady {
+			c.chunkReady = false
+		} else if err := c.hooks.commit(mem); err != nil {
+			return nil, err
+		}
+		c.chunkNext += ChunkSize
+		ch := &cageChunk{
+			off:       off,
+			base:      sliceBase(mem),
+			mem:       mem,
+			committed: true,
+		}
+		c.chunks = append(c.chunks, ch)
+		c.committedBytes += ChunkSize
+		return ch, nil
+	}
+
+	// 32-bit: map a new chunk aligned to BlockSize (32 KiB) by mapping
+	// ChunkSize + BlockSize and slicing the aligned 2 MiB window.
+	if !c.hasRoom(ChunkSize) {
+		return nil, ErrMemoryLimit
+	}
+	raw, err := c.hooks.mapChunk(ChunkSize + BlockSize)
+	if err != nil {
+		return nil, err
+	}
+	rawBase := sliceBase(raw)
+	alignedBase := uintptr(alignUp64(uint64(rawBase), BlockSize))
+	pad := uint64(alignedBase - rawBase)
+	view := raw[pad : pad+ChunkSize]
+	if c.firstChunkPtr == nil {
+		c.firstChunkPtr = unsafe.Pointer(unsafe.SliceData(view))
+		c.firstChunkAddr = alignedBase
+	}
+	c.owner.set.add(mappingEntry{base: rawBase, raw: raw, view: view})
+	c.dir.insert(view)
+	ch := &cageChunk{
+		base:      alignedBase,
+		mem:       view,
+		raw:       raw,
+		committed: true,
+	}
+	c.chunks = append(c.chunks, ch)
+	c.slots.take(ch)
+	c.committedBytes += ChunkSize
+	return ch, nil
+}
+
+// decommitChunk releases an empty chunk's physical pages back to the OS.
+// It reports false where the chunk stays committed, the system having kept
+// its pages: its blocks are the caller's still, and hold what they held.
+func (c *cage) decommitChunk(ch *cageChunk) bool {
+	if !ch.committed || ch.usedBlks != 0 {
+		return false
+	}
+	if is64Bit == 1 {
+		if c.hooks.decommit(ch.mem) != nil {
+			return false
+		}
+		ch.committed = false
+		c.committedBytes -= ChunkSize
+		c.decommChunks = append(c.decommChunks, ch)
+		return true
+	}
+	// 32-bit: unmap idle chunk completely (firstChunkPtr is anchored separately).
+	c.dir.remove(ch.base)
+	c.slots.leave(ch)
+	rawBase := sliceBase(ch.raw)
+	if e, ok := c.owner.set.remove(rawBase); ok {
+		_ = c.hooks.release(e.raw)
+	}
+	ch.committed = false
+	ch.blocks = nil
+	c.committedBytes -= ChunkSize
+	// Remove ch from c.chunks so unmapped descriptors do not accumulate.
+	for i, existing := range c.chunks {
+		if existing == ch {
+			last := len(c.chunks) - 1
+			c.chunks[i] = c.chunks[last]
+			c.chunks[last] = nil
+			c.chunks = c.chunks[:last]
+			break
+		}
+	}
+	return true
+}
+
+// noBlock is no block's number.
+const noBlock = ^uintptr(0)
+
+// blockOf is the number of the block that place (scanWord) is in, by which a
+// scan of the goroutine's stack keeps what it knows of each: noBlock, or on
+// 64-bit any number that no block has, if there is none.
+func (c *cage) blockOf(place uintptr) uintptr {
+	if is64Bit == 1 {
+		return (place - uintptr(c.first)) >> 15
+	}
+	return c.slots.blockOf(place)
+}
+
+// numBlocks is one more than the highest number of a block.
+func (c *cage) numBlocks() int {
+	if is64Bit == 1 {
+		return int((c.chunkNext - c.first) >> 15)
+	}
+	return len(c.slots.bases) * (ChunkSize / BlockSize)
+}
+
+// noObjects reports whether no object can ever be at place.
+func (c *cage) noObjects(place uintptr) bool {
+	if is64Bit == 1 {
+		return place < uintptr(c.first) || place >= uintptr(objectsEnd(c.reservedSize))
+	}
+	return place < 1<<16 || uint64(place) > math.MaxUint32
+}
+
+// unused reports whether no object has been at place yet, as far as the cage
+// tells without a search.
+func (c *cage) unused(place uintptr) bool {
+	return is64Bit == 1 && place >= uintptr(c.chunkNext) && place < uintptr(c.losFloor)
+}
+
+// reserved reports whether address p is in the cage of a 64-bit system.
+func (c *cage) reserved(p uintptr) bool {
+	return is64Bit == 1 && p-c.baseAddr < uintptr(c.reservedSize)
+}
+
+// chunkSlots numbers the chunks of a 32-bit system, which lie anywhere, so
+// that each block has a number that stays its own: a chunk has a slot for as
+// long as it is mapped, and the next one that is free then.
+type chunkSlots struct {
+	bases []uintptr // by slot; 1, which no chunk has, where it is free
+	// at has, for each ChunkSize of addresses, one more than the slots of the
+	// chunks that lie there: a chunk is on two of them, and so two at most are
+	// on each.
+	at *[1 << 32 / ChunkSize][2]uint16
+}
+
+func (s *chunkSlots) take(ch *cageChunk) {
+	if s.at == nil {
+		s.at = new([1 << 32 / ChunkSize][2]uint16)
+	}
+	if ch.slot = slices.Index(s.bases, 1); ch.slot < 0 {
+		ch.slot = len(s.bases)
+		s.bases = append(s.bases, 0)
+	}
+	s.bases[ch.slot] = ch.base
+	s.set(ch, 0, uint16(ch.slot)+1)
+}
+
+func (s *chunkSlots) leave(ch *cageChunk) {
+	s.bases[ch.slot] = 1
+	s.set(ch, uint16(ch.slot)+1, 0)
+}
+
+// set writes now for was wherever ch lies.
+func (s *chunkSlots) set(ch *cageChunk, was, now uint16) {
+	for i := ch.base / ChunkSize; i <= (ch.base+ChunkSize-1)/ChunkSize; i++ {
+		s.at[i][slices.Index(s.at[i][:], was)] = now
+	}
+}
+
+func (s *chunkSlots) blockOf(p uintptr) uintptr {
+	if s.at == nil {
+		return noBlock
+	}
+	for _, slot := range s.at[p/ChunkSize%uintptr(len(s.at))] {
+		if slot != 0 && p-s.bases[slot-1] < ChunkSize {
+			return uintptr(slot-1)*(ChunkSize/BlockSize) + (p-s.bases[slot-1])/BlockSize
+		}
+	}
+	return noBlock
+}
+
+// validateRange checks whether [ref, ref+extent) lies within mapped heap storage
+// (including the read-only immortal pages and reserved value stacks).
+func (c *cage) validateRange(ref Ref, extent uint64) bool {
+	if ref == RefNull {
+		return false
+	}
+	if is64Bit == 1 {
+		off := uint64(ref) << refShift
+		if off >= ImmortalOffset && off < ImmortalOffset+immortalState.commitSize {
+			return extent <= (ImmortalOffset+immortalState.commitSize)-off
+		}
+		if off < HeapStartOffset || off >= c.reservedSize {
+			return false
+		}
+		return extent <= c.reservedSize-off
+	}
+	_, ok := c.dir.ValidateAndSlice(uintptr(ref), extent)
+	return ok
+}
+
+// reserveStackRegion reserves a non-swept virtual region for a ValueStack or
+// ArgStack. On 64-bit it carves from the top of the cage so stack slots have
+// standard 32-bit Refs (enabling open Cells). On 32-bit it reserves a dedicated
+// OS mapping tracked in owner and mappingDir.
+func (c *cage) reserveStackRegion(maxBytes uint64) (Ref, []byte, error) {
+	page := osPageSize
+	if page < 4096 {
+		page = 4096
+	}
+	spanSize := alignUp64(maxBytes, page)
+	if spanSize == 0 {
+		spanSize = page
+	}
+	if is64Bit == 1 {
+		if spanSize > c.losFloor || c.losFloor-spanSize < c.chunkNext {
+			return RefNull, nil, ErrMemoryLimit
+		}
+		off := c.losFloor - spanSize
+		if c.stackFloor == c.losFloor {
+			c.stackFloor = off
+		}
+		c.losFloor = off
+		mem := c.mem[off : off+spanSize]
+		return Ref(off >> refShift), mem, nil
+	}
+
+	raw, err := c.hooks.reserve(spanSize)
+	if err != nil {
+		return RefNull, nil, err
+	}
+	base := sliceBase(raw)
+	c.owner.set.add(mappingEntry{base: base, raw: raw, view: raw})
+	c.dir.insert(raw)
+	return Ref(base), raw, nil
+}
+
+// commitStackPages commits [oldBytes, newBytes) of a reserved stack region.
+func (c *cage) commitStackPages(mem []byte, oldBytes, newBytes uint64) error {
+	if newBytes <= oldBytes {
+		return nil
+	}
+	if err := c.hooks.commit(mem[oldBytes:newBytes]); err != nil {
+		return err
+	}
+	c.committedBytes += newBytes - oldBytes
+	c.stackBytes += newBytes - oldBytes
+	return nil
+}
+
+// losInset is how far into its memory a large object begins on WebAssembly,
+// where a reference is an address. One of 16 MB lay at 0x3000000, and every
+// flag that is set in the last byte of a word of Go's stack was taken for a
+// reference to it: what a script had let go of stayed as long as it ran.
+const losInset = 64
+
+// allocLOSSpan allocates a page-aligned span for a large object (> 8,192 bytes).
+// On 64-bit, spans live inside the compressed cage so LOS objects use
+// standard 32-bit Refs. On 32-bit, each LOS object is its own OS mapping.
+func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, []byte, error) {
+	page := osPageSize
+	if page < 4096 {
+		page = 4096
+	}
+	spanSize := alignUp64(size, page)
+	if is64Bit == 1 {
+		// Try warm committed LOS spans first (zero mprotect/page-fault cost).
+		for i, sp := range c.warmLOSSpans {
+			if sp.size >= spanSize {
+				off := sp.off
+				mem := c.mem[off : off+spanSize]
+				if sp.size == spanSize {
+					copy(c.warmLOSSpans[i:], c.warmLOSSpans[i+1:])
+					c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
+				} else {
+					c.warmLOSSpans[i].off += spanSize
+					c.warmLOSSpans[i].size -= spanSize
+				}
+				c.warmLOSBytes -= spanSize
+				if zero {
+					clear(mem)
+				}
+				return Ref(off >> refShift), mem, nil, nil
+			}
+		}
+		if !c.hasRoom(spanSize) {
+			return 0, nil, nil, ErrMemoryLimit
+		}
+		// Try free list first (first-fit).
+		for i, sp := range c.freeLOSSpans {
+			if sp.size >= spanSize {
+				off := sp.off
+				mem := c.mem[off : off+spanSize]
+				if err := c.hooks.commit(mem); err != nil {
+					return 0, nil, nil, err
+				}
+				if sp.size == spanSize {
+					copy(c.freeLOSSpans[i:], c.freeLOSSpans[i+1:])
+					c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
+				} else {
+					c.freeLOSSpans[i].off += spanSize
+					c.freeLOSSpans[i].size -= spanSize
+				}
+				c.freeLOSBytes -= spanSize
+				c.committedBytes += spanSize
+				return Ref(off >> refShift), mem, nil, nil
+			}
+		}
+		if spanSize > c.losFloor || c.losFloor-spanSize < c.chunkNext {
+			return 0, nil, nil, ErrMemoryLimit
+		}
+		off := c.losFloor - spanSize
+		mem := c.mem[off : off+spanSize]
+		if err := c.hooks.commit(mem); err != nil {
+			return 0, nil, nil, err
+		}
+		c.losFloor = off
+		c.committedBytes += spanSize
+		return Ref(off >> refShift), mem, nil, nil
+	}
+
+	// 32-bit: map dedicated OS span.
+	if goMemory {
+		spanSize = alignUp64(size+losInset, page)
+	}
+	if !c.hasRoom(spanSize) {
+		return 0, nil, nil, ErrMemoryLimit
+	}
+	raw, err := c.hooks.mapChunk(spanSize)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if goMemory {
+		raw = raw[losInset:]
+		spanSize -= losInset
+	}
+	base := sliceBase(raw)
+	if c.firstChunkPtr == nil {
+		c.firstChunkPtr = unsafe.Pointer(unsafe.SliceData(raw))
+		c.firstChunkAddr = base
+	}
+	c.owner.set.add(mappingEntry{base: base, raw: raw, view: raw, isLOS: true})
+	c.dir.insert(raw)
+	c.committedBytes += spanSize
+	return Ref(base), raw, raw, nil
+}
+
+// freeLOSSpan returns a large-object span's pages to the OS and recycles its VA.
+// Where no more than warm bytes of such spans are then committed (on 64-bit),
+// the span stays committed in warmLOSSpans, to avoid mprotect/madvise + page-fault
+// thrashing on workloads that allocate short-lived large strings or arrays (e.g.
+// coffeescript). So does a span whose pages the system does not take back: it
+// holds its old contents, which are cleared on reuse unless the caller
+// initializes its own payload.
+func (c *cage) freeLOSSpan(ref Ref, mem, raw []byte, warm uint64) {
+	spanSize := uint64(len(mem))
+	if spanSize == 0 {
+		return
+	}
+	if is64Bit == 1 {
+		off := uint64(ref) << refShift
+		if c.warmLOSBytes+spanSize <= warm || c.hooks.decommit(mem) != nil {
+			i := sort.Search(len(c.warmLOSSpans), func(i int) bool {
+				return c.warmLOSSpans[i].off >= off
+			})
+			c.warmLOSSpans = append(c.warmLOSSpans, cageSpan{})
+			copy(c.warmLOSSpans[i+1:], c.warmLOSSpans[i:])
+			c.warmLOSSpans[i] = cageSpan{off: off, size: spanSize}
+			if i+1 < len(c.warmLOSSpans) && c.warmLOSSpans[i].off+c.warmLOSSpans[i].size == c.warmLOSSpans[i+1].off {
+				c.warmLOSSpans[i].size += c.warmLOSSpans[i+1].size
+				copy(c.warmLOSSpans[i+1:], c.warmLOSSpans[i+2:])
+				c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
+			}
+			if i > 0 && c.warmLOSSpans[i-1].off+c.warmLOSSpans[i-1].size == c.warmLOSSpans[i].off {
+				c.warmLOSSpans[i-1].size += c.warmLOSSpans[i].size
+				copy(c.warmLOSSpans[i:], c.warmLOSSpans[i+1:])
+				c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
+			}
+			c.warmLOSBytes += spanSize
+			return
+		}
+		c.committedBytes -= spanSize
+		c.insertFreeLOSSpan(off, spanSize)
+		return
+	}
+
+	// 32-bit: remove from mappingDir before unmapping.
+	base := sliceBase(raw)
+	c.dir.remove(base)
+	if e, ok := c.owner.set.remove(base); ok {
+		_ = c.hooks.release(e.raw)
+	}
+	c.committedBytes -= spanSize
+}
+
+func (c *cage) insertFreeLOSSpan(off, spanSize uint64) {
+	// Insert into sorted freeLOSSpans and coalesce adjacent spans.
+	c.freeLOSBytes += spanSize
+	i := sort.Search(len(c.freeLOSSpans), func(i int) bool {
+		return c.freeLOSSpans[i].off >= off
+	})
+	c.freeLOSSpans = append(c.freeLOSSpans, cageSpan{})
+	copy(c.freeLOSSpans[i+1:], c.freeLOSSpans[i:])
+	c.freeLOSSpans[i] = cageSpan{off: off, size: spanSize}
+	// Coalesce with next.
+	if i+1 < len(c.freeLOSSpans) && c.freeLOSSpans[i].off+c.freeLOSSpans[i].size == c.freeLOSSpans[i+1].off {
+		c.freeLOSSpans[i].size += c.freeLOSSpans[i+1].size
+		copy(c.freeLOSSpans[i+1:], c.freeLOSSpans[i+2:])
+		c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
+	}
+	// Coalesce with prev.
+	if i > 0 && c.freeLOSSpans[i-1].off+c.freeLOSSpans[i-1].size == c.freeLOSSpans[i].off {
+		c.freeLOSSpans[i-1].size += c.freeLOSSpans[i].size
+		copy(c.freeLOSSpans[i:], c.freeLOSSpans[i+1:])
+		c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
+	}
+	// Raise losFloor if the lowest free span abuts it.
+	if len(c.freeLOSSpans) > 0 && c.freeLOSSpans[0].off == c.losFloor {
+		c.losFloor += c.freeLOSSpans[0].size
+		c.freeLOSBytes -= c.freeLOSSpans[0].size
+		copy(c.freeLOSSpans, c.freeLOSSpans[1:])
+		c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
+	}
+}
+
+// trimWarmLOSSpans decommits the cached warm LOS spans back to the OS, but for
+// those whose pages it does not take, until warm bytes are left.
+func (c *cage) trimWarmLOSSpans(warm uint64) {
+	if c.warmLOSBytes <= warm {
+		return
+	}
+	kept := c.warmLOSSpans[:0]
+	for _, sp := range c.warmLOSSpans {
+		if c.warmLOSBytes <= warm || c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]) != nil {
+			kept = append(kept, sp)
+			continue
+		}
+		c.committedBytes -= sp.size
+		c.warmLOSBytes -= sp.size
+		c.insertFreeLOSSpan(sp.off, sp.size)
+	}
+	c.warmLOSSpans = kept
+}
+
+func sliceBase(b []byte) uintptr {
+	if len(b) == 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(unsafe.SliceData(b)))
+}
+
+func alignUp64(v, align uint64) uint64 {
+	return (v + align - 1) &^ (align - 1)
+}
+
+func alignDown64(v, align uint64) uint64 {
+	return v &^ (align - 1)
+}
+
+// firstChunk is where in a cage of size bytes the first chunk lies. A scan of
+// the goroutine's stack takes what may be a reference for one, and a stack is
+// full of small numbers and of addresses of the program's own code and data:
+// the objects lie where neither is a reference or a byte of the heap, for
+// address space alone.
+func firstChunk(size uint64) uint64 {
+	const room = 1 << 30 // the program's image, as references: 128 MB
+	if size < 8*room {
+		return HeapStartOffset
+	}
+	from := uint64(room / 2)
+	image := uint64(reflect.ValueOf(firstChunk).Pointer())
+	for _, at := range [2]uint64{uint64(uint32(image)) << refShift, image} {
+		if from < at+room && at < from+room {
+			from = at + room
+		}
+	}
+	return alignUp64(from, ChunkSize) + HeapStartOffset%ChunkSize
+}

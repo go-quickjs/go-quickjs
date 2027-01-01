@@ -1,0 +1,207 @@
+package heap
+
+import "unsafe"
+
+// What only the package's own tests read of a heap, or make in one.
+
+// Owner returns the mappingOwner to pass to runtime.KeepAlive across mapped accesses.
+func (h *Heap) Owner() any { return h.cage.owner }
+
+// LiveColor returns the current old-generation mark color.
+func (h *Heap) LiveColor() uint8 { return h.liveColor }
+
+// RawArrayBytes returns the byte slice of a RawArray up to ByteCap.
+func (h *Heap) RawArrayBytes(ref Ref) []byte {
+	hdr := h.RawArrayHeader(ref)
+	p := unsafe.Add(h.cage.ptrAt(ref), RawArrayHdrSize)
+	return unsafe.Slice((*byte)(p), hdr.ByteCap)
+}
+
+// AllocRawArray allocates a zeroed noscan byte array of byteCap bytes.
+func (h *Heap) AllocRawArray(byteCap uint32) (Ref, error) {
+	ref, err := h.allocRawArray(byteCap)
+	if err == nil && byteCap > 0 {
+		zeroRegion(unsafe.Add(h.cage.ptrAt(ref), RawArrayHdrSize), uintptr(byteCap))
+	}
+	return ref, err
+}
+
+// GetFuncCapture reads capture Ref slot idx of a script or arrow function.
+func (h *Heap) GetFuncCapture(fn Ref, idx uint32) Ref {
+	return *(*Ref)(unsafe.Add(h.cage.ptrAt(fn), FunctionHdrSize+uintptr(idx)*CaptureRefSize))
+}
+
+// GetFuncArrowThis reads the lexThis/cell Value word of an arrow function.
+func (h *Heap) GetFuncArrowThis(fn Ref) Value {
+	return *h.FuncArrowThis(fn)
+}
+
+// RecordWordVals returns the Value slice stored inside a RecordWord object.
+func (h *Heap) RecordWordVals(ref Ref) []Value {
+	ptr := h.cage.ptrAt(ref)
+	rw := (*RecordWordObj)(ptr)
+	if rw.Aux16 == 0 {
+		return nil
+	}
+	return unsafe.Slice((*Value)(unsafe.Add(ptr, RecordWordHdrSize)), rw.Aux16)
+}
+
+// AllocSymbol allocates a 16-byte Symbol object referencing atom.
+func (h *Heap) AllocSymbol(atom uint32) (Ref, error) {
+	ref, err := h.AllocImmix(SymbolSize, KindSymbol)
+	if err != nil {
+		return RefNull, err
+	}
+	sym := (*SymbolObj)(h.cage.ptrAt(ref))
+	sym.Atom = atom
+	sym.Desc = RefNull
+	return ref, nil
+}
+
+// HoleSummary is how many blocks the heap has with holes, full and free.
+func (h *Heap) HoleSummary() HoleStats {
+	return HoleStats{
+		RecyclableBlocks: len(h.recyclableBlocks),
+		FullBlocks:       len(h.fullBlocks),
+		FreeBlocks:       len(h.freeBlocks) + h.unmadeBlocks(),
+	}
+}
+
+// PushValueArray appends val to a ValueArray / PropStore / EphemeronTable
+// (incrementing InitLen) and fires the element barrier on the store (or owner
+// when store is a PropStore and owner != RefNull).
+func (h *Heap) PushValueArray(store Ref, val Value) uint32 {
+	va := h.ValueArrayHeader(store)
+	idx := va.InitLen
+	va.InitLen = idx + 1
+	h.StoreElem(store, idx, val)
+	return idx
+}
+
+// SetFuncCapture stores target into capture Ref slot idx of a script or arrow
+// function and runs the object barrier.
+func (h *Heap) SetFuncCapture(fn Ref, idx uint16, target Ref) {
+	slotPtr := (*Ref)(unsafe.Add(h.cage.ptrAt(fn), FunctionHdrSize+uintptr(idx)*CaptureRefSize))
+	h.StoreRef(fn, slotPtr, target)
+}
+
+// HoleStats counts a heap's blocks.
+type HoleStats struct {
+	RecyclableBlocks int
+	FullBlocks       int
+	FreeBlocks       int
+}
+
+// Ref reads the heap Ref stored in this Handle.
+func (hdl Handle) Ref(h *Heap) Ref {
+	return h.handleVals[hdl.idx].Ref()
+}
+
+// Slot returns the slot index held by this cell.
+func (c *RootCell) Slot() uint32 { return c.slot }
+
+// Gen returns the generation of this cell.
+func (c *RootCell) Gen() uint32 { return c.gen }
+
+// ReadHostRoot reads the Value stored in cell if still live and unreleased.
+// Caller must pin the result or use it inside a critical section before
+// runtime.KeepAlive(cell).
+func (h *Heap) ReadHostRoot(cell *RootCell) (Value, bool) {
+	if cell == nil || cell.released.Load() {
+		return Undefined, false
+	}
+	idx := cell.slot
+	if idx == 0 || int(idx) >= len(h.hostRoots.slots) {
+		return Undefined, false
+	}
+	s := &h.hostRoots.slots[idx]
+	if !s.inUse || s.gen != cell.gen {
+		return Undefined, false
+	}
+	return s.val, true
+}
+
+// HostRootsRetiredCount returns how many host-root slots saturated their
+// uint32 generation and were permanently retired.
+func (h *Heap) HostRootsRetiredCount() int { return h.hostRoots.retiredCount }
+
+// TracedRefsLiveCount returns the number of active TracedRef slots.
+func (h *Heap) TracedRefsLiveCount() int { return h.tracedRefs.liveCount }
+
+// HighWater returns the current S1 high-water mark.
+func (s *ValueStack) HighWater() uint32 { return s.highWater }
+
+// SetTop updates the active stack top, raising highWater if top advances past it.
+func (s *ValueStack) SetTop(top uint32) error {
+	if top > s.commSlots {
+		if err := s.commitTo(top); err != nil {
+			return err
+		}
+	}
+	s.top = top
+	if top > s.highWater {
+		s.highWater = top
+	}
+	if top > s.HighSeen {
+		s.HighSeen = top
+	}
+	return nil
+}
+
+// Slot reads the Value at index idx.
+func (s *ValueStack) Slot(idx uint32) Value {
+	return *(*Value)(unsafe.Add(s.basePtr, uintptr(idx)*ValueSize))
+}
+
+// SetSlot writes v to index idx, committing and raising highWater if needed.
+func (s *ValueStack) SetSlot(idx uint32, v Value) error {
+	need := idx + 1
+	if need > s.commSlots {
+		if err := s.commitTo(need); err != nil {
+			return err
+		}
+	}
+	*(*Value)(unsafe.Add(s.basePtr, uintptr(idx)*ValueSize)) = v
+	if need > s.highWater {
+		s.highWater = need
+	}
+	if need > s.HighSeen {
+		s.HighSeen = need
+	}
+	return nil
+}
+
+// WriteCell writes val into an open or closed Cell and runs the object write
+// barrier on the Cell (open or not, per spec).
+func (h *Heap) WriteCell(cell Ref, val Value) {
+	c := h.CellHeader(cell)
+	if c.Aux16&CellOpen != 0 {
+		*(*Value)(h.cage.ptrAt(Ref(c.Aux32))) = val
+	} else {
+		c.Value = val
+	}
+	if val.IsHeapRef() {
+		h.ObjectBarrier(cell)
+	}
+}
+
+// AllocFlatUTF8String allocates a canonical WTF-8 FlatUTF8String in the heap
+// (24-byte header with units16 Ref at +16 + byte payload at +24).
+func (h *Heap) AllocFlatUTF8String(utf8Bytes []byte, utf16Len uint32, flags uint16) (Ref, error) {
+	sz := alignUp64(uint64(FlatUTF8DataOffset)+uint64(len(utf8Bytes)), 8)
+	ref, err := h.AllocDynamic(sz, KindFlatUTF8String)
+	if err != nil {
+		return RefNull, err
+	}
+	ptr := h.cage.ptrAt(ref)
+	sh := (*StringHeader)(ptr)
+	sh.Aux16 = flags &^ StrFlagASCII
+	sh.Aux32 = 0
+	sh.Length = utf16Len
+	sh.ByteLen = uint32(len(utf8Bytes))
+	*(*Ref)(unsafe.Add(ptr, StringHdrSize)) = RefNull // units16
+	if len(utf8Bytes) > 0 {
+		copy(unsafe.Slice((*byte)(unsafe.Add(ptr, FlatUTF8DataOffset)), len(utf8Bytes)), utf8Bytes)
+	}
+	return ref, nil
+}

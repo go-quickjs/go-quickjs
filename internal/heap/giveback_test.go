@@ -1,0 +1,227 @@
+package heap
+
+import (
+	"testing"
+	"time"
+)
+
+// peaked is a heap that has had 64 MB of small objects alive, with a payload
+// for each of the last 100,000, and has let go of them all but one.
+func peaked(t *testing.T) (h *Heap, kept *Ref) {
+	t.Helper()
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	var roots []Ref
+	kept = new(Ref)
+	h.TraceRoots = func(v *Visitor) {
+		v.VisitRef(*kept)
+		for _, r := range roots {
+			v.VisitRef(r)
+		}
+	}
+	for range 500_000 {
+		ref, err := h.AllocRawArray(112)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, ref)
+		h.Safepoint()
+	}
+	for range 100_000 {
+		ref, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.AttachExtern(ref, nil, 8, ExternGoHeap)
+		roots = append(roots, ref)
+		h.Safepoint()
+	}
+	*kept = roots[len(roots)-1]
+	roots = nil
+	return h, kept
+}
+
+// TestCollectAllGivesBack: after a peak, CollectMajor keeps blocks for a script
+// that goes on so; CollectAll gives the system all but what is alive and the
+// first nursery's, and Go's heap the tables' room, and the heap works as before.
+func TestCollectAllGivesBack(t *testing.T) {
+	t.Parallel()
+	const mb = 1 << 20
+	h, kept := peaked(t)
+	h.CollectMajor()
+	if n := h.cage.committedBytes; n < 8*mb {
+		t.Errorf("%d MB committed after a major collection, want a reserve", n/mb)
+	}
+	h.CollectAll()
+	if n := h.cage.committedBytes - h.cage.stackBytes; n > 6*mb {
+		t.Errorf("%d MB committed after all was collected, want at most 6", n/mb)
+	}
+	if n := len(h.externs.chunks); h.ExternCount() != 1 || n != 100_000/externChunk+1 {
+		// The one that lives is the last.
+		t.Errorf("%d payloads in %d chunks of slots", h.ExternCount(), n)
+	}
+	*kept = RefNull
+	// What a parser pins at once, and the holes of blocks where every other
+	// object lived.
+	scope := h.OpenHandleScope()
+	for range 50_000 {
+		h.PinValue(Undefined)
+	}
+	h.CloseHandleScope(scope)
+	for _, ch := range h.cage.chunks {
+		for _, blk := range ch.blocks {
+			blk.holes = make([]hole, 0, 512)
+		}
+	}
+	h.CollectAll()
+	if n := cap(h.handleVals); n > 1<<10 {
+		t.Errorf("room for %d handles, and none is open", n)
+	}
+	for _, ch := range h.cage.chunks {
+		for _, blk := range ch.blocks {
+			if n := cap(blk.holes); n > 2*max(len(blk.holes), len(blk.holeBuf)) {
+				t.Fatalf("a block of %d holes has room for %d", len(blk.holes), n)
+			}
+		}
+	}
+	if n := len(h.externs.chunks); h.ExternCount() != 0 || n != 1 {
+		t.Errorf("no payload in %d chunks of slots", n)
+	}
+	if n := h.cage.numBlocks() * blockStarts; h.goStack.on && is64Bit == 1 && len(h.goStack.starts) > n/4 {
+		t.Errorf("the marks' table has %d words of %d", len(h.goStack.starts), n)
+	}
+
+	// The next peak, checked.
+	var roots []Ref
+	h.TraceRoots = func(v *Visitor) {
+		for _, r := range roots {
+			v.VisitRef(r)
+		}
+	}
+	for i := range 200_000 {
+		ref, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.AttachExtern(ref, i, 8, ExternGoHeap)
+		roots = append(roots, ref)
+		h.Safepoint()
+	}
+	h.CollectAll()
+	h.VerifyHeap()
+	for i, ref := range roots {
+		if got := h.externOf(ref, h.Header(ref)).Data; got != i {
+			t.Fatalf("payload %d is %v", i, got)
+		}
+	}
+}
+
+// TestCollectedWhereQuiet: once two minutes have passed since the last major
+// collection, the end of a turn has the heap collected, whatever it has allocated,
+// and each that finds nothing doubles the wait, to half an hour.
+func TestCollectedWhereQuiet(t *testing.T) {
+	t.Parallel()
+	h, kept := peaked(t)
+	h.CollectMajor()
+	*kept = RefNull
+	ref, err := h.AllocRawArray(112)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var many []Ref
+	h.TraceRoots = func(v *Visitor) {
+		v.VisitRef(ref)
+		for _, r := range many {
+			v.VisitRef(r)
+		}
+	}
+	for range 100_000 {
+		r, err := h.AllocRawArray(112)
+		if err != nil {
+			t.Fatal(err)
+		}
+		many = append(many, r)
+	}
+	h.CollectMajor()
+	after := func(d time.Duration) bool {
+		h.majorEnd = time.Now().Add(-d)
+		n := h.stats.MajorGCs
+		for range quietTurns {
+			h.Polled()
+		}
+		h.Safepoint()
+		return h.stats.MajorGCs != n
+	}
+	for _, step := range []struct {
+		after time.Duration
+		want  bool
+	}{
+		{time.Minute, false}, {quietFirst, true}, // finds nothing
+		{quietFirst, false}, {2 * quietFirst, true},
+		{2 * quietFirst, false}, {4 * quietFirst, true}, {8 * quietFirst, true}, {16 * quietFirst, true}, {16 * quietFirst, true},
+	} {
+		if got := after(step.after); got != step.want {
+			t.Fatalf("%v after the last collection there is another: %v, want %v", step.after, got, step.want)
+		}
+	}
+	many = nil
+	if !after(quietMost) || h.occupiedLineBytes > 1<<20 {
+		t.Errorf("%d bytes of lines are in use, all but one object let go of", h.occupiedLineBytes)
+	}
+	if h.quiet != quietFirst {
+		t.Errorf("the next is due after %v, want %v", h.quiet, quietFirst)
+	}
+}
+
+// TestLargeObjectsMemoryIsUsedAgain has a script make one large object after
+// another, each dead with the next: they lie where those before did, with no
+// memory asked of the system for each; and once it makes none, a major
+// collection keeps none of their memory.
+func TestLargeObjectsMemoryIsUsedAgain(t *testing.T) {
+	if is64Bit != 1 {
+		t.Skip("on 32 bits each is a mapping of its own")
+	}
+	t.Parallel()
+	for _, size := range []uint32{64 << 10, 1 << 20, 16 << 20} {
+		commits := 0
+		h, err := New(Config{Hooks: &ReserveHooks{Commit: func(mem []byte) error {
+			if uint32(len(mem)) >= size/2 {
+				commits++
+			}
+			return nil
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		var last Ref
+		h.TraceRoots = func(v *Visitor) { v.VisitRef(last) }
+		made := int(max(64<<20/size, 20))
+		for range made {
+			ref, err := h.AllocRawArray(size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last = ref
+			h.Safepoint()
+		}
+		if most := int(16<<20/size) + 4; commits > most {
+			t.Errorf("%d objects of %d KB, one alive: the system was asked for memory %d times, want at most %d", made, size>>10, commits, most)
+		}
+		last = RefNull
+		h.CollectMajor()
+		for h.allocSinceMinor < h.cfg.MinorTrigger/2 {
+			if _, err := h.AllocRawArray(112); err != nil {
+				t.Fatal(err)
+			}
+			h.reconcileConsumed()
+		}
+		h.CollectMajor()
+		if n := h.cage.warmLOSBytes; n != 0 {
+			t.Errorf("%d KB are kept for large objects that are made no more", n>>10)
+		}
+	}
+}

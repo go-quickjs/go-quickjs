@@ -889,6 +889,8 @@ seed, `QJS_STRFUZZ` the random string programs'.
 (docs/wasm.md); `QUICKJS_REQUIRE_JIT=1` fails where the JIT does not run,
 and `QUICKJS_EXPECT_JIT_DENIED=1` where the system lets it;
 `QUICKJS_VM_HEAVY` and `QUICKJS_VM_MEMORY` size the heavy tests.
+`QJS_TEST_SEED=N` gives internal/heap's `TestStackScanRandom` the seed that a
+failure named; without it each run takes one of the clock. It is set by hand.
 
 **Measuring, by hand.** Of internal/vm: `QUICKJS_JIT_CORPUS_SUITES`,
 `QUICKJS_JIT_CORPUS_RUNS`, `QUICKJS_JIT_CORPUS_OUT` and

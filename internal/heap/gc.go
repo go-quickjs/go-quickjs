@@ -1,0 +1,1895 @@
+package heap
+
+import (
+	"slices"
+	"time"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+)
+
+// Visitor visits strong GC roots and object edges during tracing.
+type Visitor struct {
+	h          *Heap
+	isMajor    bool
+	liveBytes  uint64
+	liveCount  uint64
+	onVisitRef func(Ref)   // optional override used by VerifyMinor
+	probe      bool        // Probe's
+	skipsOld   bool        // a minor collection's, which passes over what inOldBlock says is old
+	remembered *remembered // the check's of that name
+}
+
+// VisitRef marks ref if not yet live under the current collection.
+func (v *Visitor) VisitRef(ref Ref) {
+	if ref == RefNull {
+		return
+	}
+	if v.onVisitRef != nil {
+		v.onVisitRef(ref)
+		return
+	}
+	if v.skipsOld && v.h.inOldBlock(ref) {
+		return
+	}
+	v.h.visit(ref, v)
+}
+
+// VisitValue marks val if it holds a HeapRef or RecordNumber.
+func (v *Visitor) VisitValue(val Value) {
+	if val.IsHeapRef() {
+		v.VisitRef(val.Ref())
+	} else if val.IsRecordNumber() {
+		table, id := val.Record()
+		v.VisitRecord(table, id)
+	}
+}
+
+// IsMajor reports whether this visitor belongs to an active Major GC mark
+// phase (not minor GC or a verifier walk).
+func (v *Visitor) IsMajor() bool { return v.isMajor && v.onVisitRef == nil }
+
+// IsVerifying reports whether this visitor is a read-only verifier walk that
+// must not mutate stack slots. Remembering's is none: it is to be given what a
+// minor collection would visit, and meets no stack.
+func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil }
+
+// Probe is a visitor that marks nothing: it calls f with each reference it is
+// given, and passes over records.
+func (h *Heap) Probe(f func(Ref)) *Visitor { return &Visitor{h: h, onVisitRef: f, probe: true} }
+
+// Skips reports, to a visitor of Probe's, whether the next minor collection
+// looks at the record (table, id) itself, as it has been touched since the
+// last: what it names is then no other's to list. Remembering's skips every
+// record, each of which it is given for itself.
+func (v *Visitor) Skips(table RecordTable, id uint32) bool {
+	if v.remembered != nil {
+		return id != 0
+	}
+	return v.probe && id != 0 && int(id) < len(v.h.records[table].slots) && v.h.records[table].slots[id].touched
+}
+
+// SkipsAtoms reports whether v is a minor collection's, which frees no atom and
+// is given every atom's symbol as a root (TraceRoots): it need be told of none.
+// A heap that is checked is told of them all the same, and finds a dead one.
+func (v *Visitor) SkipsAtoms() bool { return v.skipsOld }
+
+// VisitAtom marks a dynamic atom ID during collections.
+func (v *Visitor) VisitAtom(id uint32) {
+	if v.h.OnVisitAtom != nil && !v.skipsOld {
+		v.h.OnVisitAtom(v, id)
+	}
+}
+
+// VisitRecord marks a record number (table, id) during collections.
+func (v *Visitor) VisitRecord(table RecordTable, id uint32) {
+	v.h.visitRecord(table, id, v)
+}
+
+// RequestMajorGC schedules a major collection at the next safepoint.
+func (h *Heap) RequestMajorGC() {
+	if h != nil && !h.closed {
+		h.majorDue = true
+		h.setDue()
+	}
+}
+
+// inUse is what the heap has in use as its last collection left it, with
+// what has been allocated outside the blocks since: what the trigger of a
+// major collection goes by.
+func (h *Heap) inUse() uint64 {
+	return h.occupiedLineBytes + h.largeObjectBytes + h.externs.goBytes + h.externs.nonGoBytes + h.recordBytes
+}
+
+// lastInUse is what the heap had in use at its last major collection, and the
+// realms the host has had made since and still holds (EndBuilt): what growth
+// is measured against.
+func (h *Heap) lastInUse() uint64 { return h.lastMajorInUse + h.hostRoots.held.bytes }
+
+// AfterGoCycle is called between turns once Go's collector has run since the
+// last call. It frees the slots of what the host has dropped, and makes a major
+// collection of a heap that is small, or where Go's heap and this one have
+// grown; it reports whether it did.
+//
+// Small is MajorMinBytes, the least Go's heap grows by between its cycles, so
+// that the collection costs about what the cycle has: a host that has Go
+// collect, and then calls in, finds what it and the script have dropped gone --
+// a realm, a WeakRef's target, an iterator to be stopped -- as where Go's
+// collector had the script's objects too. The realms the host has dropped do
+// not count, at what each was made of (EndBuilt): what a collection costs is by
+// what lives, and a realm of its own for each request is what a host counts on
+// having back.
+//
+// A larger heap is collected where the realms dropped are half of it or more,
+// and where the two together have twice in use what they had at its last major
+// collection, and four times MajorMinBytes at least: about the rule it goes by
+// for itself. What a dead object or record here keeps on Go's heap -- a
+// program's code and syntax tree, by its template's record -- is not counted
+// here, or only in part, and shows in what Go's cycles find live
+// alone. A cycle that finds Go's heap about as it was collects nothing,
+// however many come: how often they do is by what a host allocates, and says
+// nothing of what is dead here, while marking all of a large heap for each,
+// on the script's thread, took up to 9% of a long run.
+func (h *Heap) AfterGoCycle() bool {
+	if h.closed {
+		return false
+	}
+	h.SweepDroppedHostRoots()
+	live, low := gopace.Live(), h.goLiveLow
+	if low == 0 {
+		// The first since the last major collection: what the cycle before
+		// that one found was more, if it freed much.
+		low = h.goLive
+	}
+	if low == 0 || live < low {
+		low = live
+	}
+	h.goLive, h.goLiveLow = live, low
+	inUse := h.inUse()
+	dropped := h.hostRoots.dropped
+	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) {
+		return false
+	}
+	h.CollectMajor()
+	return true
+}
+
+const (
+	// quietFirst is how long after its last major collection a heap is collected
+	// whatever it has allocated: as Go's own collector does.
+	quietFirst = 2 * time.Minute
+	// quietMost is the longest it comes to where that finds nothing.
+	quietMost = 32 * time.Minute
+	// quietTurns is how many turns, or polls of a script that runs on, lie
+	// between two looks at the clock.
+	quietTurns = 16
+)
+
+// Polled is called as a turn ends, and at each poll of a script that runs on.
+// A heap that has allocated too little for a major collection for a while
+// (quiet), as one does that is called now and then, or whose script is one loop
+// that never ends, is due one all the same (collectQuiet): what its script let
+// go of had stayed for good.
+func (h *Heap) Polled() {
+	if h.turns++; h.turns%quietTurns != 0 || h.closed || time.Since(h.majorEnd) < h.quiet {
+		return
+	}
+	h.quietDue, h.majorDue = true, true
+	h.setDue()
+}
+
+// AgeForTest has the last major collection be d longer ago.
+func (h *Heap) AgeForTest(d time.Duration) { h.majorEnd = h.majorEnd.Add(-d) }
+
+// collectQuiet collects all for Polled. Marking a large heap that nothing has
+// let go of is the script's time lost, so that each collection that gives back
+// less than a sixteenth has the next wait twice as long, up to quietMost.
+func (h *Heap) collectQuiet() {
+	inUse := h.inUse()
+	h.CollectAll()
+	if h.inUse() > inUse-inUse/16 {
+		h.quiet = min(2*h.quiet, quietMost)
+	} else {
+		h.quiet = quietFirst
+	}
+}
+
+// Safepoint checks for deferred GC work, background Go GC completions, or
+// Checks.Stress. Calling Safepoint inside a noGC critical section panics.
+// Returns immediately if the heap is closed.
+func (h *Heap) Safepoint() {
+	if h.closed {
+		return
+	}
+	if h.noGC > 0 {
+		panic("heap: Safepoint called inside noGC critical section")
+	}
+	// Read before it is written: each job of a promise ends at a safepoint.
+	if h.bgGoGCDone.Load() && h.bgGoGCDone.Swap(false) {
+		h.SweepDroppedHostRoots()
+	} else {
+		h.DrainHostRootCleanups()
+	}
+	if h.cfg.Stress != 0 {
+		h.stressed++
+		if h.majorDue || h.cfg.Stress == StressMajor {
+			if !h.majorDue {
+				Ran.StressMajor.Add(1)
+			}
+			h.CollectMajor()
+		} else {
+			Ran.StressMinor.Add(1)
+			h.CollectMinor()
+		}
+		// The next safepoint is wanted too.
+		h.setDue()
+		return
+	}
+	if h.quietDue {
+		h.collectQuiet()
+		return
+	}
+	if h.majorDue {
+		h.CollectMajor()
+		return
+	}
+	if h.gcDue {
+		h.CollectMinor()
+	}
+}
+
+// AllocSize returns the exact 8-byte aligned allocation extent of object ref.
+func (h *Heap) AllocSize(ref Ref) uint64 {
+	hdr := h.Header(ref)
+	switch hdr.Kind {
+	case KindObject:
+		oh := h.ObjectHeader(ref)
+		if oh.Aux16&ObjFlagHasExt != 0 {
+			return ExoticAllocSize(oh.InlineCap)
+		}
+		return ObjectAllocSize(oh.InlineCap)
+	case KindArray:
+		return ArrayAllocSize(h.ArrayHeader(ref).InlineCap)
+	case KindExotic:
+		return ExoticAllocSize(h.ExoticHeader(ref).InlineCap)
+	case KindFunction:
+		fn := h.FunctionHeader(ref)
+		capBytes := FunctionCaptureBytes(fn.FuncFlags, fn.Extra16)
+		return alignUp64(uint64(FunctionHdrSize)+capBytes+uint64(fn.InlineCap)*ValueSize, 8)
+	case KindValueArray, KindPropStore, KindEphemeronTable:
+		sz, _, _ := ValueArraySize(h.ValueArrayHeader(ref).AllocCap)
+		return sz
+	case KindRawArray:
+		sz, _ := RawArraySize(h.RawArrayHeader(ref).ByteCap)
+		return sz
+	case KindCell:
+		return CellSize
+	case KindAccessor:
+		return AccessorSize
+	case KindSymbol:
+		return SymbolSize
+	case KindFlatASCIIString:
+		sh := (*StringHeader)(h.cage.ptrAt(ref))
+		return alignUp64(uint64(StringHdrSize)+uint64(sh.ByteLen), 8)
+	case KindFlatUTF8String:
+		sh := (*StringHeader)(h.cage.ptrAt(ref))
+		return alignUp64(uint64(FlatUTF8DataOffset)+uint64(sh.ByteLen), 8)
+	case KindConsString, KindThinString:
+		return ConsStringSize
+	case KindExternString:
+		return ExternStringSize
+	case KindSliceString:
+		return SliceStringSize
+	case KindHeapBigInt:
+		bi := (*HeapBigIntObj)(h.cage.ptrAt(ref))
+		limbs := uint64(bi.Aux32)
+		if bi.Pad > limbs {
+			limbs = bi.Pad
+		}
+		return alignUp64(uint64(HeapBigIntHdrSize)+limbs*8, 8)
+	case KindRecordWord:
+		return alignUp64(uint64(RecordWordHdrSize)+uint64(hdr.Aux16)*8, 8)
+	default:
+		if hdr.Kind.IsExoticKind() {
+			return ExoticAllocSize(h.ExoticHeader(ref).InlineCap)
+		}
+		if h.CustomSize != nil {
+			sz := h.CustomSize(ref, hdr.Kind)
+			if sz >= HeaderSize {
+				return alignUp64(sz, 8)
+			}
+		}
+		return HeaderSize
+	}
+}
+
+// markLines marks the Immix block lines covered by a non-LOS object.
+// LOS objects (FlagLargeObj) have no block header and never touch line maps.
+func (h *Heap) markLines(ref Ref, hdr *Header, size uint64) {
+	if hdr.IsLarge() {
+		return
+	}
+	addr := h.cage.addrOf(ref)
+	off := addr & BlockMask
+	blkPtr := unsafe.Add(h.cage.ptrAt(ref), -int(off))
+	blkHdr := (*blockHeader)(blkPtr)
+
+	first := int(off >> LineShift)
+	last := int((off + uintptr(size) - 1) >> LineShift)
+	for l := first; l <= last; l++ {
+		blkHdr.lineMarks[l] = 1
+	}
+}
+
+func (h *Heap) visit(ref Ref, v *Visitor) {
+	var ptr unsafe.Pointer
+	if is64Bit == 1 {
+		ptr = unsafe.Add(h.cage.basePtr, uintptr(ref)<<refShift)
+	} else {
+		ptr = h.cage.ptrAt(ref)
+	}
+	if h.poisons() {
+		if err := h.CheckRef(ref); err != nil {
+			panic(err)
+		}
+	}
+	hdr := (*Header)(ptr)
+	c := hdr.Flags & ColorMask
+	if c == h.liveColor || c == ColorImmortal {
+		return
+	}
+	if !v.isMajor && h.inOldBlock(ref) {
+		h.checkOld(ref)
+	}
+	// Mark with current liveColor and clear FlagLogged so future old->young writes
+	// fire the barrier cleanly.
+	hdr.Flags = (hdr.Flags &^ (ColorMask | FlagLogged)) | h.liveColor
+	if h.goStack.on {
+		h.noteStart(ref)
+	}
+
+	// Inline size calculation for the hottest kinds to avoid extra ptrAt calls.
+	var sz uint64
+	switch hdr.Kind {
+	case KindObject:
+		oh := (*ObjectHeader)(ptr)
+		if oh.Aux16&ObjFlagHasExt != 0 {
+			sz = uint64(ExoticHdrSize) + uint64(oh.InlineCap)*ValueSize
+		} else {
+			sz = uint64(ObjectHdrSize) + uint64(oh.InlineCap)*ValueSize
+		}
+	case KindArray:
+		sz = uint64(ArrayHdrSize) + uint64((*ArrayHeader)(ptr).InlineCap)*ValueSize
+	case KindValueArray, KindPropStore:
+		if !hdr.IsCarded() {
+			sz = uint64(ValueArrayHdrSize) + uint64((*ValueArrayHeader)(ptr).AllocCap)*ValueSize
+		} else {
+			sz = h.AllocSize(ref)
+		}
+	case KindFlatASCIIString:
+		sz = alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(ptr).ByteLen), 8)
+	case KindConsString, KindThinString:
+		sz = ConsStringSize
+	case KindCell:
+		sz = CellSize
+	default:
+		sz = h.AllocSize(ref)
+	}
+
+	if !hdr.IsLarge() {
+		var off uintptr
+		if is64Bit == 1 {
+			off = (uintptr(ref) << refShift) & BlockMask
+		} else {
+			off = h.cage.addrOf(ref) & BlockMask
+		}
+		blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
+		first, last := off>>LineShift, (off+uintptr(sz)-1)>>LineShift
+		blkHdr.lineMarks[first] = 1
+		for l := first + 1; l <= last; l++ {
+			blkHdr.lineMarks[l] = 1
+		}
+	}
+
+	v.liveBytes += sz
+	v.liveCount++
+
+	switch hdr.Kind {
+	case KindFlatASCIIString, KindRawArray, KindHeapBigInt:
+		// Pure leaves: no outgoing JS references, never pushed to worklist.
+		return
+	case KindEphemeronTable:
+		if v.isMajor && hdr.IsCarded() {
+			h.clearCards(ref, (*ValueArrayHeader)(ptr).AllocCap)
+		}
+		h.ephemerons = append(h.ephemerons, ref)
+		return
+	default:
+		h.worklist = append(h.worklist, ref)
+	}
+}
+
+func (h *Heap) drainWorklist(v *Visitor) {
+	// Fast path for ordinary Minor/Major GC (v.onVisitRef == nil):
+	// avoids Visitor.VisitRef indirection and repeated ptrAt/AllocSize calls.
+	if v.onVisitRef == nil {
+		h.drainMarks(v)
+		if len(h.loose) != 0 {
+			h.visitLoose(v)
+		}
+		return
+	}
+	for len(h.worklist) > 0 {
+		n := len(h.worklist) - 1
+		ref := h.worklist[n]
+		h.worklist = h.worklist[:n]
+		h.scan(ref, v)
+	}
+}
+
+func (h *Heap) drainMarks(v *Visitor) {
+	for len(h.worklist) > 0 || len(h.recordWorklist) > 0 {
+		h.drainWorklistFast(v)
+		if len(h.recordWorklist) > 0 {
+			h.drainRecordWorklist(v)
+		}
+	}
+}
+
+func (h *Heap) drainWorklistFast(v *Visitor) {
+	isMajor := v.isMajor
+	liveColor := h.liveColor
+	scanning := h.goStack.on
+	basePtr := h.cage.basePtr
+	shapeSlots := h.records[RecordShape].slots
+	markGen := h.recordMarkGen
+	fastMark := is64Bit == 1 && !h.poisons()
+	var addLiveBytes, addLiveCount uint64
+
+	// markSlow handles unmarked refs for less common kinds or non-fastMark modes.
+	markSlow := func(r Ref) {
+		ptr := unsafe.Add(basePtr, uintptr(r)<<refShift)
+		hdr := (*Header)(ptr)
+		if !fastMark || hdr.Flags&FlagLargeObj != 0 {
+			h.visit(r, v)
+			return
+		}
+		switch hdr.Kind {
+		case KindObject:
+			oh := (*ObjectHeader)(ptr)
+			if oh.Aux16&ObjFlagHasExt != 0 {
+				h.visit(r, v)
+				return
+			}
+			sz := uint64(ObjectHdrSize) + uint64(oh.InlineCap)*ValueSize
+			hdr.Flags = (hdr.Flags &^ (ColorMask | FlagLogged)) | liveColor
+			if scanning {
+				h.noteStart(r)
+			}
+			off := (uintptr(r) << refShift) & BlockMask
+			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
+			if (off&127)+uintptr(sz) <= 128 {
+				blkHdr.lineMarks[off>>7] = 1
+			} else {
+				first := int(off >> 7)
+				last := int((off + uintptr(sz) - 1) >> 7)
+				for l := first; l <= last; l++ {
+					blkHdr.lineMarks[l] = 1
+				}
+			}
+			addLiveBytes += sz
+			addLiveCount++
+			h.worklist = append(h.worklist, r)
+		case KindArray:
+			ah := (*ArrayHeader)(ptr)
+			sz := uint64(ArrayHdrSize) + uint64(ah.InlineCap)*ValueSize
+			hdr.Flags = (hdr.Flags &^ (ColorMask | FlagLogged)) | liveColor
+			if scanning {
+				h.noteStart(r)
+			}
+			off := (uintptr(r) << refShift) & BlockMask
+			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
+			if (off&127)+uintptr(sz) <= 128 {
+				blkHdr.lineMarks[off>>7] = 1
+			} else {
+				first := int(off >> 7)
+				last := int((off + uintptr(sz) - 1) >> 7)
+				for l := first; l <= last; l++ {
+					blkHdr.lineMarks[l] = 1
+				}
+			}
+			addLiveBytes += sz
+			addLiveCount++
+			if ah.Flags&FlagHasExtern == 0 && ah.Vals == RefNull &&
+				(!isMajor || ah.Aux32 == 0 || (ah.Aux32 < uint32(len(shapeSlots)) && shapeSlots[ah.Aux32].mark == markGen)) {
+				if ah.Elems == RefNull {
+					return
+				}
+				storeRef := ah.Elems - (ValueArrayHdrSize >> refShift)
+				sc := (*Header)(unsafe.Add(basePtr, uintptr(storeRef)<<refShift)).Flags & ColorMask
+				if sc == liveColor || sc == ColorImmortal {
+					return
+				}
+			}
+			h.worklist = append(h.worklist, r)
+		case KindFlatASCIIString:
+			sz := alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(ptr).ByteLen), 8)
+			hdr.Flags = (hdr.Flags &^ (ColorMask | FlagLogged)) | liveColor
+			if scanning {
+				h.noteStart(r)
+			}
+			off := (uintptr(r) << refShift) & BlockMask
+			blkHdr := (*blockHeader)(unsafe.Add(ptr, -int(off)))
+			if (off&127)+uintptr(sz) <= 128 {
+				blkHdr.lineMarks[off>>7] = 1
+			} else {
+				first := int(off >> 7)
+				last := int((off + uintptr(sz) - 1) >> 7)
+				for l := first; l <= last; l++ {
+					blkHdr.lineMarks[l] = 1
+				}
+			}
+			addLiveBytes += sz
+			addLiveCount++
+		default:
+			h.visit(r, v)
+		}
+	}
+
+	for len(h.worklist) > 0 {
+		n := len(h.worklist) - 1
+		ref := h.worklist[n]
+		h.worklist = h.worklist[:n]
+
+		var ptr unsafe.Pointer
+		if is64Bit == 1 {
+			ptr = unsafe.Add(basePtr, uintptr(ref)<<refShift)
+		} else {
+			ptr = h.cage.ptrAt(ref)
+		}
+		hdr := (*Header)(ptr)
+		if hdr.Flags&FlagHasExtern != 0 {
+			if s := h.externAt(ptr, hdr); s != nil {
+				if p, ok := s.Data.(Payload); ok {
+					p.TracePayload(v)
+				}
+			}
+		}
+
+		switch hdr.Kind {
+		case KindObject:
+			oh := (*ObjectHeader)(ptr)
+			if oh.Aux16&ObjFlagHasExt != 0 {
+				h.scan(ref, v)
+				continue
+			}
+			if isMajor && oh.Aux32 != 0 && (oh.Aux32 >= uint32(len(shapeSlots)) || shapeSlots[oh.Aux32].mark != markGen) {
+				h.visitRecord(RecordShape, oh.Aux32, v)
+				shapeSlots = h.records[RecordShape].slots
+			}
+			if oh.Vals != RefNull {
+				inline := false
+				if is64Bit == 1 {
+					inline = oh.Vals == ref+(ObjectHdrSize>>refShift)
+				} else {
+					inline = h.cage.addrOf(oh.Vals) == h.cage.addrOf(ref)+ObjectHdrSize
+				}
+				if inline {
+					p := unsafe.Add(ptr, ObjectHdrSize)
+					cnt := int(oh.Valn)
+					for i := 0; i < cnt; i++ {
+						val := *(*Value)(unsafe.Add(p, uintptr(i)*ValueSize))
+						if val.IsHeapRef() {
+							r := val.Ref()
+							if r != RefNull {
+								if is64Bit == 1 {
+									cp := unsafe.Add(basePtr, uintptr(r)<<refShift)
+									ch := (*Header)(cp)
+									if cc := ch.Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+										if fastMark && ch.Flags&FlagLargeObj == 0 {
+											switch ch.Kind {
+											case KindObject:
+												coh := (*ObjectHeader)(cp)
+												if coh.Aux16&ObjFlagHasExt == 0 {
+													sz := uint64(ObjectHdrSize) + uint64(coh.InlineCap)*ValueSize
+													ch.Flags = (ch.Flags &^ (ColorMask | FlagLogged)) | liveColor
+													if scanning {
+														h.noteStart(r)
+													}
+													off := (uintptr(r) << refShift) & BlockMask
+													bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
+													if (off&127)+uintptr(sz) <= 128 {
+														bh.lineMarks[off>>7] = 1
+													} else {
+														for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
+															bh.lineMarks[l] = 1
+														}
+													}
+													addLiveBytes += sz
+													addLiveCount++
+													h.worklist = append(h.worklist, r)
+													continue
+												}
+											case KindArray:
+												cah := (*ArrayHeader)(cp)
+												sz := uint64(ArrayHdrSize) + uint64(cah.InlineCap)*ValueSize
+												ch.Flags = (ch.Flags &^ (ColorMask | FlagLogged)) | liveColor
+												if scanning {
+													h.noteStart(r)
+												}
+												off := (uintptr(r) << refShift) & BlockMask
+												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
+												if (off&127)+uintptr(sz) <= 128 {
+													bh.lineMarks[off>>7] = 1
+												} else {
+													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
+														bh.lineMarks[l] = 1
+													}
+												}
+												addLiveBytes += sz
+												addLiveCount++
+												if cah.Flags&FlagHasExtern == 0 && cah.Vals == RefNull &&
+													(!isMajor || cah.Aux32 == 0 || (cah.Aux32 < uint32(len(shapeSlots)) && shapeSlots[cah.Aux32].mark == markGen)) {
+													if cah.Elems == RefNull {
+														continue
+													}
+													sr := cah.Elems - (ValueArrayHdrSize >> refShift)
+													if sc := (*Header)(unsafe.Add(basePtr, uintptr(sr)<<refShift)).Flags & ColorMask; sc == liveColor || sc == ColorImmortal {
+														continue
+													}
+												}
+												h.worklist = append(h.worklist, r)
+												continue
+											case KindFlatASCIIString:
+												sz := alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(cp).ByteLen), 8)
+												ch.Flags = (ch.Flags &^ (ColorMask | FlagLogged)) | liveColor
+												if scanning {
+													h.noteStart(r)
+												}
+												off := (uintptr(r) << refShift) & BlockMask
+												bh := (*blockHeader)(unsafe.Add(cp, -int(off)))
+												if (off&127)+uintptr(sz) <= 128 {
+													bh.lineMarks[off>>7] = 1
+												} else {
+													for l, last := int(off>>7), int((off+uintptr(sz)-1)>>7); l <= last; l++ {
+														bh.lineMarks[l] = 1
+													}
+												}
+												addLiveBytes += sz
+												addLiveCount++
+												continue
+											}
+										}
+										h.visit(r, v)
+									}
+								} else {
+									c := h.Header(r).Flags & ColorMask
+									if c != liveColor && c != ColorImmortal {
+										h.visit(r, v)
+									}
+								}
+							}
+						} else if val.IsRecordNumber() && isMajor {
+							tbl, id := val.Record()
+							h.visitRecord(tbl, id, v)
+						}
+					}
+				} else {
+					h.scanObjectVals(ref, oh, ObjectHdrSize, v)
+				}
+			}
+
+		case KindArray:
+			ah := (*ArrayHeader)(ptr)
+			if isMajor && ah.Aux32 != 0 && (ah.Aux32 >= uint32(len(shapeSlots)) || shapeSlots[ah.Aux32].mark != markGen) {
+				h.visitRecord(RecordShape, ah.Aux32, v)
+				shapeSlots = h.records[RecordShape].slots
+			}
+			if ah.Vals != RefNull {
+				h.scanObjectVals(ref, &ah.ObjectHeader, ArrayHdrSize, v)
+			}
+			if ah.Elems != RefNull {
+				var storeRef Ref
+				if is64Bit == 1 {
+					storeRef = ah.Elems - (ValueArrayHdrSize >> refShift)
+					if cc := (*Header)(unsafe.Add(basePtr, uintptr(storeRef)<<refShift)).Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+						markSlow(storeRef)
+					}
+				} else {
+					storeRef = h.cage.refOf(h.cage.addrOf(ah.Elems) - ValueArrayHdrSize)
+					c := h.Header(storeRef).Flags & ColorMask
+					if c != liveColor && c != ColorImmortal {
+						h.visit(storeRef, v)
+					}
+				}
+			}
+
+		case KindValueArray, KindPropStore:
+			va := (*ValueArrayHeader)(ptr)
+			if isMajor && va.IsCarded() {
+				h.clearCards(ref, va.AllocCap)
+			}
+			base := unsafe.Add(ptr, ValueArrayHdrSize)
+			cnt := va.InitLen
+			for i := uint32(0); i < cnt; i++ {
+				val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+				if val.IsHeapRef() {
+					r := val.Ref()
+					if r != RefNull {
+						if is64Bit == 1 {
+							if cc := (*Header)(unsafe.Add(basePtr, uintptr(r)<<refShift)).Flags & ColorMask; cc != liveColor && cc != ColorImmortal {
+								markSlow(r)
+							}
+						} else {
+							c := h.Header(r).Flags & ColorMask
+							if c != liveColor && c != ColorImmortal {
+								h.visit(r, v)
+							}
+						}
+					}
+				}
+			}
+
+		case KindFunction:
+			fn := (*FunctionHeader)(ptr)
+			if isMajor {
+				if fn.Aux32 != 0 {
+					h.visitRecord(RecordShape, fn.Aux32, v)
+				}
+				if fn.Realm != 0 {
+					h.visitRecord(RecordRealm, fn.Realm, v)
+				}
+				if fn.Template != 0 {
+					h.visitRecord(RecordTemplate, fn.Template, v)
+				}
+			}
+			capCount := FunctionCaptures(fn.FuncFlags, fn.Extra16)
+			capBytes := uintptr(FunctionCaptureBytes(fn.FuncFlags, fn.Extra16))
+			if fn.Vals != RefNull {
+				h.scanObjectVals(ref, &fn.ObjectHeader, FunctionHdrSize+capBytes, v)
+			}
+			if fn.Elems != RefNull {
+				storeRef := h.cage.refOf(h.cage.addrOf(fn.Elems) - ValueArrayHdrSize)
+				c := h.Header(storeRef).Flags & ColorMask
+				if c != liveColor && c != ColorImmortal {
+					h.visit(storeRef, v)
+				}
+			}
+			base := unsafe.Add(ptr, FunctionHdrSize)
+			if fn.FuncFlags&FuncFlagArrow != 0 {
+				v.VisitValue(*(*Value)(unsafe.Add(base, capBytes-ValueSize)))
+			}
+			for i := 0; i < capCount; i++ {
+				capRef := *(*Ref)(unsafe.Add(base, uintptr(i)*CaptureRefSize))
+				if capRef != RefNull {
+					c := h.Header(capRef).Flags & ColorMask
+					if c != liveColor && c != ColorImmortal {
+						h.visit(capRef, v)
+					}
+				}
+			}
+
+		case KindCell:
+			c := (*CellHeader)(ptr)
+			if c.Aux16&CellOpen == 0 && c.Value.IsHeapRef() {
+				r := c.Value.Ref()
+				if r != RefNull {
+					col := h.Header(r).Flags & ColorMask
+					if col != liveColor && col != ColorImmortal {
+						h.visit(r, v)
+					}
+				}
+			}
+
+		case KindConsString, KindThinString:
+			cs := (*ConsStringObj)(ptr)
+			if cs.Left != RefNull {
+				col := h.Header(cs.Left).Flags & ColorMask
+				if col != liveColor && col != ColorImmortal {
+					h.visit(cs.Left, v)
+				}
+			}
+			if cs.Right != RefNull {
+				col := h.Header(cs.Right).Flags & ColorMask
+				if col != liveColor && col != ColorImmortal {
+					h.visit(cs.Right, v)
+				}
+			}
+
+		default:
+			h.scan(ref, v)
+		}
+	}
+	v.liveBytes += addLiveBytes
+	v.liveCount += addLiveCount
+}
+
+func (h *Heap) scanObjectVals(objRef Ref, oh *ObjectHeader, hdrSize uintptr, v *Visitor) {
+	if oh.Vals == RefNull {
+		return
+	}
+	valsAddr := h.cage.addrOf(oh.Vals)
+	objAddr := h.cage.addrOf(objRef)
+	if valsAddr == objAddr+hdrSize {
+		// Inline property slots.
+		p := h.cage.ptrAt(oh.Vals)
+		n := int(oh.Valn)
+		for i := 0; i < n; i++ {
+			val := *(*Value)(unsafe.Add(p, uintptr(i)*ValueSize))
+			v.VisitValue(val)
+		}
+		return
+	}
+	// Out-of-line PropStore: owner marks the PropStore directly (not pushed to
+	// worklist) and scans its initialized slots.
+	storeRef := h.cage.refOf(valsAddr - ValueArrayHdrSize)
+	storeHdr := h.ValueArrayHeader(storeRef)
+	if v.remembered != nil {
+		v.remembered.table(storeRef)
+		return
+	}
+	if v.onVisitRef != nil {
+		// Verifier mode: record storeRef as reachable and scan its slots.
+		v.onVisitRef(storeRef)
+	} else {
+		sc := storeHdr.Flags & ColorMask
+		if sc != h.liveColor && sc != ColorImmortal {
+			storeHdr.Flags = (storeHdr.Flags &^ (ColorMask | FlagLogged)) | h.liveColor
+			if h.goStack.on {
+				h.noteStart(storeRef)
+			}
+			sz := h.AllocSize(storeRef)
+			h.markLines(storeRef, &storeHdr.Header, sz)
+			v.liveBytes += sz
+			v.liveCount++
+		}
+		if v.isMajor && storeHdr.IsCarded() {
+			h.clearCards(storeRef, storeHdr.AllocCap)
+		}
+	}
+	n := storeHdr.InitLen
+	base := h.cage.ptrAt(oh.Vals)
+	marks := v.onVisitRef == nil && !h.poisons()
+	for i := uint32(0); i < n; i++ {
+		val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+		if marks && val.IsHeapRef() {
+			// Most are marked, or old, by now.
+			r := val.Ref()
+			if r == RefNull || v.skipsOld && h.inOldBlock(r) || h.isLiveHeader(h.Header(r)) {
+				continue
+			}
+		}
+		v.VisitValue(val)
+	}
+}
+
+func (h *Heap) scan(ref Ref, v *Visitor) {
+	hdr := h.Header(ref)
+
+	if hdr.HasExtern() {
+		if s := h.externOf(ref, hdr); s != nil {
+			if p, ok := s.Data.(Payload); ok && !(v.remembered != nil && v.remembered.payloads[dataOf(p)]) {
+				p.TracePayload(v)
+			}
+		}
+	}
+
+	switch hdr.Kind {
+	case KindObject:
+		oh := h.ObjectHeader(ref)
+		if v.isMajor && oh.Aux32 != 0 {
+			v.VisitRecord(RecordShape, oh.Aux32)
+		}
+		if oh.Aux16&ObjFlagHasExt != 0 {
+			ex := h.ExoticHeader(ref)
+			h.scanObjectVals(ref, &ex.ObjectHeader, ExoticHdrSize, v)
+			if ex.Elems != RefNull {
+				storeRef := h.cage.refOf(h.cage.addrOf(ex.Elems) - ValueArrayHdrSize)
+				v.VisitRef(storeRef)
+			}
+		} else {
+			h.scanObjectVals(ref, oh, ObjectHdrSize, v)
+		}
+
+	case KindArray:
+		ah := h.ArrayHeader(ref)
+		if v.isMajor && ah.Aux32 != 0 {
+			v.VisitRecord(RecordShape, ah.Aux32)
+		}
+		h.scanObjectVals(ref, &ah.ObjectHeader, ArrayHdrSize, v)
+		if ah.Elems != RefNull {
+			storeRef := h.cage.refOf(h.cage.addrOf(ah.Elems) - ValueArrayHdrSize)
+			v.VisitRef(storeRef)
+		}
+
+	case KindExotic:
+		ex := h.ExoticHeader(ref)
+		if v.isMajor && ex.Aux32 != 0 {
+			v.VisitRecord(RecordShape, ex.Aux32)
+		}
+		h.scanObjectVals(ref, &ex.ObjectHeader, ExoticHdrSize, v)
+		if ex.Elems != RefNull {
+			storeRef := h.cage.refOf(h.cage.addrOf(ex.Elems) - ValueArrayHdrSize)
+			v.VisitRef(storeRef)
+		}
+
+	case KindFunction:
+		fn := h.FunctionHeader(ref)
+		if v.isMajor {
+			if fn.Aux32 != 0 {
+				v.VisitRecord(RecordShape, fn.Aux32)
+			}
+			if fn.Realm != 0 {
+				v.VisitRecord(RecordRealm, fn.Realm)
+			}
+			if fn.Template != 0 {
+				v.VisitRecord(RecordTemplate, fn.Template)
+			}
+		}
+		capBytes := FunctionCaptureBytes(fn.FuncFlags, fn.Extra16)
+		h.scanObjectVals(ref, &fn.ObjectHeader, FunctionHdrSize+uintptr(capBytes), v)
+		if fn.Elems != RefNull {
+			storeRef := h.cage.refOf(h.cage.addrOf(fn.Elems) - ValueArrayHdrSize)
+			v.VisitRef(storeRef)
+		}
+		capCount := FunctionCaptures(fn.FuncFlags, fn.Extra16)
+		base := unsafe.Add(h.cage.ptrAt(ref), FunctionHdrSize)
+		if fn.FuncFlags&FuncFlagArrow != 0 {
+			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(capBytes)-ValueSize)))
+		}
+		for i := 0; i < capCount; i++ {
+			capRef := *(*Ref)(unsafe.Add(base, uintptr(i)*CaptureRefSize))
+			v.VisitRef(capRef)
+		}
+
+	case KindValueArray, KindPropStore:
+		va := h.ValueArrayHeader(ref)
+		if v.isMajor && va.IsCarded() && v.onVisitRef == nil {
+			h.clearCards(ref, va.AllocCap)
+		}
+		base := unsafe.Add(h.cage.ptrAt(ref), ValueArrayHdrSize)
+		n := va.InitLen
+		for i := uint32(0); i < n; i++ {
+			val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+			v.VisitValue(val)
+		}
+
+	case KindCell:
+		c := h.CellHeader(ref)
+		if c.Aux16&CellOpen == 0 {
+			v.VisitValue(c.Value)
+		}
+
+	case KindAccessor:
+		acc := (*AccessorObj)(h.cage.ptrAt(ref))
+		v.VisitRef(acc.Getter)
+		v.VisitRef(acc.Setter)
+
+	case KindSymbol:
+		sym := (*SymbolObj)(h.cage.ptrAt(ref))
+		if sym.Atom != 0 {
+			v.VisitAtom(sym.Atom)
+		}
+		if sym.Desc != RefNull {
+			v.VisitRef(sym.Desc)
+		}
+
+	case KindRecordWord:
+		rw := (*RecordWordObj)(h.cage.ptrAt(ref))
+		base := unsafe.Add(h.cage.ptrAt(ref), RecordWordHdrSize)
+		for i := uint16(0); i < rw.Aux16; i++ {
+			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(i)*ValueSize)))
+		}
+
+	case KindFlatUTF8String:
+		units16 := *(*Ref)(unsafe.Add(h.cage.ptrAt(ref), StringHdrSize))
+		v.VisitRef(units16)
+
+	case KindConsString, KindThinString:
+		cs := (*ConsStringObj)(h.cage.ptrAt(ref))
+		v.VisitRef(cs.Left)
+		v.VisitRef(cs.Right)
+
+	case KindExternString:
+		es := (*ExternStringObj)(h.cage.ptrAt(ref))
+		v.VisitRef(es.Units16)
+
+	case KindSliceString:
+		ss := (*SliceStringObj)(h.cage.ptrAt(ref))
+		v.VisitRef(ss.Parent)
+		v.VisitRef(ss.Units16)
+
+	case KindFlatASCIIString, KindRawArray, KindHeapBigInt, KindEphemeronTable:
+		// Leaves or handled by ephemeron loop.
+
+	default:
+		if hdr.Kind.IsExoticKind() {
+			ex := h.ExoticHeader(ref)
+			if v.isMajor && ex.Aux32 != 0 {
+				v.VisitRecord(RecordShape, ex.Aux32)
+			}
+			h.scanObjectVals(ref, &ex.ObjectHeader, ExoticHdrSize, v)
+			if ex.Elems != RefNull {
+				storeRef := h.cage.refOf(h.cage.addrOf(ex.Elems) - ValueArrayHdrSize)
+				v.VisitRef(storeRef)
+			}
+			return
+		}
+		if h.TraceCustom != nil {
+			h.TraceCustom(ref, hdr.Kind, v)
+		}
+	}
+}
+
+func (h *Heap) scanCardedValueArray(store Ref, v *Visitor) {
+	va := h.ValueArrayHeader(store)
+	initLen := va.InitLen
+	if initLen == 0 {
+		return
+	}
+	cards := h.cardBytes(store, va.AllocCap)
+	base := unsafe.Add(h.cage.ptrAt(store), ValueArrayHdrSize)
+	for byteIdx, b := range cards {
+		if b == 0 {
+			continue
+		}
+		for bit := uint32(0); bit < 8; bit++ {
+			if b&(1<<bit) == 0 {
+				continue
+			}
+			cardIdx := uint32(byteIdx)*8 + bit
+			start := cardIdx << CardShift
+			if start >= initLen {
+				return
+			}
+			h.stats.CardsScanned++
+			end := start + CardSlots
+			if end > initLen {
+				end = initLen
+			}
+			for i := start; i < end; i++ {
+				val := *(*Value)(unsafe.Add(base, uintptr(i)*ValueSize))
+				v.VisitValue(val)
+			}
+		}
+	}
+}
+
+func (h *Heap) processEphemerons(v *Visitor, remEphemerons []Ref) {
+	// Loop to fixed point: whenever a live key reveals a newly marked value,
+	// drain the worklist and re-check ephemeron tables until no new edges fire.
+	for {
+		beforeWork := len(h.worklist)
+		beforeEph := len(h.ephemerons)
+		discovered := false
+
+		// 1. Newly marked tables (all pairs [0, InitLen/2)).
+		for _, tbl := range h.ephemerons {
+			if h.scanEphemeronAllPairs(tbl, v) {
+				discovered = true
+			}
+		}
+		// 2. Old tables from remSet during minor GC (dirty cards if carded, else all pairs).
+		for _, tbl := range remEphemerons {
+			if h.Header(tbl).IsCarded() {
+				if h.scanEphemeronDirtyCards(tbl, v) {
+					discovered = true
+				}
+			} else {
+				if h.scanEphemeronAllPairs(tbl, v) {
+					discovered = true
+				}
+			}
+		}
+
+		if !discovered && len(h.worklist) == beforeWork && len(h.ephemerons) == beforeEph {
+			break
+		}
+		h.drainWorklist(v)
+	}
+}
+
+func (h *Heap) scanEphemeronAllPairs(tbl Ref, v *Visitor) bool {
+	va := h.ValueArrayHeader(tbl)
+	pairs := va.InitLen / 2
+	base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
+	progressed := false
+	isLive := h.IsLive
+	if v.isMajor {
+		isLive = h.isLiveMajor
+	}
+	for i := uint32(0); i < pairs; i++ {
+		k := *(*Value)(unsafe.Add(base, uintptr(2*i)*ValueSize))
+		if !k.IsHeapRef() {
+			continue
+		}
+		if isLive(k.Ref()) {
+			val := *(*Value)(unsafe.Add(base, uintptr(2*i+1)*ValueSize))
+			if val.IsHeapRef() && !isLive(val.Ref()) {
+				v.VisitRef(val.Ref())
+				progressed = true
+			}
+		}
+	}
+	return progressed
+}
+
+func (h *Heap) scanEphemeronDirtyCards(tbl Ref, v *Visitor) bool {
+	va := h.ValueArrayHeader(tbl)
+	initLen := va.InitLen &^ 1
+	if initLen == 0 {
+		return false
+	}
+	cards := h.cardBytes(tbl, va.AllocCap)
+	base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
+	progressed := false
+	for byteIdx, b := range cards {
+		if b == 0 {
+			continue
+		}
+		for bit := uint32(0); bit < 8; bit++ {
+			if b&(1<<bit) == 0 {
+				continue
+			}
+			cardIdx := uint32(byteIdx)*8 + bit
+			start := cardIdx << CardShift
+			if start >= initLen {
+				return progressed
+			}
+			h.stats.CardsScanned++
+			end := start + CardSlots
+			if end > initLen {
+				end = initLen
+			}
+			// CardSlots (64) is even, so every (2*i, 2*i+1) pair stays within one card.
+			for slot := start; slot+1 < end; slot += 2 {
+				k := *(*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
+				if !k.IsHeapRef() {
+					continue
+				}
+				if h.IsLive(k.Ref()) {
+					val := *(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize))
+					if val.IsHeapRef() && !h.IsLive(val.Ref()) {
+						v.VisitRef(val.Ref())
+						progressed = true
+					}
+				}
+			}
+		}
+	}
+	return progressed
+}
+
+func (h *Heap) clearDeadEphemerons(tables []Ref, dirtyOnly bool, isLive func(Ref) bool) {
+	for _, tbl := range tables {
+		va := h.ValueArrayHeader(tbl)
+		initLen := va.InitLen &^ 1
+		if initLen == 0 {
+			continue
+		}
+		base := unsafe.Add(h.cage.ptrAt(tbl), ValueArrayHdrSize)
+		if dirtyOnly && va.IsCarded() {
+			cards := h.cardBytes(tbl, va.AllocCap)
+			for byteIdx, b := range cards {
+				if b == 0 {
+					continue
+				}
+				for bit := uint32(0); bit < 8; bit++ {
+					if b&(1<<bit) == 0 {
+						continue
+					}
+					cardIdx := uint32(byteIdx)*8 + bit
+					start := cardIdx << CardShift
+					if start >= initLen {
+						break
+					}
+					end := start + CardSlots
+					if end > initLen {
+						end = initLen
+					}
+					for slot := start; slot+1 < end; slot += 2 {
+						kp := (*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
+						if kp.IsHeapRef() && !isLive(kp.Ref()) {
+							*kp = DeletedKey
+							*(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)) = DeletedKey
+						}
+					}
+				}
+			}
+			continue
+		}
+		for slot := uint32(0); slot+1 < initLen; slot += 2 {
+			kp := (*Value)(unsafe.Add(base, uintptr(slot)*ValueSize))
+			if kp.IsHeapRef() && !isLive(kp.Ref()) {
+				*kp = DeletedKey
+				*(*Value)(unsafe.Add(base, uintptr(slot+1)*ValueSize)) = DeletedKey
+			}
+		}
+	}
+}
+
+// EndCollections has the heap collect no more, whoever asks: what it is
+// owned by was ended in the middle of its work, by a panic, and what is alive
+// can no longer be told. It allocates on until it is closed.
+func (h *Heap) EndCollections() { h.ended = true }
+
+// CollectMinor runs the sticky-mark minor collection in the exact 5-step order
+// docs/engine-heap-design.md has ("A minor collection").
+func (h *Heap) CollectMinor() {
+	if h.ended {
+		return
+	}
+	h.goStack.enter()
+	h.collectMinor()
+}
+
+// maxAdaptiveMinor bounds what may be allocated between two minor collections
+// of a program most of whose young objects survive. Such a collection is the
+// longest there is, as it traces about what was allocated: with 8 MiB, Web
+// Tooling's 18 tools and Octane's programs execute 0.2 to 0.4 % more
+// instructions than with 128 MiB, and their longest minor collections 30 and
+// 60 % of those they did. With 4 MiB, no growth at all, Octane's Splay has
+// twice the collections and up to twice the bytes that survive one, as its
+// nodes have less time to die.
+const maxAdaptiveMinor = 8 << 20
+
+//go:noinline
+func (h *Heap) collectMinor() {
+	if h.busy {
+		panic("heap: recursive collection")
+	}
+	h.reconcileConsumed()
+
+	// On high-survival workloads where adaptive minorTrigger has grown above
+	// MinorTrigger (and no VerifyMinor/Stress/observer is active), upgrade
+	// straight to CollectMajor when bytesInUse is already expected to trip
+	// the major threshold, avoiding a wasted minor trace. So is one where
+	// records have grown enough for one, which no minor collection frees.
+	if !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil && h.recordsDue() {
+		h.collectMajor()
+		return
+	}
+	if !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil &&
+		h.minorTrigger > h.cfg.MinorTrigger {
+		estInUse := h.inUse() + h.smallAllocSinceGC
+		if estInUse >= h.nextMajor() {
+			h.collectMajor()
+			return
+		}
+	}
+
+	if h.rememberedDue() {
+		Ran.Remembered.Add(1)
+		if l := h.Unremembered(); len(l) != 0 {
+			lost.note(l)
+			panic("heap: before a minor collection " + l[0])
+		}
+	}
+	if h.OnBeforeMinor != nil {
+		h.OnBeforeMinor()
+	}
+	h.busy = true
+
+	h.worklist = h.worklist[:0]
+	h.ephemerons = h.ephemerons[:0]
+	var remEphemerons []Ref
+
+	v := &Visitor{h: h, isMajor: false, skipsOld: !h.poisons()}
+	h.beginGoStack(false)
+
+	// Step 1: clear stale stack/handle slots (S1), drain queued host-root
+	// cleanups, trace strong roots and remembered old owners; drain worklist.
+	h.DrainHostRootCleanups()
+	for _, st := range h.stacks {
+		st.prepareAndTrace(v, true)
+	}
+	h.prepareAndTraceHandles(v, true)
+	h.traceHostRoots(v)
+	if h.TraceRoots != nil {
+		h.TraceRoots(v)
+	}
+	h.traceNewTracedRefsMinor(v)
+	h.traceTouchedRecordsMinor(v)
+	for _, owner := range h.remSet {
+		if h.OnRememberedScan != nil {
+			h.OnRememberedScan(owner)
+		}
+		hdr := h.Header(owner)
+		switch {
+		case hdr.Kind == KindEphemeronTable:
+			remEphemerons = append(remEphemerons, owner)
+		case (hdr.Kind == KindValueArray || hdr.Kind == KindPropStore) && hdr.IsCarded():
+			h.scanCardedValueArray(owner, v)
+		default:
+			h.scan(owner, v)
+		}
+	}
+	h.drainWorklist(v)
+	h.scanGoStack(v)
+	h.drainWorklist(v)
+	h.scanOwners(v, h.IsLive)
+
+	// Step 2 & 3: ephemeron fixed-point loop.
+	if len(h.ephemerons) > 0 || len(remEphemerons) > 0 {
+		h.processEphemerons(v, remEphemerons)
+	}
+
+	// Step 4: run minor-GC verifier BEFORE clearing weak entries,
+	// then clear dead weak entries.
+	if h.cfg.VerifyMinor {
+		Ran.VerifyMinor.Add(1)
+		h.VerifyMinor()
+	}
+	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMinor)
+	h.clearDeadEphemerons(remEphemerons, true, h.isLiveMinor)
+	h.sweepTouchedRecordsMinor()
+	h.clearNewTracedRefs()
+	for _, fn := range h.weakSweepers {
+		fn(false, h.isLiveMinor)
+	}
+	if h.TraceWeak != nil {
+		h.TraceWeak(false, h.isLiveMinor)
+	}
+
+	// Step 5a: release dead young externs & young LOS; promote live to old lists.
+	for _, e := range h.youngExterns {
+		ref := e.owner
+		if h.isLiveHeader(h.Header(ref)) {
+			h.oldExterns = append(h.oldExterns, ref)
+		} else {
+			h.dropExtern(ref)
+		}
+	}
+	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
+
+	warmLOS := h.warmLOS()
+	for _, e := range h.youngLOS {
+		if h.IsLive(e.ref) {
+			h.oldLOS = append(h.oldLOS, e)
+		} else {
+			h.largeObjectBytes -= e.allocSz
+			h.freeLarge(e, warmLOS)
+		}
+	}
+	h.youngLOS = h.youngLOS[:0]
+
+	// Step 5b: drain remembered set, clear scanned cards, and rearm FlagLogged = 0.
+	for _, owner := range h.remSet {
+		hdr := h.Header(owner)
+		hdr.Flags &^= FlagLogged
+		if hdr.IsCarded() {
+			h.clearCards(owner, h.ValueArrayHeader(owner).AllocCap)
+		}
+	}
+	h.remSet = h.remSet[:0]
+
+	// Step 5c: detach bump/overflow cursors and sweep ONLY usedSinceGCBlocks.
+	h.curBlock = nil
+	h.cursor = 0
+	h.limit = 0
+	h.blockEnd = 0
+	h.cursorAtReconcile = 0
+	if h.ovBlock != nil {
+		h.ovBlock.inOverflow = false
+		h.ovBlock = nil
+		h.ovCursor = 0
+		h.ovBlockEnd = 0
+	}
+
+	poison := h.poisons()
+	if h.lists() {
+		h.poisonDead()
+	}
+	h.endGoStack()
+	decommittedAny := false
+	// Keep one minor-trigger's worth of empty blocks committed across minor
+	// cycles to avoid mprotect/MADV_DONTNEED + kernel page-fault thrashing.
+	warmFreeLimit := int(h.minorTrigger / BlockSize)
+	if warmFreeLimit < ChunkSize/BlockSize {
+		warmFreeLimit = ChunkSize / BlockSize
+	}
+	for _, blk := range h.usedSinceGCBlocks {
+		h.leaveBlock(blk)
+		blk.inOverflow = false
+		oldMarked := blk.markedLines
+		marked, _ := blk.sweepLines(poison)
+		blk.markedLines = marked
+		h.occupiedLineBytes -= uint64(oldMarked) * LineSize
+		h.occupiedLineBytes += uint64(marked) * LineSize
+
+		switch blk.state {
+		case blockFree:
+			blk.chunk.usedBlks--
+			if blk.chunk.usedBlks == 0 && len(h.freeBlocks)+h.unmadeBlocks() >= warmFreeLimit {
+				if h.cage.decommitChunk(blk.chunk) {
+					decommittedAny = true
+				} else {
+					h.freeBlocks = append(h.freeBlocks, blk)
+				}
+			} else {
+				h.freeBlocks = append(h.freeBlocks, blk)
+			}
+		case blockRecyclable:
+			h.recyclableBlocks = append(h.recyclableBlocks, blk)
+		default:
+			if h.gapped {
+				h.recyclableBlocks = append(h.recyclableBlocks, blk)
+				break
+			}
+			h.fullBlocks = append(h.fullBlocks, blk)
+		}
+	}
+	h.usedSinceGCBlocks = h.usedSinceGCBlocks[:0]
+
+	if decommittedAny {
+		h.pruneFreeBlocksFromDecommitted()
+	}
+
+	// Step 5d: reset cycle accounting, adapt minorTrigger on high-survival
+	// workloads, update stats, reconcile limits.
+	allocThisMinor := h.allocSinceMinor
+	if h.cfg.MinorTrigger > 0 && allocThisMinor > 0 {
+		if v.liveBytes*2 >= allocThisMinor {
+			// High survival (>=50%, e.g. anti-generational Splay): grow minor
+			// trigger up to the live working set (and maxAdaptiveMinor) so we
+			// upgrade straight to major GC instead of running wasted high-
+			// survival minor cycles before every major collection.
+			next := h.minorTrigger * 2
+			capBytes := h.lastInUse()
+			if capBytes < h.cfg.MinorTrigger {
+				capBytes = h.cfg.MinorTrigger
+			}
+			if capBytes > maxAdaptiveMinor {
+				capBytes = maxAdaptiveMinor
+			}
+			if next > capBytes {
+				next = capBytes
+			}
+			if next > h.minorTrigger {
+				h.minorTrigger = next
+			}
+		} else if v.liveBytes*4 < allocThisMinor {
+			// Generational workload (<25% survival): keep nursery small for L2 cache.
+			h.minorTrigger = h.cfg.MinorTrigger
+		}
+	}
+	h.smallAllocSinceGC = 0
+	h.allocSinceMinor = 0
+	h.gcDue = false
+	h.stats.MinorGCs++
+	h.stats.MinorSurvivorBytes += v.liveBytes
+	h.busy = false
+	h.reconcileLimit()
+
+	h.maybeScheduleBackgroundGoGC()
+
+	if h.cfg.VerifyHeap {
+		Ran.VerifyHeap.Add(1)
+		h.VerifyHeap()
+	}
+	if h.OnAfterMinor != nil {
+		h.OnAfterMinor(h.MemoryStats())
+	}
+
+	// Check major growth trigger: bytesInUse >= nextMajor().
+	forGo := h.goCycleNear()
+	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() {
+		if h.cfg.Stress != 0 {
+			// The next safepoint's, which this one's minor collection is
+			// not to become: what no minor collection frees is not kept
+			// for as long as the stress lasts.
+			h.RequestMajorGC()
+			return
+		}
+		h.collectMajor()
+		if forGo {
+			h.stats.MajorsForGo++
+			h.goPace.Begin()
+		}
+	}
+}
+
+// recordsDue reports whether what the records keep has grown, since the last
+// major collection, by as much as that one left in use, and so whether another
+// is due before the heap as a whole has doubled. No minor one
+// frees a record, and what one keeps is Go's memory, which Go's collector then
+// lets grow by as much again: a host that runs a small script of its own text
+// each time, whose every run leaves a dead template, had 30 MB of them. The
+// least they grow by before is half of MajorMinBytes, half of what makes
+// a minor collection due (MinorTrigger), so that one is major where records
+// are more than half of what was allocated.
+func (h *Heap) recordsDue() bool {
+	return h.recordBytes >= h.lastMajorRecords+h.hostRoots.held.records+max(h.cfg.MajorMinBytes/2, h.lastInUse())
+}
+
+// onGo is what the heap has on Go's.
+func (h *Heap) onGo() uint64 { return h.externs.goBytes + h.recordBytes + h.recordSide }
+
+// goCycleNear reports whether a major collection is due for the sake of Go's
+// next cycle, which is near: where what the heap has on Go's has grown since the
+// last major one by an eighth of all that it left in use, and by a sixteenth of
+// what Go's last cycle found alive in the process. To Go's collector all of that
+// is alive, the part that has died here too, and it lets its heap grow to twice
+// of it: a program that makes its functions of a text, each with a syntax tree
+// that only a major collection frees, had 400 MB found alive where 250 were. The
+// cycle is asked for as the collection ends (Begin), before more dies; so one
+// heap collects for a cycle, however many there are.
+func (h *Heap) goCycleNear() bool {
+	live, soon := h.goPace.Soon()
+	if h.cfg.GoSoon != nil {
+		live, soon = h.cfg.GoSoon()
+	}
+	return soon && h.onGo() >= h.lastMajorOnGo+h.hostRoots.held.records+max(h.cfg.MajorMinBytes, h.lastInUse()/8, live/16)
+}
+
+// CollectAll is CollectMajor where little is expected to be allocated for a
+// while: what the heap keeps of the system's memory for that goes back to it,
+// and the nursery is as small as at first. Go's collector is told what it kept
+// on Go's heap, and runs, on a goroutine of its own, if that was much of it; what
+// it frees goes back to the system as well.
+func (h *Heap) CollectAll() {
+	onGo := h.onGo()
+	h.minorTrigger = h.cfg.MinorTrigger
+	h.givingBack = true
+	h.CollectMajor()
+	h.givingBack = false
+	if h.ended {
+		return
+	}
+	dead := h.trimTables()
+	if now := h.onGo(); now < onGo {
+		dead += onGo - now
+	}
+	if dead != 0 {
+		gopace.GivenBack(dead)
+	}
+}
+
+// trimTables lets go of what the heap's tables on Go's heap have room for that
+// nothing needs, after a major collection: they grow with the most that was
+// alive, to a twentieth of it. It returns their bytes.
+func (h *Heap) trimTables() (dead uint64) {
+	const least = 1 << 10 // entries, not worth making again
+	dead = h.externs.trim()
+	if n := cap(h.worklist); n > least {
+		dead += uint64(n) * 4
+		h.worklist = nil
+	}
+	if n := cap(h.remSet); n > least {
+		dead += uint64(n) * 4
+		h.remSet = nil
+	}
+	if n := cap(h.ephemerons); n > least {
+		dead += uint64(n) * 4
+		h.ephemerons = nil
+	}
+	if n, used := cap(h.handleVals), len(h.handleVals); n > least && n > 2*used {
+		dead += uint64(n-used) * ValueSize
+		h.handleVals = slices.Clone(h.handleVals)
+	}
+	for _, ch := range h.cage.chunks {
+		for _, blk := range ch.blocks {
+			// The holes of a block whose small objects died one by one.
+			if n, used := cap(blk.holes), len(blk.holes); n > 2*max(used, len(blk.holeBuf)) {
+				dead += uint64(n-used) * uint64(unsafe.Sizeof(hole{}))
+				blk.holes = append(blk.holeBuf[:0], blk.holes...)
+			}
+		}
+	}
+	if is64Bit == 1 && h.goStack.on {
+		// The blocks that are committed lie within the first few of the cage.
+		// Those past them have no object, and the next collection's look has
+		// room made for them again (beginGoStack).
+		blocks := uintptr(0)
+		for _, ch := range h.cage.chunks {
+			if ch.committed {
+				blocks = max(blocks, h.cage.blockOf(placeOf(h.cage.refOf(ch.base)))+ChunkSize/BlockSize)
+			}
+		}
+		if n := int(blocks) * blockStarts; n+n/8 < len(h.goStack.starts) {
+			dead += uint64(len(h.goStack.starts)-n) * 8
+			h.goStack.starts = slices.Clone(h.goStack.starts[:n])
+		}
+	}
+	return dead
+}
+
+// warmLOS is how much of the memory of the large objects a collection finds
+// dead stays committed, for those allocated next: as much as was allocated
+// since the last collection, for a script that makes one large string after
+// another, each dead with the next, has the system clear fresh pages for every
+// one else. It is at most 128 MB, as with the blocks. A collection right after
+// another, as the major one that a minor one finds due, goes by what that did.
+func (h *Heap) warmLOS() uint64 {
+	if h.losSinceGC > h.losWarm || h.allocSinceMinor >= h.cfg.MinorTrigger/2 {
+		h.losWarm = min(h.losSinceGC, 128<<20)
+	}
+	h.losSinceGC = 0
+	if h.poisons() || h.nearLimit || h.givingBack || h.cage.spent {
+		h.losWarm = 0
+	}
+	return h.losWarm
+}
+
+// CollectMajor runs a full alternating-color major collection across all blocks,
+// LOS spans, and external payloads.
+func (h *Heap) CollectMajor() {
+	if h.ended {
+		return
+	}
+	h.goStack.enter()
+	h.collectMajor()
+}
+
+//go:noinline
+func (h *Heap) collectMajor() {
+	if h.busy {
+		panic("heap: recursive collection")
+	}
+	h.reconcileConsumed()
+	wasInUse := h.inUse() + h.smallAllocSinceGC
+	h.busy = true
+	startTime := time.Now()
+
+	// Detach active bump/overflow cursors.
+	h.curBlock = nil
+	h.cursor = 0
+	h.limit = 0
+	h.blockEnd = 0
+	h.cursorAtReconcile = 0
+	if h.ovBlock != nil {
+		h.ovBlock.inOverflow = false
+		h.ovBlock = nil
+		h.ovCursor = 0
+		h.ovBlockEnd = 0
+	}
+
+	clear(h.taken)
+
+	// Clear line maps across every committed chunk.
+	for _, ch := range h.cage.chunks {
+		if !ch.committed {
+			continue
+		}
+		for _, blk := range ch.blocks {
+			blk.clearLineMarks()
+			blk.markedLines = 0
+			blk.usedSinceGC = false
+			blk.inOverflow = false
+		}
+	}
+
+	// Clear remembered set and any dirty cards recorded on remembered owners.
+	for _, owner := range h.remSet {
+		hdr := h.Header(owner)
+		hdr.Flags &^= FlagLogged
+		if hdr.IsCarded() {
+			h.clearCards(owner, h.ValueArrayHeader(owner).AllocCap)
+		}
+	}
+	h.remSet = h.remSet[:0]
+
+	// Flip liveColor so every non-immortal object starts unmarked in O(1).
+	if h.liveColor == ColorOldA {
+		h.liveColor = ColorOldB
+	} else {
+		h.liveColor = ColorOldA
+	}
+
+	h.worklist = h.worklist[:0]
+	h.recordWorklist = h.recordWorklist[:0]
+	h.ephemerons = h.ephemerons[:0]
+	h.recordMarkGen++
+	if h.recordMarkGen == 0 {
+		h.recordMarkGen = 1
+	}
+	h.recordMajorActive = true
+	h.beginTracedRefsMajor()
+	if h.OnMajorStart != nil {
+		h.OnMajorStart()
+	}
+
+	v := &Visitor{h: h, isMajor: true}
+	h.beginGoStack(true)
+	h.DrainHostRootCleanups()
+	for _, st := range h.stacks {
+		st.prepareAndTrace(v, true)
+	}
+	h.prepareAndTraceHandles(v, true)
+	h.traceHostRoots(v)
+	if h.TraceRoots != nil {
+		h.TraceRoots(v)
+	}
+	h.drainWorklist(v)
+	h.scanGoStack(v)
+	h.drainWorklist(v)
+	h.scanOwners(v, h.isLiveMajor)
+
+	if len(h.ephemerons) > 0 {
+		h.processEphemerons(v, nil)
+	}
+	if h.TraceLast != nil {
+		h.TraceLast(v, func() {
+			h.drainWorklist(v)
+			if len(h.ephemerons) > 0 {
+				h.processEphemerons(v, nil)
+			}
+		})
+	}
+
+	// Weak clearing after fixed point.
+	h.clearDeadEphemerons(h.ephemerons, false, h.isLiveMajor)
+	h.sweepRecordsMajor()
+	h.sweepTracedRefsMajor()
+	for _, fn := range h.weakSweepers {
+		fn(true, h.isLiveMajor)
+	}
+	if h.TraceWeak != nil {
+		h.TraceWeak(true, h.isLiveMajor)
+	}
+	h.recordMajorActive = false
+
+	// Release dead externs across both young and old lists.
+	liveExterns := h.oldExterns[:0]
+	for _, ref := range h.oldExterns {
+		if h.isLiveMajor(ref) {
+			liveExterns = append(liveExterns, ref)
+		} else {
+			h.dropExtern(ref)
+		}
+	}
+	for _, e := range h.youngExterns {
+		ref := e.owner
+		if h.isLiveMajor(ref) {
+			liveExterns = append(liveExterns, ref)
+		} else {
+			h.dropExtern(ref)
+		}
+	}
+	h.oldExterns = liveExterns
+	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
+
+	// Release dead LOS spans across both young and old lists, and keep as many
+	// of them committed as are likely wanted.
+	warmLOS := h.warmLOS()
+	h.cage.trimWarmLOSSpans(warmLOS)
+	liveLOS := h.oldLOS[:0]
+	for _, e := range h.oldLOS {
+		if h.isLiveMajor(e.ref) {
+			liveLOS = append(liveLOS, e)
+		} else {
+			h.largeObjectBytes -= e.allocSz
+			h.freeLarge(e, warmLOS)
+		}
+	}
+	for _, e := range h.youngLOS {
+		if h.isLiveMajor(e.ref) {
+			liveLOS = append(liveLOS, e)
+		} else {
+			h.largeObjectBytes -= e.allocSz
+			h.freeLarge(e, warmLOS)
+		}
+	}
+	h.oldLOS = liveLOS
+	h.youngLOS = h.youngLOS[:0]
+
+	// Sweep all blocks across all committed chunks and decommit empty chunks.
+	h.freeBlocks = h.freeBlocks[:0]
+	h.recyclableBlocks = h.recyclableBlocks[:0]
+	h.fullBlocks = h.fullBlocks[:0]
+	h.usedSinceGCBlocks = h.usedSinceGCBlocks[:0]
+	h.occupiedLineBytes = 0
+
+	poison := h.poisons()
+	if h.lists() {
+		h.poisonDead()
+	}
+	h.endGoStack()
+	// Keep a warm reserve of empty blocks committed across major cycles where
+	// the process is not near the limit set for Go's memory, sized to the next
+	// cycle's headroom (2*liveBytes, capped at 128 MiB) so steady-state
+	// allocation workloads (e.g. Splay) do not thrash mprotect/madvise and
+	// kernel page faults.
+	warmFreeLimit := 0
+	if !h.cage.spent && !h.nearLimit {
+		warmFreeLimit = int(h.minorTrigger / BlockSize)
+		if liveBlks := int((v.liveBytes * 2) / BlockSize); liveBlks > warmFreeLimit && !h.givingBack {
+			warmFreeLimit = liveBlks
+		}
+		const maxWarmBlks = (128 << 20) / BlockSize
+		if warmFreeLimit > maxWarmBlks {
+			warmFreeLimit = maxWarmBlks
+		}
+		if warmFreeLimit < ChunkSize/BlockSize {
+			warmFreeLimit = ChunkSize / BlockSize
+		}
+	}
+	// Snapshot chunk slice because 32-bit decommitChunk removes unmapped chunks.
+	chunks := make([]*cageChunk, len(h.cage.chunks))
+	copy(chunks, h.cage.chunks)
+
+	for _, ch := range chunks {
+		if !ch.committed {
+			continue
+		}
+		ch.usedBlks = 0
+		for _, blk := range ch.blocks {
+			marked, _ := blk.sweepLines(poison)
+			blk.markedLines = marked
+			if marked == 0 {
+				blk.state = blockFree
+				continue
+			}
+			ch.usedBlks++
+			h.occupiedLineBytes += uint64(marked) * LineSize
+			if blk.state == blockRecyclable {
+				h.recyclableBlocks = append(h.recyclableBlocks, blk)
+			} else {
+				h.fullBlocks = append(h.fullBlocks, blk)
+			}
+		}
+		if ch.usedBlks == 0 {
+			if len(h.freeBlocks) < warmFreeLimit || !h.cage.decommitChunk(ch) {
+				h.freeBlocks = append(h.freeBlocks, ch.blocks...)
+			}
+		} else {
+			for _, blk := range ch.blocks {
+				if blk.state == blockFree {
+					h.freeBlocks = append(h.freeBlocks, blk)
+				}
+			}
+		}
+	}
+
+	if h.gapped = h.gapsWanted(v.liveBytes-min(v.liveBytes, h.largeObjectBytes), h.occupiedLineBytes); h.gapped {
+		h.fillGaps()
+	}
+
+	if h.cage.spent {
+		// The reserve is whole again where twice of it is free: a script
+		// at the edge would else collect at every safepoint and go on.
+		free := h.cage.free()
+		h.cage.spent = free < h.cage.reserve ||
+			free+uint64(len(h.freeBlocks)+h.unmadeBlocks())*BlockSize < 2*h.cage.reserve
+	}
+	h.noteDied(wasInUse, h.lastInUse())
+	h.lastMajorLiveBytes = v.liveBytes
+	h.stats.LastMajorLiveCount = v.liveCount
+	h.lastMajorInUse = h.inUse()
+	h.lastMajorRecords = h.recordBytes
+	h.lastMajorOnGo = h.onGo()
+	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
+	h.hostRoots.held, h.hostRoots.dropped = builtRoot{majors: h.stats.MajorGCs + 1}, 0
+	h.goLiveLow = 0
+	h.smallAllocSinceGC = 0
+	h.allocSinceMinor = 0
+	h.gcDue = false
+	h.majorDue, h.quietDue = false, false
+	h.stats.MajorGCs++
+	h.majorEnd = time.Now()
+	h.majorTook = h.majorEnd.Sub(startTime)
+	h.busy = false
+	h.reconcileLimit()
+
+	h.maybeScheduleBackgroundGoGC()
+
+	if h.cfg.VerifyHeap {
+		Ran.VerifyHeap.Add(1)
+		h.VerifyHeap()
+	}
+	if h.OnAfterMajor != nil {
+		h.OnAfterMajor(h.MemoryStats())
+	}
+}
+
+func (h *Heap) pruneFreeBlocksFromDecommitted() {
+	w := 0
+	for _, blk := range h.freeBlocks {
+		if blk.chunk.committed {
+			h.freeBlocks[w] = blk
+			w++
+		}
+	}
+	clear(h.freeBlocks[w:])
+	h.freeBlocks = h.freeBlocks[:w]
+}

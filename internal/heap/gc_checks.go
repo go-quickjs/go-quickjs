@@ -1,0 +1,429 @@
+package heap
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"sort"
+	"sync/atomic"
+	"unsafe"
+)
+
+// Checks are what a heap checks of the code around it: that whatever is used
+// after a safepoint was held at it. Each may be set for a heap as it is made
+// (Config) or while it stands (SetChecks).
+type Checks struct {
+	// Stress, where not 0, collects at every safepoint, and has the runtime
+	// make as many as Every says (OnDue).
+	Stress Stress
+	// Every, where Stress is set, is how many back edges, or calls, the
+	// runtime may run from one collection to the next (OnDue). 0 is one, up to
+	// stressWhole collections, from where on each further stressWhole double
+	// it, so that a long program ends.
+	Every int
+	// Poison overwrites every object a collection finds dead, and every line
+	// it frees, so that what a reference no root held leads to is no object.
+	// Stress does too.
+	Poison bool
+	// Gaps has the blocks filled in the gaps between their objects from the
+	// first collection on, whatever is alive in them (gapsWanted).
+	Gaps bool
+	// VerifyMinor runs an independent full-trace inclusion check before weak
+	// clearing.
+	VerifyMinor bool
+	// Remembered, where not 0, has one of each so many minor collections begin
+	// with a look at every old object, record and traced reference for a young
+	// one that no barrier told of, whether or not something else keeps it
+	// alive (Unremembered). Only a heap made with it, or with Poison or
+	// Stress, knows its objects one by one, as that needs.
+	Remembered int
+	// VerifyHeap checks heap invariants after every collection.
+	VerifyHeap bool
+}
+
+// CheckRuns counts how often each of Checks did its work, in all heaps of the
+// process.
+type CheckRuns struct {
+	StressMinor, StressMajor atomic.Uint64 // collections a safepoint made for Stress alone
+	Poison                   atomic.Uint64 // collections that overwrote a dead object
+	Gaps                     atomic.Uint64 // blocks given holes between their objects
+	VerifyMinor, VerifyHeap  atomic.Uint64
+	Remembered               atomic.Uint64 // minor collections that began with a look at every old object
+}
+
+// Ran are the process's. A run of tests that is to have a check prints them at
+// its end, and one where a check it names ran not once has shown nothing of
+// what the check looks for.
+var Ran CheckRuns
+
+// String is the counts in one line, each after its check's name.
+func (c *CheckRuns) String() string {
+	return fmt.Sprintf("stress-minor %d, stress-major %d, poison %d, gaps %d, verify-minor %d, verify-heap %d, remembered %d",
+		c.StressMinor.Load(), c.StressMajor.Load(), c.Poison.Load(), c.Gaps.Load(), c.VerifyMinor.Load(), c.VerifyHeap.Load(), c.Remembered.Load())
+}
+
+// Stress is the kind of collection a heap makes at every safepoint.
+type Stress uint8
+
+const (
+	// StressMinor finds a missing root or barrier of what is young.
+	StressMinor Stress = 1 + iota
+	// StressMajor finds a missing root whatever its age.
+	StressMajor
+)
+
+// stressWhole is how many collections Checks.Stress makes before it makes
+// them half as often.
+const stressWhole = 500
+
+// dueIn is how many back edges, or calls, the runtime may run before a
+// collection that is due. A major one that is wanted for more than Checks'
+// Stress is due at once in every heap: where the cage's reserve is being spent
+// (spaceSpent), a script has not a thousand more of them.
+func (h *Heap) dueIn() int {
+	switch {
+	case h.cfg.Stress == 0, h.majorDue:
+		return 1
+	case h.cfg.Every != 0:
+		return h.cfg.Every
+	}
+	return 1 << min(h.stressed/stressWhole, 20)
+}
+
+// Checked reports whether h checks the code around it at all.
+func (h *Heap) Checked() bool { return h.cfg.Checks != (Checks{}) }
+
+// Due reports whether a Safepoint would collect, or let go of what the host
+// dropped, for a caller whose safepoints are not brought about (OnDue). In a
+// heap under Checks' Stress it does so each Every times it is asked, and where a
+// major one is due without it.
+func (h *Heap) Due() bool {
+	if h.cfg.Stress != 0 && h.cfg.Every > 1 {
+		h.asked++
+		return h.asked%h.cfg.Every == 0 || h.majorDue
+	}
+	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+}
+
+// OfGos is how much of Go's heap is h's memory, where it is taken from there
+// (goMemory), or the lists by which h checks itself: Go's figures have them,
+// and whoever asks what a script holds takes them off.
+func (h *Heap) OfGos() uint64 {
+	n := uint64(0)
+	if s := &h.spans; h.lists() {
+		n = uint64(cap(s.objs)+cap(s.all))*uint64(unsafe.Sizeof(objSpan{})) + uint64(cap(s.fresh))*16 +
+			uint64(len(s.starts))<<(startsShift-3)
+	}
+	if !goMemory {
+		return n
+	}
+	n += h.cage.committedBytes
+	if is64Bit == 0 {
+		n += uint64(len(h.cage.chunks)) * BlockSize // what they are aligned by
+	}
+	return n
+}
+
+// Asked reports whether a Safepoint would collect, or let go of what the host
+// dropped, now. Unlike Due it counts nothing.
+func (h *Heap) Asked() bool {
+	return h.gcDue || h.majorDue || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
+}
+
+// AskAgain says that the runtime could not collect at a safepoint: in a heap
+// under Checks' Stress the next one is wanted too. In any other the next slow
+// allocation asks.
+func (h *Heap) AskAgain() {
+	if h.cfg.Stress != 0 {
+		h.setDue()
+	}
+}
+
+// SetChecks changes h's checks. The objects made before Poison is turned on
+// are poisoned by whole lines alone.
+func (h *Heap) SetChecks(c Checks) {
+	h.reconcileConsumed()
+	h.cfg.Checks = c
+	h.gapped = h.gapped || c.Gaps && h.goStack.on
+	if !h.lists() {
+		h.spans = spanSet{fresh: h.spans.fresh}
+	}
+	if !h.notesSpans() {
+		h.spans.fresh = nil
+	}
+	if c.Stress != 0 {
+		h.setDue()
+	}
+	h.reconcileLimit()
+}
+
+// Poisons reports whether h overwrites what dies (Checks' Poison), and so
+// whether what holds references checks them after each collection.
+func (h *Heap) Poisons() bool { return h.poisons() }
+
+// poisons reports whether h overwrites what dies.
+func (h *Heap) poisons() bool { return h.cfg.Poison || h.cfg.Stress != 0 }
+
+// Poisoned reports whether h has overwritten what ref referred to. It asks
+// only of a heap that poisons (Checks), and of one that does not says no.
+func (h *Heap) Poisoned(ref Ref) bool {
+	return h.poisons() && *(*uint64)(h.cage.ptrAt(ref)) == poisonWord()
+}
+
+// notesSpans reports whether h notes where objects are allocated (spanSet).
+func (h *Heap) notesSpans() bool { return h.goStack.on || h.lists() }
+
+// lists reports whether h keeps a list of its objects (spanSet's objs).
+func (h *Heap) lists() bool { return h.poisons() || h.cfg.Remembered != 0 }
+
+// spanSet is where the objects of the blocks lie, which nothing else says:
+// the stretches allocated since the last collection, and, while the heap
+// poisons or looks at what is remembered, the objects that one left alive.
+type spanSet struct {
+	fresh [][2]uintptr
+	objs  []objSpan
+	// settled is how many of fresh objs has, but for what the last of them
+	// has grown by past settledTo.
+	settled   int
+	settledTo uintptr
+
+	// all is every object of the blocks, by its reference, for one scan of
+	// the goroutine's stack, whose own way to find them it checks. sorted is
+	// the length of the sorted prefix of objs; allReady says all reflects
+	// the current objs and fresh spans.
+	all      []objSpan
+	sorted   int
+	allReady bool
+
+	// starts has a bit for each ref an object of a block begins at, by
+	// startsShift refs a table. whole says that it has them all: the heap
+	// has listed its objects since it was made.
+	starts map[Ref]*[1 << (startsShift - 6)]uint64
+	whole  bool
+}
+
+const startsShift = 18
+
+// setStart notes that an object begins at ref, or that none does.
+func (s *spanSet) setStart(ref Ref, on bool) {
+	t := s.starts[ref>>startsShift]
+	if t == nil {
+		if !on {
+			return
+		}
+		if s.starts == nil {
+			s.starts = map[Ref]*[1 << (startsShift - 6)]uint64{}
+		}
+		t = new([1 << (startsShift - 6)]uint64)
+		s.starts[ref>>startsShift] = t
+	}
+	i, bit := ref&(1<<startsShift-1), uint64(1)<<(ref&63)
+	if on {
+		t[i>>6] |= bit
+	} else {
+		t[i>>6] &^= bit
+	}
+}
+
+// CheckRef says what is wrong with ref, of a heap that poisons what dies: an
+// object a collection has freed, or an address at which none begins, which a
+// word that is no reference comes to where a map or a slot says it is one.
+// Of any other heap it knows nothing, and finds nothing wrong.
+func (h *Heap) CheckRef(ref Ref) error {
+	if !h.poisons() || ref == RefNull {
+		return nil
+	}
+	s := &h.spans
+	if !s.whole {
+		if h.Poisoned(ref) {
+			return fmt.Errorf("heap: visited poisoned ref %#x (dangling reference)", ref)
+		}
+		return nil
+	}
+	if isImmortal(ref) {
+		return nil
+	}
+	h.settleSpans()
+	if h.listed(ref) {
+		return nil
+	}
+	return fmt.Errorf("heap: visited ref %#x, at which no object begins: a dangling reference, or a word that is none", ref)
+}
+
+// listed reports whether an object begins at ref, once settleSpans has listed
+// all there are.
+func (h *Heap) listed(ref Ref) bool {
+	if t := h.spans.starts[ref>>startsShift]; t != nil && t[ref&(1<<startsShift-1)>>6]&(1<<(ref&63)) != 0 {
+		return true
+	}
+	for _, l := range [2][]*losEntry{h.youngLOS, h.oldLOS} {
+		for _, e := range l {
+			if e.ref == ref {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type objSpan struct {
+	ref  Ref
+	size uint32
+}
+
+// noteSpan notes the objects allocated one after another from from up to to.
+func (h *Heap) noteSpan(from, to uintptr) {
+	s := &h.spans
+	if n := len(s.fresh); n != 0 && s.fresh[n-1][1] == from {
+		s.fresh[n-1][1] = to
+		return
+	}
+	s.fresh = append(s.fresh, [2]uintptr{from, to})
+}
+
+// eachObject calls f with each object of a span of fresh, and its size.
+func (h *Heap) eachObject(span [2]uintptr, f func(ref Ref, size uint64)) {
+	for at := span[0]; at < span[1]; {
+		ref := h.cage.refOf(at)
+		if w := *(*uint64)(h.cage.ptrAt(ref)); w == 0 || w == poisonWord() {
+			// Never written: a string the JIT's code made in a block of
+			// a fixed size, which it does not fill.
+			at += 8
+			continue
+		}
+		size := h.AllocSize(ref)
+		if uint64(span[1]-at) < size {
+			panic(fmt.Sprintf("heap: what was allocated at %#x, %d bytes from its end, is no object: %d bytes of kind %d",
+				ref, span[1]-at, size, h.Header(ref).Kind))
+		}
+		f(ref, size)
+		at += uintptr(size)
+	}
+}
+
+// settleSpans takes the objects of what was allocated since it last did into
+// those it knows one by one. fresh stays as it is, for the scan of the
+// goroutine's stack, until the collection's end.
+func (h *Heap) settleSpans() {
+	s := &h.spans
+	for i := max(s.settled-1, 0); i < len(s.fresh); i++ {
+		f := s.fresh[i]
+		if i == s.settled-1 {
+			f[0] = s.settledTo
+		}
+		h.eachObject(f, func(ref Ref, size uint64) {
+			s.objs = append(s.objs, objSpan{ref, uint32(size)})
+			s.setStart(ref, true)
+		})
+	}
+	if s.settled = len(s.fresh); s.settled != 0 {
+		s.settledTo = s.fresh[s.settled-1][1]
+	}
+}
+
+// poisonDead overwrites each object the collection now ending found dead,
+// among live ones on a line that stays, too: sweepLines overwrites the lines
+// that go. Its marks are made and what it had to release is released. A heap
+// that only lists its objects forgets the dead.
+func (h *Heap) poisonDead() {
+	h.settleSpans()
+	poison := h.poisons()
+	s := &h.spans
+	live, all, sorted := s.objs[:0], len(s.objs), 0
+	for i, o := range s.objs {
+		if h.IsLive(o.ref) {
+			live = append(live, o)
+			if i < s.sorted {
+				sorted++
+			}
+			continue
+		}
+		s.setStart(o.ref, false)
+		if poison {
+			poisonRegion(h.cage.ptrAt(o.ref), uintptr(h.sizeNow(o)))
+		}
+	}
+	if poison && len(live) != all {
+		Ran.Poison.Add(1)
+	}
+	s.objs, s.sorted = live, sorted
+	s.fresh, s.settled, s.allReady = s.fresh[:0], 0, false
+}
+
+// freeLarge gives back the memory of a large object that died. A reference
+// used past that faults, but where the memory is Go's.
+func (h *Heap) freeLarge(e *losEntry, warm uint64) {
+	if goMemory && h.poisons() {
+		poisonRegion(h.cage.ptrAt(e.ref), uintptr(e.allocSz))
+	}
+	h.cage.freeLOSSpan(e.ref, e.mem, e.raw, warm)
+	// A list of large objects may have e past its end still, and the memory
+	// may be Go's.
+	e.mem, e.raw = nil, nil
+}
+
+// sizeNow is the size of o, which was noted as it was made. A string the JIT's
+// code makes in a block of a fixed size becomes smaller as it is written, and
+// another object may lie in what it left (gapsOf).
+func (h *Heap) sizeNow(o objSpan) uint32 { return min(o.size, uint32(h.AllocSize(o.ref))) }
+
+func cmpObjSpan(a, b objSpan) int { return cmp.Compare(a.ref, b.ref) }
+
+// listAll makes all, keeping objs sorted by ref and merging only the unsorted tail.
+func (h *Heap) listAll() {
+	h.settleSpans()
+	s := &h.spans
+	s.all = s.all[:0]
+	if s.sorted < len(s.objs) {
+		head := s.objs[:s.sorted]
+		tail := s.objs[s.sorted:]
+		slices.SortFunc(tail, cmpObjSpan)
+		i, j := 0, 0
+		for i < len(head) && j < len(tail) {
+			var o objSpan
+			if head[i].ref <= tail[j].ref {
+				o = head[i]
+				i++
+			} else {
+				o = tail[j]
+				j++
+			}
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		for ; i < len(head); i++ {
+			o := head[i]
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		for ; j < len(tail); j++ {
+			o := tail[j]
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+		s.objs = append(s.objs[:0], s.all...)
+		s.sorted = len(s.objs)
+	} else {
+		for _, o := range s.objs {
+			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
+		}
+	}
+	s.allReady = true
+}
+
+// objectOf is the object of all that place is in.
+func (s *spanSet) objectOf(place uintptr) Ref {
+	i := sort.Search(len(s.all), func(i int) bool { return placeOf(s.all[i].ref) > place }) - 1
+	if i < 0 || place-placeOf(s.all[i].ref) >= uintptr(s.all[i].size) {
+		return 0
+	}
+	return s.all[i].ref
+}
+
+// SetMajorMinBytes has growth start no major collection below n bytes in
+// use (Config.MajorMinBytes), for a test that compares two runs' caches,
+// which a major collection empties wherever it lands.
+func (h *Heap) SetMajorMinBytes(n uint64) { h.cfg.MajorMinBytes = n }
+
+// SetFreshBlocks has h allocate from empty blocks alone, not from the holes a
+// collection leaves in others (Config.FreshBlocks), for a test
+// that counts how often native code runs out of room and calls Go: once a
+// hole, which lie where the objects that died did.
+func (h *Heap) SetFreshBlocks(on bool) { h.cfg.FreshBlocks = on }

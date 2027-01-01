@@ -1,0 +1,354 @@
+package heap
+
+import (
+	"errors"
+	"runtime"
+	"testing"
+	"unsafe"
+)
+
+// TestHeapBuildsEverywhere verifies that internal/heap compiles and allocates
+// readable/writable block-aligned storage on every CI target without requiring
+// the quickjs_jit build tag.
+func TestHeapBuildsEverywhere(t *testing.T) {
+	t.Parallel()
+	c, err := newCage(nil)
+	if err != nil {
+		t.Fatalf("newCage: %v", err)
+	}
+	defer c.close()
+
+	ch, err := c.acquireChunk()
+	if err != nil {
+		t.Fatalf("acquireChunk: %v", err)
+	}
+	if ch.base&BlockMask != 0 {
+		t.Fatalf("chunk base %#x not aligned to BlockSize (%#x)", ch.base, BlockSize)
+	}
+	ref := c.refOf(ch.base)
+	p := (*uint64)(c.ptrAt(ref))
+	*p = 0x1122334455667788
+	if got := *(*uint64)(c.ptrAt(ref)); got != 0x1122334455667788 {
+		t.Fatalf("read back %#x, want 0x1122334455667788", got)
+	}
+	runtime.KeepAlive(c.owner)
+}
+
+// TestHeapDefaultReservation verifies the 64-bit cage reservation policy:
+// an unlimited runtime reserves 32 GiB, a 600th concurrent runtime reserves
+// 16 TiB / 600 (< 32 GiB), and one whose first reservation is refused takes
+// half of the first size the system gives, so that the program has the rest.
+func TestHeapDefaultReservation(t *testing.T) {
+	t.Parallel()
+	if is64Bit == 0 || osAddressSpace() < 2*MaxCageBytes {
+		t.Skip("wants the address space of a 64-bit system")
+	}
+
+	// 1. Unlimited runtime reserves 32 GiB.
+	var gotSizes []uint64
+	hooks := &ReserveHooks{
+		LiveRuntimeCount: func() int64 { return 1 },
+		Reserve: func(size uint64) ([]byte, error) {
+			gotSizes = append(gotSizes, size)
+			return osReserve(size)
+		},
+	}
+	c1, err := newCage(hooks)
+	if err != nil {
+		t.Fatalf("unlimited newCage: %v", err)
+	}
+	wantMax := MaxCageBytes
+	if raceMaxCageBytes > 0 && raceMaxCageBytes < wantMax {
+		wantMax = raceMaxCageBytes
+	}
+	if c1.reservedSize != wantMax {
+		t.Fatalf("unlimited reservedSize = %d, want %d", c1.reservedSize, wantMax)
+	}
+	c1.close()
+
+	// 2. 600th live runtime reserves 16 TiB / 600 (< 32 GiB), capped by wantMax.
+	hooks600 := &ReserveHooks{
+		LiveRuntimeCount: func() int64 { return 600 },
+	}
+	c600, err := newCage(hooks600)
+	if err != nil {
+		t.Fatalf("600th newCage: %v", err)
+	}
+	want600 := alignDown64(Shared47BitPool/600, ChunkSize)
+	if want600 > wantMax {
+		want600 = wantMax
+	}
+	if c600.reservedSize != want600 || c600.reservedSize > wantMax {
+		t.Fatalf("600th reservedSize = %d, want %d (<= %d)", c600.reservedSize, want600, wantMax)
+	}
+	c600.close()
+
+	// 3. Refused the first size and given the half, it takes the quarter.
+	var attempts []uint64
+	hooksHalf := &ReserveHooks{
+		LiveRuntimeCount: func() int64 { return 1 },
+		Reserve: func(size uint64) ([]byte, error) {
+			attempts = append(attempts, size)
+			if len(attempts) == 1 {
+				return nil, errors.New("simulated ENOMEM")
+			}
+			return osReserve(size)
+		},
+	}
+	cHalf, err := newCage(hooksHalf)
+	if err != nil {
+		t.Fatalf("halved newCage: %v", err)
+	}
+	if cHalf.reservedSize != wantMax/4 {
+		t.Fatalf("reservedSize after a refusal = %d, want %d (attempts=%v)", cHalf.reservedSize, wantMax/4, attempts)
+	}
+	cHalf.close()
+
+	// 4. A limit on the address space leaves the program half of it.
+	hooksSmall := &ReserveHooks{AddressSpace: func() uint64 { return 1 << 30 }}
+	cSmall, err := newCage(hooksSmall)
+	if err != nil {
+		t.Fatalf("newCage in 1 GiB: %v", err)
+	}
+	if want := min(wantMax, 512<<20); cSmall.reservedSize != want {
+		t.Fatalf("reservedSize in 1 GiB = %d, want %d", cSmall.reservedSize, want)
+	}
+	cSmall.close()
+}
+
+// TestHeapCageExhaustion verifies that exhausting a small capped cage or
+// encountering a refused chunk/commit returns ErrMemoryLimit cleanly, leaves
+// previously allocated live objects intact, and releases all OS mappings on Close.
+func TestHeapCageExhaustion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FullCage", func(t *testing.T) {
+		t.Parallel()
+		var released int
+		hooks := &ReserveHooks{
+			MaxCageBytes: 4 << 20, // 4 MiB cage (2 chunks max)
+			OnRelease: func(base uintptr, size uint64) {
+				released++
+			},
+		}
+		h, err := New(Config{
+			MinorTrigger: 16 << 20,
+			Hooks:        hooks,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		var roots []Ref
+		h.TraceRoots = func(v *Visitor) {
+			for _, r := range roots {
+				v.VisitRef(r)
+			}
+		}
+
+		// Keep allocating 4 KiB objects until the 4 MiB cage is exhausted.
+		var gotErr error
+		for i := 0; i < 2048; i++ {
+			r, err := h.AllocRawArray(4000)
+			if err != nil {
+				gotErr = err
+				break
+			}
+			b := h.RawArrayBytes(r)
+			b[0] = byte(i)
+			b[3999] = byte(i >> 8)
+			roots = append(roots, r)
+		}
+		if !errors.Is(gotErr, ErrMemoryLimit) {
+			t.Fatalf("exhaustion err = %v, want ErrMemoryLimit (roots=%d)", gotErr, len(roots))
+		}
+		if len(roots) == 0 {
+			t.Fatal("allocated zero objects before exhaustion")
+		}
+		// Verify every live object allocated before exhaustion is still intact.
+		for i, r := range roots {
+			b := h.RawArrayBytes(r)
+			if b[0] != byte(i) || b[3999] != byte(i>>8) {
+				t.Fatalf("root %d corrupted after exhaustion: got [%x, %x], want [%x, %x]",
+					i, b[0], b[3999], byte(i), byte(i>>8))
+			}
+		}
+		h.Close()
+		if released == 0 {
+			t.Fatal("Close did not release any OS mapping")
+		}
+	})
+
+	t.Run("RefusedChunk", func(t *testing.T) {
+		t.Parallel()
+		var chunkCalls int
+		hooks := &ReserveHooks{
+			MaxCageBytes: 8 << 20,
+			Commit: func(mem []byte) error {
+				chunkCalls++
+				if chunkCalls >= 2 {
+					return errors.New("simulated commit failure")
+				}
+				return nil
+			},
+			MapChunk: func(size uint64) ([]byte, error) {
+				chunkCalls++
+				// Allow 1-page 32-bit anchor + first 2 MiB chunk, refuse second chunk.
+				if chunkCalls >= 3 {
+					return nil, errors.New("simulated mapChunk failure")
+				}
+				return osMapChunk(size)
+			},
+		}
+		h, err := New(Config{
+			MinorTrigger: 16 << 20,
+			Hooks:        hooks,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer h.Close()
+
+		var roots []Ref
+		h.TraceRoots = func(v *Visitor) {
+			for _, r := range roots {
+				v.VisitRef(r)
+			}
+		}
+
+		// Allocate past one 2 MiB chunk so the second chunk is refused.
+		var gotErr error
+		for i := 0; i < 1024; i++ {
+			r, err := h.AllocRawArray(4000)
+			if err != nil {
+				gotErr = err
+				break
+			}
+			h.RawArrayBytes(r)[0] = byte(i ^ 0x5A)
+			roots = append(roots, r)
+		}
+		if !errors.Is(gotErr, ErrMemoryLimit) {
+			t.Fatalf("refused chunk err = %v, want ErrMemoryLimit", gotErr)
+		}
+		for i, r := range roots {
+			if got := h.RawArrayBytes(r)[0]; got != byte(i^0x5A) {
+				t.Fatalf("root %d corrupted after refused chunk: got %#x, want %#x", i, got, byte(i^0x5A))
+			}
+		}
+	})
+}
+
+// TestHeap32BitSingleBase verifies that on 32-bit targets (386) under
+// checkptr=2, single-base unsafe.Add reaches 300 chunks mapped both above and
+// below the first anchor mapping with Go GC cycles interleaved.
+func TestHeap32BitSingleBase(t *testing.T) {
+	// Serial: forces Go collections via runtime.GC between chunk accesses.
+	if is64Bit == 1 {
+		t.Skip("32-bit single-base test (run with GOARCH=386)")
+	}
+	c, err := newCage(nil)
+	if err != nil {
+		t.Fatalf("newCage: %v", err)
+	}
+	defer c.close()
+
+	const numChunks = 300
+	refs := make([]Ref, 0, numChunks)
+	for i := 0; i < numChunks; i++ {
+		ch, err := c.acquireChunk()
+		if err != nil {
+			if i >= 64 {
+				// Respect smaller 32-bit VA ceilings if constrained by kernel/rlimit.
+				break
+			}
+			t.Fatalf("acquireChunk %d: %v", i, err)
+		}
+		ref := c.refOf(ch.base)
+		*(*uint64)(c.ptrAt(ref)) = uint64(0xA5000000) | uint64(i)
+		refs = append(refs, ref)
+		if i%25 == 24 {
+			runtime.GC()
+		}
+	}
+	for i, ref := range refs {
+		want := uint64(0xA5000000) | uint64(i)
+		if got := *(*uint64)(c.ptrAt(ref)); got != want {
+			t.Fatalf("chunk %d (ref %#x): got %#x, want %#x", i, ref, got, want)
+		}
+	}
+	runtime.KeepAlive(c.owner)
+}
+
+// TestHeap32BitMappingDir verifies the overflow-safe uint64 bounds checks of
+// mappingDir: accepts first/last valid offsets and exact-end empty
+// ranges without forming out-of-bounds pointers, and rejects null, addresses
+// below base, gaps, released chunks, one-byte overruns, and wraparound sums
+// (off=16, extent=0xfffffff8).
+func TestHeap32BitMappingDir(t *testing.T) {
+	t.Parallel()
+
+	var dir mappingDir
+	b1 := make([]byte, 4096)
+	b2 := make([]byte, 8192)
+	b1[0] = 0x11
+	b1[4095] = 0x22
+	b2[0] = 0x33
+	b2[8191] = 0x44
+
+	dir.insert(b1)
+	dir.insert(b2)
+
+	base1 := sliceBase(b1)
+	base2 := sliceBase(b2)
+
+	// Null Ref rejected.
+	if _, ok := dir.ValidateAndSlice(0, 8); ok {
+		t.Fatal("null addr accepted")
+	}
+	// Address below base rejected before subtraction.
+	minBase := base1
+	if base2 < minBase {
+		minBase = base2
+	}
+	if minBase > 16 {
+		if _, ok := dir.ValidateAndSlice(minBase-16, 8); ok {
+			t.Fatal("addr below lowest base accepted")
+		}
+	}
+	// First and last valid offsets accepted.
+	if s, ok := dir.ValidateAndSlice(base1, 1); !ok || len(s) != 1 || s[0] != 0x11 {
+		t.Fatalf("first byte: ok=%v s=%x", ok, s)
+	}
+	if s, ok := dir.ValidateAndSlice(base1+4095, 1); !ok || len(s) != 1 || s[0] != 0x22 {
+		t.Fatalf("last byte: ok=%v s=%x", ok, s)
+	}
+	if s, ok := dir.ValidateAndSlice(base2+8191, 1); !ok || len(s) != 1 || s[0] != 0x44 {
+		t.Fatalf("second slice last byte: ok=%v s=%x", ok, s)
+	}
+	// Exact-end empty range accepted without panicking; past-end empty range rejected.
+	if s, ok := dir.ValidateAndSlice(base1+4096, 0); !ok || len(s) != 0 {
+		t.Fatalf("exact-end empty range: ok=%v len=%d", ok, len(s))
+	}
+	// Past the higher of the two, for Go may put one right after the other.
+	if _, ok := dir.ValidateAndSlice(max(base1+4096, base2+8192)+1, 0); ok {
+		t.Fatal("past-end empty range accepted")
+	}
+	// One-byte overrun rejected.
+	if _, ok := dir.ValidateAndSlice(base1+4095, 2); ok {
+		t.Fatal("one-byte overrun accepted")
+	}
+	// 32-bit wraparound sum (off=16, extent=0xfffffff8) rejected.
+	if _, ok := dir.ValidateAndSlice(base1+16, 0xfffffff8); ok {
+		t.Fatal("32-bit wraparound extent accepted")
+	}
+	// 64-bit wraparound sum rejected.
+	if _, ok := dir.ValidateAndSlice(base1+16, ^uint64(0)-7); ok {
+		t.Fatal("64-bit wraparound extent accepted")
+	}
+	// Removed chunk rejected.
+	dir.remove(base1)
+	if _, ok := dir.ValidateAndSlice(base1, 1); ok {
+		t.Fatal("released chunk accepted")
+	}
+	_ = unsafe.Pointer(&b1[0])
+	_ = unsafe.Pointer(&b2[0])
+}
