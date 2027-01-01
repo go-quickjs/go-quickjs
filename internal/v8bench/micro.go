@@ -116,7 +116,7 @@ var microWork = []struct {
 	{"local_append_once", 1048576}, {"string_prepend_read", 8192}, {"local_append_read", 1048576}, {"local_append_keep", 1048576},
 	{"has_own_call_hit", 2097152}, {"has_own_call_miss", 2097152},
 	{"has_own_call_for_in", 262144}, {"has_own_method_hit", 2097152},
-	{"array_push_args3", 1024}, {"array_push_args3_single", 1024},
+	{"array_push_args2", 1024}, {"array_push_args3", 1024}, {"array_push_args3_single", 1024},
 	{"array_push_args5", 1024}, {"array_push_args5_single", 1024},
 	{"private_field", 4194304}, {"private_method", 2097152}, {"math_random", 4194304},
 	{"random_shuffle", 2097152}, {"prop_in", 1048576}, {"prop_in_keyed", 4194304},

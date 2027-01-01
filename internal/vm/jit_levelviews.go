@@ -591,7 +591,7 @@ func jitViewEnded(v *abi.Context) {
 	// frees later (jitGoArgsView).
 	clear(v.Args[:])
 	v.Argc = 0
-	jitClearGoArgs(v, nil)
+	jitClearGoArgs(v)
 	jitWindowLetGo(v)
 }
 

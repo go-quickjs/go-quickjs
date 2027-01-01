@@ -35,7 +35,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	fr.asked[pc] = 1
 	var a *AccessorSite
 	if af := b.accessorFB(); af != nil && !(in.Private && b.fb.Generic(pc)) {
-		if s, ok := af.Accessor(pc); ok && s.Function != 0 && s.Property.Shape != 0 &&
+		if s, ok := af.Accessor(pc); ok && s.Property.Shape != 0 &&
 			s.Setter == (in.Op == ir.PropertyWrite) && !(!s.Setter && b.megamorphicByGo(pc)) {
 			if _, str := b.stringPropertyAt(pc); !str {
 				a = b.f.accessorSite(s)
@@ -79,7 +79,7 @@ func (b *builder) keyedAccessor(pc int) (*AccessorSite, bool) {
 		return nil, false
 	}
 	s, ok := af.Accessor(pc)
-	if !ok || s.Function == 0 || s.Property.Shape == 0 || s.Setter {
+	if !ok || s.Property.Shape == 0 || s.Setter {
 		return nil, false
 	}
 	// Called, not inlined: its block is made as a call's (keyedAccessorOp).

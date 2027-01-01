@@ -35,7 +35,9 @@ func nativeBuiltin(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState
 				if w.Op().MethodCall() {
 					this = r.stack[base+1]
 				}
-				if op := fd.elemOp; op < elemNativeFirst {
+				if op := fd.elemOp; op == elemPush {
+					v, ok = r.pushDense(this, args)
+				} else if op < elemNativeFirst {
 					v, ok = r.pureElemOp(op, this, args, true)
 				} else if leafChecks[op](r, this, args) {
 					var err error

@@ -414,6 +414,48 @@ func (h *Heap) ObjAppendElem(obj Ref, val Value) bool {
 	return true
 }
 
+// appendCopies is how many values ObjAppendElems writes one by one at the
+// most: a call of the runtime's copy costs more than as many stores.
+const appendCopies = 8
+
+// ObjAppendElems is ObjAppendElem of each of vals, all of them or, where the
+// store is not obj's own or has no room for them all, none. The barrier is told
+// of the slots once.
+func (h *Heap) ObjAppendElems(obj Ref, vals []Value) bool {
+	ep, lp := h.objElemsFields(obj)
+	if *ep == RefNull {
+		return false
+	}
+	elems := h.cage.ptrAt(*ep)
+	va := (*ValueArrayHeader)(unsafe.Add(elems, -ValueArrayHdrSize))
+	n := *lp
+	if va.IsShared() || uint64(n)+uint64(len(vals)) > uint64(va.AllocCap) {
+		return false
+	}
+	to := n + uint32(len(vals))
+	store := h.ElemStoreRef(*ep)
+	at := unsafe.Add(elems, uintptr(n)*ValueSize)
+	// The values, then the length that says they are there, then the barrier.
+	// Each way ends by itself, so that the one without a call keeps what it
+	// holds in registers.
+	if len(vals) > appendCopies {
+		copy(unsafe.Slice((*Value)(at), len(vals)), vals)
+		va.InitLen = max(va.InitLen, to)
+		*lp = to
+		h.StoreElemRange(store, n, to)
+		return true
+	}
+	for i, v := range vals {
+		*(*Value)(unsafe.Add(at, uintptr(i)*ValueSize)) = v
+	}
+	va.InitLen = max(va.InitLen, to)
+	*lp = to
+	if f := va.Flags; f&FlagLogged == 0 || f&FlagCarded != 0 && f&ColorMask != ColorYoung {
+		h.StoreElemRange(store, n, to)
+	}
+	return true
+}
+
 // ObjEnsureElemsCap ensures obj has a private (non-shared) ValueArray with
 // capacity >= needCap, copying existing elements and publishing the new store.
 func (h *Heap) ObjEnsureElemsCap(obj Ref, needCap uint32) (Ref, error) {

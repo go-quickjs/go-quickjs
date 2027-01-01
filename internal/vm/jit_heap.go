@@ -591,13 +591,36 @@ func (s *jitState) askSharedTables() {
 }
 
 // traceJITLearnedTemplates visits the code l's calls learned (jitInline's
-// tmpl), which a call is compiled for whichever closure of it is alive.
+// tmpl), and its accessors' (jitAccessorFn's), which a site is compiled for
+// whichever closure of it is alive.
 func traceJITLearnedTemplates(v *heap.Visitor, l *jitLearned) {
+	l.templates(func(t *closure) bool { traceClosure(t, v); return true })
+}
+
+// templates gives f each template l holds until f says no, and reports
+// whether it said none.
+func (l *jitLearned) templates(f func(t *closure) bool) bool {
 	for _, list := range [...][]jitInline{l.nativeCalls, l.inlines, l.settling} {
 		for i := range list {
-			traceClosure((*closure)(list[i].tmpl), v)
+			if t := (*closure)(list[i].tmpl); t != nil && !f(t) {
+				return false
+			}
 		}
 	}
+	for i := range l.poly {
+		p := &l.poly[i]
+		for j := range p.accessors {
+			if t := (*closure)(p.accessors[j].tmpl); t != nil && !f(t) {
+				return false
+			}
+		}
+		for j := range p.accessorFns {
+			if t := (*closure)(p.accessorFns[j].tmpl); t != nil && !f(t) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // traceJITRegEntryStrong visits strong engine-heap roots pinned by e and its
@@ -778,8 +801,49 @@ func sweepJITDeepAddDead(d *jitDeepAdd, isMajor bool, isLive func(heap.Ref) bool
 	return false
 }
 
+// jitSweptFns is list, a site's accessors or their functions, without what
+// died, and whether that changes it -- in an array of its own then, the one
+// a snapshot may read left as it was. of is an element's function, and
+// whether the element is dead whatever its function is; one whose function
+// alone died stays by its template (jitAccessorFn), if that is alive.
+func jitSweptFns[T any](list []T, of func(*T) (*jitAccessorFn, bool), isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) ([]T, bool) {
+	dead := func(f *jitAccessorFn) (fn, tmpl bool) {
+		return sweepJITDeadObj(f.fn, isLive), isMajor && f.tmpl != nil && jitClosureDead((*closure)(f.tmpl), isLive, isRecordLive)
+	}
+	for i := range list {
+		f, gone := of(&list[i])
+		if fn, tmpl := dead(f); !gone && !fn && !tmpl {
+			continue
+		}
+		kept := append(make([]T, 0, len(list)), list[:i]...)
+		for j := i; j < len(list); j++ {
+			x := list[j]
+			f, gone := of(&x)
+			fn, tmpl := dead(f)
+			if tmpl {
+				f.tmpl = nil
+			}
+			if fn {
+				f.fn = 0
+			}
+			if !gone && (!fn && !tmpl || f.fn != 0 || f.tmpl != nil) {
+				kept = append(kept, x)
+			}
+		}
+		return kept, true
+	}
+	return list, false
+}
+
+// sweepJITAccessorDead reports whether a names what died: its function, or
+// what the case is of (sweepJITAccessorGone).
 func sweepJITAccessorDead(a *jitAccessorCase, isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) bool {
-	if sweepJITDeadShape(a.shape, isMajor, isRecordLive) || sweepJITDeadObj(a.fn, isLive) {
+	return sweepJITDeadObj(a.fn, isLive) || sweepJITAccessorGone(a, isMajor, isLive, isRecordLive)
+}
+
+// sweepJITAccessorGone reports whether a layout or a prototype of a died.
+func sweepJITAccessorGone(a *jitAccessorCase, isMajor bool, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) bool {
+	if sweepJITDeadShape(a.shape, isMajor, isRecordLive) {
 		return true
 	}
 	for _, o := range a.up {
@@ -929,34 +993,18 @@ func sweepJITLearnedPropWeak(l *jitLearned, isMajor bool, isLive func(heap.Ref) 
 					p.adds = kept
 				}
 			}
-			if len(p.accessors) > 0 {
-				dead := false
-				for j := range p.accessors {
-					if sweepJITAccessorDead(&p.accessors[j], isMajor, isLive, isRecordLive) {
-						dead = true
-						break
-					}
-				}
-				if dead {
-					p = cow(i)
-					kept := make([]jitAccessorCase, 0, len(p.accessors))
-					for j := range p.accessors {
-						if !sweepJITAccessorDead(&p.accessors[j], isMajor, isLive, isRecordLive) {
-							kept = append(kept, p.accessors[j])
-						}
-					}
-					p.accessors = kept
-				}
-			}
-			if slices.ContainsFunc(p.accessorFns, func(a jitAccessorFn) bool { return sweepJITDeadObj(a.fn, isLive) }) {
+			// An accessor whose function died stays, by its code (jitAccessorFn).
+			if l, changed := jitSweptFns(p.accessors, func(a *jitAccessorCase) (*jitAccessorFn, bool) {
+				return &a.jitAccessorFn, sweepJITAccessorGone(a, isMajor, isLive, isRecordLive)
+			}, isMajor, isLive, isRecordLive); changed {
 				p = cow(i)
-				kept := make([]jitAccessorFn, 0, len(p.accessorFns))
-				for _, a := range p.accessorFns {
-					if !sweepJITDeadObj(a.fn, isLive) {
-						kept = append(kept, a)
-					}
-				}
-				p.accessorFns = kept
+				p.accessors = l
+			}
+			if l, changed := jitSweptFns(p.accessorFns, func(a *jitAccessorFn) (*jitAccessorFn, bool) {
+				return a, false
+			}, isMajor, isLive, isRecordLive); changed {
+				p = cow(i)
+				p.accessorFns = l
 			}
 			if isMajor && len(p.missed) > 0 {
 				dead := false
@@ -2213,14 +2261,7 @@ func (s *jitState) keptTemplates(l *jitLearned, f func(t *closure) bool) bool {
 	if l == nil {
 		return true
 	}
-	for _, list := range [...][]jitInline{l.nativeCalls, l.inlines, l.settling} {
-		for i := range list {
-			if t := (*closure)(list[i].tmpl); t != nil && s.realmLives(t.realm) && !f(t) {
-				return false
-			}
-		}
-	}
-	return true
+	return l.templates(func(t *closure) bool { return !s.realmLives(t.realm) || f(t) })
 }
 
 // keepsReached reports whether the mark has reached all that l keeps.
@@ -3359,12 +3400,8 @@ func jitLearnedHasDead(l *jitLearned, isMajor bool, isLive func(heap.Ref) bool, 
 		return false
 	}
 	if isMajor {
-		for _, list := range [...][]jitInline{l.inlines, l.nativeCalls, l.settling} {
-			for i := range list {
-				if t := list[i].tmpl; t != nil && jitClosureDead((*closure)(t), isLive, isRecordLive) {
-					return true
-				}
-			}
+		if !l.templates(func(t *closure) bool { return !jitClosureDead(t, isLive, isRecordLive) }) {
+			return true
 		}
 		for i := range l.literals {
 			lit := &l.literals[i]
@@ -4170,6 +4207,7 @@ func (j *jitRegJob) collectRefs() {
 				a := &p.accessors[k]
 				addShape(a.shape)
 				addObj(a.fn)
+				addClosure((*closure)(a.tmpl))
 				for _, o := range a.up {
 					addObj(o)
 				}
@@ -4179,6 +4217,7 @@ func (j *jitRegJob) collectRefs() {
 			}
 			for k := range p.accessorFns {
 				addObj(p.accessorFns[k].fn)
+				addClosure((*closure)(p.accessorFns[k].tmpl))
 			}
 			for k := range p.missed {
 				addShape(p.missed[k].shape)

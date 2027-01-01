@@ -634,7 +634,7 @@ func (r *Runtime) jitLeafApply(fd *funcData, this Value, args []Value) (Value, b
 		if r.meter != nil {
 			return Undefined, false
 		}
-		return r.pureElemOp(op, this, args, true)
+		return r.pushDense(this, args)
 	}
 	return r.collectionOp(fd.elemOp, this, args, true)
 }

@@ -152,7 +152,8 @@ func (l *moduleTypes) Import(path string) (*types.Package, error) {
 
 // holdsSymbol is the fields through which a variable of type t holds a
 // Symbol of the package vm, and Symbol, or "" where it holds none. It stops
-// at a Runtime or a Realm, whose symbols are the runtime's own.
+// at a Runtime, a Realm or the closure a site of the JIT's learning holds a
+// callee's code by, whose symbols are the runtime's own.
 func holdsSymbol(t types.Type, vm string, seen map[types.Type]bool) string {
 	t = types.Unalias(t)
 	if seen[t] {
@@ -163,7 +164,7 @@ func holdsSymbol(t types.Type, vm string, seen map[types.Type]bool) string {
 		switch n.Obj().Name() {
 		case "Symbol":
 			return "Symbol"
-		case "Runtime", "Realm":
+		case "Runtime", "Realm", "jitTemplate":
 			return ""
 		}
 	}

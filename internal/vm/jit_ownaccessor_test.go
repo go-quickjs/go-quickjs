@@ -281,28 +281,28 @@ func TestJITAddAccessorCase(t *testing.T) {
 	}
 	var p jitPolySite
 	for i := range jitPropertyCases {
-		if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[i], fn: get}) || p.mega {
+		if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[i], jitAccessorFn: jitAccessorFn{fn: get}}) || p.mega {
 			t.Fatalf("getter case %d: not added, or megamorphic", i)
 		}
 	}
-	if r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[0], fn: get}) || p.mega {
+	if r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[0], jitAccessorFn: jitAccessorFn{fn: get}}) || p.mega {
 		t.Fatalf("a shape the full site has: changed it, megamorphic %v", p.mega)
 	}
-	if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[0], fn: set, set: true}) || p.mega {
+	if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[0], jitAccessorFn: jitAccessorFn{fn: set, set: true}}) || p.mega {
 		t.Fatalf("the setter's case beside the getter's: not added, or megamorphic")
 	}
-	if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[jitPropertyCases], fn: get}) || !p.mega {
+	if !r.jitAddAccessorCase(&p, jitAccessorCase{shape: shapes[jitPropertyCases], jitAccessorFn: jitAccessorFn{fn: get}}) || !p.mega {
 		t.Fatalf("a getter's shape past the cases: not megamorphic")
 	}
 	var q jitPolySite
-	r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[0], fn: get})
-	if !r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], fn: other}) || q.mega || len(q.accessors) != 2 {
+	r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[0], jitAccessorFn: jitAccessorFn{fn: get}})
+	if !r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], jitAccessorFn: jitAccessorFn{fn: other}}) || q.mega || len(q.accessors) != 2 {
 		t.Fatalf("a second getter: not added, or megamorphic")
 	}
-	if !r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], fn: third}) || q.mega || len(q.accessors) != 2 || len(q.accessorFns) != 1 {
+	if !r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], jitAccessorFn: jitAccessorFn{fn: third}}) || q.mega || len(q.accessors) != 2 || len(q.accessorFns) != 1 {
 		t.Fatalf("a third getter, of a shape the site has: not added, or megamorphic")
 	}
-	if r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], fn: other}) {
+	if r.jitAddAccessorCase(&q, jitAccessorCase{shape: shapes[1], jitAccessorFn: jitAccessorFn{fn: other}}) {
 		t.Fatalf("a getter the site has: changed it")
 	}
 }

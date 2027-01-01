@@ -2501,7 +2501,13 @@ func (r *Runtime) jitRegCallable(o Object, cl *closure, rc *regCode, argc int) b
 // (jitRegCallable, jitRegConstructable).
 func (r *Runtime) jitRegTarget(o Object, cl *closure, rc *regCode, argc int) bool {
 	fd := r.objFn(o)
-	if fd == nil || !r.jitRegTargetFree(fd, cl, rc) {
+	return fd != nil && r.jitRegTargetGiven(fd, cl, rc, argc)
+}
+
+// jitRegTargetGiven is jitRegTarget of a function of data fd
+// (jitRegTargetFree).
+func (r *Runtime) jitRegTargetGiven(fd *funcData, cl *closure, rc *regCode, argc int) bool {
+	if !r.jitRegTargetFree(fd, cl, rc) {
 		return false
 	}
 	if rc.args && argc > abi.MaxGoArgs {

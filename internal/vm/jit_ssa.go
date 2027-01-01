@@ -2870,17 +2870,13 @@ func jitHostCall(ctx *abi.Context) bool {
 	if h := r.jitTest.topCheck; h != nil {
 		h(r, v)
 	}
-	var st *abi.GoCallState
-	if op == ssa.GoCall {
-		st = jitGoCallState(v)
-	}
 	ok := r.jitHostCallOf(v)
 	if ok {
 		r.stackTop = top
-		if op == ssa.GoCall {
-			jitClearGoArgs(ctx, st)
+		if op == ssa.GoCall && r.jit.spentArg != 0 {
+			jitClearGoArgs(ctx)
 			if v != ctx {
-				jitClearGoArgs(v, st)
+				jitClearGoArgs(v)
 			}
 		}
 	}
@@ -2910,11 +2906,12 @@ func (r *Runtime) jitHostCallDirect(ctx *abi.Context) bool {
 	if r.gcYield.on && r.gcMarking() {
 		r.gcYieldNow()
 	}
-	st := jitGoCallState(ctx)
 	ok := r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
 	if ok {
 		r.stackTop = top
-		jitClearGoArgs(ctx, st)
+		if r.jit.spentArg != 0 {
+			jitClearGoArgs(ctx)
+		}
 	}
 	if r.jit.viewRunsUp != 0 {
 		r.jitViewBackRun(ctx)
@@ -4573,29 +4570,17 @@ func jitGoStrArg(ctx *abi.Context, i int) String {
 	return 0
 }
 
-// jitClearGoArgs clears the ctx.GoArgs slots used by st (or all of ctx.GoArgs
-// when st is nil) so a completed ssa.GoCall leaves no stale engine-heap
-// references behind for subsequent GC root scans: a word that names nothing,
-// or in a checked heap one that a scan panics at (jitSpentArg).
-func jitClearGoArgs(ctx *abi.Context, st *abi.GoCallState) {
-	n := len(ctx.GoArgs)
-	if st != nil {
-		n = len(st.Args)
-		if st.Op&abi.GoOpWindow != 0 {
-			wn := int(st.Op>>abi.GoOpArgcShift&0xff) + 1
-			if st.Op>>abi.GoOpKindShift&0xff == abi.GoCallMethod {
-				wn++
-			}
-			if wn > n {
-				n = wn
-			}
-		}
-		if n > len(ctx.GoArgs) {
-			n = len(ctx.GoArgs)
-		}
-	}
+// jitClearGoArgs has all of ctx.GoArgs name nothing, in a checked heap by a
+// word that a collection which takes one for a value panics at (jitSpentArg).
+// A call of Go an instruction makes whole (ssa.GoCall) does it as it ends in a
+// checked heap alone. In any other its operands stay where they are, as those
+// of every other call of Go do, and of one that throws or is refused: no
+// collection takes them for values once the call is over (jitGoArgsHeld), and
+// each clears them before it frees anything (scrubJITContext), so that what
+// stands there never names what has been freed.
+func jitClearGoArgs(ctx *abi.Context) {
 	spent := abi.GoArg{Num: (*Runtime)(ctx.Host).jit.spentArg}
-	for i := range n {
+	for i := range ctx.GoArgs {
 		ctx.GoArgs[i] = spent
 	}
 }
@@ -7720,7 +7705,7 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		chunk[i].Region = r.jitInRegion()
 		chunk[i].SetIns(&ins[i])
 		if s.spentArg != 0 {
-			jitClearGoArgs(&chunk[i], nil)
+			jitClearGoArgs(&chunk[i])
 		}
 		s.ssaCtxs = append(s.ssaCtxs, &chunk[i])
 	}
@@ -7736,7 +7721,7 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		rt.SetIns(&s.rtIn)
 		rt.SetConsts(&s.enc)
 		if s.spentArg != 0 {
-			jitClearGoArgs(rt, nil)
+			jitClearGoArgs(rt)
 		}
 		s.rtCtx = rt
 	}

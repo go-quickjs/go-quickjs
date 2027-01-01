@@ -126,8 +126,8 @@ func jitGoDirect(ctx *abi.Context, st *abi.GoCallState, back uintptr) uintptr {
 		// makes it -- one that runs nothing without a frame -- without
 		// its dispatch's questions of every kind of call before it.
 		ok = r.jitMaybePlain(ctx) && r.jitGoCallPlain(ctx) || r.jitGoCall(ctx)
-		if ok {
-			jitClearGoArgs(ctx, st)
+		if ok && r.jit.spentArg != 0 {
+			jitClearGoArgs(ctx)
 		}
 	case op == ssa.GoLeaf:
 		// A leaf's call, its function checked by the code (jitLeafCall).

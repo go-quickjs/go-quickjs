@@ -572,29 +572,43 @@ func (r *Runtime) pureElemOp(op uint8, this Value, args []Value, mayStore bool) 
 		r.pureRefused = true
 		return Undefined, false
 	}
-	o := r.plainArray(this)
-	if o == 0 {
-		return Undefined, false
+	if op == elemPush {
+		return r.pushDense(this, args)
 	}
-	switch op {
-	case elemPush:
-		r.objOwnElems(o)
-		h := r.head(o)
-		n := int64(r.refs.ElemsLen(h)) + int64(len(args))
-		if !r.noInheritedIndices(o) || headFlags(h)&(objExtensible|objArrayLengthWritable) != objExtensible|objArrayLengthWritable ||
-			n > maxArrayLength {
-			return Undefined, false
+	if op == elemPop {
+		if o := r.plainArray(this); o != 0 {
+			return r.popDense(o)
 		}
-		if len(args) == 1 {
-			r.objAppendElem(o, args[0])
-		} else {
-			r.objAppendElems(o, args)
-		}
-		return Float(float64(n)), true
-	case elemPop:
-		return r.popDense(o)
 	}
 	return Undefined, false
+}
+
+// pushDense adds elements at the end of an array that takes them: a plain
+// one (plainArray), extensible, its length writable.
+func (r *Runtime) pushDense(this Value, args []Value) (Value, bool) {
+	if !this.IsObject() {
+		return Undefined, false
+	}
+	o := this.object()
+	h := r.head(o)
+	f := headFlags(h)
+	const takes = objExtensible | objArrayLengthWritable
+	if s := r.headShape(h); headClass(h) != ClassArray || f&(takes|objHasSparseElements) != takes || s == nil || s.proto != r.proto.array {
+		return Undefined, false
+	}
+	n := int64(r.refs.ElemsLen(h)) + int64(len(args))
+	if n > maxArrayLength || !r.noInheritedIndices(o) {
+		return Undefined, false
+	}
+	if f&objSharedElems != 0 {
+		r.objUnshareElems(o)
+	}
+	if len(args) == 1 {
+		r.objAppendElem(o, args[0])
+	} else if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(args)) {
+		r.objAppendElemsGrow(o, args)
+	}
+	return Float(float64(n)), true
 }
 
 // popDense removes an own last element from an array with writable length.

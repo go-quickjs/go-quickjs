@@ -239,7 +239,7 @@ func (r *Runtime) jitPlainCall(ctx *abi.Context, in jitInstr, n int) (Value, boo
 		v, ok = leafOps[op](r, this, args, true)
 	case op == elemPush:
 		if r.meter == nil {
-			v, ok = r.pureElemOp(op, this, args, true)
+			v, ok = r.pushDense(this, args)
 		}
 	default:
 		v, ok = r.collectionOp(fd.elemOp, this, args, true)

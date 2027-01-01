@@ -194,6 +194,7 @@ func TestHasOwnAndPushMicrobenchmarks(t *testing.T) {
 		name  string
 		parts []string
 	}{
+		{"array_push_args2", []string{"disabled", `=""`}},
 		{"array_push_args3", []string{" ", "disabled", `=""`}},
 		{"array_push_args3_single", []string{" ", "disabled", `=""`}},
 		{"array_push_args5", []string{" ", "data-id", `="`, "42", `"`}},

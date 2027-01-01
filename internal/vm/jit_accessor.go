@@ -13,17 +13,15 @@ import (
 
 // jitAccessorCase is an accessor a read or a write found on the prototypes
 // of an object of shape: at idx in the table of the last of up, the
-// prototypes from the object's on, each of the shape in shapes then; fn
-// its getter, or a write's setter.
+// prototypes from the object's on, each of the shape in shapes then; and
+// its function (jitAccessorFn). A site that reads and writes (o.x += 1)
+// learns a getter's and a setter's, each of its own.
 type jitAccessorCase struct {
-	shape *shape
-	idx   int32
-	// set marks a setter's case, a write's; a getter's otherwise. A site
-	// that reads and writes (o.x += 1) learns both, each of its own.
-	set    bool
+	jitAccessorFn
+	shape  *shape
+	idx    int32
 	up     []Object
 	shapes []*shape
-	fn     Object
 }
 
 // jitAccessorCaseOf is the accessor a read of key from o, of shape sh, or
@@ -72,7 +70,7 @@ func (r *Runtime) jitAccessorCaseUp(o Object, sh *shape, key Atom, write, up boo
 		if fn == 0 {
 			return jitAccessorCase{}, false
 		}
-		return jitAccessorCase{shape: remember(sh), idx: i, fn: fn, set: write}, true
+		return jitAccessorCase{jitAccessorFn: jitAccessorFn{fn: fn, set: write}, shape: remember(sh), idx: i}, true
 	}
 	if !up {
 		return jitAccessorCase{}, false
@@ -116,7 +114,7 @@ func (r *Runtime) jitAccessorCaseUp(o Object, sh *shape, key Atom, write, up boo
 	if !ok {
 		return jitAccessorCase{}, false
 	}
-	a := jitAccessorCase{shape: sh, idx: at, fn: fn, set: write, up: make([]Object, depth), shapes: make([]*shape, depth)}
+	a := jitAccessorCase{jitAccessorFn: jitAccessorFn{fn: fn, set: write}, shape: sh, idx: at, up: make([]Object, depth), shapes: make([]*shape, depth)}
 	remember(sh)
 	for i, p := 0, first; i < depth; i++ {
 		ph := r.head(p)
@@ -246,91 +244,166 @@ func (r *Runtime) jitVerifyPrimitiveChain(site *ssa.PropertySite) {
 // getters', a setter's among the setters' -- up to jitPropertyCases shapes
 // of each, and a's function, which a shape the site has may have another
 // of, to the site's functions (jitAccessorFns), and reports whether it
-// changed the site. More shapes than the cases hold make the site
+// changed the site. A function that is another closure of one the site has
+// for a's shape, alive or not, has the site call that one by its code from
+// then on (jitAccessorFn). More shapes than the cases hold make the site
 // megamorphic, read and written by Go from native code rather than
 // compiled again for each.
 func (r *Runtime) jitAddAccessorCase(p *jitPolySite, a jitAccessorCase) bool {
 	if p.mega {
 		return false
 	}
-	n := 0
-	for _, k := range p.accessors {
-		if k.set != a.set {
+	n, at := 0, -1
+	for i := range p.accessors {
+		if k := &p.accessors[i]; k.set != a.set {
 			continue
-		}
-		if k.shape == a.shape {
-			if k.fn == a.fn || r.jitAccessorKnown(p, a.fn, a.set) {
-				return false
-			}
-			p.accessorFns = append(p.accessorFns, jitAccessorFn{fn: a.fn, set: a.set})
-			return true
+		} else if k.shape == a.shape {
+			at = i
+			break
 		}
 		n++
+	}
+	if at >= 0 {
+		// A list a snapshot may read is made anew, not written in.
+		if k := &p.accessors[at]; k.fn == a.fn {
+			return false
+		} else if !k.byCode && k.sameCode(r, &a.jitAccessorFn) {
+			p.accessors = slices.Clone(p.accessors)
+			p.accessors[at].calledByCode()
+			return true
+		}
+		for i := range p.accessorFns {
+			if k := &p.accessorFns[i]; k.set == a.set && k.fn != a.fn && !k.byCode && k.sameCode(r, &a.jitAccessorFn) {
+				p.accessorFns = slices.Clone(p.accessorFns)
+				p.accessorFns[i].calledByCode()
+				return true
+			}
+		}
+		if r.jitAccessorKnown(p, a.fn, a.set) {
+			return false
+		}
+		p.accessorFns = append(p.accessorFns, r.jitAccessorLearned(a.jitAccessorFn))
+		return true
 	}
 	if n >= jitPropertyCases {
 		p.mega = true
 		return true
 	}
+	a.jitAccessorFn = r.jitAccessorLearned(a.jitAccessorFn)
 	p.accessors = append(p.accessors, a)
 	return true
 }
 
 // jitAccessorFn is a function an accessor's site calls (jitAccessorFns):
-// fn, a getter, or, set, a setter -- or, byCode, any closure of fn's code,
-// environment and realm (jitRegSameClosureCode), which the site has met
-// two of.
+// fn, a getter, or, set, a setter -- or, byCode, any closure of its code,
+// environment and realm (jitRegSameClosureCode), of which the site has met
+// more than one: each object an object literal makes has a getter of its
+// own.
+//
+// What a site has learned (jitPolySite) names fn as weakly as its shapes,
+// and holds the function's code by a template (tmpl), as a call's learning
+// does (jitInline's). One whose fn has died is compiled for by its code
+// (settled): let go of, the next object's getter was learned by its object,
+// as the site's first, and the code compiled for that one failed at the
+// object after it; at the eighth such failure (jitSiteDeopts) the site's
+// every read was a call of Go for good, in a loop that makes the objects it
+// reads after eight collections. tmpl is nil in a cache's
+// (propSeen's accessors), of a function no closure runs, of another realm's
+// (jitAccessorLearned), and of a typed function's twin (jitTemplateOf): those
+// go with their object.
 type jitAccessorFn struct {
 	_      [0]func()
 	fn     Object
 	set    bool
 	byCode bool
+	tmpl   *jitTemplate
+}
+
+// jitAccessorLearned is f, a function an accessor's site met, as the site
+// learns it: with its template, unless it is another realm's. Such a one Go
+// calls (jitAccessorClosure), and a template of it would keep that realm,
+// though the host dropped it, for as long as the function with the site lives.
+func (r *Runtime) jitAccessorLearned(f jitAccessorFn) jitAccessorFn {
+	if fd := r.objFn(f.fn); fd != nil && fd.closure != nil && fd.closure.realm == r.Realm {
+		f.tmpl = jitTemplateOf(fd.closure)
+	}
+	return f
+}
+
+// calledByCode has f, a site's learned function, called by its code, which
+// needs none of its objects: one with a template (jitAccessorLearned).
+func (f *jitAccessorFn) calledByCode() {
+	if f.byCode = true; f.tmpl != nil {
+		f.fn = 0
+	}
+}
+
+// settled is f as a compile is given it: by its code where its object died.
+func (f jitAccessorFn) settled() jitAccessorFn {
+	f.byCode = f.byCode || f.fn == 0
+	return f
+}
+
+// closure is a closure of f's function: its object's, or its template's
+// where it has none; nil of a function no closure runs.
+func (f *jitAccessorFn) closure(r *Runtime) *closure {
+	if f.fn != 0 {
+		if fd := r.objFn(f.fn); fd != nil {
+			return fd.closure
+		}
+		return nil
+	}
+	return (*closure)(f.tmpl)
+}
+
+// sameCode reports whether f and g are functions of closures of the same
+// code, environment and realm.
+func (f *jitAccessorFn) sameCode(r *Runtime, g *jitAccessorFn) bool {
+	x, y := f.closure(r), g.closure(r)
+	return x != nil && y != nil && jitRegSameClosureCode(x, y)
 }
 
 // is reports whether the site's call of f calls o.
 func (f *jitAccessorFn) is(r *Runtime, o Object) bool {
-	return f.fn == o || f.byCode && r.jitSameFnCode(f.fn, o)
+	return f.fn != 0 && f.fn == o || f.byCode && f.sameCode(r, &jitAccessorFn{fn: o})
 }
 
-// jitSameFnCode reports whether a and b are functions of closures of the
-// same code, environment and realm.
-func (r *Runtime) jitSameFnCode(a, b Object) bool {
-	x, y := r.objFn(a), r.objFn(b)
-	return x != nil && y != nil && x.closure != nil && y.closure != nil && jitRegSameClosureCode(x.closure, y.closure)
-}
-
-// jitAccessorFns is fns with o, a getter or, set, a setter a site has met,
-// among them: by its code where one of them is another closure of it, as
-// a call learns a callee made anew (jitRegSameTemplate) -- an object
-// literal's getter, of which each object the literal makes has a closure
-// of its own. Past jitCallTargets it is left out: the site calls any
-// function through its link then (ssa.CallSite's Generic).
-func (r *Runtime) jitAccessorFns(fns []jitAccessorFn, o Object, set bool) []jitAccessorFn {
+// jitAccessorFns is fns with g, a getter or a setter a site has met, among
+// them: by its code where one of them is another closure of it, as a call
+// learns a callee made anew (jitRegSameTemplate) -- an object literal's
+// getter, of which each object the literal makes has a closure of its own.
+// Past jitCallTargets it is left out: the site calls any function through
+// its link then (ssa.CallSite's Generic).
+func (r *Runtime) jitAccessorFns(fns []jitAccessorFn, g jitAccessorFn) []jitAccessorFn {
+	g = g.settled()
 	for i := range fns {
-		if fns[i].fn == o {
+		f := &fns[i]
+		if f.fn != 0 && f.fn == g.fn {
+			f.byCode = f.byCode || g.byCode
 			return fns
 		}
-		if r.jitSameFnCode(fns[i].fn, o) {
-			fns[i].byCode = true
+		if f.sameCode(r, &g) {
+			f.byCode = true
 			return fns
 		}
 	}
 	if len(fns) == jitCallTargets {
 		return fns
 	}
-	return append(fns, jitAccessorFn{fn: o, set: set})
+	return append(fns, g)
 }
 
 // siteFns are the functions the accessors p has met call, getters or, set,
 // setters, added to fns (jitAccessorFns).
 func (p *jitPolySite) siteFns(r *Runtime, fns []jitAccessorFn, set bool) []jitAccessorFn {
-	for _, k := range p.accessors {
-		if k.set == set && r.jitAccessorLive(&k, set) {
-			fns = r.jitAccessorFns(fns, k.fn, set)
+	for i := range p.accessors {
+		if k := &p.accessors[i]; k.set == set && r.jitAccessorLive(k, set) {
+			fns = r.jitAccessorFns(fns, k.jitAccessorFn)
 		}
 	}
 	for _, f := range p.accessorFns {
 		if f.set == set {
-			fns = r.jitAccessorFns(fns, f.fn, set)
+			fns = r.jitAccessorFns(fns, f)
 		}
 	}
 	return fns
@@ -367,7 +440,7 @@ func (r *Runtime) jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, b
 	if fn == 0 {
 		return jitAccessorCase{}, false
 	}
-	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, fn: fn, up: []Object{c.p1}, shapes: []*shape{c.s1}}
+	a := jitAccessorCase{jitAccessorFn: jitAccessorFn{fn: fn, set: write}, shape: c.shape, idx: c.idx, up: []Object{c.p1}, shapes: []*shape{c.s1}}
 	if c.p2 != 0 {
 		a.up, a.shapes = append(a.up, c.p2), append(a.shapes, c.s2)
 	}
@@ -440,20 +513,21 @@ func (r *Runtime) jitNoteOwnAccessor(c *propCache, o Object, idx int32, write bo
 	if len(s.accessors) >= jitPropertyCases {
 		return
 	}
-	s.accessors = append(s.accessors, jitAccessorCase{shape: remember(osh), idx: idx, set: write, fn: fn})
+	s.accessors = append(s.accessors, jitAccessorCase{jitAccessorFn: jitAccessorFn{fn: fn, set: write}, shape: remember(osh), idx: idx})
 }
 
 // jitAccessorLive reports whether a case still holds as it was found: each
-// prototype of its shape, and its accessor's function the one it found
-// (or, for an own accessor with no prototypes, that the shape's slot is
-// still an accessor; OpAccessorIs checks the function identity at run time;
-// a private member's slot is one only a private member's site meets).
+// prototype of its shape, and its accessor's function the one it found, or
+// another closure of its code where the site calls it so (or, for an own
+// accessor with no prototypes, that the shape's slot is still an accessor;
+// OpAccessorIs checks the function identity at run time; a private member's
+// slot is one only a private member's site meets).
 func (r *Runtime) jitAccessorLive(a *jitAccessorCase, write bool) bool {
 	if len(a.up) == 0 {
 		return a.shape != nil && a.shape != noShape && !a.shape.loose &&
 			a.idx >= 0 && int(a.idx) < int(a.shape.n) &&
 			a.shape.keys[a.idx].flags&(propAccessor|propDeleted|propUninit) == propAccessor &&
-			a.fn != 0
+			(a.fn != 0 || a.tmpl != nil)
 	}
 	if a.shape == nil {
 		return false
@@ -473,10 +547,14 @@ func (r *Runtime) jitAccessorLive(a *jitAccessorCase, write bool) bool {
 	if !ok {
 		return false
 	}
+	fn := getter
 	if write {
-		return setter == a.fn
+		fn = setter
 	}
-	return getter == a.fn
+	if f := a.settled(); fn != 0 && f.is(r, fn) {
+		return true
+	}
+	return false
 }
 
 // accessorOf is Accessor's site, of either form's code: the accessor the
@@ -517,7 +595,7 @@ func (r *Runtime) jitAccessorsAt(c *propCache, p *jitPolySite, write bool) ([]ji
 		if a.set != write || !r.jitAccessorLive(&a, write) {
 			return
 		}
-		fns = r.jitAccessorFns(fns, a.fn, write)
+		fns = r.jitAccessorFns(fns, a.jitAccessorFn)
 		cases = r.jitAccessorCaseTaken(cases, a)
 	}
 	if a, ok := r.jitCacheAccessor(c, write); ok {
@@ -609,7 +687,7 @@ func (f *jitRegFeedback) privateAccessorAt(rpc int, write bool) (ssa.AccessorSit
 		return ssa.AccessorSite{}, false
 	}
 	// One member's function: a key is one evaluation's.
-	fns := f.fb.r.jitAccessorFns(nil, cases[0].fn, write)
+	fns := f.fb.r.jitAccessorFns(nil, cases[0].jitAccessorFn)
 	a, ok := f.fb.accessorSiteOf(cases, fns, atom, write)
 	a.Property.Private = uintptr(sym)
 	a, ok = f.accessorCalled(a, fns, ok, write)
@@ -685,15 +763,19 @@ func jitAccessorSpread(fns []jitAccessorFn) bool {
 	return len(fns) > 1 || len(fns) == 1 && fns[0].byCode
 }
 
-// jitAccessorClosure is the closure native code may call or inline
-// callee, a getter or a setter, as: of the realm's, and called with the
-// receiver as its this; nil where Go calls it.
-func (r *Runtime) jitAccessorClosure(callee Object) *closure {
-	fd := r.objFn(callee)
-	if fd == nil || fd.native != nil || fd.bound || fd.closure == nil || fd.closure.realm != r.Realm {
+// jitAccessorClosure is the closure native code may call or inline f, a
+// getter or a setter, as: of the realm's, and called with the receiver as
+// its this; nil where Go calls it.
+func (r *Runtime) jitAccessorClosure(f *jitAccessorFn) *closure {
+	if f.fn != 0 {
+		if fd := r.objFn(f.fn); fd == nil || fd.native != nil || fd.bound {
+			return nil
+		}
+	}
+	cl := f.closure(r)
+	if cl == nil || cl.realm != r.Realm {
 		return nil
 	}
-	cl := fd.closure
 	if cl.fn.Kind == bytecode.KindArrow && cl.fn.UsesThis || isGeneratorTemplate(cl.fn) || isClassConstructorKind(cl.fn.Kind) {
 		// An arrow that reads its this reads the one it captured, not the
 		// receiver the call gives it; a generator's call makes its object.

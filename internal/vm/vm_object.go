@@ -1346,6 +1346,15 @@ func (r *Runtime) appendResult(o Object, v Value) error {
 
 // objAppendElems is objAppendElem of each of vs, its storage made once.
 func (r *Runtime) objAppendElems(o Object, vs []Value) {
+	if !r.heap.ObjAppendElems(heap.Ref(o), heapValues(vs)) {
+		r.objAppendElemsGrow(o, vs)
+	}
+}
+
+// objAppendElemsGrow is objAppendElems into storage it makes.
+//
+//go:noinline
+func (r *Runtime) objAppendElemsGrow(o Object, vs []Value) {
 	if len(vs) == 0 {
 		return
 	}

@@ -123,6 +123,8 @@ type InstanceOfSite struct {
 // Function, Go reads or writes at an exit.
 type AccessorSite struct {
 	Property PropertySite
+	// Function is the one function the site calls, which the code checks the
+	// accessor for; nothing is read of it where Calls has the site's.
 	Function uintptr
 	Setter   bool
 	Inline   *InlineSite

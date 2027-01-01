@@ -3614,6 +3614,29 @@ func (r *Runtime) plainArray(this Value) Object {
 // own two, as they came, with no element or indexed property that an
 // assignment to one of the array's indices would have to consult.
 func (r *Runtime) noInheritedIndices(o Object) bool {
+	h := r.head(r.proto.array)
+	f := headFlags(h)
+	if f&objElemsWatched != 0 {
+		return true // nor has Object.prototype (elemsWatch)
+	}
+	// The two as they mostly are, each with an index of its keys, looked at
+	// together: every push asks this.
+	up := r.head(r.proto.object)
+	uf := headFlags(up)
+	s, us := r.headShape(h), r.headShape(up)
+	if (f|uf)&(objHasSparseElements|objElemRecord) == 0 && s != nil && us != nil && s.index != nil && us.index != nil &&
+		s.proto == r.proto.object && us.proto == 0 {
+		return !s.index.indexKeys && !us.index.indexKeys &&
+			(f&objHasExt == 0 || r.refs.ElemsLen(h) == 0) && (uf&objHasExt == 0 || r.refs.ElemsLen(up) == 0)
+	}
+	return r.noInheritedIndicesOf()
+}
+
+// noInheritedIndicesOf is noInheritedIndices of prototypes of any layout, one
+// after the other.
+//
+//go:noinline
+func (r *Runtime) noInheritedIndicesOf() bool {
 	for p, up := r.proto.array, r.proto.object; ; p, up = up, 0 {
 		h := r.head(p)
 		if headFlags(h)&objElemsWatched != 0 {

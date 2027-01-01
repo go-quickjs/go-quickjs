@@ -825,7 +825,7 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, fns []jitAccessorFn,
 	r := f.fb.r
 	if jitAccessorSpread(fns) {
 		for i := range fns {
-			if cl := r.jitAccessorClosure(fns[i].fn); cl != nil {
+			if cl := r.jitAccessorClosure(&fns[i]); cl != nil {
 				if site, ok := f.accessorCall(fns[i].fn, cl, write, fns[i].byCode); ok {
 					a.Calls = append(a.Calls, site)
 				}
@@ -838,7 +838,7 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, fns []jitAccessorFn,
 		return a, true
 	}
 	callee := fns[0].fn
-	cl := r.jitAccessorClosure(callee)
+	cl := r.jitAccessorClosure(&fns[0])
 	if cl == nil {
 		return a, true
 	}
@@ -865,14 +865,24 @@ func (f *jitRegFeedback) accessorCalled(a ssa.AccessorSite, fns []jitAccessorFn,
 // code's. A callee with no code native callers may call yet Go runs from
 // native code at each call (the link's entry 0) and compiles for them
 // (jitRegKnownCallee), as it does a call's callee. byCode has the function
-// checked by its code, as a call's is (callSite).
+// checked by its code, as a call's is (callSite), whose closure, captured
+// bindings and realm are the function's at run time: callee may be 0 then.
 func (f *jitRegFeedback) accessorCall(callee Object, cl *closure, write, byCode bool) (ssa.CallSite, bool) {
 	r := f.fb.r
 	argc := jitB2i(write)
-	if cl.reg == nil || !r.jitRegCallable(callee, cl, cl.reg, argc) || r.objFn(callee).arrow && cl.fn.UsesThis {
+	rc := cl.reg
+	if rc == nil {
 		return ssa.CallSite{}, false
 	}
-	rc := cl.reg
+	// One known by its code alone has no object of it left: its facts are
+	// its closure's (jitRegTargetFree).
+	fd := r.objFn(callee)
+	if fd == nil {
+		fd = &funcData{closure: cl, arrow: cl.fn.Kind == bytecode.KindArrow}
+	}
+	if isClassConstructorKind(cl.fn.Kind) || !r.jitRegTargetGiven(fd, cl, rc, argc) || fd.arrow && cl.fn.UsesThis {
+		return ssa.CallSite{}, false
+	}
 	l := r.jitState().regLinkOf(cl, rc)
 	k := f.fb.keep()
 	k.links = append(k.links, l)

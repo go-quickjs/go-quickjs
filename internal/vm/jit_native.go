@@ -5204,7 +5204,12 @@ made:
 			// Its getter's code for native callers, as a named read's
 			// (jitRegAccessorSeen): the site's own case.
 			if p := jitPolyAt(r.jitRegLearnedFor(f, run.e).poly, rpc); p != nil && p.keyed && len(p.accessors) != 0 {
-				r.jitRegKnownAccessor(f, p.accessors[0].fn)
+				if fn := p.accessors[0].fn; fn != 0 {
+					r.jitRegKnownAccessor(f, fn)
+				} else {
+					// Called by its code: this receiver's own.
+					r.jitRegAccessorSeen(f, &propCache{shape: noShape}, jitGoArg(ctx, 0), p.key, false)
+				}
 			}
 		}
 		if s.ssaSharedGen != shared {

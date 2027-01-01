@@ -627,7 +627,19 @@ function array_push_large(n)
 }
 
 /* The same fragment groups appended by one call or by single-argument calls.
-   An operation is one group, three or five elements, including array growth. */
+   An operation is one group, two, three or five elements, including array growth. */
+function array_push_args2(n)
+{
+    var i, j, a;
+    for (j = 0; j < n; j++) {
+        a = [];
+        for (i = 0; i < 1024; i++)
+            a.push("disabled", '=""');
+    }
+    global_res = a;
+    return n * 1024;
+}
+
 function array_push_args3(n)
 {
     var i, j, a;

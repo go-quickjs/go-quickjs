@@ -463,6 +463,11 @@ func valuesOf(s []heap.Value) []Value {
 	return *(*[]Value)(unsafe.Pointer(&s))
 }
 
+// heapValues is s, values of the VM's, as the heap's.
+func heapValues(s []Value) []heap.Value {
+	return *(*[]heap.Value)(unsafe.Pointer(&s))
+}
+
 func (r *Runtime) objValAt(o Object, i int) Value {
 	if o == absentHolder {
 		return Undefined
