@@ -49,7 +49,7 @@ var usedOps = []bytecode.ROp{
 // so that no loop of the handlers alone fills a set.
 // A handler that has become longer or shorter wants them found again
 // (docs/optimizing.md, "The order of the native handlers").
-var linesBefore = map[bytecode.ROp]int{bytecode.RGetMethodW: 11, bytecode.RNewArrayK: 7, bytecode.RGetGlobal: 3, bytecode.RJTypeof: 10, bytecode.RJGeI: 11, bytecode.RSetGlobal: 14, bytecode.RDerivedRet: 2}
+var linesBefore = map[bytecode.ROp]int{bytecode.RGetMethodW: 11, bytecode.RNewArrayK: 7, bytecode.RGetGlobal: 3, bytecode.RJTypeof: 10, bytecode.RJGeI: 11, bytecode.RSetGlobal: 14, bytecode.RDerivedRet: 1}
 
 // otherOps have less than one instruction in 5,000 each.
 var otherOps = []bytecode.ROp{
