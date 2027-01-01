@@ -207,7 +207,8 @@ var hostCode = map[string]map[string]string{
 		"Value.New(args)": goValue,
 
 		"Promise.RejectError(err)": ownCall, "Value.Decode(dst)": ownCall, "Runtime.Try(fn)": ownCall,
-		"Runtime.ThrowError(args)": ownCall, "Runtime.ThrowEvalError(args)": ownCall, "Runtime.ThrowRangeError(args)": ownCall,
+		"Runtime.WriteHeapProfile(w)": ownCall,
+		"Runtime.ThrowError(args)":    ownCall, "Runtime.ThrowEvalError(args)": ownCall, "Runtime.ThrowRangeError(args)": ownCall,
 		"Runtime.ThrowReferenceError(args)": ownCall, "Runtime.ThrowSyntaxError(args)": ownCall, "Runtime.ThrowTypeError(args)": ownCall,
 		"Runtime.ThrowURIError(args)": ownCall,
 

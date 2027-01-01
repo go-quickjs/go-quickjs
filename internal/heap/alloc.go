@@ -254,6 +254,13 @@ type Heap struct {
 	givenBack  struct{ made, onGo uint64 }
 	idleAt     uint64
 	idleWanted bool
+
+	profiles []*Profile // those under way, nil for none
+	// payloadsAt is what the bytes allocated since the last collection are
+	// compared with where an object gets a payload: minorTrigger, as a
+	// collection is due then, or, while there are profiles, 0, so that each
+	// payload is told of (payloadMade).
+	payloadsAt uint64
 }
 
 // New creates a new StickyImmix Heap with its virtual-memory cage.
@@ -281,6 +288,7 @@ func New(cfg Config) (*Heap, error) {
 		tracedRefs:   newTracedRefTable(),
 		minorTrigger: cfg.MinorTrigger,
 		idleAt:       idleLeast,
+		payloadsAt:   cfg.MinorTrigger,
 		majorEnd:     time.Now(),
 		turnTime:     turnFirst,
 		turnLook:     time.Now(),
@@ -310,6 +318,7 @@ func (h *Heap) Close() {
 		return
 	}
 	h.closed = true
+	h.profiles = nil
 	h.goPace.Close()
 	// Clear extern table handles so Go payloads become unreachable.
 	h.externs.each(h.externs.release)
@@ -462,15 +471,23 @@ func (h *Heap) reconcileConsumed() {
 		h.smallAllocSinceGC += delta
 		h.allocSinceMinor += delta
 		h.allocSinceGoGC += delta
+		if h.profiles != nil {
+			h.profileConsumed(delta)
+		}
 		h.cursorAtReconcile = h.cursor
 	}
 	h.noteMade()
 }
 
 // reconcileLimit sets h.limit from what bounds the bump: the end of the block's
-// room, and what is left to allocate before the next minor collection.
+// room, what is left to allocate before the next minor collection, and the next
+// sample of a profile.
 func (h *Heap) reconcileLimit() {
 	h.reconcileConsumed()
+	h.payloadsAt = h.minorTrigger
+	if h.profiles != nil {
+		h.payloadsAt = 0
+	}
 	if h.curBlock == nil || h.cursor >= h.blockEnd {
 		h.limit = h.cursor
 		return
@@ -487,6 +504,9 @@ func (h *Heap) reconcileLimit() {
 		if remTrigger < avail {
 			avail = remTrigger
 		}
+	}
+	if h.profiles != nil {
+		avail = h.profileRoom(avail)
 	}
 	h.limit = h.cursor + uintptr(avail)
 }
@@ -658,6 +678,9 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 		h.allocSinceGoGC += size
 		ref := h.cage.refOf(ptr)
 		h.initHeader(ref, kind, ColorYoung|FlagLogged)
+		if h.profiles != nil {
+			h.profileAlloc(ref, size)
+		}
 		h.reconcileLimit()
 		return ref, nil
 	}
@@ -696,6 +719,9 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
+	if h.profiles != nil {
+		h.profileAlloc(ref, size)
+	}
 	h.reconcileLimit()
 	return ref, nil
 }
@@ -727,6 +753,9 @@ func (h *Heap) allocFromOverflow(size uint64, kind Kind) (Ref, bool, error) {
 	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
+	if h.profiles != nil {
+		h.profileAlloc(ref, size)
+	}
 	h.reconcileLimit()
 	return ref, true, nil
 }
@@ -893,6 +922,9 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.losTaken += uint64(len(mem))
 	h.allocSinceMinor += size
 	h.allocSinceGoGC += size
+	if h.profiles != nil {
+		h.profileAlloc(ref, size)
+	}
 	h.reconcileLimit()
 	return ref, nil
 }
@@ -1566,9 +1598,9 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 	h.youngExterns[young] = youngExtern{ref, pages}
 	h.externAllocated += charge
 	h.allocSinceGoGC += charge
-	h.allocSinceMinor += 2 * charge // externGrew
-	if h.gcDue || h.allocSinceMinor >= h.minorTrigger {
-		h.externGrewDue()
+	h.allocSinceMinor += 2 * charge // payloadGrew
+	if h.gcDue || h.allocSinceMinor >= h.payloadsAt {
+		h.payloadMade(ref, charge)
 	}
 	return ref
 }
@@ -1606,7 +1638,7 @@ func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm ui
 	}
 	h.youngExterns = h.youngExterns[:young+1]
 	h.youngExterns[young] = youngExtern{ref, pages}
-	h.externGrew(charge)
+	h.payloadGrew(ref, charge)
 	return ref
 }
 
@@ -2148,7 +2180,7 @@ func (h *Heap) ReplaceExternBuilderBuf(ref Ref, newBuf []byte) {
 	if s := h.externs.slot(es.Extern); s != nil {
 		s.Data = newBuf
 		if delta := h.externs.updateBytes(s, uint64(cap(newBuf))); delta > 0 {
-			h.externGrew(uint64(delta))
+			h.payloadGrew(ref, uint64(delta))
 		}
 	}
 	es.DataPtr = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(newBuf))))
@@ -2283,7 +2315,7 @@ func (h *Heap) ReplaceExternPrefixBuf(ref Ref, newBuf []byte, start int) {
 	if s := h.externs.slot(es.Extern); s != nil {
 		s.Data = newBuf
 		if delta := h.externs.updateBytes(s, uint64(cap(newBuf))); delta > 0 {
-			h.externGrew(uint64(delta))
+			h.payloadGrew(ref, uint64(delta))
 		}
 	}
 	es.DataPtr = uint64(uintptr(unsafe.Pointer(&newBuf[start])))
@@ -2352,7 +2384,7 @@ func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64) {
 	} else {
 		h.youngExterns = append(h.youngExterns, youngExtern{owner, h.goStack.pagesOf(data)})
 	}
-	h.externGrew(extBytes)
+	h.payloadGrew(owner, extBytes)
 }
 
 // tellHeld tells the pace of Go's collector what the heap has of the system's
@@ -2389,6 +2421,29 @@ func (h *Heap) externGrew(n uint64) {
 	}
 }
 
+// payloadGrew is externGrew for a payload of owner's own, which a profile is
+// told of: not what records keep, nor what the functions of a template share,
+// which no object has to itself.
+func (h *Heap) payloadGrew(owner Ref, n uint64) {
+	h.allocSinceMinor += 2 * n
+	h.allocSinceGoGC += n
+	h.externAllocated += n
+	if h.gcDue || h.allocSinceMinor >= h.payloadsAt {
+		h.payloadMade(owner, n)
+	}
+}
+
+// payloadMade is payloadGrew where a collection may be due, or a profile is
+// under way.
+//
+//go:noinline
+func (h *Heap) payloadMade(owner Ref, n uint64) {
+	if h.profiles != nil {
+		h.profilePayload(owner, n)
+	}
+	h.externGrewDue()
+}
+
 // externGrewDue is externGrew where a collection may be due.
 func (h *Heap) externGrewDue() {
 	if h.gcDue || h.minorTrigger > 0 && h.allocSinceMinor >= h.trigger() {
@@ -2404,7 +2459,9 @@ func (h *Heap) ObjResizeExtern(obj Ref, n uint64) {
 		return
 	}
 	if delta := h.externs.updateBytes(s, n); delta > 0 {
-		h.externGrew(uint64(delta))
+		h.payloadGrew(obj, uint64(delta))
+	} else if delta < 0 && h.profiles != nil {
+		h.profileShrunk(obj, n)
 	}
 }
 

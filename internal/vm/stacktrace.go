@@ -741,6 +741,12 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 			}
 		}
 	}
+	return r.constructorName(o)
+}
+
+// constructorName is the name of o's constructor as typeName finds it, on o's
+// prototype chain.
+func (r *Runtime) constructorName(o Object) string {
 	tag := r.atoms.internSymbol(r.wellKnown.toStringTag)
 	for p := o; p != 0; p = r.objProto(p) {
 		if t := r.objGetOwn(p, tag); t.ok() && !t.isAccessor() && t.value().IsString() {

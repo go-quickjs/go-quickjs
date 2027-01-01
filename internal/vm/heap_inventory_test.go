@@ -238,6 +238,7 @@ var vmRawPointerFields = map[string]string{
 	"jitState.jitInL":              "none: active leaf-call context pointer",
 	"jitState.levelRet":            "none: level return address",
 	"jitState.takenFor":            "none: branch-taken target address",
+	"stackWalk.expanded":           "none: the JIT's levels' windows, compared alone",
 	"jitStretch.inNC":              "none: nativeCtx pointer for stretch",
 	"jitStringScratch.cageBase":    "none: immutable heap cage base address",
 	"jitStringScratch.emptyStr":    "none: immortal, EmptyString Ref",

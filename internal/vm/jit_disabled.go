@@ -128,6 +128,8 @@ func (*Runtime) recordJITSubstrings()            {}
 
 func (*Runtime) jitOn() bool { return false }
 
+func (*Runtime) jitStackFrames(*stackWalk, int) {}
+
 // jitCounting reports false: no JIT, no budgets.
 func (*Runtime) jitCounting() bool { return false }
 

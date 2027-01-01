@@ -438,6 +438,9 @@ func (h *Heap) ObjSetExtern(obj Ref, data any, extBytes uint64) {
 	if data == nil {
 		if slot != nil {
 			h.dropExtern(obj)
+			if h.profiles != nil {
+				h.profileShrunk(obj, 0)
+			}
 			h.reconcileLimit()
 		}
 		return

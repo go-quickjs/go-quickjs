@@ -582,6 +582,9 @@ func (r *Runtime) initNativeCtx(ctx *nativeCtx, st *regState) {
 		ctx.blAt, ctx.blPollAt = nativeBLAt()
 		ctx.absentObj = r.heap.Base() + uintptr(r.absentObject())<<3
 	}
+	if r.heapProf != nil {
+		r.setSampleCalls(ctx)
+	}
 	ctx.states = make([]*regState, 8)
 	st.native = ctx
 }

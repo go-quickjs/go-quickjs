@@ -7,6 +7,8 @@ package main
 // first few kilobytes alone (heap's largeHead).
 var innerFar = map[string]far{
 	"heap.alignLong: h.cage.refOf(h.cursor)":                                                     walk,
+	"heap.StoresOf: h.cage.refOf(h.cage.addrOf(o.Vals) - ValueArrayHdrSize)":                     start,
+	"heap.RefAt: Ref((uint64(index) << 4 | uint64(half) << 3) >> refShift)":                      start,
 	"heap.AllocArrayBatch: ref":                                                                  next,
 	"heap.AllocArrayBatch: ref + elemsDelta":                                                     header,
 	"heap.AllocArrayBatch: Ref(off >> refShift)":                                                 start,

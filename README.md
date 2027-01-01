@@ -159,7 +159,7 @@ and arm64 (macOS and Linux), with `-tags quickjs_jit` and
 | [The standard library](docs/stdlib.md) | the console, timers, fetch, the filesystem, workers and the node modules, each a capability of its own |
 | [WebAssembly](docs/wasm.md) | the wasm engine, from Go and from JavaScript: WASI, limits, error texts, the JIT, conformance |
 | [Sandboxing](docs/sandboxing.md) | what a script can reach, and how its time and memory are bounded |
-| [Debugging](docs/debugging.md) | Chrome's DevTools and VS Code attached to a runtime, from qjs --inspect or a host |
+| [Debugging](docs/debugging.md) | Chrome's DevTools and VS Code attached to a runtime, from qjs --inspect or a host; what a script's memory holds, and which functions allocate it |
 | [Design notes](docs/design.md) | how the engine is built, for reading the source |
 | [Benchmarks](docs/benchmarks.md) | Go benchmarks, and the V8 suite and micro-benchmarks against goja and C QuickJS, with the JIT and without |
 | [The JIT](internal/jit/README.md) | the experimental native tier: how it compiles, speculates and deoptimizes, and the contracts its code keeps |

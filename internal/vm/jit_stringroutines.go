@@ -132,6 +132,10 @@ func jitStrRefillGo(ss *jitStringScratch, code uint64) {
 	if r.meter != nil {
 		return
 	}
+	if p := r.heapProf; p != nil {
+		p.strRefill = true
+		defer func() { p.strRefill = false }()
+	}
 	switch code {
 	case jitStrRefill0:
 		if ss.strPools[0] == nil {

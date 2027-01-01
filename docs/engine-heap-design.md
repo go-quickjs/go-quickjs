@@ -27,6 +27,7 @@ Go's still, and a collection here [walks through them](#webassembly).
 - [Closing a runtime](#closing-a-runtime)
 - [Buffers](#buffers)
 - [Statistics](#statistics)
+- [Profiles](#profiles)
 - [The memory limit](#the-memory-limit)
 - [Checking the collector](#checking-the-collector)
 - [What is not built](#what-is-not-built)
@@ -2790,6 +2791,78 @@ safepoint.
 
 ---
 
+## Profiles
+
+Go's heap profile does not see JavaScript objects. The heap samples what is
+allocated in it ([profile.go](../internal/heap/profile.go)), the VM says which
+stack did ([heap_profile.go](../internal/vm/heap_profile.go)), and a walk over
+all that lives makes snapshots
+([heap_snapshot.go](../internal/vm/heap_snapshot.go)). What a user sees of it is
+in [debugging.md](debugging.md#memory).
+
+**Samples.** The bytes between two samples are drawn from an exponential
+distribution of the rate's mean, so that an allocation of `size` bytes is taken
+with probability `1 - exp(-size/rate)` and stands for the inverse of that many,
+whatever pattern the script allocates in.
+
+- **A fast path has no instruction for it.** While a profile is taken, `limit`
+  lies a byte short of the next sample (`profileRoom`), and the allocation that
+  reaches it comes to `slowAlloc`, as one does at the end of a hole. This holds
+  for Go's, the handlers' and native code's paths alike, since all of them
+  compare with `limit`.
+- **A payload is an allocation of its own,** of its owner's, as it comes to be
+  and as it grows. The paths that make one compare the bytes of payloads with
+  what would make a collection due; while a profile is taken that word
+  (`payloadsAt`) is 0, so that each goes out of line, where the profiles are.
+- **A sample is in use until a collection finds its object dead** (`profileSweep`,
+  once the weak references are cleared and before the memory is used again).
+- **There may be several,** each with its rate, its countdown and its samples:
+  the host's and each DevTools client's.
+- The hooks a collection calls ask nothing of the host, of a client or of a
+  script, so that it may run on any goroutine.
+
+**Stacks.** An allocation may come anywhere, also where Go has not made the
+frames of what runs. `sampleStack` ([heap_stack.go](../internal/vm/heap_stack.go))
+makes none: it reads the handlers' records
+([calls.md](calls.md)) and the JIT's levels, each function where its caller's
+frame or its own header has it, and so a program does the same sampled or not.
+
+- **Where a frame is** says the pc its last call or exit has written. The
+  handlers call a few of Go's functions by the native context's words without
+  writing it; while something is sampled, those words name functions that write
+  it first (`setSampleCalls`).
+- **In optimized code** the description of the call being made says the
+  instruction, and the callee it is inlined in (`abi.GoCallState`'s `PC` and
+  `InlinePC`, `jitCallUnderWay`). The callees between, and the site of a pool
+  that has run out, which is called for without a description, are found by the
+  code's exits (`jitInlinedPath`). A routine for leaves' calls notes which it
+  makes, if `jitState.sampled` says so.
+- **A stack is kept by its frames' names and places,** once
+  (`heapStacks`), and holds no function: code evaluated again and again has one,
+  and dies. Once there are 4,096, a major collection lets go of those that
+  nothing in use has, and counts what they allocated together.
+
+**Snapshots.** `heap.Walk` ([walk.go](../internal/heap/walk.go)) visits what one
+object, one record or one kind of root refers to with the collector's own
+tracer, so that a snapshot has all the collector finds alive
+(`TestHeapSnapshotHasAll` compares the counts and the bytes); the VM adds the
+names of the edges it knows. The nodes are written in the order they are met,
+each with its edges after it, which is the order the format wants, and the text
+goes out in parts of a megabyte. A value of a weak table's pair is reached once
+its key is, and hangs on both.
+
+**Ids.** An object's address may be another's after a collection, and a client
+compares snapshots by id. So an object is given a number when a snapshot or the
+timeline first meets it (`heapIDs`), in a table that every collection clears of
+the dead, and no number is given twice while a client holds the table
+(`HoldHeapIDs`).
+
+**The timeline** is V8's: it looks at all that lives again and again, and what
+has no number yet is new since the look before (`HeapTimeline`). Nothing is
+noted as it is allocated.
+
+---
+
 ## The memory limit
 
 `WithMemoryLimit` limits what is alive, of both heaps, and not what the heap
@@ -2937,8 +3010,6 @@ What no run finds, a check of the code may:
   [Filling the gaps](#allocation) does part of what moving would.
 - **Parallel marking,** and a sweep in steps. [Marking in steps](#marking-in-steps)
   is made on the runtime's own goroutine, and is off by default.
-- **Profiles of the heap.** Go's heap profile does not see JavaScript objects,
-  and the allocator takes no samples.
 - **WebAssembly's structs and arrays in this heap.** They would be small
   objects of it, a minor collection would free the young ones, and the
   [walk](#webassembly) and the table of traced references would go. A

@@ -120,6 +120,8 @@ type Runtime struct {
 	// before the first.
 	abort, watchDone, watchAbort <-chan struct{}
 	unwatch                      func()
+	// heapSampler is WithHeapProfileRate's, nil without it.
+	heapSampler *vm.HeapSampler
 }
 
 // Option configures a Runtime.
@@ -151,6 +153,8 @@ type config struct {
 	randomSeed   int64
 	// heapHooks, which only a test sets, refuse the heap its memory.
 	heapHooks *heap.ReserveHooks
+	// heapProfileRate is WithHeapProfileRate's, 0 for none.
+	heapProfileRate int64
 }
 
 // WithJIT enables the experimental JIT: hot functions are compiled to native
@@ -648,6 +652,9 @@ func New(opts ...Option) *Runtime {
 	if r.rt.InitErr() != nil {
 		return r
 	}
+	if c.heapProfileRate > 0 {
+		r.heapSampler = r.rt.SampleHeap(vm.HeapSamplerConfig{Rate: uint64(c.heapProfileRate)})
+	}
 	if !c.noCodeGeneration {
 		r.installCodeGeneration()
 	}
@@ -680,7 +687,7 @@ func (r *Runtime) Close() error {
 		rt.BeginClose()
 		defer func() {
 			rt.ReleaseClosed()
-			r.rt = nil
+			r.rt, r.heapSampler = nil, nil
 			rt.EndUse()
 		}()
 	}

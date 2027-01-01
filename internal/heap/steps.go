@@ -267,6 +267,9 @@ func (h *Heap) openMark() {
 	// A quarter of the nursery: four times the steps for what is allocated
 	// meanwhile, with a shorter minor collection before each.
 	h.minorTrigger = min(h.minorTrigger, h.cfg.MinorTrigger/4)
+	if h.profiles == nil {
+		h.payloadsAt = h.minorTrigger
+	}
 	m.work, m.records, m.ephemerons, m.large, m.tables = m.work[:0], m.records[:0], m.ephemerons[:0], m.large[:0], m.tables[:0]
 	m.settled = nil
 	clear(m.walks)

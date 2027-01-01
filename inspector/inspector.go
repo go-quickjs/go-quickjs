@@ -2,7 +2,8 @@
 // runtimes made WithDebugger, so that Chrome's DevTools, VS Code and any
 // other client of the protocol can attach to one -- set breakpoints, step,
 // look at the stack and its variables, evaluate code, see what the console
-// writes -- as they attach to Node run with --inspect.
+// writes, and what the script's memory holds and which functions allocate it --
+// as they attach to Node run with --inspect.
 //
 // One Server serves any number of runtimes, each a target of its own, which
 // it lists at /json/list as Node lists its own: a program's runtime and its
@@ -411,6 +412,7 @@ func (t *Target) drop(c *session) {
 			}
 		}
 		c.gone = true
+		c.leaveHeap()
 		c.release()
 	})
 }
@@ -432,6 +434,7 @@ type session struct {
 	debuggerEnabled bool
 	objects         map[string]*remote
 	nextObject      int
+	heap            heapProfiler
 	// release ends the hold on the objects, which are the client's until it
 	// lets go of them or goes.
 	release func()

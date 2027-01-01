@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"reflect"
@@ -55,7 +56,7 @@ var notCalled = map[string]string{
 	"New":             "makes the runtime",
 	"ReadSourceMap":   "reads a file",
 
-	"WithDebugger": "an option", "WithGCYield": "an option", "WithJIT": "an option",
+	"WithDebugger": "an option", "WithGCYield": "an option", "WithHeapProfileRate": "an option", "WithJIT": "an option",
 	"WithJITBackground": "an option", "WithJITBaseline": "an option", "WithJITMemoryLimit": "an option",
 	"WithLocale": "an option", "WithMaxCallDepth": "an option", "WithMemoryLimit": "an option",
 	"WithModuleFetchLimit": "an option", "WithNodeQuirks": "an option", "WithOffset": "an option",
@@ -178,6 +179,8 @@ func (h *entryHost) arg(t *testing.T, typ reflect.Type) reflect.Value {
 		return reflect.ValueOf(h.v)
 	case reflect.TypeFor[context.Context]():
 		return reflect.ValueOf(t.Context())
+	case reflect.TypeFor[io.Writer]():
+		return reflect.ValueOf(io.Discard)
 	case reflect.TypeFor[error]():
 		return reflect.ValueOf(errors.New("an error"))
 	case reflect.TypeFor[rand.Source]():

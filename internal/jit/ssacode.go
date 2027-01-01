@@ -162,6 +162,9 @@ func (s *SSACode) GoCallStates() []*abi.GoCallState { return s.goCalls }
 // of the indexes their markers hold (abi.CallMarker), for tests.
 func (s *SSACode) CallStates() []*abi.CallState { return s.calls }
 
+// Exits are the descriptions of the code's exits.
+func (s *SSACode) Exits() []*abi.ExitDescriptor { return s.exits }
+
 // HasEntry reports whether the code can be entered at a slot IR PC.
 func (s *SSACode) HasEntry(pc int) bool {
 	return pc >= 0 && pc < len(s.entries) && s.entries[pc] >= 0

@@ -62,6 +62,9 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	}
 	r.sweepSomeFns(isLive)
 	r.sweepCtorsKnown(isMajor, isLive)
+	if r.heapProf != nil {
+		r.heapProf.ids.sweep(isMajor, isLive)
+	}
 	r.openIndex.reset(isMajor)
 	if isMajor {
 		r.layoutTables.recount(r.heap)

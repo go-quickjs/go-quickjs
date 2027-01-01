@@ -67,7 +67,7 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 	case "Runtime.getIsolateId":
 		return map[string]any{"id": t.id}, nil
 	case "Runtime.getHeapUsage":
-		return map[string]any{"usedSize": 0, "totalSize": 0}, nil
+		return c.heapUsage(), nil
 	case "Runtime.discardConsoleEntries", "Runtime.setAsyncCallStackDepth",
 		"Runtime.setMaxCallStackSizeToCapture", "Runtime.setCustomObjectFormatterEnabled":
 		return nil, nil
@@ -164,7 +164,7 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 		return nil, nil
 
 	// --- What clients ask of Node, which there is nothing to say to -------
-	case "Profiler.enable", "Profiler.disable", "HeapProfiler.enable", "HeapProfiler.disable",
+	case "Profiler.enable", "Profiler.disable",
 		"Console.enable", "Console.disable", "Log.enable", "Log.disable",
 		"NodeRuntime.enable", "NodeRuntime.disable", "NodeRuntime.notifyWhenWaitingForDisconnect",
 		"NodeWorker.enable", "NodeWorker.disable", "Target.setAutoAttach", "Target.setDiscoverTargets",
@@ -174,11 +174,15 @@ func (c *session) dispatch(method string, raw json.RawMessage) (any, error) {
 		return map[string]any{"domains": []any{
 			map[string]string{"name": "Runtime", "version": "1.3"},
 			map[string]string{"name": "Debugger", "version": "1.3"},
+			map[string]string{"name": "HeapProfiler", "version": "1.3"},
 		}}, nil
 	}
-	if strings.HasPrefix(method, "Profiler.") || strings.HasPrefix(method, "HeapProfiler.") {
-		// Profiling is out of scope: a host profiles with Go's own tools.
-		return nil, errorf("go-quickjs does not profile scripts through the inspector; profile the host with Go's pprof")
+	if strings.HasPrefix(method, "HeapProfiler.") {
+		return c.dispatchHeapProfiler(method, p)
+	}
+	if strings.HasPrefix(method, "Profiler.") {
+		// CPU profiles are out of scope: a host profiles with Go's own tools.
+		return nil, errorf("go-quickjs does not profile the CPU through the inspector; profile the host with Go's pprof")
 	}
 	return nil, &protocolError{-32601, "'" + method + "' wasn't found"}
 }
@@ -210,6 +214,15 @@ type params struct {
 	Active        bool            `json:"active"`
 	Skip          bool            `json:"skip"`
 	Extra         json.RawMessage `json:"-"`
+
+	// HeapProfiler's.
+	SamplingInterval *float64 `json:"samplingInterval"`
+	StackDepth       *float64 `json:"stackDepth"`
+	HeapObjectID     string   `json:"heapObjectId"`
+	IncludeMajor     bool     `json:"includeObjectsCollectedByMajorGC"`
+	IncludeMinor     bool     `json:"includeObjectsCollectedByMinorGC"`
+	ReportProgress   bool     `json:"reportProgress"`
+	TrackAllocations bool     `json:"trackAllocations"`
 }
 
 type locationParam struct {

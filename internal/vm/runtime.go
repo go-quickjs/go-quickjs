@@ -577,6 +577,9 @@ type runtimeTail struct {
 
 	// idle is what the runtime is collected by where its host leaves it alone.
 	idle idleState
+	// heapProf is what is kept for profiles and snapshots of the heap, nil
+	// until one is asked for (heap_profile.go).
+	heapProf *heapProfile
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
