@@ -456,6 +456,9 @@ func TestJITPeelsALoopOfAMethodsLoad(t *testing.T) {
 			for (var i = 0; i < this.size(); i++) { var b = this.at(i); b.value = b.value + 1; last = b }
 			return this.at(0).value
 		}
+		// Keep both methods mutable. This tests that peeling removes
+		// the guards even without protected copies of the methods.
+		Coll.prototype.version = Plan.prototype.version = 1
 		var plan = new Plan(50)
 	`
 	var mu sync.Mutex
