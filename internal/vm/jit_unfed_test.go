@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 )
 
@@ -222,10 +223,10 @@ func TestJITDeadCalleesSitesRan(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name    string
-		collect func(*Runtime)
+		collect func(*heap.Heap)
 	}{
-		{"minor", func(r *Runtime) { r.heap.CollectMinor() }},
-		{"major", func(r *Runtime) { r.heap.CollectMajor() }},
+		{"minor", (*heap.Heap).CollectMinor},
+		{"major", (*heap.Heap).CollectMajor},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -234,7 +235,13 @@ func TestJITDeadCalleesSitesRan(t *testing.T) {
 			names := []string{"call", "method", "construct"}
 			emptied := map[string]int{}
 			r.objSetOwnRaw(r.global, r.atoms.intern("collected"), Obj(r.newNativeFunc("collected", 0, func(*Runtime, Value, []Value) (Value, error) {
-				c.collect(r)
+				// Apart, without the scan of the goroutine's stack: a slot that a Go frame
+				// has not written yet, this function's own among them, may have a word that
+				// a call before left there, and one that names an instance keeps its class.
+				// Nothing the collection is to find is on that stack alone: the functions
+				// are the global object's, what their callers' registers have is on the
+				// stack of values, and this function holds no object over the call.
+				collectApartBy(r, c.collect)
 				for _, name := range names {
 					cl := jitClassForTest(t, r, name)
 					for i, rc := range cl.regCalls {
@@ -260,8 +267,8 @@ func TestJITDeadCalleesSitesRan(t *testing.T) {
 				// Its frames' slots, which hold the last function called.
 				function over(n, a, b, c, d) { return n ? over(n - 1, 0, 0, 0, 0) + 1 : 0 }
 				over(16, 0, 0, 0, 0)
-				// Constructions elsewhere, as deep in Go's stack, so that no word there is
-				// one of a class above, nor the last constructor met.
+				// Constructions elsewhere, so that the last constructor met is none of a
+				// class above.
 				function again(n) { let s = 0; for (let i = 0; i < n; i++) s += new (cls(i))(1).v; return s }
 				again(4)
 				collected()`)); err != nil {

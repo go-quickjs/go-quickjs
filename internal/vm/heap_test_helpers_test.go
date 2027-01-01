@@ -98,14 +98,18 @@ func TestProcessLeavesTheDead(t *testing.T) {
 // goroutine had there kept an object now and then. InFrame is also suppressed
 // for the collection so the helper goroutine's own frames are not scanned
 // conservatively when collectApart is called from a JS collect() hook.
-func collectApart(r *Runtime) {
+func collectApart(r *Runtime) { collectApartBy(r, (*heap.Heap).CollectMajor) }
+
+// collectApartBy is collectApart by a collection of the caller's choice: a minor one,
+// for a test of what dies young.
+func collectApartBy(r *Runtime, collect func(*heap.Heap)) {
 	done := make(chan struct{})
 	c := &struct{ collect func() }{func() {
 		defer close(done)
 		inFrame := r.heap.InFrame
 		r.heap.InFrame = nil
 		defer func() { r.heap.InFrame = inFrame }()
-		r.heap.CollectMajor()
+		collect(r.heap)
 	}}
 	go func() {
 		clearStack()
