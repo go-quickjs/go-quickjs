@@ -70,6 +70,9 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 	if io := r.ofLast; r.cursorTurn != 0 && io != nil && io.st.released {
 		r.cursorGone()
 	}
+	if r.conversions != nil {
+		*r.conversions = conversions{}
+	}
 	if isMajor {
 		r.layoutTables.recount(r.heap)
 	}

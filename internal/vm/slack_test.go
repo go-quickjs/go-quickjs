@@ -156,6 +156,8 @@ func TestFirstRooms(t *testing.T) {
 			mk = () => new C`, 12, false},
 		{"a class's without a constructor", `class A { constructor() { this.a = 1; this.b = 1; this.c = 1; this.d = 1 } } class B extends A {}
 			mk = () => { const o = new B; o.e = 1; return o }`, 5, false},
+		{"a class's made anew each time, and its prototype", `class A { constructor() { this.a = 1; this.b = 1 } }
+			mk = () => new (class extends A { constructor() { super(); this.c = 1 } })`, 4, false},
 		{"fields", `class A { a = 1; b = 1; c = 1; d = 1; e = 1 } mk = () => new A`, 5, false},
 		{"a parent's of a class made with its prototype", `function A() { this.a = 1; this.b = 1 }
 			function __() { this.constructor = B } function B() { A.call(this) }

@@ -974,10 +974,9 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 			if g.room {
 				m.total += int64(unsafe.Sizeof(iterObject{}))
 			}
-			// genPlainBlock / genLoopBlock allocate [8]Value inline even when
-			// g.vals is capped to fewer slots.
-			if n := len(g.vals); n < 8 {
-				m.total += int64(8-n) * valueSize
+			// Its block has room for more values than it uses (genAlloc).
+			if n := len(g.vals); n <= genValsMost {
+				m.total += int64(max((n+genValsStep-1)/genValsStep, 1)*genValsStep-n) * valueSize
 			}
 			m.values = append(m.values, reflect.ValueOf(g))
 		}

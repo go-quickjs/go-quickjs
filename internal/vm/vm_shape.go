@@ -1125,16 +1125,16 @@ func (root *shape) roomFor(fd *funcData) int {
 const spareRoom = 8
 
 // firstRoom is roomFor before root's first objects are built, or without a
-// root, which has nothing to settle: what fd's body names.
+// root, which has nothing to settle: what fd's body and those of the classes
+// it extends name. Without a root there is nothing to spare: each object of a
+// class made anew each time would have it.
 //
 //go:noinline
 func firstRoom[_ any](root *shape, fd *funcData) int {
 	n := int(fd.closure.fn.ThisProps)
-	if root == nil {
-		return n
-	}
-	if fd.ctorKind == ctorDerived && root.tree != nil && root.tree.rt != nil {
-		r := root.tree.rt
+	if r := fd.closure.recordRT; fd.ctorKind == ctorDerived && r != nil {
+		// Its object is made before super() runs the parent's body, for
+		// both to fill.
 		for c := fd.superCtor(); c != 0 && n < maxRoom; {
 			if c = r.objProto(c); c == 0 {
 				break
@@ -1148,6 +1148,9 @@ func firstRoom[_ any](root *shape, fd *funcData) int {
 				break
 			}
 		}
+	}
+	if root == nil {
+		return min(n, maxRoom)
 	}
 	return min(max(n, int(root.slack))+spareRoom, maxRoom)
 }

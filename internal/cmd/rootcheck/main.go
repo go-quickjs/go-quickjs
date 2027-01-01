@@ -167,7 +167,7 @@ func vmRules() rules {
 			"Runtime.HoldModuleResult",
 			// A leaf's arguments, which runs no script.
 			"Runtime.jitLeafArgs",
-			// A job, which the queue has, and then activeJobs until it is over.
+			// A job, which the queue has, and then jobNow until it is over.
 			"Runtime.newJob"),
 		// The three or four values of a built-in's calls of its callback; the
 		// last is the receiver.

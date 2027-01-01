@@ -804,27 +804,62 @@ func (r *Runtime) createOwnProp(o Object, key Atom, val Value, strict bool) (boo
 }
 
 // setValueProp assigns through a value.
-//
-// A primitive has nowhere of its own to put a property, but the chain its
-// wrapper inherits may have a setter for the name, and that setter runs -- with
-// the primitive itself as the receiver, not the wrapper the walk went through.
-// Only when nothing on the chain takes the value does the assignment fail,
-// silently in sloppy mode and with a TypeError in strict.
 func (r *Runtime) setValueProp(v Value, key Atom, val Value, strict bool) error {
 	if v.IsObject() {
 		_, err := r.setProp(v.Object(), key, val, v, strict)
 		return err
 	}
-	if v.IsNullish() {
+	return r.setPrimProp(v, key, val, strict)
+}
+
+// setPrimProp assigns to a property of a primitive.
+//
+// A primitive has nowhere of its own to put a property, but the prototype
+// its wrapper would inherit from may have a setter for the name, or have a
+// proxy above it, and that runs with the primitive itself as the receiver.
+// Only when nothing on the chain takes the value does the assignment fail,
+// silently in sloppy mode and with a TypeError in strict. The wrapper itself
+// is seen by nobody, so none is made: the walk begins at the prototype, once
+// a string has answered for its length and its characters, the only
+// properties of its own a wrapper has. A name found nowhere on the chain is
+// remembered as it is for reads (primAbsent).
+func (r *Runtime) setPrimProp(v Value, key Atom, val Value, strict bool) error {
+	var p Object
+	switch v.Kind() {
+	case KindString:
+		if key == atomLength || key.IsIndex() && int(key.Index()) < r.strLen(v.String()) {
+			return r.assignFailed(key, strict, "cannot assign to read-only property %q")
+		}
+		p = r.proto.str
+	case KindNumber:
+		p = r.proto.number
+	case KindBool:
+		p = r.proto.boolean
+	case KindSymbol:
+		p = r.proto.symbol
+	case KindBigInt:
+		p = r.proto.bigint
+	default:
 		return r.throwTypeError("cannot set property %q of %s",
 			r.atoms.name(key), v.Kind())
 	}
-	o, err := r.toObject(v)
-	if err != nil {
-		return err
+	if r.primAbsentKnown(p, key) ||
+		!key.IsIndex() && key != atomLength && r.shapes != nil && !r.shapes.building && r.primAbsentOn(p, key) {
+		return r.assignFailed(key, strict, "cannot create property %q on a primitive")
 	}
-	_, err = r.setProp(o, key, val, v, strict)
+	_, err := r.setProp(p, key, val, v, strict)
 	return err
+}
+
+// primAbsentKnown reports whether key is remembered as found nowhere on p's
+// chain (primAbsent), which is as it was.
+func (r *Runtime) primAbsentKnown(p Object, key Atom) bool {
+	t := r.primAbsent
+	if t == nil {
+		return false
+	}
+	a := &t[key&63]
+	return a.key == key && a.proto == p && a.cell != nil && a.cell.valid
 }
 
 // hasProp implements the `in` operator, walking the prototype chain.

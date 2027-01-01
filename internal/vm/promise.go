@@ -85,8 +85,13 @@ func (r *Runtime) awaitPromise(p Object, g *generator, k awaitKind) {
 		return
 	}
 	if pd.state == promisePending {
-		// Written where it is (newJob).
-		pd.reactions = append(pd.reactions, reaction{})
+		// Written where it is (newJob). Most promises have the one, whose room is
+		// made with no call to grow a list.
+		if pd.reactions == nil {
+			pd.reactions = new([1]reaction)[:]
+		} else {
+			pd.reactions = append(pd.reactions, reaction{})
+		}
 		rc := &pd.reactions[len(pd.reactions)-1]
 		rc.ctx, rc.gen, rc.resume = r.asyncCtx, g, k
 		r.heap.ObjectBarrier(heap.Ref(p))
@@ -125,9 +130,9 @@ func (r *Runtime) enqueueAwait(ctx Value, g *generator, k awaitKind, v Value, re
 // run, and serves again then (jobOver).
 func (r *Runtime) newJob() *job {
 	var j *job
-	if n := len(r.freeJobs); n != 0 {
-		j = r.freeJobs[n-1]
-		r.freeJobs = r.freeJobs[:n-1]
+	if j = r.freeJobs; j != nil {
+		r.freeJobs, j.next = j.next, nil
+		r.nFreeJobs--
 	} else {
 		j = new(job)
 	}
@@ -476,6 +481,7 @@ type job struct {
 	kind     jobKind
 	await    awaitKind
 	rejected bool
+	next     *job // of the jobs under way or the free ones (Runtime's jobNow, freeJobs)
 }
 
 // call runs what the job does.
@@ -545,18 +551,17 @@ func (j *job) call(r *Runtime) {
 
 // jobOver ends the last job begun, whose memory a next one has again.
 func (r *Runtime) jobOver() {
-	n := len(r.activeJobs) - 1
-	j := r.activeJobs[n]
-	r.activeJobs[n] = nil
-	r.activeJobs = r.activeJobs[:n]
+	j := r.jobNow
+	r.jobNow = j.next
 	r.freeJob(j)
 }
 
 // freeJob lets go of what j holds, and keeps j for newJob.
 func (r *Runtime) freeJob(j *job) {
 	*j = job{}
-	if len(r.freeJobs) < maxFreeJobs {
-		r.freeJobs = append(r.freeJobs, j)
+	if r.nFreeJobs < maxFreeJobs {
+		r.freeJobs, j.next = j, r.freeJobs
+		r.nFreeJobs++
 	}
 }
 
@@ -569,15 +574,23 @@ func (r *Runtime) dropJobs() {
 	r.microtasks, r.jobHead = r.microtasks[:0], 0
 }
 
-// runJob runs a job begun, which is in activeJobs, in its realm and its async context, puts
+// runJob runs a job begun, jobNow, in its realm and its async context, puts
 // back the context there was before and ends the job (jobOver). It has no
 // defers for the ordinary job: a panic that passes here closes the runtime.
 func (r *Runtime) runJob(j *job) {
-	// What the job has the collector keep goes with it, and the context it
-	// is given back is kept with the job (traceHeapRoots).
-	sc := r.openHeld()
+	// The context the job is given back is kept with it (traceHeapRoots).
 	j.prevCtx = r.asyncCtx
 	r.asyncCtx = j.ctx
+	if j.gen != nil && (j.realm == nil || j.realm == r.Realm) {
+		// Most of an async function's: it has the collector keep nothing past
+		// what does.
+		r.resumeAwait(j.gen, j.await, j.value, j.rejected)
+		r.asyncCtx = j.prevCtx
+		r.jobOver()
+		return
+	}
+	// What the job has the collector keep goes with it.
+	sc := r.openHeld()
 	if j.realm == nil || j.realm == r.Realm {
 		j.call(r)
 		r.asyncCtx = j.prevCtx
@@ -659,9 +672,12 @@ func (r *Runtime) DrainJobs() error {
 // runMicrotasks runs queued microtasks until none remain, or an interrupt
 // stops them.
 func (r *Runtime) runMicrotasks() error {
+	if !r.HasPendingJobs() {
+		return nil
+	}
 	for r.jobHead < len(r.microtasks) {
 		j := r.microtasks[r.jobHead]
-		r.activeJobs = append(r.activeJobs, j)
+		j.next, r.jobNow = r.jobNow, j
 		r.microtasks[r.jobHead] = nil
 		r.jobHead++
 		if r.jobHead == len(r.microtasks) {
@@ -680,8 +696,13 @@ func (r *Runtime) runMicrotasks() error {
 		if err := r.checkInterrupt(); err != nil {
 			return err
 		}
-		r.safepointGC()
+		if r.asked || r.heap != nil && (r.heap.MarkOpen() || r.heap.Stressed()) {
+			// A collection is due, or a step of one may be.
+			r.safepointGC()
+		}
 	}
+	// For what is asked for by nobody: what the host dropped.
+	r.safepointGC()
 	return nil
 }
 
@@ -1398,7 +1419,12 @@ func (r *Runtime) toPromiseErr(v Value) (Object, error) {
 func (r *Runtime) runAsync(g *generator) Value {
 	result := r.newPromise()
 	*g.promiseOf() = result
+	// Nothing else has the generator until it awaits: no script is given it,
+	// and no job resumes it yet (regGenRun).
+	sc := r.heap.OpenHandleScope()
+	r.heap.PinRef(heap.Ref(g.self))
 	r.stepAsync(g, Undefined, resumeNext)
+	r.heap.CloseHandleScope(sc)
 	return Obj(result)
 }
 

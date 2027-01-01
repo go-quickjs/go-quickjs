@@ -12,20 +12,33 @@ import (
 // out after every other closure of the package, so that no hot code
 // moves for them (see AGENTS.md).
 
-// genLoopBlock packs a generator, inline register storage, and the iterObject
-// for the first for-of loop over it into one Go allocation when kind == genLoopKind.
+// genLoopBlock is a generator with the cursor of the first loop over it.
 type genLoopBlock struct {
-	g    generator
-	vals [8]Value
-	cur  iterObject
+	g   generator
+	cur iterObject
 }
 
-// genPlainBlock packs a generator and inline register storage into one Go
-// allocation while keeping unsafe.Sizeof(generator{}) <= 128 bytes.
-type genPlainBlock struct {
-	g    generator
-	vals [8]Value
-}
+// The values of a generator lie with it where they are no more than genValsMost,
+// in room for a multiple of genValsStep.
+const (
+	genValsStep = 4
+	genValsMost = 16
+)
+
+// genBlock and genLoopVals are a generator with its frame's values after it, in
+// one allocation of Go's: V is an array of them. A frame that calls anything has
+// the call's record among its registers (bytecode.RFrameRecRegs), so that few
+// have less than eight values.
+type (
+	genBlock[V any] struct {
+		g    generator
+		vals V
+	}
+	genLoopVals[V any] struct {
+		genLoopBlock
+		vals V
+	}
+)
 
 var (
 	// genAlloc makes a generator's object and its generator with room for
@@ -45,25 +58,44 @@ func init() {
 	genAllocShaped = func(r *Runtime, n int, kind int, s *shape) (Object, *generator, []Value) {
 		var g *generator
 		var vals []Value
-		var curObj Object
 		if kind == genLoopKind {
-			blk := &genLoopBlock{}
+			var blk *genLoopBlock
+			switch {
+			case n <= genValsStep:
+				b := &genLoopVals[[genValsStep]Value]{}
+				blk, vals = &b.genLoopBlock, b.vals[:n]
+			case n <= 2*genValsStep:
+				b := &genLoopVals[[2 * genValsStep]Value]{}
+				blk, vals = &b.genLoopBlock, b.vals[:n]
+			case n <= 3*genValsStep:
+				b := &genLoopVals[[3 * genValsStep]Value]{}
+				blk, vals = &b.genLoopBlock, b.vals[:n]
+			case n <= genValsMost:
+				b := &genLoopVals[[genValsMost]Value]{}
+				blk, vals = &b.genLoopBlock, b.vals[:n]
+			default:
+				blk, vals = &genLoopBlock{}, make([]Value, n)
+			}
 			g = &blk.g
 			g.room = true
-			if n <= len(blk.vals) {
-				vals = blk.vals[:n]
-			} else {
-				vals = make([]Value, n)
-			}
-			curObj = r.newStateWith(ClassCursor, 0, &blk.cur, unsafe.Sizeof(blk.cur))
-			blk.cur.obj = curObj
-		} else if n <= 8 {
-			blk := &genPlainBlock{}
-			g = &blk.g
-			vals = blk.vals[:n]
+			blk.cur.obj = r.newStateWith(ClassCursor, 0, &blk.cur, unsafe.Sizeof(blk.cur))
 		} else {
-			g = &generator{}
-			vals = make([]Value, n)
+			switch {
+			case n <= genValsStep:
+				b := &genBlock[[genValsStep]Value]{}
+				g, vals = &b.g, b.vals[:n]
+			case n <= 2*genValsStep:
+				b := &genBlock[[2 * genValsStep]Value]{}
+				g, vals = &b.g, b.vals[:n]
+			case n <= 3*genValsStep:
+				b := &genBlock[[3 * genValsStep]Value]{}
+				g, vals = &b.g, b.vals[:n]
+			case n <= genValsMost:
+				b := &genBlock[[genValsMost]Value]{}
+				g, vals = &b.g, b.vals[:n]
+			default:
+				g, vals = &generator{}, make([]Value, n)
+			}
 		}
 		shapeID := uint32(heap.NoLayout)
 		if s != nil {

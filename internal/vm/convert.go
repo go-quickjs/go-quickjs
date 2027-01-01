@@ -51,20 +51,123 @@ func (r *Runtime) toPrimitive(v Value, h hint) (Value, error) {
 	if !v.IsObject() {
 		return v, nil
 	}
-	// A Symbol.toPrimitive method overrides the whole algorithm.
-	symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
-	method, plain := plainConversion[struct{}](r, v.Object(), symKey, h)
 	// One method's call, or a getter's, comes before the read of the next.
 	sc := r.heap.OpenHandleScope()
 	r.heap.PinValue(v.HeapValue())
 	var err error
+	method, plain := Undefined, false
+	if o := v.Object(); r.objClass(o) == ClassObject {
+		if k := r.conversionOf(o); k == nil {
+			method, plain = plainConversion[struct{}](r, o, r.atoms.internSymbol(r.wellKnown.toPrimitive), h)
+		} else if k.plain {
+			method, plain = k.method(r, o, h == hintString), true
+		}
+	}
 	if plain {
 		v, err = r.convertMethods(v, h, method, true)
 	} else {
+		// A Symbol.toPrimitive method overrides the whole algorithm.
+		symKey := r.atoms.internSymbol(r.wellKnown.toPrimitive)
 		v, err = r.exoticToPrimitive(v, symKey, h)
 	}
 	r.heap.CloseHandleScope(sc)
 	return v, err
+}
+
+// conversion is how the ordinary objects of a layout are converted to a
+// primitive, for as long as no prototype on their chain changes.
+type conversion struct {
+	_     [0]func() // compared by nobody: no equality function
+	shape *shape
+	cell  *protoCell // the chain's
+	// plain says that nothing on the chain has Symbol.toPrimitive, and that
+	// valueOf and toString are data there: each the property at of holder, or
+	// of the object itself where that is 0.
+	plain  bool
+	holder [2]Object // valueOf's and toString's
+	at     [2]int32
+}
+
+// conversions are the conversions of the layouts met last, each at its number.
+// A collection forgets them (sweepWeakCollections), so that they name nothing
+// that died and keep nothing.
+type conversions [8]conversion
+
+// conversionOf is the conversion of o, of ClassObject, or nil where it is none
+// to keep: that of an object whose layout is loose, changed in place, or whose
+// chain has a prototype no cell is made for, such as a proxy. It is o's until
+// anything is run: a method may change o, a prototype or, by a collection or a
+// conversion of its own, what is remembered.
+func (r *Runtime) conversionOf(o Object) *conversion {
+	if k := r.knownConversion(o); k != nil {
+		return k
+	}
+	return r.newConversion(o)
+}
+
+// knownConversion is the conversion of o, of ClassObject, where it is
+// remembered and holds, or nil.
+func (r *Runtime) knownConversion(o Object) *conversion {
+	if s := r.objShape(o); s != nil && r.conversions != nil {
+		if k := &r.conversions[s.num%uint32(len(r.conversions))]; k.shape == s && k.cell.valid {
+			return k
+		}
+	}
+	return nil
+}
+
+// method is the value of o's toString, or of its valueOf.
+func (k *conversion) method(r *Runtime, o Object, toString bool) Value {
+	i := 0
+	if toString {
+		i = 1
+	}
+	if h := k.holder[i]; h != 0 {
+		o = h
+	}
+	return r.objValAt(o, int(k.at[i]))
+}
+
+//go:noinline
+func (r *Runtime) newConversion(o Object) *conversion {
+	if s := r.objShape(o); s == nil || s.loose || r.objFlags(o)&objPolyProto != 0 {
+		return nil
+	}
+	cell := r.chainCell(r.objProto(o))
+	if cell == nil {
+		return nil
+	}
+	s := remember(r.rememberObj(o))
+	k := conversion{shape: s, cell: cell, at: [2]int32{-1, -1}}
+	sym := r.atoms.internSymbol(r.wellKnown.toPrimitive)
+	k.plain = true
+	for q := o; q != 0 && k.plain; q = r.objProto(q) {
+		if r.objClass(q) != ClassObject || r.objFindOwn(q, sym) >= 0 {
+			k.plain = false
+		}
+		for i, name := range [2]Atom{atomValueOf, atomToString} {
+			if k.at[i] >= 0 {
+				continue
+			}
+			at := r.objFindOwn(q, name)
+			if at < 0 {
+				continue
+			}
+			if r.objShape(q).keys[at].flags&(propAccessor|propPrivate|propUninit) != 0 {
+				k.plain = false
+			}
+			if k.at[i] = at; q != o {
+				k.holder[i] = q
+			}
+		}
+	}
+	k.plain = k.plain && k.at[0] >= 0 && k.at[1] >= 0
+	if r.conversions == nil {
+		r.conversions = new(conversions)
+	}
+	at := &r.conversions[s.num%uint32(len(r.conversions))]
+	*at = k
+	return at
 }
 
 // exoticToPrimitive is toPrimitive of an object v that may have a method under
@@ -194,7 +297,8 @@ func (r *Runtime) ordinaryToPrimitive(v Value, h hint) (Value, error) {
 }
 
 // Only the first lookup can be shared with the symbol check. Its call
-// may replace the second method or change the prototype.
+// may replace the second method or change the prototype: the second is read by
+// what is remembered then, or looked up.
 func (r *Runtime) convertMethods(v Value, h hint, method Value, known bool) (Value, error) {
 	o := v.Object()
 	order := [2]Atom{atomValueOf, atomToString}
@@ -202,7 +306,14 @@ func (r *Runtime) convertMethods(v Value, h hint, method Value, known bool) (Val
 		order = [2]Atom{atomToString, atomValueOf}
 	}
 	for i, name := range order {
-		if i != 0 || !known {
+		if i != 0 && known {
+			if k := r.knownConversion(o); k != nil && k.plain {
+				method = k.method(r, o, name == atomToString)
+			} else {
+				known = false
+			}
+		}
+		if !known {
 			var err error
 			method, err = r.getProp(o, name, v)
 			if err != nil {

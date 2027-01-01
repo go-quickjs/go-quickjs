@@ -160,7 +160,7 @@ func (r *Runtime) newRegGenerator(cl *closure, c *regCode, this Value, args []Va
 			// Parameters the window's copy has bound, end_params next to
 			// gen_entry: the body starts past it.
 			g.pc = 2
-		} else if _, _, err := r.regGenRun(g, c, 0); err != nil {
+		} else if _, _, err := r.regGenRun(g, c, 0, -1, Undefined); err != nil {
 			r.heap.CloseHandleScope(sc)
 			return 0, err
 		}
@@ -201,13 +201,11 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 		// Taken back while it was suspended (idleLook).
 		c = r.regOf(g.cl)
 	}
-	start := int(g.pc)
+	start, at := int(g.pc), -1
 	if start > 0 {
 		w := regAt(c.code, start-1)
-		// vals keeps the window's registers from genFrom.
-		a := int(w.A()) - int(c.genFrom)
 		if w.Op() == bytecode.RYield {
-			r.genWriteVal(g, a, sent)
+			at = int(w.A())
 			switch mode {
 			case resumeThrow:
 				start = -start
@@ -219,13 +217,15 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 		} else {
 			switch w.Op() {
 			case bytecode.RAwait:
-				r.genWriteVal(g, a, sent)
+				at = int(w.A())
 				if mode == resumeThrow {
 					start = -start
 				}
 			case bytecode.RYieldStar:
-				r.genWriteVal(g, a, sent)
-				r.genWriteVal(g, a+1, Int(int(mode)))
+				at = int(w.A())
+				// vals keeps the window's registers from genFrom, and this
+				// one, a temporary, no closure captures.
+				g.vals[at+1-int(c.genFrom)] = Int(int(mode))
 				// The delegation's next turn: its iter_resume, which
 				// regGenRun makes, past the jump back to it.
 				if j := regAt(c.code, start); j.Op() == bytecode.RJmp {
@@ -235,7 +235,7 @@ func (r *Runtime) regGenResume(g *generator, sent Value, mode resumeMode) (resum
 		}
 	}
 	g.state = genExecuting
-	v, sig, err := r.regGenRun(g, c, start)
+	v, sig, err := r.regGenRun(g, c, start, at, sent)
 	if sig != nil {
 		g.delegating = sig.delegate
 		g.state = genSuspendedYield
@@ -340,8 +340,15 @@ func (r *Runtime) regGenStep(st *iterState, g *generator) (Value, bool, error) {
 // regGenRun runs g's frame, of register code c, from start (see
 // regGenResume): its window copied to the top of the stack and the
 // captures open on it moved there, and back to the generator where it
-// suspends again, which it reports; closed where it ends.
-func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspendSignal, error) {
+// suspends again, which it reports; closed where it ends. Where at is no
+// less than 0, the register at has sent, what the resumption gives: written
+// into the window on the stack, which takes no barrier, and not into the
+// generator, whose copy nothing reads until it is written whole again.
+//
+// Whoever resumes g has its object, for the collector: next's frame as its
+// this, a job as the generator it resumes, and newRegGenerator and runAsync a
+// handle.
+func (r *Runtime) regGenRun(g *generator, c *regCode, start, at int, sent Value) (Value, *suspendSignal, error) {
 	if r.frameDepth >= r.maxFrames {
 		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
 	}
@@ -351,9 +358,6 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	if top > len(r.stack) {
 		return Undefined, nil, r.throwRangeError("maximum call stack size exceeded")
 	}
-	// Until the end, without a defer: a panic that passes here closes the
-	// runtime.
-	r.activeGens = append(r.activeGens, g)
 	skip := jitResumeSkipped(g.cl)
 	has := jitBuilt && !skip && r.jitRegHas(g.cl)
 	if !has && !skip && r.jitOn() {
@@ -380,6 +384,9 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	var ups []upvalue
 	if g.saved != nil {
 		ups = r.resumeGenUpvalues(g, kept, base+from)
+	}
+	if at >= 0 {
+		w[at] = sent
 	}
 	f := r.pushFrame()
 	f.cl = g.cl
@@ -449,9 +456,6 @@ func (r *Runtime) regGenRun(g *generator, c *regCode, start int) (Value, *suspen
 	f.detachSuspended()
 	r.frameDepth--
 	r.stackTop = base
-	last := len(r.activeGens) - 1
-	r.activeGens[last] = nil
-	r.activeGens = r.activeGens[:last]
 	return v, sig, err
 }
 
@@ -601,29 +605,6 @@ func (r *Runtime) regGenDelegate(f *frame, c *regCode, start int, has bool) (Val
 		return r.jitRegEnter(f, f.cl, c, f.base, k.pc)
 	}
 	return r.runReg(f, c, k.pc)
-}
-
-// genWriteVal writes v to g.vals[idx] and, if that register is captured by
-// a suspended cell, updates the closed cell as well.
-func (r *Runtime) genWriteVal(g *generator, idx int, v Value) {
-	g.vals[idx] = v
-	if g.saved != nil {
-		r.genWriteSaved(g, idx, v)
-	}
-	if v.IsHeapRef() {
-		r.heap.ObjectBarrier(heap.Ref(g.self))
-	}
-}
-
-// genWriteSaved is genWriteVal's write to the cell of a captured register.
-//
-//go:noinline
-func (r *Runtime) genWriteSaved(g *generator, idx int, v Value) {
-	for _, su := range g.saved.openUpvalues {
-		if su.idx == uint32(idx) {
-			r.storeUpval(su.u, v)
-		}
-	}
 }
 
 // suspendGenUpvalues closes every open cell pointing into kept and records
@@ -854,9 +835,8 @@ func (r *Runtime) regGenNext(g *generator) (resumeResult, error) {
 	if w.Op() != bytecode.RYield {
 		return r.regGenResume(g, Undefined, resumeNext)
 	}
-	g.vals[int(w.A())-int(c.genFrom)] = Undefined
 	g.state = genExecuting
-	v, sig, err := r.regGenRun(g, c, pc+1+int(regJumpOff(regAt(c.code, pc))))
+	v, sig, err := r.regGenRun(g, c, pc+1+int(regJumpOff(regAt(c.code, pc))), int(w.A()), Undefined)
 	if sig != nil {
 		g.delegating = sig.delegate
 		g.state = genSuspendedYield

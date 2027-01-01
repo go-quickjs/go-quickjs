@@ -72,6 +72,9 @@ func TestGeneratorOneAllocation(t *testing.T) {
 		`(function* (a, b) { yield a; yield b })`,
 		`(function* (n) { for (var i = 0; i < n; i++) yield i })`,
 		`(function* (a, b, c) { var d, e; yield a })`,
+		// A call's record is among the registers (bytecode.RFrameRecRegs).
+		`(function* (a, b) { yield Math.abs(a); yield Math.max(a, b) })`,
+		`(function* (a, b, c) { var d = Math.max(a, b); yield Math.min(c, d) })`,
 	} {
 		fn, err := r.Run(compileForTest(t, src))
 		if err != nil {
