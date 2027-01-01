@@ -736,34 +736,89 @@ func TestHeapSitesForgottenHolder(t *testing.T) {
 }
 
 // TestHeapDeadTemplatesCaches holds a function's template in Go after a
-// collection found it dead: its sites' caches name nothing that died with it.
+// collection found it dead. Its sites' caches are left as they are, since a
+// pause has better to do; whoever makes a function of it again finds them empty,
+// also where the numbers of the layouts that died are others' by then. The
+// function that it names for the JIT, which died with it, it names no more.
+//
+// A collection more than the test's own, as a cycle of Go's may bring, can find
+// the class dead and the function not, by a word on the stack, and forget the class
+// before the template dies: such a run says nothing of what is left, and another is
+// made.
 func TestHeapDeadTemplatesCaches(t *testing.T) {
 	t.Parallel()
+	for name, again := range map[string]func(r *Runtime, tmpl *closure){
+		"a record":       func(r *Runtime, tmpl *closure) { r.registerTemplateClosure(tmpl) },
+		"what is shared": func(r *Runtime, tmpl *closure) { r.sharedFuncOf(tmpl) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for try := 0; !deadTemplateFor(t, again) && !t.Failed(); try++ {
+				if try < 20 {
+					continue
+				}
+				if heapSteps.Every == 0 { // else each collection may be such
+					t.Errorf("no dead template of %d has its sites as they were", try+1)
+				}
+				return
+			}
+		})
+	}
+}
+
+// deadTemplateFor is a run of the above, and reports whether the template's sites
+// were as they had been when it was dead.
+func deadTemplateFor(t *testing.T, again func(r *Runtime, tmpl *closure)) bool {
 	r := newTestRuntime(t, Config{})
 	r.heap.SetChecks(heap.Checks{Poison: true})
+	r.atoms.keepDead = false // a template given a record again is what it tests
 	stressRun(t, r, `
 		class A { m() { return 1; } }
 		var f = function (o) { return o.m(); };
 		for (let i = 0; i < 5; i++) f(new A());
 		""`)
 	cc := r.objFn(globalObject(r, "f")).closure.closureCode
+	tmpl := r.templateTable[cc.recordID]
 	filled := func() (n int) {
 		for i := range cc.ic {
 			if c := &cc.ic[i]; c.p1 != 0 || c.shape != nil && c.shape != noShape {
 				n++
 			}
 		}
+		for i := range cc.regCalls {
+			if cc.regCalls[i].callee != 0 {
+				n++
+			}
+		}
 		return n
 	}
-	if filled() == 0 {
-		t.Fatal("f's site learned nothing")
+	learned := filled()
+	if learned == 0 {
+		t.Fatal("f's sites learned nothing")
 	}
-	stressRun(t, r, `f = null; ""`)
+	r.setSome(cc, globalObject(r, "f")) // as where f's code may be compiled
+	// This one looks at the function named, and has it listed no more.
+	r.heap.CollectMinor()
+	if jitBuilt && cc.someFn == 0 {
+		t.Fatal("f's template names no function of it")
+	}
+	stressRun(t, r, `f = null; A.prototype.m = null; ""`)
 	r.heap.CollectMajor()
-	if !cc.recordDead {
-		t.Fatal("f's template lives")
+	left := filled()
+	if !cc.recordDead || cc.recordID != 0 || left != learned && left != 0 {
+		t.Fatalf("f's template is dead: %v, of number %d, with %d of %d sites as they were", cc.recordDead, cc.recordID, left, learned)
 	}
-	if n := filled(); n != 0 {
-		t.Errorf("%d of the dead template's sites hold what they learned", n)
+	if cc.someFn != 0 {
+		t.Error("f's template is dead and names a function of it, which the JIT would read once it has a record again")
 	}
+	stressRun(t, r, `
+		var kept = [];
+		for (let i = 0; i < 200; i++) { let o = { ["n" + i]: i }; o.m = function () { return 2; }; kept.push(o); }
+		""`)
+	r.heap.CollectMajor()
+	again(r, tmpl)
+	if n := filled(); n != 0 || cc.recordDead || cc.recordID == 0 {
+		t.Errorf("%d sites hold what they learned before; dead %v, of number %d", n, cc.recordDead, cc.recordID)
+	}
+	return left == learned
 }

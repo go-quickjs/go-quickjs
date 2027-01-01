@@ -77,6 +77,11 @@ func (v *Visitor) IsMajor() bool { return v.isMajor && (v.onVisitRef == nil || v
 // minor collection would visit, and meets no stack.
 func (v *Visitor) IsVerifying() bool { return v.onVisitRef != nil && v.remembered == nil && !v.asMajor }
 
+// Sweeps reports whether v's is the marking of a collection that goes on to free what
+// it did not reach, with no script between: not a step of a mark, nor a look that a
+// check makes.
+func (v *Visitor) Sweeps() bool { return v.onVisitRef == nil && !v.stepping }
+
 // Probe is a visitor that marks nothing: it calls f with each reference it is
 // given, and passes over records.
 func (h *Heap) Probe(f func(Ref)) *Visitor { return &Visitor{h: h, onVisitRef: f, probe: true} }
@@ -198,6 +203,7 @@ func (h *Heap) AfterGoCycle() bool {
 		return false
 	}
 	h.SweepDroppedHostRoots()
+	freed := h.droppedFreed()
 	live, low := gopace.Live(), h.goLiveLow
 	if low == 0 {
 		// The first since the last major collection: what the cycle before
@@ -210,24 +216,11 @@ func (h *Heap) AfterGoCycle() bool {
 	h.goLive, h.goLiveLow = live, low
 	inUse := h.inUse()
 	dropped := h.hostRoots.dropped
-	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) {
+	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) && !freed {
+		h.noteGoal()
 		return false
 	}
-	h.goStack.enter()
-	open := h.steps.on
-	if h.openedFor(false) {
-		// Where one was open already the turn's safepoint makes a step of it: a
-		// host whose every turn comes after a cycle would else see it end late, or
-		// never, and Go's heap grow meanwhile.
-		h.steps.cycled = open
-		return !open
-	}
-	onGo := h.onGo()
-	h.CollectMajor()
-	if now := h.onGo(); now < onGo {
-		gopace.Dropped(onGo - now)
-	}
-	return true
+	return h.collectDropped()
 }
 
 const (
@@ -1670,6 +1663,7 @@ func (h *Heap) collectMinor() {
 	h.busy = false
 	h.reconcileLimit()
 
+	h.noteGrown()
 	h.maybeScheduleBackgroundGoGC()
 
 	if h.cfg.VerifyHeap {
@@ -1690,7 +1684,7 @@ func (h *Heap) collectMinor() {
 
 	// Check major growth trigger: bytesInUse >= nextMajor().
 	forGo := h.goCycleNear()
-	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.stepsTest() {
+	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.lookDue() || h.stepsTest() {
 		if h.inStepsAfter(h.stepNow() - h.steps.began) {
 			h.openMark()
 			h.steps.goNear = forGo
@@ -2188,6 +2182,7 @@ func (h *Heap) collectMajor() {
 	h.busy = false
 	h.reconcileLimit()
 
+	h.noteAlive()
 	h.maybeScheduleBackgroundGoGC()
 
 	if h.cfg.VerifyHeap {

@@ -5704,10 +5704,11 @@ func (r *Runtime) jitRegCalledBy(st *abi.CallState, stack unsafe.Pointer, cl *cl
 // is of, and 0 otherwise: the callee gave its frame to another function
 // by a call in tail position, whose object is in the window's register 0
 // where it is needed.
-// isCalleeOf reports whether o is a live, committed KindFunction object whose
-// ExternSlot is owned by o and whose closure (or linked asm.js twin) equals cl.
-// A collected function's ExternSlot is released on sweep (either minor or
-// major GC), so a stale or reused weak LevelCallCallee Ref never matches.
+// isCalleeOf reports whether o is a function object in memory that is there whose
+// closure, or its linked asm.js twin, is cl. It does not say that the function
+// lives, nor which of those of one template it is, which have one closure
+// (sharedFunc): a caller's word of a function that died is taken away by the
+// collection that finds it dead (sweepJITWeak).
 func (r *Runtime) isCalleeOf(o Object, cl *closure) bool {
 	c, twin := r.calleeClosures(o)
 	return cl != nil && (c == cl || twin == cl)

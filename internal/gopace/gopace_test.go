@@ -57,6 +57,8 @@ func TestPacer(t *testing.T) {
 		{name: "half of what was live dropped", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
 		{name: "more dropped than was live", p: pacer{objects: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
 		{name: "half of what is live told dead, the first look after a cycle", p: pacer{objects: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100), due: true},
+		{name: "half of what is live told dead before the last cycle had marked", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 50 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100), due: true},
+		{name: "a little of it, more before the cycle began", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 10 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100)},
 		{name: "a small heap", p: pacer{objects: 3 * mb, dropped: 3 * mb}, g: figuresOf(0, 3*mb, 3*mb, 100)},
 		{name: "heaps grown by less than is live on both", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 389 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100)},
 		{name: "by what is live on both, Go's with them", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 390 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100), due: true, waiting: true},
@@ -131,6 +133,52 @@ func TestDroppedIsCollected(t *testing.T) {
 	}
 	if dead.Value() != nil {
 		t.Error("the tree lies where it was, 60 MB of 64 known dead")
+	}
+}
+
+// TestDroppedWhileMarkingIsCollected: what dies while a cycle that was asked for runs,
+// which has marked it, is found by one that follows, though nobody tells or asks for
+// anything more.
+func TestDroppedWhileMarkingIsCollected(t *testing.T) {
+	// Serial: Go's collections
+	for name, tell := range map[string]func(uint64){"dropped": Dropped, "given back": GivenBack} {
+		t.Run(name, func(t *testing.T) {
+			// Serial: Go's collections
+			runtime.GC()
+			type payload [64 * mb]byte
+			p := new(payload)
+			freed, under, told := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			runtime.AddCleanup(p, func(freed chan struct{}) { close(freed) }, freed)
+			alive := p
+			// The payload brings a cycle of Go's own, which is to be over: one that ends
+			// after the request below has the pace take what is told then for dead already,
+			// and find the payload alive.
+			runtime.GC()
+			for !Collect(func() {
+				close(under)
+				<-told
+				runtime.GC() // which finds the payload alive
+				runtime.KeepAlive(alive)
+				alive = nil
+			}, nil) {
+				runtime.Gosched()
+			}
+			<-under
+			tell(uint64(len(p)))
+			pace.mu.Lock()
+			late := pace.late
+			pace.mu.Unlock()
+			if late != uint64(len(p)) {
+				t.Errorf("%d bytes told while a cycle asked for had not marked, want %d", late, len(p))
+			}
+			p = nil
+			close(told)
+			select {
+			case <-freed:
+			case <-time.After(20 * time.Second):
+				t.Fatal("64 MB that died while a cycle ran are on Go's heap still")
+			}
+		})
 	}
 }
 
@@ -228,6 +276,50 @@ func TestGrownHeapsAskForACycle(t *testing.T) {
 	last.Holds(16 * step)
 	if n := cycles() - before; n != 0 {
 		t.Errorf("a closed heap asked for %d cycles", n)
+	}
+}
+
+// TestFoundAsksForACycle: what a heap's own collection found alive that was not at
+// Go's last cycle asks for one, while a host's call is in it too, but only where the
+// host was given a value since, and once for what is kept.
+func TestFoundAsksForACycle(t *testing.T) {
+	// Serial: Go's collections
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Uint64() == math.MaxUint64 {
+		t.Skip("Go's collector is off")
+	}
+	cycles := func() uint64 {
+		for Collecting() {
+			time.Sleep(time.Millisecond)
+		}
+		metrics.Read(s)
+		return s[1].Value.Uint64()
+	}
+	runtime.GC()
+	start := cycles()
+	enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
+	h := NewHeap()
+	defer h.Close()
+	h.Entered()
+	h.Holds(enough)
+	h.Found(0, 0)
+	for _, c := range []struct {
+		what         string
+		alive, given uint64
+		want         uint64
+	}{
+		{"grown, with nothing given to the host", enough, 0, 0},
+		{"grown, with a value given", enough, 1, 1},
+		{"no more alive, with more values given", enough, 50, 1},
+		{"a little more alive", enough + step, 60, 1},
+		{"grown by as much again", 3 * enough, 70, 2},
+	} {
+		h.Holds(c.alive)
+		h.Found(c.alive, c.given)
+		if n := cycles() - start; n != c.want {
+			t.Errorf("%s: %d cycles by now, want %d", c.what, n, c.want)
+		}
 	}
 }
 

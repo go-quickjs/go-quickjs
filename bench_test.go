@@ -1,6 +1,8 @@
 package quickjs_test
 
 import (
+	"fmt"
+	"os"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
@@ -284,4 +286,43 @@ func BenchmarkRealmPerRequest(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// A host that evaluates and drops a value of 8 MB each turn, the plainest way to embed
+// the engine. Only Go's collector finds such a value dropped, to which it is a handle of
+// a few words: how many are in memory by then is peak-MB, the most the process had at
+// the turns' ends. Compare it, not the time alone.
+func BenchmarkDropLargeValues(b *testing.B) {
+	for _, c := range []struct{ name, src string }{
+		{"array", `new Array(1e6).fill(1.5)`},
+		{"string", `"x".repeat(8 << 20)`},
+		{"typed", `new Uint8Array(8 << 20)`},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			rt := quickjs.New()
+			defer rt.Close()
+			peak := 0
+			for b.Loop() {
+				if _, err := rt.Eval(c.src); err != nil {
+					b.Fatal(err)
+				}
+				peak = max(peak, residentMB())
+			}
+			if peak != 0 {
+				b.ReportMetric(float64(peak), "peak-MB")
+			}
+		})
+	}
+}
+
+// residentMB is how much memory the process has, or 0 where the system does not say in
+// Linux's way.
+func residentMB() int {
+	statm, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return 0
+	}
+	var size, resident int
+	fmt.Sscan(string(statm), &size, &resident)
+	return resident * os.Getpagesize() >> 20
 }

@@ -700,10 +700,15 @@ Go's collector frees what is Go's: the host's own data, compiled programs and
 part of what the engine keeps beside its objects. It also finds which
 `Value`s a host has dropped. What such a one alone held goes with the
 runtime's next full collection after that, so a runtime that is given many
-values asks Go for a collection now and then. After a collection of Go's, a
-runtime with 4 MB in use or less makes a full one of its own as the host next
-calls it; a larger one does where the process's memory has grown to twice what
-it was at its last, since part of it may be code of programs that are gone.
+values asks Go for a collection now and then, and one whose values keep much
+asks sooner: once what its own collections leave has doubled. After a collection
+of Go's, a runtime with 4 MB in use or less makes a full one of its own as the
+host next calls it; a larger one does where the process's memory has grown to
+twice what it was at its last, since part of it may be code of programs that are
+gone, or where the host was found to have dropped half of its values or more. So
+a call may take as long as such a collection. A host that hands out large values
+says at once that it is done with one by `Value.Release`, with a runtime by
+`Close`, and has what they let go of collected by `Runtime.GC` when it suits it.
 [Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) is about Go's collector
 on a single CPU.
 

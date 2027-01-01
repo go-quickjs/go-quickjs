@@ -43,6 +43,9 @@ func (r *Runtime) sharedFuncOf(tmpl *closure) *sharedFunc {
 //go:noinline
 func (r *Runtime) shareFunc(tmpl *closure) *sharedFunc {
 	cc, fn := tmpl.closureCode, tmpl.fn
+	if cc.recordDead {
+		cc.forgetCaches() // where it is given no record below, too
+	}
 	if cc.sharedFn != nil || fn.HasRegTyped() || r.registerTemplateClosure(tmpl) == 0 {
 		return nil
 	}

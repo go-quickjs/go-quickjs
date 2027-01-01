@@ -243,17 +243,35 @@ func TestMajorGoesByWhatDied(t *testing.T) {
 			t.Errorf("%s: due at %d bytes in use, want %d", tc.name, got, tc.want)
 		}
 	}
-	// What is on Go's heap counts as the rest does, however large the heap.
+	// What is on Go's heap counts as the rest does up to goGrowth, and past that has
+	// its growth from Go's collector, to half of all; with the JIT it counts however
+	// large the heap.
 	h.keptOf = 0
-	for _, tc := range []struct{ of, last uint64 }{
-		{0, 200 * mb}, {100 * mb, 200 * mb}, {190 * mb, 200 * mb}, {60 * mb, 140 * mb}, {20 * mb, 20 * mb},
+	for _, tc := range []struct{ of, last, want uint64 }{
+		{0, 200 * mb, 400 * mb},
+		{50 * mb, 200 * mb, 350 * mb},
+		{100 * mb, 200 * mb, 300 * mb},
+		{190 * mb, 200 * mb, 300 * mb},
+		{200 * mb, 200 * mb, 300 * mb},
+		{150 * mb, 160 * mb, 256 * mb},
+		{100 * mb, 100 * mb, 196 * mb},
+		{60 * mb, 96 * mb, 192 * mb},
+		{20 * mb, 20 * mb, 40 * mb},
 	} {
-		h.recordBytes, h.lastMajorInUse = tc.of, tc.last
-		if got := h.nextMajor(); got != 2*tc.last {
-			t.Errorf("%d of %d MB on Go's heap: due at %d MB in use, want %d", tc.of/mb, tc.last/mb, got/mb, 2*tc.last/mb)
+		h.lastMajorOfGos, h.lastMajorInUse = tc.of, tc.last
+		for _, count := range []bool{false, true} {
+			want := tc.want
+			if count {
+				want = 2 * tc.last
+			}
+			h.cfg.CountGos = count
+			if got := h.nextMajor(); got != want {
+				t.Errorf("%d of %d MB on Go's heap, counted in full %v: due at %d MB in use, want %d", tc.of/mb, tc.last/mb, count, got/mb, want/mb)
+			}
 		}
 	}
-	h.lastMajorInUse = 20 * mb
+	h.cfg.CountGos = false
+	h.lastMajorOfGos, h.lastMajorInUse = 0, 20*mb
 	h.keptOf = 0.5
 	if h.noteDied(20*mb+100, 20*mb, h.inUse()); h.keptOf != 0.5 {
 		t.Errorf("a collection after 100 bytes made changed what is expected to live, to %v", h.keptOf)

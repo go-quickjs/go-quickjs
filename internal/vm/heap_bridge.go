@@ -145,8 +145,8 @@ const (
 // initHeap attaches a StickyImmix engine heap and ValueStack to the runtime.
 // On any failure, partial mappings are immediately released and
 // the error is returned to be recorded as r.initErr.
-func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks) error {
-	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps}
+func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks, jit bool) error {
+	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps, CountGos: jit}
 	cfg.Records[heap.RecordShape] = realmShapes
 	if n := heapHeld.Load(); n != 0 {
 		cfg.MinorTrigger, cfg.MajorMinBytes = n, n
@@ -271,11 +271,17 @@ func (r *Runtime) PollGoGC() {
 	// A weak pointer read while Go marks keeps what it names for another cycle:
 	// the canary, so that a cycle that marks as a host calls in would go
 	// unseen, and all that the host has dropped.
-	if !nativeWB.enabled && r.goGCCanary.Value() == nil {
-		r.armGoGCCanary()
+	if marks := nativeWB.enabled; marks && r.heap.DroppedFound() || !marks && r.goGCCanary.Value() == nil {
+		if !marks {
+			r.armGoGCCanary()
+		}
 		if r.heap.AfterGoCycle() {
 			return
 		}
+	}
+	if r.heap.CatchUp() {
+		r.armGoGCCanary()
+		return
 	}
 	r.heap.SafepointAfter(1)
 	r.heap.ClearStack()

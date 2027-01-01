@@ -1857,10 +1857,13 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   use that one left, where all did, and at three times, the most, where half or
   less did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what
   it makes, and a collection at each doubling marked all of it for little.
-  Records and payloads on Go's heap count in full, though Go's collector gives
-  them room of its own too: a collection marks what the records hold and walks
-  the records, so that it costs by all that is alive. A program that has loaded
-  much would else pay for all of it again at each small piece of work.
+  Records and payloads on Go's heap count in full up to a growth of 96 MiB
+  (`goGrowth`), though Go's collector gives them room of its own too: a
+  collection marks what the records hold and walks the records, so that it costs
+  by all that is alive. A larger heap grows by what it has of its own, or by half
+  of what all of it would give, if that is more: without the JIT the process's
+  peak goes by it. With the JIT it goes by Go's heap, and they count in full
+  whatever the size (`Config.CountGos`).
 - The bytes in use are the sum of `OccupiedLineBytes`, `LargeObjectBytes`,
   `GoExternalBytes` and `RecordBytes`
   ([what these are](#statistics)). *Live bytes* is always something else: the
@@ -2579,7 +2582,7 @@ drops each result would keep them all. So the engine looks after it:
 ### What goes by Go's collector
 
 Go paces its collector by what is allocated on its own heap, which a script no
-longer drives. Three things go by its cycles all the same, and package
+longer drives. Four things go by its cycles all the same, and package
 `gopace`, the process's, tells each what it needs (`TestPacer`,
 `TestDroppedIsCollected`, `TestGrownHeapsAskForACycle`,
 `TestASTsGoWithTheEnginesCycles`):
@@ -2623,6 +2626,27 @@ longer drives. Three things go by its cycles all the same, and package
   others run as it asks, and for a millisecond at most while the cycle has
   marked and still sweeps: on one CPU the cycle would take a goroutine's ten
   milliseconds for each span.
+- **Values dropped, whatever hangs on them.** A host's value is a handle of a
+  few words to Go. So each major collection tells the pace what it found alive
+  (`Found`), and what was not at Go's last cycle counts as grown too, in the
+  heap that is in use as well, once its host has been given a value since. After
+  a cycle that freed at least half of the slots there were at the last major
+  collection, the heap is collected if that had found alive twice what is known
+  to be the script's own or kept, and 4 MiB more (`droppedFreed`). That
+  collection says what is known from then on, so that a heap that is large by
+  itself has one of these for each time it doubles, and one half of which is
+  dropped, turn by turn, none. By the heap's own goal alone each collection
+  found the values alive that Go had not found dead, and went by them for the
+  next: a host that dropped arrays of 8 MB came to gigabytes
+  (`TestDroppedValuesDoNotPileUp`). So that Go is told in time, a
+  major collection is due as well once the large objects have grown by three
+  quarters of what a cycle is due at, `GOGC` percent of what is alive here and
+  on Go's heap (`noteGoal`, `lookDue`). A cycle runs on a goroutine of its own,
+  comes late where other work has the CPUs, and takes long where much is alive
+  on Go's heap. A host that has come to the goal by then, and to 64 MB, waits
+  for it: 10 ms at a time, as it calls in or at a large allocation, and again
+  after a thirty-second of the goal more (`waitDue`, `TestCatchUp`,
+  `TestDroppedValuesBesideALargeGoHeap`).
 - **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
   collector is paced by them as by the rest, and is told nothing of them. On
   WebAssembly a script waits for a cycle it asked for: no other goroutine runs

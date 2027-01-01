@@ -494,10 +494,12 @@ func (cc *closureCode) forgetCaches() {
 func (rec *templateRecord) KillRecord() {
 	id := rec.id
 	if cc := rec.cc; cc != nil {
-		// Its sites' caches name what died with it, and a function made of
-		// the template later would start from them. What the JIT learned goes
-		// with its code (checkRevived).
-		cc.forgetCaches()
+		// Its sites' caches name what died with it, and are left as they are:
+		// nothing runs a template without a record, and few are ever given
+		// another, which empties them (registerTemplateClosure). To empty all
+		// was the most of what the pause that finds many dead took for them. Its
+		// function has died with it (someFn), of which no list tells.
+		cc.someFn = 0
 		cc.recordDead = true
 		cc.recordID = 0
 		cc.codeRecordID = 0
@@ -1485,6 +1487,10 @@ func (r *Runtime) registerTemplateClosure(cl *closure) uint32 {
 		return cc.recordID
 	}
 	r.checkRevived(cc)
+	if cc.recordDead {
+		// What they name died with it. What the JIT learned went with its code.
+		cc.forgetCaches()
+	}
 	rec := &templateRecord{rt: r, cl: cl, cc: cc}
 	id := r.heap.RegisterRecord(heap.RecordTemplate, rec)
 	rec.id = id

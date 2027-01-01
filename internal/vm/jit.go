@@ -2799,6 +2799,11 @@ type jitState struct {
 	leafArgs [abi.MaxGoArgs]uint64
 	// stackRegions is walkActiveStack's, empty between two walks.
 	stackRegions []jitStackRegion
+	// calleeWords are the words, in the headers of the levels there are, that
+	// name the function each level's native call found (abi.LevelCallCallee),
+	// from a collection's marking to its sweep, which has those of the dead name
+	// none (traceJITActiveLevels, sweepJITWeak). It is empty at any other time.
+	calleeWords []*uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

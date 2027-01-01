@@ -1474,8 +1474,11 @@ func (r *Runtime) traceJITActiveLevels(v *heap.Visitor) {
 	s := r.jit
 	var activeClsBuf [32]*closure
 	activeCls := activeClsBuf[:0]
-	var callCalleesBuf [32]uint64
-	callCallees := callCalleesBuf[:0]
+	// The words that name functions these levels' calls found. Those of a
+	// scan that a sweep follows are for that (sweepJITWeak): after any other a
+	// level may leave, and its frame be another's.
+	var calleesBuf [32]*uint64
+	callees := calleesBuf[:0]
 	var blocks []uintptr // for jitCellsCheck alone
 	// expanded are the windows of the levels whose headers their contexts
 	// keep, few of a deep stack's: looked for among the contexts at each
@@ -1488,8 +1491,8 @@ func (r *Runtime) traceJITActiveLevels(v *heap.Visitor) {
 			if p := k.Refs[abi.LevelClosure]; p != nil {
 				activeCls = append(activeCls, (*closure)(p))
 			}
-			if w := k.Nums[abi.LevelCallCallee]; w != 0 && w>>32 == 0 {
-				callCallees = append(callCallees, w)
+			if p := &k.Nums[abi.LevelCallCallee]; *p != 0 && *p>>32 == 0 {
+				callees = append(callees, p)
 			}
 		}
 	}
@@ -1530,7 +1533,7 @@ func (r *Runtime) traceJITActiveLevels(v *heap.Visitor) {
 					}
 				}
 				if p := jitStackHeaderAt(r, si, f, abi.LevelCallCallee); p != nil && *p != 0 && *p>>32 == 0 {
-					callCallees = append(callCallees, *p)
+					callees = append(callees, p)
 				}
 				if cl != nil && cl.fn != nil && cl.fn.Generator {
 					if p := jitStackHeaderAt(r, si, f, abi.LevelGenObject); p != nil {
@@ -1553,7 +1556,12 @@ func (r *Runtime) traceJITActiveLevels(v *heap.Visitor) {
 	}
 	// Root LevelCallCallee only when its function object still matches an
 	// actively running callee closure: a callee whose frame was given away by
-	// a tail call is no longer in activeCls and must be collectable.
+	// a tail call is no longer in activeCls and must be collectable. That a
+	// closure runs does not say that this function does: those of a template
+	// have one closure (sharedFunc). So a word must name none that has died,
+	// whose memory would be marked, and what it held followed: once it is
+	// known what lives, the words of the others are taken away
+	// (sweepJITWeak).
 	byAddress := func(a, b *closure) int {
 		return cmp.Compare(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(b)))
 	}
@@ -1562,10 +1570,13 @@ func (r *Runtime) traceJITActiveLevels(v *heap.Visitor) {
 		_, ok := slices.BinarySearchFunc(activeCls, cl, byAddress)
 		return ok && cl != nil
 	}
-	for _, w := range callCallees {
-		if cl, twin := r.calleeClosures(Object(uint32(w))); runs(cl) || runs(twin) {
-			v.VisitRef(heap.Ref(uint32(w)))
+	for _, p := range callees {
+		if cl, twin := r.calleeClosures(Object(uint32(*p))); runs(cl) || runs(twin) {
+			v.VisitRef(heap.Ref(uint32(*p)))
 		}
+	}
+	if v.Sweeps() {
+		s.calleeWords = append(s.calleeWords[:0], callees...)
 	}
 }
 
@@ -2786,6 +2797,15 @@ func (r *Runtime) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool) {
 	} else {
 		s.young.sweep(isLive, isRecordLive)
 	}
+	// The callers' words of functions that gave their frames away and died:
+	// those traceJITActiveLevels has just met, at every level there is.
+	for _, p := range s.calleeWords {
+		if !isLive(heap.Ref(uint32(*p))) {
+			*p = 0
+		}
+	}
+	clear(s.calleeWords)
+	s.calleeWords = s.calleeWords[:0]
 	scrubJITContext(r, s.rtCtx, isLive)
 	for _, c := range s.ssaCtxs {
 		scrubJITContext(r, c, isLive)

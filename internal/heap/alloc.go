@@ -26,6 +26,9 @@ type Config struct {
 	// Steps has major collections mark in steps between the minor ones
 	// (stepMark).
 	Steps StepMode
+	// CountGos has what the heap keeps on Go's, records and payloads, count in full in
+	// how much it may grow by between two major collections (goGrowth says why).
+	CountGos bool
 	// Ahead is how large heaps are marked (drainSome).
 	Ahead AheadMode
 	// Records and Externs are how many records of each table and external
@@ -64,6 +67,8 @@ type MemoryStats struct {
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
 	GivenBack             uint64 // how often memory was given back after one (CollectAll, CollectIdle, Polled)
 	HostRootGoGCs         uint64
+	CatchUps              uint64 // how often the host waited for a cycle of Go's (waitForGo)
+	WaitedMost            uint64 // the longest of those waits, in nanoseconds
 	MinorSurvivorBytes    uint64
 	LastMajorLiveCount    uint64
 	CardsScanned          uint64
@@ -148,6 +153,7 @@ type Heap struct {
 	recordSide       uint64  // Go's bytes that records keep besides (RecordKept)
 	lastMajorRecords uint64  // recordBytes after the last major collection
 	lastMajorOnGo    uint64  // onGo's then
+	lastMajorOfGos   uint64  // what of lastMajorInUse is on Go's heap
 	lookedOnGo       uint64  // onGo's when it last asked for a look at Go's figures, or the least since
 	keptOf           float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
 	goLive           uint64  // what the last of Go's cycles AfterGoCycle was told of found live
@@ -948,6 +954,9 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		h.profileAlloc(ref, size)
 	}
 	h.reconcileLimit()
+	if h.waitDue(2) {
+		h.caughtUp()
+	}
 	return ref, nil
 }
 

@@ -221,7 +221,7 @@ func New(cfg Config) *Runtime {
 		steps = *cfg.test.heapSteps
 	}
 	r.atoms.keepDead = checks.Stress != 0
-	if err := r.initHeap(checks, steps, stackSize, cfg.HeapHooks); err != nil {
+	if err := r.initHeap(checks, steps, stackSize, cfg.HeapHooks, jitBuilt && cfg.JIT); err != nil {
 		r.initErr = &noHeapError{what: "heap", err: err}
 		return r
 	}

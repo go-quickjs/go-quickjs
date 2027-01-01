@@ -134,6 +134,21 @@ func (h *Heap) noteDied(was, last, now uint64) {
 	h.keptOf = float32(min(1, float64(grown-died)/float64(died)))
 }
 
+// goGrowth is how much a heap may grow by between two major collections with what
+// it keeps on Go's heap, records and payloads, counted in full. That is what a
+// collection costs by: it marks what the records hold and walks the records
+// themselves. But Go's collector gives them room to grow too, up to twice what lives,
+// and past this size the heap grows by what it has of its own, or by half of what all of
+// it would give, if that is more.
+//
+// Not so with the JIT (Config.CountGos). In Web Tooling's 18 tools the heap itself is
+// alike in both modes, and has up to 76 MB more in use with all of it counted, 28 with
+// the JIT. What differs is Go's heap, 330 MB at the most and 555 with compiled code and
+// feedback on it. Without the JIT the process's peak follows the engine's heap, and
+// rose by those 76 MB, a tenth; with it the peak is Go's heap's, and rose by a
+// hundredth, for a fiftieth of the time.
+const goGrowth = 96 << 20
+
 // nextMajor is the bytes in use at which a major collection is due: once there
 // is as much garbage as the last one left in use, going by how much of what
 // came before that one it found dead (keptOf), and at three times what it left
@@ -141,9 +156,8 @@ func (h *Heap) noteDied(was, last, now uint64) {
 // what each left, those of Web Tooling's tools found a sixth to a third dead
 // and marked all the rest again.
 //
-// What of it is on Go's heap, records and payloads, counts in full, though Go's
-// collector gives it room to grow as well: a collection marks what the records
-// hold and walks the records themselves, and costs by all that is alive.
+// What of it is on Go's heap, records and payloads, counts in full up to goGrowth,
+// and past that only where Config.CountGos is set.
 //
 // Twice what the last one left would, of a heap whose gaps are filled, be twice its
 // lines, on which new objects could each keep a line again: there it is due
@@ -154,7 +168,11 @@ func (h *Heap) noteDied(was, last, now uint64) {
 // most, and past twice its size, as ever, what its garbage costs.
 func (h *Heap) nextMajor() uint64 {
 	last := h.lastInUse()
-	due := max(last+h.untilAsMuchDied(last), h.cfg.MajorMinBytes)
+	grows := h.untilAsMuchDied(last)
+	if !h.cfg.CountGos {
+		grows = max(h.untilAsMuchDied(last-min(last, h.lastMajorOfGos)), grows/2, min(grows, goGrowth))
+	}
+	due := max(last+grows, h.cfg.MajorMinBytes)
 	if h.gapped {
 		due = last + max(h.lastMajorLiveBytes, h.cfg.MajorMinBytes)
 	}
@@ -178,6 +196,7 @@ func (h *Heap) noteLeft(behind uint64) {
 	h.lastMajorInUse = inUse - min(behind, inUse)
 	h.lastMajorRecords = h.recordBytes
 	h.lastMajorOnGo = h.onGo()
+	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
 	if h.poisons() {
 		if due, most := h.nextMajor(), 4*h.lastInUse()+h.lastMajorLiveBytes+h.cfg.MajorMinBytes; due > most {
 			panic(fmt.Sprintf("heap: the next major collection is due at %d bytes in use, with %d now: %d at most", due, inUse, most))
