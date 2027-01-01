@@ -40,8 +40,7 @@ var _ [uintptr(abi.OffHeapLen) - unsafe.Offsetof(asmHeap{}.len)]struct{}
 
 // asmTwin is the twin of linked closure cl, whose typed code is t.
 func asmTwin(cl *closure, t *regCode) *closure {
-	fn := new(bytecode.Function)
-	*fn = *cl.fn
+	fn := cl.fn.CopyWithoutVMCode() // cl.fn is shared, and another runtime may be at its code's word
 	fn.Reg = bytecode.RegReady(t.rc)
 	fn.VMCode = unsafe.Pointer(t)
 	cc := &closureCode{env: cl.env, names: cl.names, consts: cl.consts, ic: cl.ic, reg: t, regCalls: cl.regCalls, regEpochs: cl.regEpochs}

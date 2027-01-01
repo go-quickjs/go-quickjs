@@ -3,6 +3,9 @@
 package vm
 
 import (
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -94,5 +97,56 @@ out.join()`)
 	}
 	if got[0] != got[1] {
 		t.Errorf("with the background's code %s, want %s", got[0], got[1])
+	}
+}
+
+// TestJITTypedLinkedByManyRuntimes: runtimes that share a program link its module's
+// functions while others of them run the same functions first, and each has its own twin
+// of every one. What they share they read as it is written, which the race detector sees.
+func TestJITTypedLinkedByManyRuntimes(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const functions, runtimes = 40, 8
+	var src, calls strings.Builder
+	for i := range functions {
+		fmt.Fprintf(&src, "function f%d(x) { x = x | 0; h[%d] = (h[%[2]d] | 0) + x | 0; return h[%[2]d] | 0 }\n", i, i)
+		fmt.Fprintf(&calls, "s = s + m.f%d(%d) | 0;\n", i, i+1)
+	}
+	names := make([]string, functions)
+	for i := range names {
+		names[i] = fmt.Sprintf("f%d: f%[1]d", i)
+	}
+	prog := `const m = (function (std, ffi, buf) { "use asm"; var h = new std.Int32Array(buf);
+` + src.String() + `return { ` + strings.Join(names, ", ") + ` } })(globalThis, null, new ArrayBuffer(65536));
+let s = 0;
+for (let k = 0; k < 3; k++) { ` + calls.String() + ` }
+s`
+	for range 4 {
+		p := compileForTest(t, prog)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range runtimes {
+			wg.Go(func() {
+				r := newTestRuntime(t, Config{JIT: true})
+				defer r.Close()
+				<-start
+				v, err := r.Run(p)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				// f(i) adds i+1 each time: 1, 2 and 3 times the sum of 1 to 40.
+				if v.Number() != 4920 {
+					t.Errorf("the calls give %v, want 4920", v.Number())
+				}
+				if linked, others := ownClosures(t, r); linked != functions {
+					t.Errorf("%d functions are linked and %d are not, want %d", linked, others, functions)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
 	}
 }
