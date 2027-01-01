@@ -645,7 +645,9 @@ func (r *Runtime) runJob(j *job) {
 	} else {
 		r.runJobIn(j)
 	}
-	r.closeHeld(sc)
+	if sc != r.openHeld() { // most jobs leave nothing
+		r.closeHeld(sc)
+	}
 	r.jobOver()
 }
 

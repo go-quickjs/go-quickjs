@@ -510,8 +510,8 @@ func (r *Runtime) EnqueueJob(fn func()) {
 		return
 	}
 	r.rt.BeginUse()
-	defer r.rt.EndUse()
 	r.rt.EnqueueHostCode(fn)
+	r.rt.EndUse() // not deferred: nothing above runs fn or panics
 }
 
 // HasPendingJobs reports whether any microtask is waiting to run.
