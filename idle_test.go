@@ -3,6 +3,8 @@ package quickjs_test
 import (
 	"fmt"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,12 +20,19 @@ func collectedAllTheWhile(rt *quickjs.Runtime) {
 	hostaccess.VM(rt).IdleClock(func(_ time.Duration, f func()) { go f() }, true)
 }
 
+// ownRuntime are the methods that one runtime is not asked for after others: they end it,
+// give its value back, or take a module's name.
+var ownRuntime = map[string]bool{
+	"Runtime.AbortOn": true, "Runtime.EvalModule": true, "Runtime.EvalModuleContext": true, "Value.Release": true,
+}
+
 // TestEveryMethodBesideACollection calls every exported method from the runtime's
 // goroutine while the runtime is collected again and again on others, with values
 // whose use runs script and with plain ones. An idle runtime is collected so, and
 // a method that reads what a collection writes, or writes what one reads, without
 // having the runtime to itself (enterHost, BeginUse) is a race that the race
-// detector finds here, and that finds a wrong object without it.
+// detector finds here, and that finds a wrong object without it. Each host's runtime is
+// asked for one method after the other, as making one costs more than most calls.
 func TestEveryMethodBesideACollection(t *testing.T) {
 	t.Parallel()
 	hosts := []func(t *testing.T) *entryHost{}
@@ -34,46 +43,76 @@ func TestEveryMethodBesideACollection(t *testing.T) {
 		hosts = append(hosts, func(t *testing.T) *entryHost { return newPlainHost(t, v, panics) })
 	}
 	probe := newEntryHost(t, 0, panics)
-	types := probe.receivers(t)
-	probe.rt.Close()
 	called := map[string]bool{}
-	for typ, rv := range types {
+	type method struct {
+		typ, name string
+		i         int
+	}
+	var methods []method
+	for typ, rv := range probe.receivers(t) {
 		for i := range rv.NumMethod() {
 			name := typ + "." + rv.Type().Method(i).Name
 			called[name] = true
-			if name == "Runtime.Close" || notCalled[name] != "" {
-				continue
+			if name != "Runtime.Close" && notCalled[name] == "" {
+				methods = append(methods, method{typ, name, i})
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				for n, host := range hosts {
-					h := host(t)
-					h.armed = false // what it is asked for it does
-					collectedAllTheWhile(h.rt)
-					rounds := 3
-					switch name {
-					case "Value.Keys", "Runtime.EvalModule", "Runtime.EvalModuleContext", "Value.Release":
-						rounds = 1 // a module's name is taken once, and a value given back
-					}
-					for range rounds {
-						for k, call := range h.calls(t, name, h.receivers(t)[typ].Method(i)) {
-							if p := onGoroutine(func() { call() }); p != nil {
-								t.Errorf("host %d, call %d: %v", n, k, p)
-							}
-						}
-						if h.rt.Context().Err() != nil {
-							break
-						}
-					}
-					if name != "Runtime.AbortOn" && h.rt.Context().Err() == nil {
-						if v, err := h.rt.Eval("[1, 2, 3].join()"); err != nil || v.String() != "1,2,3" {
-							t.Errorf("host %d: the runtime after gives %v, %v", n, v, err)
-						}
-					}
+		}
+	}
+	probe.rt.Close()
+	// What changes how the runtime goes on comes after the rest.
+	order := func(m method) string {
+		if strings.HasPrefix(m.name, "Runtime.Set") {
+			return "~" + m.name
+		}
+		return m.name
+	}
+	slices.SortFunc(methods, func(a, b method) int { return strings.Compare(order(a), order(b)) })
+	for n, host := range hosts {
+		t.Run(fmt.Sprint("host ", n), func(t *testing.T) {
+			t.Parallel()
+			var h *entryHost
+			done := func() {
+				if h != nil {
 					h.rt.Close()
 				}
-			})
-		}
+				h = nil
+			}
+			defer done()
+			for _, m := range methods {
+				alone := ownRuntime[m.name]
+				if alone {
+					done()
+				}
+				if h == nil {
+					h = host(t)
+					h.armed = false // what it is asked for it does
+					collectedAllTheWhile(h.rt)
+				}
+				rounds := 6
+				switch m.name {
+				case "Value.Keys", "Runtime.EvalModule", "Runtime.EvalModuleContext", "Value.Release":
+					rounds = 1 // a module's name is taken once, and a value given back
+				}
+				for range rounds {
+					for k, call := range h.calls(t, m.name, h.receivers(t)[m.typ].Method(m.i)) {
+						if p := onGoroutine(func() { call() }); p != nil {
+							t.Errorf("%s, call %d: %v", m.name, k, p)
+						}
+					}
+					if h.rt.Context().Err() != nil {
+						break
+					}
+				}
+				if m.name != "Runtime.AbortOn" && h.rt.Context().Err() == nil {
+					if v, err := h.rt.Eval("[1, 2, 3].join()"); err != nil || v.String() != "1,2,3" {
+						t.Errorf("the runtime after %s gives %v, %v", m.name, v, err)
+					}
+				}
+				if alone || h.rt.Context().Err() != nil {
+					done()
+				}
+			}
+		})
 	}
 	for _, name := range apitest.Calls(t, ".") {
 		if !called[name] && notCalled[name] == "" {
