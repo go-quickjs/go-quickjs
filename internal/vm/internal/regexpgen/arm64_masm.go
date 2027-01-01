@@ -234,11 +234,33 @@ func (m *arm64Masm) VScan32Eq8(ptr vreg, needle freg, hit label) {
 	m.a.LoadQ(3, p, 16)
 	m.a.V3(arm64.VCmeq, arm64.V8, 2, 2, n)
 	m.a.V3(arm64.VCmeq, arm64.V8, 3, 3, n)
-	m.a.V3(arm64.VOrr, arm64.V8, 2, 2, 3)
-	m.a.V2(arm64.VUmaxv, arm64.V8, 2, 2)
-	m.a.Umov(arm64.V8, a64Tmp0, 2, 0)
-	m.a.Tst(a64Tmp0, a64Tmp0, false)
-	m.a.BCond(arm64.NE, arm64.Label(hit))
+	// Both halves stay by themselves for VFirst32Eq8.
+	m.a.V3(arm64.VOrr, arm64.V8, 4, 2, 3)
+	m.a.V2(arm64.VUmaxv, arm64.V8, 4, 4)
+	m.a.Umov(arm64.V8, a64Tmp0, 4, 0)
+	m.a.Cbnz(a64Tmp0, arm64.Label(hit), false)
+}
+
+func (m *arm64Masm) VFirst32Eq8(tmp vreg) {
+	// The middle byte of each halfword holds four bits per match. Pack
+	// eight of them in order, then count trailing zero nibbles.
+	dst, t := arm64Regs[r0], arm64Regs[tmp]
+	found := m.a.NewLabel()
+	mask := func(src arm64.FReg) {
+		m.a.VShiftImm(arm64.VUshr, arm64.V16, src, src, 4)
+		m.a.V2(arm64.VXtn, arm64.V8, src, src)
+		m.a.FMovFromF(dst, src)
+	}
+	mask(2)
+	m.a.MovImm(t, 0)
+	m.a.Cbnz(dst, found, true)
+	mask(3)
+	m.a.MovImm(t, 16)
+	m.a.Bind(found)
+	m.a.Rbit(dst, dst, true)
+	m.a.Clz(dst, dst, true)
+	m.a.ShiftImm(arm64.Lsr, dst, dst, 2, true)
+	m.a.Op(arm64.Add, dst, dst, t, true)
 }
 
 func (m *arm64Masm) VScan32Eq16(ptr vreg, needle freg, hit label) {

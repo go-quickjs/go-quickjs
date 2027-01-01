@@ -140,6 +140,9 @@ type masm interface {
 	VSplat16(dst freg, src vreg)
 	// VScan32Eq8 scans 32 bytes at [ptr..ptr+32) for byte needle; clobbers r0.
 	VScan32Eq8(ptr vreg, needle freg, hit label)
+	// VFirst32Eq8, at VScan32Eq8's hit, leaves the offset of the first
+	// matching byte in r0; clobbers tmp.
+	VFirst32Eq8(tmp vreg)
 	// VScan32Eq16 scans 16 uint16s (32 bytes) at [ptr..ptr+32) for uint16 needle; clobbers r0.
 	VScan32Eq16(ptr vreg, needle freg, hit label)
 	// VScan32Eq8Pair scans 32 bytes at [ptr..ptr+32) for byte lo or up; clobbers r0.

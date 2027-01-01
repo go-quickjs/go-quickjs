@@ -3321,12 +3321,10 @@ func (e *emitter) emitScanLitASCII() {
 	m.OpImm(aluAdd, r4, 32, true)
 	m.Jmp(simdLoop)
 
-	e.loop(simdHit)
-	m.LoadIdx8(r0, r2, r4)
-	m.Op(aluCmp, r0, r10, false)
-	m.Jcc(condE, checkCand)
-	m.OpImm(aluAdd, r4, 1, true)
-	m.Jmp(simdHit)
+	m.Bind(simdHit)
+	m.VFirst32Eq8(r1)
+	m.Op(aluAdd, r4, r0, true)
+	m.Jmp(checkCand)
 
 	// Tail byte loop (< 32 bytes remaining).
 	e.loop(byteLoop)

@@ -211,10 +211,21 @@ func (m *amd64Masm) VScan32Eq8(ptr vreg, needle freg, hit label) {
 	m.a.LoadVec(3, p, 16)
 	m.a.Vec(amd64.Pcmpeqb, 2, n)
 	m.a.Vec(amd64.Pcmpeqb, 3, n)
-	m.a.Vec(amd64.Por, 2, 3)
-	m.a.VecMask(amd64.Pmovmskb, amd64.RAX, 2)
+	// The first half stays by itself for VFirst32Eq8.
+	m.a.Vec(amd64.Por, 3, 2)
+	m.a.VecMask(amd64.Pmovmskb, amd64.RAX, 3)
 	m.a.Op(amd64.Test, amd64.RAX, amd64.RAX, false)
 	m.a.Jcc(amd64.CondNE, amd64.Label(hit))
+}
+
+func (m *amd64Masm) VFirst32Eq8(tmp vreg) {
+	// RAX has the matches of both halves as one mask. Above the first
+	// half's, its lowest bit counts only where that half has none.
+	t := amd64Regs[tmp]
+	m.a.ShiftImm(amd64.Shl, amd64.RAX, 16, false)
+	m.a.VecMask(amd64.Pmovmskb, t, 2)
+	m.a.Op(amd64.Or, amd64.RAX, t, false)
+	m.a.Bsf(amd64.RAX, amd64.RAX, false)
 }
 
 func (m *amd64Masm) VScan32Eq16(ptr vreg, needle freg, hit label) {

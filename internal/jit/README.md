@@ -10315,7 +10315,11 @@ does not do. It reads `lastIndex` with ToLength where the flags
 say, backs a `u` or `v` search up out of a surrogate pair, and finds the
 matches as the matcher's search would: a literal, a class or a
 case-folded literal by its own scans, 32 bytes at a time with SSE2 or
-NEON, and any other pattern by entering the pattern's code, which goes
+NEON. An ASCII literal scan uses the first set bit in the two
+comparison masks to locate the candidate. On arm64 each matching
+byte contributes four set bits, on amd64 one. The remaining bytes
+of a longer literal are still checked at the candidate. Other
+patterns enter the pattern's code, which goes
 back to the routine at its end (`regexp.NativeCtx`'s `retAddr`) rather
 than to Go. Then it writes `lastIndex` and the realm's legacy statics
 (`legacyRegExp`), and makes the result: exec's array with `index`,

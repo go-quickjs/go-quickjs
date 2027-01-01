@@ -173,6 +173,18 @@ function valueOfLastIndex(s) {
 	var m = re.exec(s);
 	return (m ? m.index : -1) + '|li=' + re.lastIndex + '|log=' + log;
 }
+function asciiLitScan() {
+    var text = "x".repeat(96), result = "";
+    var single = /q/g, multi = /needle/g;
+    for (var i = 0; i <= 65; i++) {
+        single.lastIndex = 3;
+        var a = single.exec("qqq" + text.slice(0, i) + "qq" + text);
+        multi.lastIndex = 1;
+        var b = multi.exec("x" + text.slice(0, i) + "needlfneedle" + text);
+        result += a.index + ":" + single.lastIndex + ":" + b.index + ":" + multi.lastIndex + ",";
+    }
+    return result + /q/.test(text) + /needle/.test(text + "needlf");
+}
 function wideLitScan(s) {
 	var r1 = /needle/.test(s);
 	var r2 = /missing/.test(s);
@@ -271,6 +283,7 @@ func TestJITRegExpGlueExecTestSemantics(t *testing.T) {
 		`nonWritableLastIndex()`,
 		`subclassCheck("abxycd")`,
 		`valueOfLastIndex("ababab")`,
+		`asciiLitScan()`,
 		`wideLitScan("Die Größe der Straße überrascht. ".repeat(40) + "needle")`,
 		`wideLitScan("\u4E2D\u6587\u{1F600}needle\u9999")`,
 		`wideLitScan("\u4E2D\u6587\u{1F600}none\u9999")`,
