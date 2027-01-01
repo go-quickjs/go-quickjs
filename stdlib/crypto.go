@@ -149,8 +149,9 @@ func canonicalHashName(name string) string {
 }
 
 // bytesOf reads what script passed as data: a string's text, or the bytes a
-// buffer or a view looks at. Anything else has none, and a text made of it
-// would be the same for any two.
+// buffer or a view looks at, and whoever asks releases v once they are read
+// (bytesOf). Anything else has none, and a text made of it would be the same
+// for any two.
 func (c *cryptoHost) bytesOf(v quickjs.Value) ([]byte, error) {
 	if v.IsString() {
 		return []byte(v.String()), nil
@@ -181,6 +182,7 @@ func (c *cryptoHost) createHmac(name string, key quickjs.Value) (quickjs.Value, 
 	if err != nil {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("Error", err.Error()))
 	}
+	defer key.Release()
 	k, err := c.bytesOf(key)
 	if err != nil {
 		return quickjs.Value{}, err
@@ -208,6 +210,7 @@ func (c *cryptoHost) hashObject(h hash.Hash) (quickjs.Value, error) {
 				return c.rt.Throw(c.rt.NewError("Error",
 					"this hash has already produced its digest"))
 			}
+			defer data.Release()
 			b, err := c.bytesOf(data)
 			if err == nil {
 				h.Write(b)
@@ -313,10 +316,12 @@ func (c *cryptoHost) pbkdf2(password, salt quickjs.Value, iterations, length int
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("RangeError",
 			"the iteration count and length must be positive"))
 	}
+	defer password.Release()
 	p, err := c.bytesOf(password)
 	if err != nil {
 		return quickjs.Value{}, err
 	}
+	defer salt.Release()
 	s, err := c.bytesOf(salt)
 	if err != nil {
 		return quickjs.Value{}, err
@@ -335,6 +340,7 @@ func (c *cryptoHost) hkdf(name string, key, salt, info quickjs.Value, length int
 	}
 	var from [3][]byte
 	for i, v := range []quickjs.Value{key, salt, info} {
+		defer v.Release()
 		if from[i], err = c.bytesOf(v); err != nil {
 			return quickjs.Value{}, err
 		}

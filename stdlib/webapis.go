@@ -87,11 +87,18 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 		// joinBytes is one Uint8Array of the bytes of buffers and views, in order.
 		"joinBytes": func(parts quickjs.Value) (quickjs.Value, error) {
 			pieces, total := make([][]byte, parts.Len()), 0
+			read := make([]quickjs.Value, 0, len(pieces))
+			defer func() {
+				for _, part := range read {
+					part.Release()
+				}
+			}()
 			for i := range pieces {
 				part, err := parts.Index(i)
 				if err != nil {
 					return quickjs.Value{}, err
 				}
+				read = append(read, part)
 				b, ok := part.Bytes()
 				if !ok {
 					return quickjs.Value{}, rt.Throw(rt.NewError("TypeError", goneBuffer))
@@ -143,6 +150,7 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 			return string(out), nil
 		},
 		"digest": func(r *quickjs.Runtime, name string, data quickjs.Value) (quickjs.Value, error) {
+			defer data.Release()
 			b, ok := data.Bytes()
 			if !ok {
 				return quickjs.Value{}, rt.Throw(rt.NewError("TypeError",

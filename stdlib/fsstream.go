@@ -181,13 +181,12 @@ func (w *fileWriter) write(chunk quickjs.Value) *quickjs.Promise {
 		p.RejectError(errors.New("this file has already been closed"))
 		return p
 	}
-	b, ok := bytesOf(chunk)
-	if !ok {
-		b = []byte(chunk.String())
-	}
 	// The bytes are copied because the write happens on another goroutine and
 	// what the script holds is the script's.
-	data := append([]byte(nil), b...)
+	data, ok := takeBytes(chunk)
+	if !ok {
+		data = []byte(chunk.String())
+	}
 
 	if w.loop == nil {
 		_, err := w.file.Write(data)

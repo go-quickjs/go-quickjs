@@ -299,9 +299,9 @@ func (m *messaging) serialize(v quickjs.Value, transfer []quickjs.Value, from *p
 				return domToken{name.String(), message.String(), stack.String()}, true, nil
 			case "blob":
 				field := func(i int) quickjs.Value { f, _ := kind.Index(i); return f }
-				b, _ := field(1).Bytes()
+				b, _ := takeBytes(field(1))
 				return blobToken{
-					bytes: append([]byte(nil), b...), typ: field(2).String(), file: field(3).Bool(),
+					bytes: b, typ: field(2).String(), file: field(3).Bool(),
 					name: field(4).String(), lastModified: field(5).Float(),
 				}, true, nil
 			}

@@ -107,6 +107,7 @@ func readerFor(format string, in io.Reader) (io.ReadCloser, error) {
 }
 
 func (c *compressHost) deflate(format string, data quickjs.Value) (quickjs.Value, error) {
+	defer data.Release()
 	b, ok := bytesOf(data)
 	if !ok {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
@@ -130,6 +131,7 @@ func (c *compressHost) deflate(format string, data quickjs.Value) (quickjs.Value
 // of the class class, a TypeError for a DecompressionStream; so, with whole,
 // do bytes past its end, which zlib's functions leave.
 func (c *compressHost) inflate(format string, data quickjs.Value, class string, whole bool) (quickjs.Value, error) {
+	defer data.Release()
 	b, ok := bytesOf(data)
 	if !ok {
 		return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
@@ -190,6 +192,7 @@ func (c *compressHost) packer(format string) (quickjs.Value, error) {
 				return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",
 					"this compressor has already finished"))
 			}
+			defer data.Release()
 			b, ok := bytesOf(data)
 			if !ok {
 				return quickjs.Value{}, c.rt.Throw(c.rt.NewError("TypeError",

@@ -330,9 +330,8 @@ func (s *socket) send(data quickjs.Value) error {
 	}
 	op := byte(wsproto.OpText)
 	var payload []byte
-	if b, ok := bytesOf(data); ok {
-		op = wsproto.OpBinary
-		payload = append([]byte(nil), b...)
+	if b, ok := takeBytes(data); ok {
+		op, payload = wsproto.OpBinary, b
 	} else {
 		payload = []byte(data.String())
 	}

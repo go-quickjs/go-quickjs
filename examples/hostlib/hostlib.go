@@ -80,6 +80,7 @@ func Install(rt *quickjs.Runtime, cfg Config) error {
 
 // repeat is repeat(bytes, n): a new Uint8Array with n copies of the bytes.
 func repeat(rt *quickjs.Runtime, v quickjs.Value, n int) (quickjs.Value, error) {
+	defer v.Release() // its bytes are read here alone
 	b, ok := v.Bytes()
 	if !ok {
 		return quickjs.Value{}, rt.ThrowTypeError("repeat takes an ArrayBuffer or a view of one")

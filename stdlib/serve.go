@@ -378,7 +378,9 @@ func (s *servers) handle(dispatch quickjs.Value, ex *exchange) {
 	if err := errors.Join(
 		sink.Set("push", func(chunk quickjs.Value) *quickjs.Promise {
 			p := s.rt.NewPromise()
-			b, ok := bytesOf(chunk)
+			// The bytes are copied because what the script holds is the
+			// script's, and the connection reads them on another goroutine.
+			data, ok := takeBytes(chunk)
 			if !ok {
 				p.RejectError(errors.New("a response body is made of bytes"))
 				return p
@@ -387,9 +389,6 @@ func (s *servers) handle(dispatch quickjs.Value, ex *exchange) {
 				p.RejectError(errors.New("this answer has already finished"))
 				return p
 			}
-			// The bytes are copied because what the script holds is the
-			// script's, and the connection reads them on another goroutine.
-			data := append([]byte(nil), b...)
 			loop := s.cfg.Loop
 			loop.Begin()
 			go func() {
@@ -503,8 +502,8 @@ func (s *servers) readReply(res quickjs.Value) *reply {
 		return out
 	}
 	if body, err := res.Get("body"); err == nil && !body.IsNullish() {
-		if b, ok := bytesOf(body); ok {
-			out.body = append([]byte(nil), b...)
+		if b, ok := takeBytes(body); ok {
+			out.body = b
 		} else {
 			out.body = []byte(body.String())
 		}

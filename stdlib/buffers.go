@@ -279,8 +279,20 @@ func valueIsBuffer(v quickjs.Value) bool {
 }
 
 // bytesOf is the bytes of the buffer or view v, those it is looking at and not
-// a copy, and whether v is one. One whose memory is gone has none.
+// a copy, and whether v is one. One whose memory is gone has none. Who asks
+// releases v once the bytes are read: memory of WebAssembly's is held for it.
 func bytesOf(v quickjs.Value) ([]byte, bool) {
 	b, ok := v.Bytes()
 	return b, ok || valueIsBuffer(v)
+}
+
+// takeBytes is a copy of the bytes of the buffer or view v, which it releases,
+// and whether v is one. What is neither is left as it is.
+func takeBytes(v quickjs.Value) ([]byte, bool) {
+	b, ok := bytesOf(v)
+	if ok {
+		b = append([]byte(nil), b...)
+		v.Release()
+	}
+	return b, ok
 }

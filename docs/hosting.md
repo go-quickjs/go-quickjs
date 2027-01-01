@@ -254,6 +254,9 @@ func Install(rt *quickjs.Runtime, out io.Writer) error {
   limit](sandboxing.md#what-a-host-makes-for-a-script) holds for them, and hand
   them over with `TransferMemory`, which copies nothing and leaves the script
   free to send them to a worker.
+- A function that looks at the `Bytes` of an argument, and is done with them and with it,
+  calls the argument's `Release`, in a `defer` say. The bytes of a WebAssembly memory last until
+  then, or until the runtime is closed: copy what is to last longer, before the `Release`.
 - Return a promise for what takes time, and settle it through an
   [`AsyncWork`](#work-that-finishes-on-other-goroutines) or `rt.Go`.
 - Export what a program is to import with `SetModule`; `Set` makes a global.

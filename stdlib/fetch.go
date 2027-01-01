@@ -201,8 +201,8 @@ func readRequest(req quickjs.Value) (*requestSpec, error) {
 		}
 	}
 	if body, err := req.Get("body"); err == nil && !body.IsNullish() {
-		if b, ok := bytesOf(body); ok {
-			spec.body = append([]byte(nil), b...)
+		if b, ok := takeBytes(body); ok {
+			spec.body = b
 		} else {
 			spec.body = []byte(body.String())
 		}

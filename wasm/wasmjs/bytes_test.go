@@ -388,3 +388,47 @@ func TestReleaseOfADetachedBuffer(t *testing.T) {
 		}
 	}
 }
+
+// TestStdlibHoldsNoMemory: what reads the bytes of an argument in package stdlib lets go of the
+// memory they are in before it returns.
+func TestStdlibHoldsNoMemory(t *testing.T) {
+	t.Parallel()
+	rt := newRuntime(t)
+	inner, most := hostaccess.VM(rt), 0
+	if err := stdlib.Install(rt, stdlib.Config{FS: &stdlib.FS{Root: t.TempDir()}}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Set("look", func() {
+		memories, _ := inner.BytesHeld()
+		most = max(most, memories)
+	})
+	if _, err := rt.EvalModule("main.js", `
+		import fs from "fs"; import zlib from "zlib"; import nodeCrypto from "crypto";
+		globalThis.out = 0;
+		for (let i = 0; i < 200; i++) {
+			const bytes = new Uint8Array(new WebAssembly.Memory({initial: 1, maximum: 1}).buffer, 0, 64).fill(97);
+			const text = new TextDecoder().decode(bytes);
+			const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).length;
+			fs.writeFileSync("f", bytes);
+			const back = zlib.gunzipSync(zlib.gzipSync(bytes)).length;
+			const hex = nodeCrypto.createHmac("sha256", bytes).update(bytes).digest("hex").length;
+			const keys = nodeCrypto.pbkdf2Sync(bytes, bytes, 1, 8, "sha256").length + nodeCrypto.hkdfSync("sha256", bytes, bytes, bytes, 8).byteLength;
+			const blob = structuredClone(new Blob([bytes, bytes])).size;
+			fs.appendFileSync("f", bytes);
+			await fs.promises.appendFile("f", bytes);
+			const packer = new CompressionStream("gzip"), w = packer.writable.getWriter();
+			w.write(bytes);
+			w.close();
+			const packed = (await new Response(packer.readable.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()).byteLength;
+			out += text.length + sum + fs.readFileSync("f").length + back + hex + keys + blob + packed;
+			look();
+		}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := eval(t, rt, ``); got != fmt.Sprint(200*(64+32+3*64+64+64+16+128+64)) {
+		t.Errorf("200 memories: %s", got)
+	}
+	if memories, _ := inner.BytesHeld(); memories != 0 || most != 0 {
+		t.Errorf("stdlib: %d memories are held, %d at the most between, want none", memories, most)
+	}
+}

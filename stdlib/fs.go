@@ -649,13 +649,11 @@ func encodingOf(v quickjs.Value) string {
 	return ""
 }
 
-// contentsOf is the bytes to write: the bytes of a typed array, or the text of
-// anything else.
+// contentsOf is the bytes to write: those of a typed array, which is released, or the
+// text of anything else.
 func contentsOf(v quickjs.Value) []byte {
-	if b, ok := bytesOf(v); ok {
-		out := make([]byte, len(b))
-		copy(out, b)
-		return out
+	if b, ok := takeBytes(v); ok {
+		return b
 	}
 	return []byte(v.String())
 }
