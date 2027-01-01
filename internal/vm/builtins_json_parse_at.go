@@ -30,8 +30,9 @@ func (p *jsonParser) parseValueAt() (Value, error) {
 		return p.parseStringValue()
 	case '{', '[':
 		if p.room <= 0 {
-			// nest's error, the error of runaway recursion.
-			return Undefined, p.rt.throwRangeError("maximum call stack size exceeded")
+			if err := p.deep(); err != nil {
+				return Undefined, err
+			}
 		}
 		p.room--
 		var v Value

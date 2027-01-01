@@ -849,8 +849,9 @@ type Realm struct {
 	// strReplaceFn, strSplitFn and strMatchFn are String.prototype.replace,
 	// split and match as the realm made them, and regexpSymSplitProps and
 	// regexpSymMatchProps RegExp.prototype[Symbol.split] and [Symbol.match]:
-	// what a call given a RegExp literal may give the literal its RegExp
-	// back after (regexpArgCall).
+	// with strReplaceAllFn, strSearchFn and regexpSymSearchProps, what a call
+	// given a RegExp literal may give the literal its RegExp back after
+	// (regexpArgCall).
 	strReplaceFn, strSplitFn, strMatchFn     Object
 	regexpSymSplitProps, regexpSymMatchProps []builtinProp
 	// regexpExecDead is where exec's leaf, the function regexpExecFn holds
@@ -968,6 +969,11 @@ type realmLast struct {
 	// mapWalks is what a loop over a Map, or its iterator, and over a Set
 	// need not look up; see mapCursorOf.
 	mapWalks [2]mapWalk
+	// strSearchFn is String.prototype.search as the realm made it, and
+	// regexpSymSearchProps RegExp.prototype[Symbol.search]; see
+	// regexpArgCall.
+	strSearchFn          Object
+	regexpSymSearchProps []builtinProp
 }
 
 // intrinsics holds the built-in prototypes and constructors.

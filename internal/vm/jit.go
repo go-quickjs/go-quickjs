@@ -835,6 +835,7 @@ func (r *Runtime) jitStressDeopt(s *jitState) bool {
 }
 
 type jitRealmFields struct {
+	_ [0]func() // nothing compares two
 	// jitSelf is the realm's half of its code's keys in the cache (jitKey),
 	// made once: weak.Make searches its span's specials at each call.
 	jitSelf                        weak.Pointer[Realm]
@@ -883,15 +884,11 @@ type jitRealmFields struct {
 	// rx holds the realm's native RegExp glue state (jit_regexpglue.go),
 	// nil until the first JIT RegExp leaf call in this realm.
 	rx *jitRegExpRealm
-	// strSearchFn is String.prototype.search as the realm made it.
-	strSearchFn Object
 	// objectValueOfFn is Object.prototype.valueOf as the realm made it,
 	// which tells an object that converts by no method of its own
 	// (chainConvertsPlain, jitCmpLearnOperand).
 	objectValueOfFn Object
 }
-
-func (r *Runtime) jitRecordStrSearch(o Object) { r.strSearchFn = o }
 
 func (r *Runtime) jitRecordObjectValueOf(o Object) { r.objectValueOfFn = o }
 

@@ -629,6 +629,7 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 		visitObj(o)
 	}
 	visitObj(re.strReplaceAllFn)
+	visitObj(re.strSearchFn)
 	visitObj(re.arrJoinFn)
 	for _, sp := range re.regexpSpares {
 		visitObj(sp.obj)
@@ -641,7 +642,7 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	// which another function's are where one lies where a dead one did.
 	for _, l := range [...][]builtinProp{
 		re.regexpFlagProps, re.regexpExecProps, re.regexpReplaceProps, re.regexpSplitProps, re.regexpSpeciesProps,
-		re.regexpTestProps, re.regexpSymSplitProps, re.regexpSymMatchProps,
+		re.regexpTestProps, re.regexpSymSplitProps, re.regexpSymMatchProps, re.regexpSymSearchProps,
 	} {
 		for i := range l {
 			v.VisitAtom(uint32(l[i].p.key))

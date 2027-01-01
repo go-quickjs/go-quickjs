@@ -4508,8 +4508,11 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		op = bytecode.RCallMW
 		if name, ok := propName(c); ok && !c.Computed {
 			mname = name
-			if argc > 0 && (name == "replace" || name == "split" || name == "match") {
-				_, argLit = n.Args[0].(*ast.RegexpLit)
+			if argc > 0 {
+				switch name {
+				case "replace", "replaceAll", "split", "match", "search":
+					_, argLit = n.Args[0].(*ast.RegexpLit)
+				}
 			}
 		}
 	case *ast.Ident:
@@ -4561,8 +4564,9 @@ func (g *gen) call(n *ast.Call, dst int) int {
 	}
 	at := g.emit(bytecode.MakeR(op, uint8(argc), r16(w), r16(d), g.callSite(op)))
 	if argLit {
-		// A RegExp literal given to replace, split or match, made by the
-		// call, which may have its RegExp back once it is done with it.
+		// A RegExp literal given to replace, replaceAll, split, match or
+		// search, made by the call, which may have its RegExp back once it is
+		// done with it.
 		g.aux(at, g.regexpConst(n.Args[0].(*ast.RegexpLit)))
 		g.mark(at, bytecode.RMarkLitArg|deadMark(dead))
 	} else if dead {

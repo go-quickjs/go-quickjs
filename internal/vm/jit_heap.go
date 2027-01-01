@@ -82,7 +82,6 @@ func (re *Realm) traceJIT(r *Runtime, v *heap.Visitor) {
 	for _, o := range re.jitMapNexts {
 		visitObjRef(v, o)
 	}
-	visitObjRef(v, re.strSearchFn)
 	if re.rx != nil {
 		visitObjRef(v, re.rx.dummy)
 		if re.rx.initShape != nil && re.rx.initShape.recordID != 0 {

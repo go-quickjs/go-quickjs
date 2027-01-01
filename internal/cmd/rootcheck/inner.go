@@ -41,6 +41,7 @@ var innerFar = map[string]far{
 	"heap.AllocFunctionWithFlags: h.cage.refOf(h.cage.addrOf(ref) + FunctionHdrSize + capBytes)": captures,
 	"heap.AllocHeapBigIntWord: h.cage.refOf(h.cursor)":                                           start,
 	"heap.AllocFlatASCIIBytes: h.cage.refOf(h.cursor)":                                           start,
+	"heap.AllocFlatUTF8Bytes: h.cage.refOf(h.cursor)":                                            start,
 	"heap.AllocConsStringFlags: h.cage.refOf(h.cursor)":                                          start,
 	"heap.AllocImmix: h.cage.refOf(ptr)":                                                         start,
 	"heap.allocLOSSpan: Ref(off >> refShift)":                                                    start,

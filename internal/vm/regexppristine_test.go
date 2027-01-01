@@ -6,8 +6,8 @@ import (
 )
 
 // regexpPristineSrc warms the RegExp methods' fast paths -- exec, test,
-// replace, split, match, matchAll and search, on RegExps global, sticky and
-// neither, held by locals and made by literals -- in work(), each call's
+// replace, replaceAll, split, match, matchAll and search, on RegExps global,
+// sticky and neither, held by locals and made by literals -- in work(), each call's
 // answer what it found and which of the script's functions it ran (log);
 // and in prep() a megamorphic read and write of a property named exec and a
 // keyed write, which native code makes. A test then changes RegExp.prototype
@@ -57,6 +57,7 @@ function work() {
     out.push(t(() => 'abcbd'.split(/b/)), t(() => 'abcbd'.split(n)))
     out.push(t(() => 'abcb'.match(g)), t(() => 'abcb'.match(/c/)))
     out.push(t(() => [...'abcb'.matchAll(g)].length), t(() => 'xxb'.search(n)), t(() => y.test('b')), t(() => g.exec('ab')))
+    out.push(t(() => 'xxb'.search(/b/)), t(() => 'abcbd'.replaceAll(/b/g, '-')), t(() => 'abcbd'.replaceAll(g, '+')), t(() => 'ab'.replaceAll(/b/, '*')))
   }
   var c = {}
   log.forEach(k => { c[k] = (c[k] || 0) + 1 })
@@ -65,7 +66,7 @@ function work() {
 
 // regexpPristineBefore is work()'s answer before any change, Node's, and
 // regexpPristinePrep prep()'s.
-const regexpPristineBefore = "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log="
+const regexpPristineBefore = "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log="
 
 const regexpPristinePrep = "13850"
 
@@ -86,28 +87,28 @@ type regexpPristineCase struct {
 }
 
 var regexpPristineCases = []regexpPristineCase{
-	{name: "assign", change: "RegExp.prototype.exec = myExec", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "keyed", change: "RegExp.prototype['te' + 'st'] = myTest", want: "1bc false false c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 false b, 1bc false false c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 false b, log=test6", proto: false, ctor: true, host: false},
-	{name: "keyedSymbol", change: "RegExp.prototype[Symbol.replace] = myRep", want: "1bc true true c R R R a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c R R R a,c,d a,c,,,d bc,b c 2 2 true b, log=rep6", proto: false, ctor: true, host: false},
-	{name: "dictSite", change: "var d1 = { x: 1, exec: 0 }, d2 = { y: 1, exec: 0 }; delete d1.x; delete d2.y; put(d1, 1); put(d2, 2); put(d1, 3); put(RegExp.prototype, myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "gaveUpSite", change: "for (var i = 0; i < 20; i++) { var o = { constructor: 0 }; o['k' + i] = i; put2(o, i) } put2(RegExp.prototype, Ctor)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=species6", proto: false, ctor: true, host: false},
-	{name: "reflectSet", change: "Reflect.set(RegExp.prototype, Symbol.match, myMatch)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d M M 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d M M 2 2 true b, log=match4", proto: false, ctor: true, host: false},
-	{name: "assignAll", change: "Object.assign(RegExp.prototype, { exec: myExec, [Symbol.search]: mySearch })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 42 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 42 true b, log=exec54,search2", proto: false, ctor: true, host: false},
-	{name: "defineValue", change: "Object.defineProperty(RegExp.prototype, Symbol.split, { value: mySplit })", want: "1bc true true c a--d a+b a* S S bc,b c 2 2 true b, 1bc true true c a--d a+b a* S S bc,b c 2 2 true b, log=split4", proto: false, ctor: true, host: false},
-	{name: "defineGetter", change: "Object.defineProperty(RegExp.prototype, 'global', getter('global', false))", want: "1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null log=global16", proto: false, ctor: true, host: false},
-	{name: "defineProperties", change: "Object.defineProperties(RegExp.prototype, { flags: getter('flags', '') })", want: "1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null log=flags16", proto: false, ctor: true, host: false},
-	{name: "legacyGetter", change: "RegExp.prototype.__defineGetter__('sticky', function () { log.push('sticky'); return false })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=sticky18", proto: false, ctor: true, host: false},
-	{name: "reflectDefine", change: "Reflect.defineProperty(RegExp.prototype, 'unicode', getter('unicode', false))", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=unicode18", proto: false, ctor: true, host: false},
-	{name: "species", change: "Object.defineProperty(RegExp, Symbol.species, getter('species', RegExp))", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=species6", proto: true, ctor: false, host: false},
-	{name: "remove", change: "delete RegExp.prototype[Symbol.replace]", want: "1bc true true c abcbd abcb ab a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c abcbd abcb ab a,c,d a,c,,,d bc,b c 2 2 true b, log=", proto: false, ctor: true, host: false},
-	{name: "reflectDelete", change: "Reflect.deleteProperty(RegExp.prototype, Symbol.split)", want: "1bc true true c a--d a+b a* abcbd abcbd bc,b c 2 2 true b, 1bc true true c a--d a+b a* abcbd abcbd bc,b c 2 2 true b, log=", proto: false, ctor: true, host: false},
-	{name: "with", change: "with (RegExp.prototype) { exec = myExec }", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "super", change: "({ __proto__: {}, m() { super.exec = myExec } }).m.call(RegExp.prototype)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "freeze", change: "Object.freeze(RegExp.prototype); RegExp.prototype.exec = myExec", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=", proto: false, ctor: true, host: false},
-	{name: "hostGetter", change: "", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=hasIndices18", proto: false, ctor: true, host: true},
-	{name: "keyedNative", change: "kputs(RegExp.prototype, 'exec', myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "megaNative", change: "mputs(RegExp.prototype, myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=exec56", proto: false, ctor: true, host: false},
-	{name: "setProto", change: "Object.setPrototypeOf(RegExp.prototype, { exec: myExec, [Symbol.replace]: myRep })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, log=", proto: true, ctor: true, host: false},
+	{name: "assign", change: "RegExp.prototype.exec = myExec", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "keyed", change: "RegExp.prototype['te' + 'st'] = myTest", want: "1bc false false c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 false b, 2 a-c-d a++d TypeError 1bc false false c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 false b, 2 a-c-d a++d TypeError log=test6", proto: false, ctor: true, host: false},
+	{name: "keyedSymbol", change: "RegExp.prototype[Symbol.replace] = myRep", want: "1bc true true c R R R a,c,d a,c,,,d bc,b c 2 2 true b, 2 R R TypeError 1bc true true c R R R a,c,d a,c,,,d bc,b c 2 2 true b, 2 R R TypeError log=rep10", proto: false, ctor: true, host: false},
+	{name: "dictSite", change: "var d1 = { x: 1, exec: 0 }, d2 = { y: 1, exec: 0 }; delete d1.x; delete d2.y; put(d1, 1); put(d2, 2); put(d1, 3); put(RegExp.prototype, myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "gaveUpSite", change: "for (var i = 0; i < 20; i++) { var o = { constructor: 0 }; o['k' + i] = i; put2(o, i) } put2(RegExp.prototype, Ctor)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=species6", proto: false, ctor: true, host: false},
+	{name: "reflectSet", change: "Reflect.set(RegExp.prototype, Symbol.match, myMatch)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d M M 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d M M 2 2 true b, 2 a-c-d a++d TypeError log=match4", proto: false, ctor: true, host: false},
+	{name: "assignAll", change: "Object.assign(RegExp.prototype, { exec: myExec, [Symbol.search]: mySearch })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 42 true b, 42 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 42 true b, 42 a-c-d a++d TypeError log=exec66,search4", proto: false, ctor: true, host: false},
+	{name: "defineValue", change: "Object.defineProperty(RegExp.prototype, Symbol.split, { value: mySplit })", want: "1bc true true c a--d a+b a* S S bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* S S bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=split4", proto: false, ctor: true, host: false},
+	{name: "defineGetter", change: "Object.defineProperty(RegExp.prototype, 'global', getter('global', false))", want: "1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 2 TypeError TypeError TypeError 1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 2 TypeError TypeError TypeError log=global22", proto: false, ctor: true, host: false},
+	{name: "defineProperties", change: "Object.defineProperties(RegExp.prototype, { flags: getter('flags', '') })", want: "1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 2 TypeError TypeError TypeError 1bc true true c a-bd a+b a* a,c,d a,c,,,d b, c TypeError 2 true null 2 TypeError TypeError TypeError log=flags22", proto: false, ctor: true, host: false},
+	{name: "legacyGetter", change: "RegExp.prototype.__defineGetter__('sticky', function () { log.push('sticky'); return false })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=sticky28", proto: false, ctor: true, host: false},
+	{name: "reflectDefine", change: "Reflect.defineProperty(RegExp.prototype, 'unicode', getter('unicode', false))", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=unicode28", proto: false, ctor: true, host: false},
+	{name: "species", change: "Object.defineProperty(RegExp, Symbol.species, getter('species', RegExp))", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=species6", proto: true, ctor: false, host: false},
+	{name: "remove", change: "delete RegExp.prototype[Symbol.replace]", want: "1bc true true c abcbd abcb ab a,c,d a,c,,,d bc,b c 2 2 true b, 2 abcbd abcbd TypeError 1bc true true c abcbd abcb ab a,c,d a,c,,,d bc,b c 2 2 true b, 2 abcbd abcbd TypeError log=", proto: false, ctor: true, host: false},
+	{name: "reflectDelete", change: "Reflect.deleteProperty(RegExp.prototype, Symbol.split)", want: "1bc true true c a--d a+b a* abcbd abcbd bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* abcbd abcbd bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=", proto: false, ctor: true, host: false},
+	{name: "with", change: "with (RegExp.prototype) { exec = myExec }", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "super", change: "({ __proto__: {}, m() { super.exec = myExec } }).m.call(RegExp.prototype)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "freeze", change: "Object.freeze(RegExp.prototype); RegExp.prototype.exec = myExec", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=", proto: false, ctor: true, host: false},
+	{name: "hostGetter", change: "", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=hasIndices28", proto: false, ctor: true, host: true},
+	{name: "keyedNative", change: "kputs(RegExp.prototype, 'exec', myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "megaNative", change: "mputs(RegExp.prototype, myExec)", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=exec70", proto: false, ctor: true, host: false},
+	{name: "setProto", change: "Object.setPrototypeOf(RegExp.prototype, { exec: myExec, [Symbol.replace]: myRep })", want: "1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError 1bc true true c a--d a+b a* a,c,d a,c,,,d bc,b c 2 2 true b, 2 a-c-d a++d TypeError log=", proto: true, ctor: true, host: false},
 }
 
 // regexpPristineCheck runs regexpPristineSrc in r with c's change: work()

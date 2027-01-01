@@ -3,7 +3,7 @@ package vm
 import "testing"
 
 // String.prototype.match calls RegExp.prototype[Symbol.match] itself where
-// reading it runs nothing and finds the realm's (matchIntrinsic), and asks
+// reading it runs nothing and finds the realm's (symbolIntrinsic), and asks
 // for the method otherwise: one of the RegExp's own, the prototype's
 // replaced, a subclass's, a lastIndex whose conversion runs code -- each
 // answered as the protocol answers it, and in its order of steps.

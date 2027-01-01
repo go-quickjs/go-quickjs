@@ -26,6 +26,10 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 	ul, _, flags := r.heap.StringMeta(heap.Ref(input))
 	length := int(ul)
 	ascii := flags&heap.StrFlagASCII != 0
+	text, flat := "", false
+	if ascii {
+		text, flat = r.heap.StringFlatASCII(heap.Ref(input))
+	}
 	empty := r.emptyStr()
 
 	ah := r.heap.ArrayHeader(heap.Ref(arr))
@@ -42,6 +46,21 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 			anyStr = true
 		} else if lo == 0 && hi == length {
 			elem = Str(input)
+			anyStr = true
+		} else if i != 0 && lo == caps[0] && hi == caps[1] {
+			// A group that took all of the match: its string.
+			elem = elems[0]
+		} else if flat && hi-lo < cutCopied {
+			// Its text is at hand, as in cut.
+			if hi-lo == 1 {
+				elem = Str(String(r.heap.ImmortalRefs().Chars[text[lo]]))
+			} else {
+				ref, err := r.heap.AllocFlatASCIIString(text[lo:hi])
+				if err != nil {
+					panic(err)
+				}
+				elem = Str(String(ref))
+			}
 			anyStr = true
 		} else if ascii {
 			ref, err := r.heap.AllocSliceString(heap.Ref(input), uint32(lo), uint32(hi-lo), uint32(lo), uint32(hi-lo), heap.StrFlagASCII)
@@ -67,10 +86,15 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 			r.heap.RememberOwner(store)
 		}
 	}
-	groups := r.groupsObject(r.groupsLayoutOf(re), elems)
+	groups := Undefined
+	if len(re.GroupNames()) != 0 {
+		groups = r.groupsObject(r.groupsLayoutOf(re), elems)
+	}
 	oh := r.heap.ObjectHeader(heap.Ref(arr))
 	oh.Valn = 3
-	oh.Aux32 = r.layoutNumber(t)
+	if oh.Aux32 = t.recordID; oh.Aux32 == 0 {
+		oh.Aux32 = r.layoutNumbered(t)
+	}
 	props := r.heap.Ptr(oh.Vals)
 	*(*Value)(props) = Int(caps[0])
 	*(*Value)(unsafe.Add(props, heap.ValueSize)) = Str(input)

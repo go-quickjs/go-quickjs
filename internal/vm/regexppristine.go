@@ -19,7 +19,7 @@ var armRealm = armPristine[struct{}]
 func armPristine[_ any](r *Runtime) {
 	p := &r.proto
 	armObject[struct{}](r, p.regexp, r.regexpFlagProps, r.regexpExecProps, r.regexpTestProps,
-		r.regexpReplaceProps, r.regexpSplitProps, r.regexpSymSplitProps, r.regexpSymMatchProps)
+		r.regexpReplaceProps, r.regexpSplitProps, r.regexpSymSplitProps, r.regexpSymMatchProps, r.regexpSymSearchProps)
 	armObject[struct{}](r, p.regexpCtor, r.regexpSpeciesProps)
 }
 

@@ -9,9 +9,6 @@ package vm
 
 // parseEntries parses what is left of an object, from the colon after key.
 func (p *jsonParser) parseEntries(o Object, rec *jsonRecord, key string) (Value, error) {
-	sc := p.rt.heap.OpenHandleScope()
-	defer p.rt.heap.CloseHandleScope(sc)
-	p.rt.heap.PinValue(Obj(o).HeapValue())
 	for {
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -19,6 +16,11 @@ func (p *jsonParser) parseEntries(o Object, rec *jsonRecord, key string) (Value,
 		}
 		p.pos++
 		p.skipSpace()
+		if p.pos >= p.ask {
+			if err := p.asked(); err != nil {
+				return Undefined, err
+			}
+		}
 		v, err := p.parseValue()
 		if err != nil {
 			return Undefined, err
@@ -61,8 +63,6 @@ func (p *jsonParser) parseArray() (Value, error) {
 		}
 		return a, nil
 	}
-	sc := p.rt.heap.OpenHandleScope()
-	defer p.rt.heap.CloseHandleScope(sc)
 	ctx := p.ctx
 	mark := len(p.scratch)
 	recMark := len(p.recScratch)
@@ -71,17 +71,20 @@ func (p *jsonParser) parseArray() (Value, error) {
 		p.ctx = ctx
 		var v Value
 		var err error
-		if p.records {
-			v, err = p.parseValue()
-			p.recScratch = append(p.recScratch, p.last)
+		if p.watched {
+			if p.pos >= p.ask {
+				if err = p.asked(); err != nil {
+					return Undefined, err
+				}
+			}
+			if v, err = p.parseValue(); p.records {
+				p.recScratch = append(p.recScratch, p.last)
+			}
 		} else {
 			v, err = p.parseValueAt()
 		}
 		if err != nil {
 			return Undefined, err
-		}
-		if v.IsHeapRef() {
-			p.rt.heap.PinValue(v.HeapValue())
 		}
 		p.scratch = append(p.scratch, v)
 		p.skipSpace()

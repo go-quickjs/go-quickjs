@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -11,23 +12,26 @@ import (
 // or words that runs no script. The host stops the script just before it, the calls'
 // counter full: over many the work itself finds the stop (tick, countWalk, bigWalked)
 // and what follows does not run; over a few it ends, and what follows does, which
-// shows that nothing else here looks.
+// shows that nothing else here looks. What follows " of " in a line is made before, as
+// text.
 func testWalksMeetAStop(t *testing.T, walks string) {
 	const setup = `
 		var u8 = new Uint8Array(LEN * 9), f32 = new Float32Array(LEN), f64 = new Float64Array(LEN), b64 = new BigUint64Array(LEN),
 			sab = new Uint8Array(new SharedArrayBuffer(LEN * 9)), plain = Array(LEN).fill(1),
 			hex = "00".repeat(LEN), base64 = "AAAA".repeat(LEN), big = -((1n << BigInt(LEN * 64)) + 5n);
 		var sorts = f64.map((x, i) => i * 7919 % 10007), big64 = b64.map((x, i) => BigInt(i * 7919 % 10007));
-		var done = false;`
+		var done = false;
+		function json(n, v) { return "[" + (v + ",").repeat(n) + "0]" }`
 	for _, walk := range strings.Split(walks, "\n") {
 		t.Run(walk, func(t *testing.T) {
 			t.Parallel()
+			walk, text, _ := strings.Cut(walk, " of ")
 			for _, n := range []string{"8", "8192"} {
 				r := newTestRuntime(t, Config{})
 				run := func(src string) (Value, error) {
 					return r.Run(compileForTest(t, strings.ReplaceAll(src, "LEN", n)))
 				}
-				if _, err := run(setup); err != nil {
+				if _, err := run(setup + "\nvar text = " + cmp.Or(text, "0")); err != nil {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -93,6 +97,23 @@ Uint8Array.fromBase64(base64)
 Uint8Array.fromHex(hex)
 u8.setFromHex(hex)
 new Uint8Array(LEN * 3).setFromBase64(base64)`)
+}
+
+// JSON of a long text meets a host's stop, whatever the text is made of, and so does
+// the text of a few long strings.
+func TestJSONWalksMeetAStop(t *testing.T) {
+	t.Parallel()
+	testWalksMeetAStop(t, `JSON.parse(text) of json(LEN, '"abcdefgh"')
+JSON.parse(text) of json(LEN, '1234567890')
+JSON.parse(text) of json(LEN, '{"a":1,"b":[]}')
+JSON.parse(text) of json(LEN, '{"a":1,"1":[]}')
+JSON.parse(text) of '{' + Array.from({ length: LEN }, (_, i) => '"key' + i + '":12345678').join() + '}'
+JSON.parse(text) of '{' + Array.from({ length: LEN }, (_, i) => '"' + i + '":1234567890').join() + '}'
+JSON.parse(text) of json(8, '"' + "abcdefgh".repeat(LEN) + '"')
+JSON.parse(text) of '"' + "\\u00e9".repeat(LEN * 2) + '"'
+JSON.stringify(text) of Array(LEN).fill(1.5)
+JSON.stringify(text) of Array(LEN).fill({a: 1})
+JSON.stringify(text) of Array(16).fill("abcdefgh".repeat(LEN))`)
 }
 
 // What goes over an object's keys meets a host's stop.

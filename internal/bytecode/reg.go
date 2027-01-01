@@ -936,8 +936,8 @@ const (
 	// RMarkLitArg: the call makes its first argument, R[A+2], the literal
 	// of constant Aux, itself -- nothing can see it made after the
 	// arguments that follow -- and gives it back where the call was
-	// String.prototype's replace, split or match searching with it
-	// directly (regexpArgCall).
+	// String.prototype's replace, replaceAll, split, match or search
+	// searching with it directly (regexpArgCall).
 	RMarkLitArg
 	// RMarkTail marks a direct eval in tail position (Record's Tails):
 	// where it is an ordinary call and the stack is

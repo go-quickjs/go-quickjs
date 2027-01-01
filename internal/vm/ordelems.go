@@ -736,6 +736,11 @@ func (p *jsonParser) parseObjectFrom(cur *shape, mark int, ctx uint32, key strin
 			n++
 			p.ctx = (ctx + n) * 0x9E3779B1
 		}
+		if p.pos >= p.ask {
+			if err := p.asked(); err != nil {
+				return Undefined, err
+			}
+		}
 		v, err := p.parseValueAt()
 		if err != nil {
 			return Undefined, err

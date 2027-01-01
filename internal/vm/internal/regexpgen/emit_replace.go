@@ -1429,6 +1429,14 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 	m.StoreImm(rRX, e.offRxOutMeta, outMetaASCII)
 	m.StoreImm(rRX, e.offRxCurUnit, 0)
 	m.StoreImm(rRX, e.offRxCurByte, 0)
+	// The subject's bytes lie where they are throughout the pass: it is flat
+	// since emitPrepSubj, a rope's text under its thin string, and the pass
+	// allocates nothing, leaves for no Go and runs no script, so that no
+	// collection comes in it; nor does a collection move an object. Found once
+	// for all the slices.
+	m.Load(r0, rRX, e.offRxSaveSubj)
+	e.emitCallStrBytesPtr()
+	m.Store(rRX, e.offRxSaveStrs, r0)
 
 	// Helper: validate subject slice [lo, hi) in UTF-16 units (r0=lo, r1=hi).
 	// Preserves rRX, r5, r6, r7, r9, r10, r11; clobbers r0..r4, r8.
@@ -1454,12 +1462,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 		m.Jcc(condE, isASCII)
 
 		// UTF-16 subject: convert lo -> bLo and hi -> bHi (bail on split).
-		m.Load(r0, rRX, e.offRxSaveSubj)
-		retSubjLoB := m.NewLabel()
-		m.LeaLabel(r8, retSubjLoB)
-		m.Jmp(e.strBytesPtrSub)
-		m.Bind(retSubjLoB)
-		m.MovRR(r1, r0)
+		m.Load(r1, rRX, e.offRxSaveStrs)
 		m.Load(r0, rRX, e.offRxSliceLo)
 		retLo := m.NewLabel()
 		m.LeaLabel(r8, retLo)
@@ -1469,12 +1472,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 		m.Jcc(condNE, e.bail)
 		m.Store(rRX, e.offRxSaveNeed, r0) // save bLo
 
-		m.Load(r0, rRX, e.offRxSaveSubj)
-		retSubjHiB := m.NewLabel()
-		m.LeaLabel(r8, retSubjHiB)
-		m.Jmp(e.strBytesPtrSub)
-		m.Bind(retSubjHiB)
-		m.MovRR(r1, r0)
+		m.Load(r1, rRX, e.offRxSaveStrs)
 		m.Load(r0, rRX, e.offRxSliceHi)
 		retHi := m.NewLabel()
 		m.LeaLabel(r8, retHi)
@@ -1485,12 +1483,8 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 		// r0 = bHi, saveNeed = bLo.
 		m.Load(r3, rRX, e.offRxSaveNeed)
 		m.MovRR(r4, r0)
-		m.Op(aluSub, r4, r3, true) // r4 = segBytes = bHi - bLo (preserved by strBytesPtrSub)
-		m.Load(r0, rRX, e.offRxSaveSubj)
-		retSubjSegB := m.NewLabel()
-		m.LeaLabel(r8, retSubjSegB)
-		m.Jmp(e.strBytesPtrSub)
-		m.Bind(retSubjSegB)
+		m.Op(aluSub, r4, r3, true) // r4 = segBytes = bHi - bLo
+		m.Load(r0, rRX, e.offRxSaveStrs)
 		m.Load(r3, rRX, e.offRxSaveNeed)
 		m.Op(aluAdd, r0, r3, true) // segPtr = subjPtr + bLo
 		m.MovRR(r1, r4)            // segBytes
@@ -1502,11 +1496,7 @@ func (e *emitter) emitReplace(lReplace, lReplaceAll label) {
 
 		// ASCII subject (with UTF-16 tv): bytes == units directly!
 		m.Bind(isASCII)
-		m.Load(r0, rRX, e.offRxSaveSubj)
-		retSubjASeg := m.NewLabel()
-		m.LeaLabel(r8, retSubjASeg)
-		m.Jmp(e.strBytesPtrSub)
-		m.Bind(retSubjASeg)
+		m.Load(r0, rRX, e.offRxSaveStrs)
 		m.Load(r3, rRX, e.offRxSliceLo)
 		m.Load(r1, rRX, e.offRxSliceHi)
 		m.Op(aluSub, r1, r3, true) // segBytes = segUnits = hi - lo

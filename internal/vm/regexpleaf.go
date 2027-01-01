@@ -75,7 +75,7 @@ var regexpLeafOnce sync.Once
 func regexpLeaves[_ any](r *Runtime, p Object, search NativeFunc) {
 	o := r.defMethod(p, "search", 1, search)
 	r.objFn(o).callOp = callOpStrSearchRegExp
-	r.jitRecordStrSearch(o)
+	r.strSearchFn = o
 	if v := r.objGetOwn(p, r.atoms.intern("replaceAll")).value(); v.IsObject() {
 		r.strReplaceAllFn = v.Object()
 	}
@@ -325,11 +325,16 @@ func (l *regexpLeaf[_]) dummyOf(r *Runtime) Object {
 // (see match).
 func (l *regexpLeaf[_]) stateful(r *Runtime, o Object, d *regexpData, s String, dead bool, reuse *execReuseCall) (Value, error) {
 	re := d.re
-	li, err := r.toLength(r.objValAt(o, 0))
-	if err != nil {
-		return Undefined, err
+	start, err := 0, error(nil)
+	if li := r.objValAt(o, 0); li.Number() >= 0 && li.Number() <= maxStringLength {
+		start = int(li.Number()) // toLength's, of what a match left there
+	} else {
+		n, err := r.toLength(li)
+		if err != nil {
+			return Undefined, err
+		}
+		start = int(min(n, maxStringLength+1))
 	}
-	start := int(min(li, maxStringLength+1))
 	var j subject
 	j.enter(r, s)
 	var caps []int

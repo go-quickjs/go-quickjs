@@ -39,9 +39,9 @@ func (r *Runtime) ownText(text string) string {
 }
 
 // parseJSONOf is JSON.parse's parse of s, which is its document under a limit.
-// When records is false, s is pinned in a HandleScope and parsed zero-copy
-// directly from the non-moving engine heap (every key is copied on atom miss
-// via internCopy, and string values are allocated on Runtime.heap).
+// When records is false, s is parsed where it lies on the engine's heap, which moves
+// nothing: a key is copied as it becomes an atom (internCopy), and a string value is
+// allocated there. No collection comes meanwhile (jsonParser).
 //
 //go:noinline
 func parseJSONOf[_ any](r *Runtime, s String, records bool) (Value, *jsonRecord, error) {
@@ -50,9 +50,6 @@ func parseJSONOf[_ any](r *Runtime, s String, records bool) (Value, *jsonRecord,
 		doc = s
 	}
 	if !records {
-		sc := r.heap.OpenHandleScope()
-		defer r.heap.CloseHandleScope(sc)
-		r.heap.PinValue(Str(s).HeapValue())
 		var from String
 		if doc == 0 && r.strASCII(s) {
 			from = s

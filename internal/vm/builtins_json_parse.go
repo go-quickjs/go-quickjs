@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/heap"
+import (
+	"math"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // JSON.parse's parser.
 
@@ -16,8 +20,11 @@ import "github.com/go-quickjs/go-quickjs/internal/heap"
 // where any other is hashed. A transition out of a shape is for a key the
 // shape does not have, which is what shows the keys of an object made this
 // way to be different: a key given twice is met where no transition leads, and
-// such an object is built by the table (parseEntries), with the rest of what
-// the walk cannot do.
+// takes the place its first value has on scratch. An object of keys that the walk
+// cannot follow is built by the table (parseEntries).
+//
+// Neither the parser nor what it calls comes to a safepoint, so no collection comes
+// before the text's end, and nothing it makes needs a root until then.
 type jsonParser struct {
 	rt  *Runtime
 	src string
@@ -63,6 +70,12 @@ type jsonParser struct {
 	// of it a slice of it (parseStringValue). It is 0 otherwise.
 	from String
 
+	// ask is where in the text the parser next asks for the host's stop (asked): past
+	// the end of a short one. watched says that an array's elements are to be looked at
+	// one by one, for the text is long or records is set.
+	ask     int
+	watched bool
+
 	// indices collects, as scratch does, the index keys of the objects
 	// being parsed and their values, which go to each one's record of its
 	// index keys (ordelems.go) rather than its layout (putIndices). It is
@@ -79,6 +92,19 @@ const (
 	jsonKeyBits  = 8
 )
 
+// jsonLong is what the parser of a long text knows besides, of which a short one makes
+// nothing: what the heap had allocated as it began, what of the parse's own the memory
+// limit has been told of, as of the measurement epoch, and the levels it may enter,
+// less those it is in: its room is 0 at the text's outside, so that each object and
+// array comes to deep.
+type jsonLong struct {
+	_       [0]func() // nothing compares two
+	made    uint64
+	charged int64
+	epoch   uint16
+	levels  int
+}
+
 // jsonState is what JSON keeps from one call to the next, made at its first
 // use: a runtime that uses no JSON pays one word for it.
 type jsonState struct {
@@ -93,6 +119,9 @@ type jsonState struct {
 	// enc is an encoder between calls: a call made from a toJSON, a
 	// replacer or a getter, while another is out, makes its own.
 	enc *jsonEncoder
+	// long is of the parse under way, if its text is long. Another does not begin before
+	// it ends.
+	long jsonLong
 	// indices is a parser's indices between calls, as values its scratch,
 	// where a parse had any.
 	indices []jsonIndexed
@@ -131,7 +160,15 @@ func (r *Runtime) parseJSON(src string, records bool, doc, from String) (Value, 
 	// enter are known when it starts: jsonLevelsPerNest to each level of the
 	// Go recursion left, past which nest would refuse the next.
 	p.room = (maxGoRecursion - r.nesting) * jsonLevelsPerNest
+	p.watched = records
 	st.values = nil
+	if p.ask = math.MaxInt; len(src) > jsonAskEvery {
+		st.long = jsonLong{made: r.heap.TotalAllocatedBytes(), levels: p.room}
+		if r.meter != nil {
+			st.long.epoch = r.meter.epoch
+		}
+		p.ask, p.watched, p.room = jsonAskEvery, true, 0
+	}
 	if !records {
 		if root := r.rootFor(ClassObject, r.proto.object); root != nil && !root.unique && !root.loose && root.tree != nil {
 			p.root = root
@@ -153,6 +190,55 @@ func (r *Runtime) parseJSON(src string, records bool, doc, from String) (Value, 
 		}
 	}
 	return v, p.last, err
+}
+
+// deep is called at an object or an array where room is spent: the levels are, which
+// is nest's error, that of runaway recursion, or the text is a long one.
+//
+//go:noinline
+func (p *jsonParser) deep() error {
+	if p.ask == math.MaxInt || p.st.long.levels+p.room <= 0 {
+		return p.rt.throwRangeError("maximum call stack size exceeded")
+	}
+	if p.pos >= p.ask {
+		return p.asked()
+	}
+	return nil
+}
+
+// jsonAskEvery is how much text is parsed between two checks for the host's stop, some
+// 100 us of work. A text no longer than that asks nothing.
+const jsonAskEvery = 64 << 10
+
+// asked is called at a value past p.ask: it asks for a deadline, an abort and the memory
+// limit, and collects nothing. An error ends the parse, and what it has made is garbage:
+// only the parser names it. Until the parse ends no walk of the heap's reaches that, so
+// the limit is told of all that was allocated since it began (heldMeter).
+//
+//go:noinline
+func (p *jsonParser) asked() error {
+	r := p.rt
+	p.ask = p.pos + jsonAskEvery
+	if err := r.countWalk(interruptCheckInterval); err != nil {
+		return err
+	}
+	m := r.meter
+	if m == nil {
+		return nil
+	}
+	l := &p.st.long
+	held := int64(r.heap.TotalAllocatedBytes()-l.made) + int64(cap(p.scratch))*valueSize
+	more := held - l.charged
+	if m.epoch != l.epoch {
+		more = held // a measurement since has let go of what was charged
+	}
+	if m.live+more <= m.limit {
+		m.live += more
+	} else if err := r.measureMemory(held); err != nil {
+		return err
+	}
+	l.charged, l.epoch = held, m.epoch
+	return nil
 }
 
 // parseText parses one value and the space around it.

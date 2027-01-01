@@ -25,8 +25,6 @@ func (p *jsonParser) parseObject() (Value, error) {
 		p.pos++
 		return Obj(p.rt.newShapedLiteral(root, ClassObject, 0)), nil
 	}
-	sc := p.rt.heap.OpenHandleScope()
-	defer p.rt.heap.CloseHandleScope(sc)
 	ctx := p.ctx
 	slot := &p.hints[ctx>>(32-jsonHintBits)]
 	hint := *slot
@@ -34,25 +32,7 @@ func (p *jsonParser) parseObject() (Value, error) {
 		// A layout a sweep dropped: no object is given it again.
 		hint, *slot = nil, nil
 	}
-	if hint != nil && hint.recordID != 0 {
-		p.rt.heap.PinRecord(heap.RecordShape, hint.recordID)
-	}
 	cur := root
-	var curHandle heap.Handle
-	hasCurHandle := false
-	pinCur := func(s *shape) {
-		if s == nil || s.recordID == 0 {
-			return
-		}
-		rv := heap.RecordValue(heap.RecordShape, s.recordID)
-		if !hasCurHandle {
-			curHandle = p.rt.heap.PinValue(rv)
-			hasCurHandle = true
-		} else {
-			curHandle.Set(p.rt.heap, rv)
-		}
-	}
-	pinCur(cur)
 	mark := len(p.scratch)
 	n := int32(0)
 	for {
@@ -73,26 +53,28 @@ func (p *jsonParser) parseObject() (Value, error) {
 		// transitions would have come to.
 		if hint != nil && (n >= hint.n || !p.rt.atoms.names(hint.keys[n].key, key)) {
 			cur = hint.ancestorAt(n)
-			pinCur(cur)
 			hint = nil
 			if key != "" && key[0]-'0' <= 9 {
 				// It may be an index, which no hint has.
 				return p.parseObjectFrom(cur, mark, ctx, key)
 			}
 		}
+		again := int32(-1)
 		if hint == nil {
-			c := p.nextShape(cur, key)
-			if c == nil {
+			if c := p.nextShape(cur, key); c != nil {
+				cur = c
+			} else {
 				// The key is still to come, and any after it: such an object
 				// is given room, or the first of them would move it. A key
 				// that may be an index goes on in parseObjectFrom.
 				if key != "" && key[0]-'0' <= 9 {
 					return p.parseObjectStopped(cur, mark, ctx, key)
 				}
-				return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
+				// A key given before keeps its place, and its last value counts.
+				if again = cur.find(int(cur.n), p.internKey(key)); again < 0 {
+					return p.parseEntries(p.objectOf(cur, mark, jsonRoomLeft), nil, key)
+				}
 			}
-			cur = c
-			pinCur(cur)
 		}
 		p.skipSpace()
 		if p.pos >= len(p.src) || p.src[p.pos] != ':' {
@@ -100,16 +82,19 @@ func (p *jsonParser) parseObject() (Value, error) {
 		}
 		p.pos++
 		p.skipSpace()
-		n++
+		if again < 0 {
+			n++
+		}
 		p.ctx = (ctx + uint32(n)) * 0x9E3779B1
 		v, err := p.parseValueAt()
 		if err != nil {
 			return Undefined, err
 		}
-		if v.IsHeapRef() {
-			p.rt.heap.PinValue(v.HeapValue())
+		if again < 0 {
+			p.scratch = append(p.scratch, v)
+		} else {
+			p.scratch[mark+int(again)] = v
 		}
-		p.scratch = append(p.scratch, v)
 		p.skipSpace()
 		if p.pos >= len(p.src) {
 			return Undefined, p.rt.throwSyntaxError("unexpected end of JSON input")

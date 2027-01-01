@@ -670,8 +670,12 @@ func (r *Runtime) objPropAt(o Object, i int32) Property {
 }
 
 func (r *Runtime) objSetFlagsAt(o Object, i int32, flags propFlags) {
-	r.redefined(o, i)
 	s := r.objShape(o)
+	if !s.unique && s.keys[i].flags == flags {
+		return // most: a layout that others share has nothing to be told
+	}
+	r.redefined(o, i)
+	s = r.objShape(o)
 	if s.keys[i].flags == flags {
 		return
 	}

@@ -736,3 +736,34 @@ func TestRecordNumbers(t *testing.T) {
 		t.Errorf("of the sample's numbers, held over a collection: %v, want %v", got, want)
 	}
 }
+
+// TestParserReachesNoCollection holds that no call of JSON.parse's parser may come to
+// a collection: it keeps what it makes in Go's memory with no root until the text's
+// end (jsonParser). The walk for a reviver, which is a script, does come to one.
+func TestParserReachesNoCollection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package vm with -gcflags=-m and type-checks it")
+	}
+	t.Parallel()
+	p, err := loaded("", "internal/vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := vmRules()
+	g := newGraph(p)
+	g.link(r.sinks, r.cut)
+	collects := map[string]bool{"parseJSONOf": false, "Runtime.parseJSON": false, "jsonParser.parseText": false, "Runtime.reviveJSONAt": true}
+	for _, f := range g.fns {
+		want, ok := collects[f.name]
+		if !ok {
+			continue
+		}
+		delete(collects, f.name)
+		if got := f.why != ""; got != want {
+			t.Errorf("%s may collect: %v, want %v: %s", f.name, got, want, path(f))
+		}
+	}
+	for name := range collects {
+		t.Errorf("there is no function %s", name)
+	}
+}

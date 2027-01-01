@@ -239,6 +239,11 @@ const cutCopied = 64
 // last cut on: strSubstring for one cut again and again. In a NoGC section or
 // out of one, its text is copied before anything else is made.
 func (j *subject) cut(r *Runtime, i, k int) String {
+	if !j.ascii && k-i > 1 && k-i <= cutCopied/3 {
+		if out := j.cutShort(r, j.units[i:k]); out != 0 {
+			return out
+		}
+	}
 	n := j.len()
 	if i >= k || i == 0 && k == n || !j.ascii && (j.inPair(i) || j.inPair(k)) {
 		return r.strSubstring(j.s, i, k)
@@ -250,12 +255,13 @@ func (j *subject) cut(r *Runtime, i, k int) String {
 			to = j.byteAt(k)
 		}
 		if to-from != k-i {
+			// Neither end is within a pair, so that half of one there is
+			// alone (wtf8.UnpairedEnds).
 			flags = 0
-			eh, st := wtf8.UnpairedEnds(j.bytes[from:to])
-			if eh {
+			if j.units[k-1]&0xFC00 == 0xD800 {
 				flags |= heap.StrFlagEndsHigh
 			}
-			if st {
+			if j.units[i]&0xFC00 == 0xDC00 {
 				flags |= heap.StrFlagStartsLow
 			}
 		}
@@ -274,6 +280,49 @@ func (j *subject) cut(r *Runtime, i, k int) String {
 		panic(err)
 	}
 	return String(ref)
+}
+
+// cutShort is the string of u, a few of the subject's code units, spelled from
+// them, which takes less than finding their bytes in the text (byteAt); or 0 where one
+// is of a pair of surrogates, or half of one.
+func (j *subject) cutShort(r *Runtime, u []uint16) String {
+	n := len(u)
+	for _, c := range u {
+		if c >= 0x80 {
+			n++
+			if c >= 0x800 {
+				n++
+				if c&0xF800 == 0xD800 {
+					return 0
+				}
+			}
+		}
+	}
+	if n == len(u) {
+		out, room := r.newFlatASCII(n)
+		for i, c := range u[:len(room)] {
+			room[i] = byte(c)
+		}
+		return out
+	}
+	out, room := r.newFlatUTF8(n, len(u), 0)
+	b := 0
+	for _, c := range u {
+		switch {
+		case c < 0x80:
+			room[b] = byte(c)
+			b++
+		case c < 0x800:
+			p := room[b : b+2 : b+2]
+			p[0], p[1] = 0xC0|byte(c>>6), 0x80|byte(c)&0x3F
+			b += 2
+		default:
+			p := room[b : b+3 : b+3]
+			p[0], p[1], p[2] = 0xE0|byte(c>>12), 0x80|byte(c>>6)&0x3F, 0x80|byte(c)&0x3F
+			b += 3
+		}
+	}
+	return out
 }
 
 // byteAt is where code unit i begins in the subject's text. Start at
@@ -483,6 +532,9 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	if r.regexpAsMade(rx) {
+		return r.searchAsMade(rx, s)
+	}
 	previous, err := r.getValueProp(rx, atomLastIndex)
 	if err != nil {
 		return Undefined, err
@@ -523,6 +575,27 @@ func (r *Runtime) regExpSymbolSearch(rx Value, args []Value) (Value, error) {
 		return Int(index), nil
 	}
 	return r.getValueProp(result, atomIndex)
+}
+
+// searchAsMade is regExpSymbolSearch of a RegExp regexpAsMade says it of, whose exec
+// is the built-in and whose lastIndex is its first property, which can be written.
+func (r *Runtime) searchAsMade(rx Value, s String) (Value, error) {
+	o := rx.Object()
+	previous := r.objValAt(o, 0)
+	if previous != Int(0) {
+		r.storeProp(o, 0, Int(0))
+	}
+	caps, err := r.execMatch(rx, s)
+	if err != nil {
+		return Undefined, err
+	}
+	if r.objValAt(o, 0) != previous {
+		r.storeProp(o, 0, previous)
+	}
+	if caps == nil {
+		return Int(-1), nil
+	}
+	return Int(caps[0]), nil
 }
 
 // regExpSymbolSplit implements RegExp.prototype[Symbol.split].

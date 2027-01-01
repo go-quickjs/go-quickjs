@@ -142,9 +142,10 @@ func (r *Runtime) regexpLitMethod(test bool) Object {
 // them a RegExp a literal has just made, runs nothing of the script's and
 // keeps nothing of the RegExp, which the literal may then have back once the
 // call returns (regexpLiteralDone): f is the realm's String.prototype.replace
-// of a string by a string, its split with no limit or a number for one, or
-// its match, recv a string, and the RegExp and RegExp.prototype as replace
-// (replaceDirect), split (splitDirect) or match (builtinFlagBits) has them
+// or replaceAll of a string by a string, its split with no limit or a number
+// for one, its match or its search, recv a string, and the RegExp and
+// RegExp.prototype as replace (replaceDirect), split (splitDirect), match
+// (builtinFlagBits) or search (symbolIntrinsic) has them
 // searched with the RegExp's pattern without a call of anything a script
 // wrote -- which is the RegExp's Symbol method and exec, found on the
 // prototype as the realm made them, and its flags read from it.
@@ -160,6 +161,15 @@ func (r *Runtime) regexpArgCall(f Object, recv Value, args []Value) bool {
 		}
 		_, ok := r.replaceDirect(rx)
 		return ok
+	case r.strReplaceAllFn:
+		if len(args) < 2 || !args[1].IsString() || !r.propsIntact(r.proto.regexp, r.regexpSymMatchProps) {
+			return false
+		}
+		_, ok := r.replaceDirect(rx) // one without the global flag throws, and keeps nothing
+		return ok
+	case r.strSearchFn:
+		return r.regexpAsMade(rx) || r.symbolIntrinsic(rx, r.regexpSymSearchProps) && r.execIsBuiltin(rx) &&
+			r.objShape(rx.Object()).keys[0].flags&propWritable != 0
 	case r.strSplitFn:
 		if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNumber() || r.strLen(recv.String()) == 0 ||
 			!r.propsIntact(r.proto.regexp, r.regexpSymSplitProps) {
@@ -659,6 +669,20 @@ func (r *Runtime) builtinExec(rx Value) bool {
 	return r.builtinExecOf(rx)
 }
 
+// regexpAsMade reports whether rx is a RegExp with the layout the realm makes them
+// with -- lastIndex alone, writable -- and RegExp.prototype as the realm made it
+// (armPristine): whatever is looked up in it is the realm's, and runs nothing.
+func (r *Runtime) regexpAsMade(rx Value) bool {
+	if s := r.regexpInitShape; s != nil && rx.IsObject() {
+		h := r.heap.ObjectHeader(heap.Ref(rx.Object()))
+		if h.Aux32 == s.recordID && h.Kind == heap.Kind(ClassRegExp) {
+			ps := r.objShape(r.proto.regexp)
+			return ps != nil && ps.pristine
+		}
+	}
+	return false
+}
+
 // replaceDirect reports whether s.replace(rx, t), for strings s and t, may
 // call the built-in Symbol.replace itself rather than look it up and call
 // it: rx's Symbol.replace, flags and exec are the built-ins and its lastIndex
@@ -670,16 +694,11 @@ func (r *Runtime) replaceDirect(rx Value) (regexp.Flags, bool) {
 		return 0, false
 	}
 	o := rx.Object()
-	if initS := r.regexpInitShape; initS != nil {
-		oh := r.heap.ObjectHeader(heap.Ref(o))
-		if oh.Aux32 == initS.recordID && oh.Kind == heap.Kind(ClassRegExp) {
-			if ps := r.objShape(r.proto.regexp); ps != nil && ps.pristine {
-				if d := r.objRegExpData(o); d != nil {
-					return d.re.Flags(), true
-				}
-				return 0, false
-			}
+	if r.regexpAsMade(rx) {
+		if d := r.objRegExpData(o); d != nil {
+			return d.re.Flags(), true
 		}
+		return 0, false
 	}
 	fl, ok := r.builtinFlagBits(rx)
 	if !ok || !r.propsIntact(r.proto.regexp, r.regexpReplaceProps) || !r.builtinExecOf(rx) {
@@ -1218,9 +1237,12 @@ func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym Symbol,
 		return Undefined, r.throwTypeError("String.prototype method called on %s", this.Kind())
 	}
 	pattern := arg(args, 0)
-	if sym == r.wellKnown.match && r.matchIntrinsic(pattern) {
+	if sym == r.wellKnown.match && r.symbolIntrinsic(pattern, r.regexpSymMatchProps) {
 		// The method is the realm's, found running nothing: called as it is.
 		return r.regExpSymbolMatch(pattern, []Value{this})
+	}
+	if sym == r.wellKnown.search && (r.regexpAsMade(pattern) || r.symbolIntrinsic(pattern, r.regexpSymSearchProps)) {
+		return r.callSymbolSearch(pattern, this)
 	}
 	// Only an object is asked for its symbol method. A primitive would find
 	// one on its own prototype, which is not a pattern the caller supplied.
@@ -1254,20 +1276,39 @@ func (r *Runtime) dispatchStringRegExp(this Value, args []Value, sym Symbol,
 	return r.call(method, reVal, append([]Value{Str(s)}, extra...))
 }
 
-// matchIntrinsic reports whether pattern's Symbol.match is
-// RegExp.prototype[Symbol.match] as the realm made it, found running
-// nothing: a RegExp of the realm's prototype with no property of its own
-// but its lastIndex, a number, and the prototype's method as it was made.
-// String.prototype.match then calls the method itself, rather than through
-// the property read and a call of a function value.
-func (r *Runtime) matchIntrinsic(pattern Value) bool {
+// callSymbolSearch is the call of rx's Symbol.search, the realm's
+// (symbolIntrinsic), of a string's search, as callObject makes it: counted, and in
+// a frame, as native code's search counts it (nativegen's searchTicks).
+func (r *Runtime) callSymbolSearch(rx, this Value) (Value, error) {
+	fn := r.regexpSymSearchProps[0].p.value.Object()
+	i := len(r.argStack)
+	r.argStack = append(r.argStack, this)
+	args := r.argStack[i : i+1 : i+1]
+	v, err := Undefined, r.pushNativeFrame(fn, rx, args, Undefined)
+	if err == nil {
+		v, err = r.callNative(r.objFn(fn), rx, args)
+		r.frameDepth--
+	}
+	r.argStack[i] = Undefined
+	r.argStack = r.argStack[:i]
+	return v, err
+}
+
+// symbolIntrinsic reports whether pattern's Symbol.match, or another whose
+// property of RegExp.prototype want records, is the prototype's as the realm
+// made it, found running nothing: a RegExp of the realm's prototype with no
+// property of its own but its lastIndex, a number, and the prototype's method
+// as it was made. String.prototype.match, or search, then calls the method
+// itself, rather than through the property read and a call of a function
+// value.
+func (r *Runtime) symbolIntrinsic(pattern Value, want []builtinProp) bool {
 	if !pattern.IsObject() {
 		return false
 	}
 	o := pattern.Object()
 	return r.objClass(o) == ClassRegExp && r.objProto(o) == r.proto.regexp && int(r.objValn(o)) == 1 &&
 		r.objShape(o).keys[0].key == atomLastIndex && r.objVals(o)[0].IsNumber() &&
-		r.propsIntact(r.proto.regexp, r.regexpSymMatchProps)
+		r.propsIntact(r.proto.regexp, want)
 }
 
 // initRegExpSymbolMethods defines the five symbol methods that carry the actual
@@ -1290,6 +1331,8 @@ func (r *Runtime) initRegExpSymbolMethods(p Object) {
 	r.regexpSymSplitProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
 	i = r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.match))
 	r.regexpSymMatchProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
+	i = r.objFindOwn(p, r.atoms.internSymbol(r.wellKnown.search))
+	r.regexpSymSearchProps = []builtinProp{{i: int(i), p: r.objPropAt(p, i)}}
 
 	// The iterator matchAll returns has its own prototype, so that adding a
 	// method to it does not add one to every array iterator.

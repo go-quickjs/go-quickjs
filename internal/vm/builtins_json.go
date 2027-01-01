@@ -100,7 +100,7 @@ func (r *Runtime) initJSONBuiltins() {
 		if text[0] == '{' || text[0] == '[' {
 			return Undefined, rt.throwSyntaxError("JSON.rawJSON requires a primitive, not an object or an array")
 		}
-		p := &jsonParser{rt: rt, src: text}
+		p := &jsonParser{rt: rt, src: text, ask: math.MaxInt}
 		if _, err := p.parseValue(); err != nil {
 			return Undefined, err
 		}
@@ -327,10 +327,14 @@ func (e *jsonEncoder) stringify(rt *Runtime, value, replacer, space Value) (Valu
 }
 
 // charged is called as the text reaches limit: what it holds is charged, and
-// it may have grown past what a string can be.
+// it may have grown past what a string can be. A few values may have written all of it,
+// long strings, which are counted towards the next check for the host's stop.
 func (e *jsonEncoder) charged(n int) error {
 	if n > 3*maxStringLength {
 		return e.rt.throwStringLength()
+	}
+	if err := e.rt.countMove(n - e.limit + builderChunk); err != nil {
+		return err
 	}
 	e.limit = n + builderChunk
 	return e.meter.charge(n)
@@ -425,7 +429,11 @@ func (e *jsonEncoder) needsApply(v Value) bool {
 // by changing a property it has yet to reach -- has no source, since the text
 // is not the text of that value.
 func (r *Runtime) reviveJSON(holder Object, key Value, reviver *jsonReviver, rec *jsonRecord) (Value, error) {
-	return r.reviveJSONAt(holder, atomEmpty, key, reviver, rec, 0)
+	val, err := r.getProp(holder, atomEmpty, Obj(holder))
+	if err != nil {
+		return Undefined, err
+	}
+	return r.reviveJSONAt(holder, key, val, reviver, rec, 0)
 }
 
 // jsonReviver is a reviver as JSON.parse calls it: context says it is
@@ -459,18 +467,14 @@ func (r *Runtime) seesThirdArg(fn Value) bool {
 }
 
 // reviveJSONAt is reviveJSON with the depth it has reached, which is bounded
-// for the same reason the parser's is (jsonLevelsPerNest), and with k, the
-// atom of key.
-func (r *Runtime) reviveJSONAt(holder Object, k Atom, key Value, reviver *jsonReviver, rec *jsonRecord, depth int) (Value, error) {
+// for the same reason the parser's is (jsonLevelsPerNest), and with val, what holder
+// has at key.
+func (r *Runtime) reviveJSONAt(holder Object, key, val Value, reviver *jsonReviver, rec *jsonRecord, depth int) (Value, error) {
 	if depth%jsonLevelsPerNest == 0 {
 		if err := r.nest(); err != nil {
 			return Undefined, err
 		}
 		defer r.unnest()
-	}
-	val, err := r.getProp(holder, k, Obj(holder))
-	if err != nil {
-		return Undefined, err
 	}
 	var context Object
 	if reviver.context {
@@ -498,7 +502,11 @@ func (r *Runtime) reviveJSONAt(holder Object, k Atom, key Value, reviver *jsonRe
 					child = rec.elements[i]
 				}
 				ik := r.indexKey(i)
-				el, err := r.reviveJSONAt(o, ik, Str(r.keyText(ik)), reviver, child, depth+1)
+				el, err := r.getProp(o, ik, val)
+				if err != nil {
+					return Undefined, err
+				}
+				el, err = r.reviveJSONAt(o, Str(r.keyText(ik)), el, reviver, child, depth+1)
 				if err != nil {
 					return Undefined, err
 				}
@@ -510,9 +518,14 @@ func (r *Runtime) reviveJSONAt(holder Object, k Atom, key Value, reviver *jsonRe
 			// The keys are settled before the walk starts, so a property the
 			// reviver deletes is still visited -- and then read through the
 			// prototype chain, which is what Get does.
+			// Of a layout that objects share, slots has their places in it: while o
+			// is of it still, a value is read and put back there.
 			var keys []Atom
+			var s *shape
+			var slots []int32
 			if c := r.shapeKeys(o); c != nil {
 				keys = c.atoms
+				s, slots = r.objShape(o), c.slots
 			} else if c := r.reviveRecordKeys(o); c != nil {
 				keys = c.atoms
 			} else {
@@ -545,15 +558,33 @@ func (r *Runtime) reviveJSONAt(holder Object, k Atom, key Value, reviver *jsonRe
 			for _, pk := range keys {
 				r.heap.PinAtom(uint32(pk))
 			}
-			for _, pk := range keys {
+			for j, pk := range keys {
 				var child *jsonRecord
 				if rec != nil {
 					child = rec.entries[pk]
 				}
-				el, err := r.reviveJSONAt(o, pk, Str(r.keyText(pk)), reviver, child, depth+1)
+				var el Value
+				var err error
+				at := -1
+				if s != nil && s.keys[slots[j]].flags == propDefault && r.objShape(o) == s {
+					at = int(slots[j])
+					el = r.objValAt(o, at)
+				} else if el, err = r.getProp(o, pk, val); err != nil {
+					r.heap.CloseHandleScope(sc)
+					return Undefined, err
+				}
+				el, err = r.reviveJSONAt(o, Str(r.keyText(pk)), el, reviver, child, depth+1)
 				if err != nil {
 					r.heap.CloseHandleScope(sc)
 					return Undefined, err
+				}
+				if at >= 0 && !el.IsUndefined() && r.objShape(o) == s {
+					// To define a property that has every attribute as one that has
+					// changes its value alone (reviveWrite).
+					if r.objValAt(o, at) != el {
+						r.storeProp(o, int32(at), el)
+					}
+					continue
 				}
 				if err := r.reviveWrite(o, pk, el); err != nil {
 					r.heap.CloseHandleScope(sc)
@@ -590,6 +621,16 @@ func (r *Runtime) reviveWrite(o Object, key Atom, v Value) error {
 	// What is there already, as the parse left it, takes the value in place:
 	// to define a property that has every attribute as one with every
 	// attribute changes nothing else, whatever kind of data property it is.
+	// An array's dense element has every attribute: one that is frozen, sealed or
+	// given others has left for the table.
+	if key.IsIndex() && r.objClass(o) == ClassArray {
+		if els := r.objElems(o); uint(key.Index()) < uint(len(els)) && !isHole(els[key.Index()]) {
+			if els[key.Index()] != v {
+				r.objSetElem(o, key.Index(), v)
+			}
+			return nil
+		}
+	}
 	if r.objClass(o) == ClassObject && !key.IsIndex() {
 		if i := r.objFindOwn(o, key); i >= 0 && r.objShape(o).keys[i].flags == propDefault {
 			r.objWritten(o, i, v)

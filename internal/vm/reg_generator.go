@@ -803,14 +803,17 @@ func (r *Runtime) regSettled(v Value) (Value, bool) {
 		return v, true
 	}
 	o := v.Object()
-	if r.objClass(o) != ClassPromise || r.objProto(o) != r.proto.promise || r.objGetOwn(o, atomConstructor).ok() {
+	h, p := r.head(o), r.proto.promise
+	if headClass(h) != ClassPromise || r.headProto(h, r.headShape(h)) != p || r.refs.PropsLen(h) != 0 && r.objGetOwn(o, atomConstructor).ok() {
 		return Undefined, false
 	}
-	if p := r.objGetOwn(r.objProto(o), atomConstructor); !p.ok() || p.flags()&(propAccessor|propPrivate) != 0 ||
-		!p.value().IsObject() || p.value().Object() != r.promiseCtor {
+	ph := r.head(p)
+	ps := r.headShape(ph)
+	if i := ps.find(int(r.refs.PropsLen(ph)), atomConstructor); i < 0 || ps.keys[i].flags&(propAccessor|propPrivate) != 0 ||
+		r.headVal(ph, i) != Obj(r.promiseCtor) {
 		return Undefined, false
 	}
-	if d, ok := r.objData(o).(*promiseData); ok && d.state == promiseFulfilled {
+	if d, ok := r.refs.Payload(h).(*promiseData); ok && d.state == promiseFulfilled {
 		return d.value, true
 	}
 	return Undefined, false

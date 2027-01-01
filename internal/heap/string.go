@@ -78,15 +78,24 @@ func (h *Heap) AllocFlatUTF8Bytes(byteLen int, utf16Len uint32, flags uint16) (R
 		return h.ImmortalRefs().EmptyString, nil, nil
 	}
 	sz := alignUp64(uint64(FlatUTF8DataOffset)+uint64(byteLen), 8)
-	h.alignLong(sz, KindFlatUTF8String)
-	ref, err := h.allocDynamicNoZero(sz, KindFlatUTF8String)
-	if err != nil {
-		return RefNull, nil, err
+	var ref Ref
+	if sz < longAligned && uintptr(sz) <= h.limit-h.cursor {
+		// As AllocFlatASCIIBytes'.
+		ref = h.cage.refOf(h.cursor)
+		h.cursor += uintptr(sz)
+		*(*uint64)(h.cage.ptrAt(ref)) = youngWord(KindFlatUTF8String, flags&^StrFlagASCII, 0)
+	} else {
+		h.alignLong(sz, KindFlatUTF8String)
+		var err error
+		if ref, err = h.allocDynamicNoZero(sz, KindFlatUTF8String); err != nil {
+			return RefNull, nil, err
+		}
+		sh := h.Header(ref)
+		sh.Aux16 = flags &^ StrFlagASCII
+		sh.Aux32 = 0
 	}
 	ptr := h.cage.ptrAt(ref)
 	sh := (*StringHeader)(ptr)
-	sh.Aux16 = flags &^ StrFlagASCII
-	sh.Aux32 = 0
 	sh.Length = utf16Len
 	sh.ByteLen = uint32(byteLen)
 	*(*Ref)(unsafe.Add(ptr, StringHdrSize)) = RefNull // units16

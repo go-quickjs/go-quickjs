@@ -135,12 +135,18 @@ func (p *jsonParser) parseStringASCII() (string, bool, error) {
 		return "", false, p.rt.throwSyntaxError(
 			"a control character is not allowed in a JSON string at position %d", i)
 	}
-	return p.parseEscaped(start, i, ascii)
+	if p.watched {
+		return parseEscaped[[1]byte](p, start, i, ascii)
+	}
+	return parseEscaped[[0]byte](p, start, i, ascii)
 }
 
 // parseEscaped builds the string from start, whose first escape is at i, and
-// says if it is all ASCII, as the text before i is if ascii says so.
-func (p *jsonParser) parseEscaped(start, i int, ascii bool) (string, bool, error) {
+// says if it is all ASCII, as the text before i is if ascii says so. In a long
+// text, whose W is a byte, it asks for the host's stop on the way: its code for
+// the others, whose W is of no size, has nothing of that.
+func parseEscaped[W [0]byte | [1]byte](p *jsonParser, start, i int, ascii bool) (string, bool, error) {
+	var w W
 	buf := append(p.esc[:0], p.src[start:i]...)
 	p.pos = i
 	for {
@@ -155,6 +161,11 @@ func (p *jsonParser) parseEscaped(start, i int, ascii bool) (string, bool, error
 			return p.keepText(buf), ascii, nil
 		case c == '\\':
 			p.pos++
+			if len(w) != 0 && p.pos >= p.ask {
+				if err := p.asked(); err != nil {
+					return "", false, err
+				}
+			}
 			if p.pos >= len(p.src) {
 				return "", false, p.rt.throwSyntaxError("unterminated escape in JSON")
 			}

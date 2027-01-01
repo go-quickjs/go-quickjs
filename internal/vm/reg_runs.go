@@ -588,8 +588,8 @@ func (r *Runtime) regLit(f *frame, c *regCode, k *regKept, regs *[1 << 16]Value)
 // the literal; a literal's RegExp is given back where the call keeps
 // nothing of it and runs nothing of the script's (regexpLiteralDone):
 // exec or test, the realm's own, given a primitive, of the literal's
-// RegExp (RMarkLitRecv); replace, split or match searching with it
-// directly (regexpArgCall). A call of the realm's exec or replace whose
+// RegExp (RMarkLitRecv); replace, replaceAll, split, match or search
+// searching with it directly (regexpArgCall). A call of the realm's exec or replace whose
 // value nothing reads but its truth (RMarkDead) tells the function so, as
 // deadExec's node does (regDeadCall); one of exec whose value goes to a
 // local that keeps it only as execReuseOf says (RMarkReuse) has its array
