@@ -423,7 +423,7 @@ func regPrepend[_ any](r *Runtime, w bytecode.RInstr, regs *[1 << 16]Value) erro
 }
 
 // regCharCodeAt is char_code_at, a case of runReg's: s.charCodeAt(i) of a
-// string, its method the built-in read from the cache primProp fills and its
+// string, its method the built-in read from the cache primData fills and its
 // argument a number, read here without the method's read on the slow path,
 // the call's site and the built-in's conversions; anything else is
 // regCharCodeAtSlow's. The case keeps nothing of the instruction across the

@@ -145,6 +145,20 @@ var waitShapes = []struct{ src, want string }{
 	{"Object.defineProperty({}, 'a', { get: see.bind() }).a", "open"},
 	{"({ get a() { return { get b() { see() } }.b } }).a", "open"},
 	{"({ get a() { throw 1 }, get b() { try { this.a } catch { see() } } }).b; see()", "open open"},
+	{"({ get a() { see(); return () => see() } }).a(); see()", "open open open"},
+	{"(function (o, i) { o.charCodeAt(i) })({ get charCodeAt() { see(); return () => see() } }, 0); see()", "open held open"},
+	{"class A { get a() { see() } } class B extends A {} class C extends B {} new (class extends C {})().a; see()", "open open"},
+	{"Object.setPrototypeOf({ get a() { see() } }, null).a; see()", "open open"},
+	{"({ get length() { see() } }).length; (function () { Object.defineProperty(arguments, 'length', { get: see }); arguments.length })(); see()", "open open open"},
+	{"const { a } = { get a() { see() } }; (({ b }) => 1)({ get b() { see() } }); see()", "open open open"},
+	{"for (let i = 0; i < 40; i++) { const o = { ['k' + i]: 1, get a() { if (i > 37) see() } }; o.a } see()", "open open open"},
+	{"for (let i = 0; i < 40; i++) { const o = { ['k' + i]: 1, get a() { if (i > 37) see(); return () => 1 } }; o.a() } see()", "open open open"},
+	{"for (const v of ['', 1, 1.5, true, Symbol(), 1n]) { const p = Object.getPrototypeOf(v); Object.defineProperty(p, 'aa', { get: see, configurable: true }); v.aa; delete p.aa } see()", "open open open open open open open"},
+	{"Object.defineProperty(Object.prototype, 'aa', { get() { see(); return () => 1 }, configurable: true }); ''.aa; (1).aa(); delete Object.prototype.aa; see()", "open open open"},
+	{"new (class extends Uint8Array { get a() { see() } })(1).a; see()", "open open"},
+	{"Object.defineProperty([], 'a', { get: see }).a; Object.defineProperty(() => 1, 'name', { get: see }).name; see()", "open open open"},
+	{"(function () { Object.defineProperty(arguments, 'a', { get: see }).a })(1); see()", "open open"},
+	{"Object.defineProperty(globalThis, 'aa', { get() { see(); return 1 }, configurable: true }); aa; typeof aa; delete globalThis.aa; see()", "open open open"},
 	{"[1].forEach(see)", "open"},
 	{"[1].forEach(see.bind())", "open"},
 	{"[1].forEach(function () { arguments[0] = 1; see() }, {})", "open"},
@@ -186,6 +200,10 @@ var waitShapes = []struct{ src, want string }{
 	{"Reflect.get({ get a() { see() } }, 'a'); see()", "held open"},
 	{"({ ...{ get a() { see() } } }); see()", "held open"},
 	{"let p = new Proxy({ get a() { see() } }, { get: Reflect.get }); p.a; see()", "held open"},
+	{"let o = { get a() { see() }, set a(x) {} }; o.a++; o.a += 1; o.a; see()", "held held open open"},
+	{"class A { get a() { see() } get #b() { see() } b() { this.#b } } new A().b(); new (class extends A { f() { super.a } })().f(); see()", "held held open"},
+	{"Object.create(new Proxy({ get a() { see() } }, {})).a; see()", "held open"},
+	{"({ get a() { see() } })['a']; let k = 'a'; ({ get a() { see() } })[k]; see()", "held held open"},
 	{"let g = (function* () { see() })(); ({ valueOf: () => g.next().done }) + 1; see()", "held open"},
 	{"let g = (function* () { see() })(); [1].map(g.next.bind(g)); see()", "held open"},
 	{"let g = (function* () { see() })(); g.return(); see()", "open"},
@@ -273,14 +291,6 @@ func TestWhatWaitsBelow(t *testing.T) {
 						continue
 					}
 					judged++
-					// Each run's class has a prototype of its own. From the second such class
-					// that is made of one template on, an object keeps its prototype itself
-					// (ctorRoot, newPolyObject): in the third run, since a Program keeps its
-					// templates from the second on. A site has no cache of what is up such an
-					// object's chain, and a getter that getProp finds is held.
-					if i > 1 && strings.Contains(c.src, "class A { get a()") {
-						continue
-					}
 					if got := strings.Join(w.found, " "); got != c.want {
 						t.Fatalf("run %d: %s, want %s", i, got, c.want)
 					}

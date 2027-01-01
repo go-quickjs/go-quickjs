@@ -56,12 +56,15 @@ func (r *Runtime) getGlobalAt(f *frame, cl *closure, at, siteAt uint32) (Value, 
 			return Undefined, r.throwReferenceError("%s is not defined", r.atoms.name(name))
 		}
 	}
-	v, err := r.getProp(env, name, r.globalReceiver(env))
+	v, err := r.siteProp(env, name, r.globalReceiver(env))
 	if err != nil {
 		return Undefined, err
 	}
-	if v.IsUndefined() && !r.chainHasProxy(env) && !r.hasProp(env, name) {
-		return Undefined, r.throwReferenceError("%s is not defined", r.atoms.name(name))
+	if v.IsUndefined() {
+		env = cl.scope() // asked again: nothing is held over a getter that may wait
+		if !r.chainHasProxy(env) && !r.hasProp(env, name) {
+			return Undefined, r.throwReferenceError("%s is not defined", r.atoms.name(name))
+		}
 	}
 	return v, nil
 }

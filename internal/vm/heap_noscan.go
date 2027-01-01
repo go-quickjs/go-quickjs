@@ -257,10 +257,27 @@ var holdsNothing = map[string]bool{
 	".wrapGoFunc.func1":                             true,
 
 	// A get: the object is in a register of its site's, and the getter is a property's.
-	"/internal/vm.rsGetProp":             true,
-	"/internal/vm.(*Runtime).regGetProp": true,
-	"/internal/vm.(*Runtime).cachedGet":  true,
-	"/internal/vm.(*Runtime).siteGetter": true,
+	"/internal/vm.rsGetProp":                    true,
+	"/internal/vm.rsGetMethod":                  true,
+	"/internal/vm.rsGetLength":                  true,
+	"/internal/vm.rsArgsLen":                    true,
+	"/internal/vm.rsGetMethodW":                 true,
+	"/internal/vm.rsGetMethodWPrim":             true,
+	"/internal/vm.rhCharCodeAt":                 true,
+	"/internal/vm.rsGetGlobal":                  true, // of the closure's scope
+	"/internal/vm.rhGetGlobalOpt":               true,
+	"/internal/vm.nativeBLProp":                 true, // baseline code has every value in the frame's window
+	"/internal/vm.(*Runtime).regGetProp":        true,
+	"/internal/vm.(*Runtime).regGetMethod":      true,
+	"/internal/vm.(*Runtime).regCharCodeAt":     true,
+	"/internal/vm.(*Runtime).regCharCodeAtSlow": true,
+	"/internal/vm.(*Runtime).regGetGlobal":      true,
+	"/internal/vm.(*Runtime).regGlobalOpt":      true,
+	"/internal/vm.(*Runtime).getGlobalAt":       true,
+	"/internal/vm.(*Runtime).cachedGet":         true,
+	"/internal/vm.(*Runtime).siteGetter":        true,
+	"/internal/vm.(*Runtime).siteValueProp":     true,
+	"/internal/vm.(*Runtime).siteProp":          true,
 
 	// A step of a loop over a generator: the cursor is in a register of its loop's.
 	"/internal/vm.rhIterNext":             true,

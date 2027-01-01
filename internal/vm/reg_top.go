@@ -255,7 +255,7 @@ func (r *Runtime) regGlobalOpt(f *frame, name Atom) (Value, error) {
 			return Undefined, err
 		}
 	}
-	return r.getProp(env, name, r.globalReceiver(env))
+	return r.siteProp(env, name, r.globalReceiver(env))
 }
 
 // regCheckGlobalRef is check_global_ref: whether the global name resolves,

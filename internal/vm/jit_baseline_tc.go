@@ -357,6 +357,7 @@ func init() {
 	blLayout.BLCompareFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLCompareFn)))
 	nativeBLPropFn = blCalled(nativeBLProp)
 	blLayout.BLPropFn = uint64(*(*uintptr)(unsafe.Pointer(&nativeBLPropFn)))
+	listHoldsNothing(nativeBLPropFn) // as nativeBLProp
 	blRoutinesUse()
 }
 

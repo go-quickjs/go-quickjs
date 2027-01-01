@@ -325,6 +325,7 @@ func (r *Runtime) getExoticIndex(o Object, idx uint32) (Value, bool, error) {
 // getValueProp reads a property from any value, boxing a primitive so that
 // "abc".length and (5).toFixed work without materializing a wrapper object.
 func (r *Runtime) getValueProp(v Value, key Atom) (Value, error) {
+	var p Object
 	switch v.Kind() {
 	case KindObject:
 		return r.getProp(v.Object(), key, v)
@@ -343,20 +344,25 @@ func (r *Runtime) getValueProp(v Value, key Atom) (Value, error) {
 			}
 			return r.stringPast(v, key)
 		}
-		return r.primProp(r.proto.str, key, v)
+		p = r.proto.str
 
 	case KindNumber:
-		return r.primProp(r.proto.number, key, v)
+		p = r.proto.number
 	case KindBool:
-		return r.primProp(r.proto.boolean, key, v)
+		p = r.proto.boolean
 	case KindSymbol:
 		return r.getProp(r.proto.symbol, key, v)
 	case KindBigInt:
 		return r.getProp(r.proto.bigint, key, v)
+	default:
+		// null and undefined have no properties at all.
+		return Undefined, r.throwTypeError("cannot read property %q of %s",
+			r.atoms.name(key), v.Kind())
 	}
-	// null and undefined have no properties at all.
-	return Undefined, r.throwTypeError("cannot read property %q of %s",
-		r.atoms.name(key), v.Kind())
+	if d, ok := r.primData(p, key, v); ok {
+		return d, nil
+	}
+	return r.getProp(p, key, v)
 }
 
 // stringPast is v[key], v a string and key an index at or past its end:
@@ -382,17 +388,19 @@ type primEntry struct {
 	shape *shape
 }
 
-// primProp reads a property of a primitive from its prototype, p -- what
-// `s.slice` and `n.toFixed` read. A method is read again and again from the
-// same few prototypes, whose tables are large, so where one was found is
-// remembered, by key, for as long as the prototype keeps the shape it had:
-// a built-in prototype's shape is its own, replaced at every change to its
-// layout, so a property added, deleted or made an accessor is noticed. Only
-// a data property of p itself is remembered; anything else is looked up.
-func (r *Runtime) primProp(p Object, key Atom, v Value) (Value, error) {
+// primData is a data property of the primitive v that is its prototype's, p --
+// what `s.slice` and `n.toFixed` read -- or undefined for one known to be nowhere
+// on the chain; it reports false where the property is to be looked up. A method
+// is read again and again from the same few prototypes, whose tables are large,
+// so where one was found is remembered, by key, for as long as the prototype
+// keeps the shape it had: a built-in prototype's shape is its own, replaced at
+// every change to its layout, so a property added, deleted or made an accessor is
+// noticed. Only a data property of p itself is remembered; anything else is
+// looked up.
+func (r *Runtime) primData(p Object, key Atom, v Value) (Value, bool) {
 	if t := r.primAbsent; t != nil {
 		if a := &t[key&63]; a.key == key && a.proto == p && a.cell != nil && a.cell.valid {
-			return Undefined, nil
+			return Undefined, true
 		}
 	}
 	e := &r.primProps[key&63]
@@ -405,18 +413,18 @@ func (r *Runtime) primProp(p Object, key Atom, v Value) (Value, error) {
 				panic("primitive property cache disagrees with lookup for " + r.atoms.name(key))
 			}
 		}
-		return r.headVal(h, e.idx), nil
+		return r.headVal(h, e.idx), true
 	}
 	if s != nil && s.unique && !s.loose && !r.shapes.building && !key.IsIndex() && key != atomLength {
 		if i := s.find(int(r.refs.PropsLen(h)), key); i >= 0 && s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
 			*e = primEntry{key: key, idx: i, proto: p, shape: remember(s)}
-			return r.headVal(h, i), nil
+			return r.headVal(h, i), true
 		}
 		if r.primAbsentOn(p, key) {
-			return Undefined, nil
+			return Undefined, true
 		}
 	}
-	return r.getProp(p, key, v)
+	return Undefined, false
 }
 
 // primAbsentEntry is a key found nowhere on proto's chain, as long as the

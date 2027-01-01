@@ -58,10 +58,26 @@ var openCallers = map[string]string{
 	"nativeJITCall":           "a handler called for the native ones",
 
 	// A get by its site.
-	"rsGetProp":          "the object is in the caller's register",
-	"Runtime.regGetProp": "the object is in the caller's register",
-	"Runtime.cachedGet":  "the object is in the caller's register, and the getter a property's",
-	"Runtime.siteGetter": "the getter is a property's, and then its frame's",
+	"rsGetProp":                 "the object is in the caller's register",
+	"rsGetMethod":               "the object is in the caller's register",
+	"rsGetLength":               "the object is in the caller's register",
+	"rsArgsLen":                 "the object is in the caller's register",
+	"rsGetMethodW":              "the object is in the caller's register, which no script but the caller's own writes",
+	"rsGetMethodWPrim":          "the object is in the caller's register",
+	"rhCharCodeAt":              "the object is in the caller's register",
+	"Runtime.regGetProp":        "the object is in the caller's register",
+	"Runtime.regGetMethod":      "the object is in the caller's register",
+	"Runtime.regCharCodeAt":     "the object is in the caller's register",
+	"Runtime.regCharCodeAtSlow": "the object is in the caller's register",
+	"Runtime.cachedGet":         "the object is in the caller's register, and the getter a property's",
+	"Runtime.siteGetter":        "the getter is a property's, and then its frame's",
+	"Runtime.siteValueProp":     "what is read is in the caller's register",
+	"Runtime.siteProp":          "the same, or the global object, and the getter is its frame's",
+	"rsGetGlobal":               "the scope is the frame's closure's",
+	"rhGetGlobalOpt":            "the scope is the frame's closure's",
+	"Runtime.regGetGlobal":      "the scope is the frame's closure's",
+	"Runtime.regGlobalOpt":      "the scope is the frame's closure's",
+	"Runtime.getGlobalAt":       "the scope is the frame's closure's",
 
 	// A step of a loop over a generator.
 	"rhIterNext":          "the cursor is in the caller's register",
@@ -182,6 +198,9 @@ func TestRunRegCallersHoldNothing(t *testing.T) {
 		for _, caller := range slices.Sorted(maps.Keys(callers[callee])) {
 			if _, ok := found[caller]; ok || belowClosers[caller] != "" {
 				continue
+			}
+			if caller == "regColdInit" {
+				continue // it writes the handlers' table, and calls none of them
 			}
 			found[caller] = callee
 			// An entry, or a built-in, which asks what was said to it: whoever calls it

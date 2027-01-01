@@ -976,7 +976,7 @@ type Realm struct {
 	// legacyCallerAccessors.
 	callerAccessors [2]Object
 	// primAbsent remembers the keys found nowhere on a primitive's
-	// prototype chain, with the chain's cell; see primProp. Made when
+	// prototype chain, with the chain's cell; see primData. Made when
 	// first needed.
 	primAbsent *[64]primAbsentEntry
 	// Original own slots, checked against the current property layouts.
@@ -1017,7 +1017,7 @@ type Realm struct {
 // JIT and would add padding as the last.
 type realmLast struct {
 	// primProps remembers where methods of primitives were found on their
-	// prototypes; see primProp. Being kilobytes long, after what native
+	// prototypes; see primData. Being kilobytes long, after what native
 	// code reads often.
 	primProps [64]primEntry
 	// mapWalks is what a loop over a Map, or its iterator, and over a Set

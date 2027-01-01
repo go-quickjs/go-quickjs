@@ -2008,15 +2008,6 @@ func (r *Runtime) cachedGet(c *propCache, o Object, key Atom) (Value, bool, erro
 		return v, true, err
 	}
 	r.fillPropCache(c, o, key, true)
-	if c.getter && r.below == belowOpen && c.shape == r.objShape(o) {
-		// The getter found, whose first call may be the one that waits.
-		if h := r.cacheHeld(c, o); h != 0 {
-			if g, _, ok := r.accessorOf(r.holderVal(h, c.idx)); ok && g != 0 {
-				v, err := r.siteGetter(g, o)
-				return v, true, err
-			}
-		}
-	}
 	return Undefined, false, nil
 }
 
@@ -2027,6 +2018,87 @@ func (r *Runtime) siteGetter(g, o Object) (Value, error) {
 		return r.callOpen(Obj(g), Obj(o), nil)
 	}
 	return r.callDirect(Obj(g), Obj(o), nil)
+}
+
+// siteValueProp is getValueProp for a site that reads v by the name key, which
+// has v in a register and nothing else at hand: a getter it calls finds the levels
+// below open where they are.
+func (r *Runtime) siteValueProp(v Value, key Atom) (Value, error) {
+	if v.IsObject() {
+		return r.siteProp(v.Object(), key, v)
+	}
+	var p Object
+	switch v.Kind() {
+	case KindString:
+		if key != atomLength && !key.IsIndex() {
+			p = r.proto.str
+		}
+	case KindNumber:
+		p = r.proto.number
+	case KindBool:
+		p = r.proto.boolean
+	case KindSymbol:
+		return r.siteProp(r.proto.symbol, key, v)
+	case KindBigInt:
+		return r.siteProp(r.proto.bigint, key, v)
+	}
+	if p == 0 {
+		return r.getValueProp(v, key)
+	}
+	if d, ok := r.primData(p, key, v); ok {
+		return d, nil
+	}
+	return r.siteProp(p, key, v)
+}
+
+// siteProp is getProp for such a site, or for one that reads a global by its name:
+// getPropFrom's walk, which has nothing at hand once it has found a getter. What a
+// proxy or a module's namespace answers is getProp's.
+func (r *Runtime) siteProp(obj Object, key Atom, receiver Value) (Value, error) {
+	if r.below != belowOpen || key.IsIndex() {
+		return r.getProp(obj, key, receiver)
+	}
+	tabled := uint64(classesOfTables) // as in getProp
+	if key <= atomPrototype || key == atomCaller {
+		tabled = classesOfTablesAlone
+	}
+	for o := obj; o != 0; {
+		h := r.head(o)
+		if c := headClass(h); tabled>>(c&63)&1 == 0 {
+			if c == ClassProxy || c == ClassModuleNamespace {
+				return r.getProp(o, key, receiver)
+			}
+			if v, ok, err := r.getExoticNamed(o, key, receiver); ok || err != nil {
+				return v, err
+			}
+		}
+		s := r.headShape(h) // past the call above, which may have given o another
+		i, n := int32(-1), int(r.refs.PropsLen(h))
+		if s != nil && s.index == nil {
+			for j, k := range s.keys[:n] { // find's scan, in place as in getProp
+				if k.key == key && k.flags&propDeleted == 0 {
+					i = int32(j)
+					break
+				}
+			}
+		} else {
+			i = s.find(n, key)
+		}
+		if i < 0 || s.keys[i].flags&propPrivate != 0 {
+			o = r.headProto(h, s)
+			continue
+		}
+		v := r.headVal(h, i)
+		if s.keys[i].flags&propAccessor == 0 {
+			return v, nil
+		}
+		g, _, ok := r.accessorOf(v)
+		if !ok || g == 0 {
+			return Undefined, nil
+		}
+		return r.callOpen(Obj(g), receiver, nil)
+	}
+	return Undefined, nil
 }
 
 func (r *Runtime) cacheOwn(c *propCache, o Object) (Value, bool) {

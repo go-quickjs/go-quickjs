@@ -205,8 +205,9 @@ func (w *openWait) same(src string, warm int, bodies ...string) {
 }
 
 // openWaits are ways to the host's function, each as a function of i: those said to hold
-// nothing and, closed, some that are not, whose collection is the function's own. What a script gave is out of its own variables as the function waits, so
-// that what is there after the wait is what the engine's own functions have.
+// nothing and, closed, some that are not, whose collection is the function's own. What a
+// script gave is out of its own variables as the function waits, so that what is there
+// after the wait is what the engine's own functions have.
 var openWaits = []struct {
 	name, src string
 	closed    bool
@@ -218,7 +219,15 @@ var openWaits = []struct {
 	{name: "a constructor", src: `class C { constructor(x) { this.x = { v: x }; x = 0; collect(); this.y = 'y' } } let c = new C('c' + i); return c.x.v + c.y`},
 	{name: "a constructor, its object unread", src: `function F(x) { collect(); return x } return new F({ v: 'f' + i })`},
 	{name: "a getter", src: `return ({ get a() { collect(); return this.b }, b: { v: 'b' + i } }).a`},
-	{name: "a prototype's getter", src: `class C { get a() { collect(); return this.b } constructor() { this.b = { v: 'b' + i } } } return new C().a`, closed: true},
+	{name: "a prototype's getter", src: `class C { get a() { collect(); return this.b } constructor() { this.b = { v: 'b' + i } } } return new C().a`},
+	{name: "a getter far up", src: `class C { get a() { collect(); return this.b } } class D extends C {} class E extends D {} class F extends E { b = { v: 'b' + i } } return new F().a`},
+	{name: "a primitive's getter", src: `let s = ''; for (let x of ['s' + i, i, i > 0, Symbol('y' + i), BigInt(i)]) { let p = Object.getPrototypeOf(x); Object.defineProperty(p, 'aa', { get() { 'use strict'; let y = { v: this.toString() }; SWEEP; collect(); return y }, configurable: true }); s += x.aa.v; delete p.aa } return s`},
+	{name: "a length's getter", src: `return ({ get length() { collect(); return this.b }, b: { v: 'b' + i } }).length`},
+	{name: "a global's getter", src: `Object.defineProperty(globalThis, 'aa', { get() { let y = { v: 'y' + i }; SWEEP; collect(); return y }, configurable: true }); let t = typeof aa + aa.v; delete globalThis.aa; return t`},
+	{name: "a getter, bound, of a method", src: `let z = { v: 'o' + i }; Object.defineProperty(z, 'm', { get: bound(() => { z = 0; SWEEP; collect(); return function () { return this.v } }) }); return z.m()`},
+	{name: "a getter, bound, of charCodeAt", src: `let z = { v: 'o' + i }, j = 0; Object.defineProperty(z, 'charCodeAt', { get: bound(() => { z = 0; SWEEP; collect(); return function () { return this.v } }) }); return z.charCodeAt(j)`},
+	{name: "a getter that writes the argument, of a method", src: `return (function (z) { let args = arguments; Object.defineProperty(z, 'm', { get: bound(() => { args[0] = 0; SWEEP; collect(); return function () { return this.v } }) }); return z.m() })({ v: 'o' + i })`},
+	{name: "a getter that writes the argument, of charCodeAt", src: `return (function (z) { let args = arguments, j = 0; Object.defineProperty(z, 'charCodeAt', { get: bound(() => { args[0] = 0; SWEEP; collect(); return function () { return this.v } }) }); return z.charCodeAt(j) })({ v: 'o' + i })`},
 	{name: "forEach", src: `let out = ''; pair(i).forEach(function (x, j, a) { out += x.v; x = a[j] = 0; collect(); out += a.length + this.v }, { v: 't' + i }); return out`},
 	{name: "forEach, bound", src: `let out = ''; pair(i).forEach(bound((x, j, a) => { out += x.v; x = a[j] = 0; collect(); out += a.length })); return out`},
 	{name: "forEach, a string", src: `let out = ''; Array.prototype.forEach.call('ab' + i, (x, j, s) => { out += x; x = s = 0; collect() }); return out`},
@@ -238,6 +247,92 @@ var openWaits = []struct {
 	{name: "Promise, rejected by a throw", src: `let o = {}; new Promise((f, g) => { f = g = 0; collect(); throw { v: 'e' + i } }).catch((e) => { o.v = e.v }); return o`},
 	{name: "then", src: `let o = {}; Promise.resolve({ v: 'a' + i }).then((x) => { let v = x.v; x = 0; collect(); return { v } }).then((x) => { o.v = x.v }); return o`, closed: true},
 	{name: "await", src: `let o = {}; (async (x) => { await 0; collect(); o.v = x.v + (await { v: 'b' + i }).v })({ v: 'a' + i }); return o`, closed: true},
+}
+
+// A read by a name has the answer that Reflect.get has, whose walk is another, where the
+// levels below are open and where they are not.
+func TestReadByNameAsReflectGet(t *testing.T) {
+	t.Parallel()
+	const src = `(function (log) {
+		'use strict';
+		for (const k of ['aa', 'NaN', 'name', 'length']) Object.defineProperty(Object.prototype, k, { get() { return [k, this] }, configurable: true });
+		class C { #a = 1; aa = 2; static name() {} static s = (o) => #a in o }
+		class D extends C { get bb() { return this } }
+		function F() {} function G() {} function H(a, b) {}
+		delete G.name; delete G.length;
+		const put = (o, value) => Object.defineProperty(o, 'aa', { value });
+		const own = [
+			{}, Object.create(null), [1, 2], put([1], 3), new String('abc'), F, G, H, C, D, (x) => x, F.bind(), new C, new D,
+			new Uint8Array(3), put(new Float64Array(2), 4), new Map([[1, 2]]), /a/g, new Date(0), new Error('e'),
+			(function () { return arguments })(1, 2), sloppy(1, 2), new Proxy({ aa: 5 }, {}), new Proxy([1], { get: (o, k) => k }),
+			Object.defineProperty({}, 'aa', { set() {} }), Object.create({ aa: 6 }), parseFloat, Math, globalThis,
+		];
+		const all = [...own, ...own.map((o) => Object.create(o)), ...own.map((o) => Object.create(Object.create(Object.create(o))))];
+		const same = (a, b) => Object.is(a, b) || Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+		const answer = (f, o, k, p) => { try { return f(o, k, p) } catch (e) { return String(e) } }; // no spread: it is an apply
+		let n = 0;
+		for (const k of ['aa', 'bb', 'NaN', 'Infinity', 'name', 'length', 'prototype', 'caller', 'constructor', 'byteLength', 'size', 'description', 'toString', 'zz']) {
+			// One site for all, and one for each.
+			const made = () => new Function('o', 'return o.' + k), one = made();
+			all.forEach((o, i) => {
+				const want = answer(Reflect.get, o, k, o);
+				for (const f of [one, made(), made()]) for (let j = 0; j < 2; j++, n++) {
+					const got = answer(f, o);
+					if (!same(got, want)) log(k + ' of object ' + i % own.length + ', ' + (i / own.length | 0) + ' above it: ' + String(got) + ', not ' + String(want));
+				}
+			});
+			for (const p of ['', 'abc', 1, 1.5, true, Symbol('s'), 2n]) {
+				const want = answer(Reflect.get, Object(p), k, p);
+				for (const f of [one, made()]) for (let j = 0; j < 2; j++, n++) {
+					const got = answer(f, p);
+					if (!same(got, want)) log(k + ' of ' + String(p) + ': ' + String(got) + ', not ' + String(want));
+				}
+			}
+		}
+		return n;
+	})`
+	for _, native := range []testSwitch{switchOn, switchOff} {
+		r := newTestRuntime(t, Config{test: &testConfig{native: native}})
+		r.SetEvaluator(captureEvaluator)
+		r.defMethod(r.global, "log", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
+			t.Error(r.strGo(args[0].String()))
+			return Undefined, nil
+		})
+		for name, src := range map[string]string{
+			"open":   "function sloppy() { return arguments } String((" + src + ")(log))",
+			"closed": "function sloppy() { return arguments } String([log].map(" + src + ")[0])",
+		} {
+			var g EntryGuard
+			r.EnterGuard(true, &g, nil)
+			r.SayEntry(&g)
+			v, err := r.Run(compileForTest(t, src))
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			if got, want := r.strGo(v.String()), fmt.Sprint(14*(3*29*6+7*4)); got != want {
+				t.Errorf("%s: %s reads, want %s", name, got, want)
+			}
+			// What no script reads by these ways: a string's length, which has an
+			// operation of its own, and a name of the engine's.
+			o := r.NewObject()
+			r.objSetOwnRaw(o, atomHostSlot, True, propPrivate)
+			for _, c := range []struct {
+				v   Value
+				key Atom
+			}{{Str(r.NewString("abc")), atomLength}, {Obj(o), atomHostSlot}} {
+				want, _ := r.getValueProp(c.v, c.key)
+				below := r.below
+				r.below = belowOpen
+				got, err := r.siteValueProp(c.v, c.key)
+				r.below = below
+				if err != nil || !got.sameBits(want) {
+					t.Errorf("%s: %s is %s (%v), want %s", name, r.atoms.name(c.key), r.describe(got), err, r.describe(want))
+				}
+			}
+			g.Complete()
+			g.Exit()
+		}
+	}
 }
 
 // While a function of the host's waits for another goroutine, whose script collects, the

@@ -1365,7 +1365,7 @@ func rsGetLength(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 		regs[w.A()] = Int(st.r.strLen(o.String()))
 		return pc + 1
 	}
-	v, err := r.getValueProp(regs[w.B()], atomLength)
+	v, err := r.siteValueProp(regs[w.B()], atomLength)
 	return st.put(regs, w, v, err)
 }
 
@@ -2240,7 +2240,7 @@ func rsApplyArgs(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) 
 func rsArgsLen(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	f := st.at(pc)
 	if a := regs[w.B()]; a.IsObject() {
-		v, err := st.r.getValueProp(a, atomLength)
+		v, err := st.r.siteValueProp(a, atomLength)
 		return st.put(regs, w, v, err)
 	}
 	regs[w.A()] = Int(len(f.args))

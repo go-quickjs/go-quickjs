@@ -1949,7 +1949,7 @@ func (r *Runtime) regGetProp(cl *closure, c *regCode, w bytecode.RInstr, obj Val
 			return v, err
 		}
 	}
-	return r.getValueProp(obj, name)
+	return r.siteValueProp(obj, name)
 }
 
 // regGetMethod is get_prop_this's slow path.
@@ -1975,7 +1975,7 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 		}
 	} else {
 		// A string's or a number's method, from the cache of its
-		// prototype's data properties that primProp fills: s.indexOf,
+		// prototype's data properties that primData fills: s.indexOf,
 		// n.toString.
 		var p Object
 		if obj.IsString() {
@@ -1990,7 +1990,7 @@ func (r *Runtime) regGetMethod(cl *closure, c *regCode, w bytecode.RInstr, obj V
 			return r.objVals(p)[e.idx], nil
 		}
 	}
-	return r.getValueProp(obj, name)
+	return r.siteValueProp(obj, name)
 }
 
 // regSetProp is set_prop's slow path.
