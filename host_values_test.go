@@ -497,3 +497,50 @@ func BenchmarkHost(b *testing.B) {
 		}
 	}
 }
+
+// TestArgumentsAreMadeOnce counts what a call of a Go function from a script makes on Go's
+// heap: of an argument that is a Value as much as of a float64, and its root if what it
+// names is in the engine's heap.
+func TestArgumentsAreMadeOnce(t *testing.T) {
+	// Serial: counts the process's allocations (testing.AllocsPerRun).
+	if checksPointers() {
+		t.Skip("checkptr's instrumentation has variables on the heap")
+	}
+	rt := quickjs.New()
+	defer rt.Close()
+	apitest.Heap(rt).SetChecks(heap.Checks{}) // a collection at every step has work of its own on Go's heap
+	apitest.Heap(rt).SetSteps(heap.StepMode{})
+	const calls = 100
+	// Go's alone: what a call hands over is made there, and the scripts make nothing.
+	made := func(fn any, args string) float64 {
+		if err := rt.Set("f", fn); err != nil {
+			t.Fatal(err)
+		}
+		run := mustEval(t, rt, `((g, o) => n => { for (let i = 0; i < n; i++) g(`+args+`) })(f, {})`)
+		of := func(n int) float64 {
+			return testing.AllocsPerRun(20, func() {
+				if _, err := run.Call(n); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		return math.Round((of(2*calls) - of(calls)) / calls) // the roots' table grows now and then
+	}
+	for _, c := range []struct {
+		name        string
+		fn, numbers any
+		args        string
+		roots       float64
+	}{
+		{"a number", func(quickjs.Value) {}, func(float64) {}, "1", 0},
+		{"an object", func(quickjs.Value) {}, func(float64) {}, "o", 1},
+		{"two numbers", func(a, b quickjs.Value) {}, func(a, b float64) {}, "1, 2", 0},
+		{"an object and two numbers", func(a, b, c quickjs.Value) {}, func(a, b, c float64) {}, "o, 1, 2", 1},
+		{"a number and an object of the rest", func(...quickjs.Value) {}, func(...float64) {}, "1, o", 1},
+	} {
+		want := made(c.numbers, strings.ReplaceAll(c.args, "o", "3")) + c.roots
+		if n := made(c.fn, c.args); n != want {
+			t.Errorf("a call with %s makes %v objects on Go's heap, want %v", c.name, n, want)
+		}
+	}
+}

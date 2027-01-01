@@ -407,6 +407,13 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		restElem = t.In(fixed).Elem()
 	}
 	arity := fixed - firstArg
+	// The parameters' types, which a call would ask for again: nil for a Value's.
+	params, restValues := make([]reflect.Type, arity), restElem == valueType
+	for i := range params {
+		if p := t.In(firstArg + i); p != valueType {
+			params[i] = p
+		}
+	}
 	name := "" // a Go function has no name the engine can see
 
 	native := func(callRT *vm.Runtime, this vm.Value, args []vm.Value, open bool) (vm.Value, error) {
@@ -428,13 +435,16 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 				in = append(in, reflect.ValueOf(host))
 			}
 		}
-		for i := 0; i < arity; i++ {
-			pt := t.In(firstArg + i)
+		for i, pt := range params {
 			var av vm.Value
 			if i < len(args) {
 				av = args[i]
 			} else {
 				av = vm.Undefined
+			}
+			if pt == nil {
+				in = append(in, valueArgument(callRT, of, av))
+				continue
 			}
 			dst := reflect.New(pt).Elem()
 			if err := decodeInto(callRT, of, av, dst); err != nil {
@@ -445,6 +455,10 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 		}
 		if variadic {
 			for i := arity; i < len(args); i++ {
+				if restValues {
+					in = append(in, valueArgument(callRT, of, args[i]))
+					continue
+				}
 				dst := reflect.New(restElem).Elem()
 				if err := decodeInto(callRT, of, args[i], dst); err != nil {
 					return vm.Undefined, callRT.ThrowTypeError(
@@ -489,6 +503,15 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 	}
 
 	return rt.NewHostFunction(name, arity, native), nil
+}
+
+// valueArgument is val for a parameter of type Value, of the scope that has the cell of,
+// if it is a scope's. It is made where reflect takes it from, by one allocation:
+// decodeInto makes it in an interface and copies it into another.
+func valueArgument(rt *vm.Runtime, of *heap.RootCell, val vm.Value) reflect.Value {
+	v := new(Value)
+	*v = wrapOf(rt, of, val)
+	return reflect.ValueOf(v).Elem()
 }
 
 // ---------------------------------------------------------------------------
