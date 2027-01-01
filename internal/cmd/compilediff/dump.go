@@ -501,6 +501,9 @@ func sources(roots []string) ([]source, error) {
 			return nil, err
 		}
 	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no .js file in %s: nothing to compile", strings.Join(roots, ", "))
+	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 	return files, nil
 }

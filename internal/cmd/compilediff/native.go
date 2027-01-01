@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -93,10 +94,17 @@ func compareNative(a, b string, w io.Writer, prep func(*nativeRecord)) (same boo
 			moved++
 		}
 	}
+	if compiles == 0 {
+		return false, errNoCompile
+	}
 	fmt.Fprintf(w, "same code: %d compiles, %d bytes, %d exactly, %d but for addresses, %d but for arm64's length of them, %d with no code\n",
 		compiles, code, exact, addresses, moved, refused)
 	return true, nil
 }
+
+// errNoCompile is what two files with no compile in them compare as: runs without -jit, or
+// that were cut off, have shown nothing of the code.
+var errNoCompile = errors.New("neither file has a compile: nothing was compared")
 
 // anyListed is how many of the compiles that differ native -any lists,
 // the first so many met, or all of them where it is negative (-all).
@@ -135,6 +143,9 @@ func compareNativeAnyOrder(a, b string, w io.Writer, prep func(*nativeRecord)) (
 	y, err := load(b)
 	if err != nil {
 		return false, err
+	}
+	if len(x) == 0 && len(y) == 0 {
+		return false, errNoCompile
 	}
 	var equal, parted, alone int
 	for k, l := range x {

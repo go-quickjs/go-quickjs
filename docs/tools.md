@@ -868,6 +868,10 @@ first difference by file, mode, function and line.
 go run ./internal/cmd/compilediff -base origin/main -mutants 8 /tmp/octane /tmp/test262/test
 ```
 
+It ends with 1 where the output differs, and where a compile panics here,
+though the base's does so too. What has compared nothing is an error: directories
+without a `.js` file, two empty dumps, two `-jitcode` files with no compile.
+
 The same output means the change alters nothing a program that compiles
 does, nor what the JIT is given. It says nothing of programs that must be
 rejected and that its directories lack, of what is made lazily (the line

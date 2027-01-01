@@ -76,6 +76,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -234,6 +235,13 @@ func compareWith(rev string, roots []string, o options, here []string) (same boo
 		return false, err
 	}
 	diffs := diffDumps(a, b)
+	if n := panicked(b); n != 0 {
+		// Alike at the base or not, it is a fault of the compiler's.
+		fmt.Printf("%d compiles panicked here, and %d at %s: show prints with what\n", n, panicked(a), rev)
+		if len(diffs) == 0 {
+			return false, nil
+		}
+	}
 	if len(diffs) == 0 {
 		fmt.Printf("same output: %d files\n", bytes.Count(a, []byte("\n")))
 		return true, nil
@@ -367,6 +375,9 @@ func diffFiles(a, b string, w io.Writer) (same bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	if len(bytes.TrimSpace(x)) == 0 && len(bytes.TrimSpace(y)) == 0 {
+		return false, errors.New("both dumps are empty: nothing was compared")
+	}
 	diffs := diffDumps(x, y)
 	for _, d := range diffs {
 		fmt.Fprintln(w, d)
@@ -375,6 +386,16 @@ func diffFiles(a, b string, w io.Writer) (same bool, err error) {
 		fmt.Fprintf(w, "%d files differ; show prints a file's output, to compare\n", len(diffs))
 	}
 	return len(diffs) == 0, nil
+}
+
+// panicked is how many compiles of a dump panicked, the last of a line's counts.
+func panicked(dump []byte) (n int) {
+	for _, line := range strings.Split(string(dump), "\n") {
+		if c, err := strconv.Atoi(line[strings.LastIndexByte(line, '\t')+1:]); err == nil {
+			n += c
+		}
+	}
+	return n
 }
 
 // diffDumps is the files whose lines differ between two dumps, or that only
