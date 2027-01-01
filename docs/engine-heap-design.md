@@ -2746,6 +2746,10 @@ what is found is put aside, eight references at a time; the headers of a full
 batch are asked for together, by the processor's prefetch instruction, and the
 batch before it, whose headers have come meanwhile, is marked. The order in
 which objects are marked is another, what is marked the same (`TestMarkedAhead`).
+At a minor collection an array with neither a payload nor properties
+has only its elements to trace. The batch marks the array without putting
+it on the worklist if it has no elements or their store is in a block
+known to be old. A major collection still visits the layout and store.
 Where the headers are in the caches after all, as where many objects refer to a
 few, that only costs. So a heap with 8 MB in use or more is marked in stretches
 of 1,024 objects, each of which is timed, and goes the way on which an object

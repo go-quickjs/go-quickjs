@@ -184,7 +184,14 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 			}
 			sz = ObjectHdrSize + uintptr(oh.InlineCap)*ValueSize
 		case KindArray:
-			sz = ArrayHdrSize + uintptr((*ArrayHeader)(ptr).InlineCap)*ValueSize
+			ah := (*ArrayHeader)(ptr)
+			sz = ArrayHdrSize + uintptr(ah.InlineCap)*ValueSize
+			// An array with no properties or payload has only its
+			// elements to trace in a minor collection. Shared elements
+			// often belong to an old block.
+			if !v.isMajor && flags&FlagHasExtern == 0 && ah.Vals == RefNull {
+				push = ah.Elems != RefNull && !(v.skipsOld && h.inOldBlock(ah.Elems-(ValueArrayHdrSize>>refShift)))
+			}
 		case KindFlatASCIIString:
 			sz = uintptr(alignUp64(uint64(StringHdrSize)+uint64((*StringHeader)(ptr).ByteLen), 8))
 			push = false

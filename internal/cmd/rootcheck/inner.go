@@ -78,6 +78,7 @@ var innerFar = map[string]far{
 	"heap.drainWorklistFast: h.cage.refOf(h.cage.addrOf(ah.Elems) - ValueArrayHdrSize)":          start,
 	"heap.drainWorklistFast: h.cage.refOf(h.cage.addrOf(fn.Elems) - ValueArrayHdrSize)":          start,
 	"heap.drainWorklistFast: ref + (ObjectHdrSize >> refShift)":                                  header,
+	"heap.markBatch: ah.Elems - (ValueArrayHdrSize >> refShift)":                                 start,
 	"heap.markSpan: h.cage.refOf(span[0])":                                                       start,
 	"heap.tenure: h.cage.refOf(at)":                                                              start,
 	"heap.eachObject: h.cage.refOf(at)":                                                          start,

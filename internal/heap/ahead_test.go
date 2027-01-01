@@ -234,3 +234,59 @@ func TestAheadChosen(t *testing.T) {
 		t.Errorf("the marking of a heap that is checked reads the clock %d times", *asked)
 	}
 }
+
+// The batched marker can finish a propertyless array at its header in
+// a minor collection when the backing store is in an old block.
+func TestAheadArrayWork(t *testing.T) {
+	t.Parallel()
+	if is64Bit == 0 {
+		t.Skip("no marking ahead")
+	}
+	h, err := New(Config{Ahead: AheadAlways, NoStackScan: true, MinorTrigger: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	old := stepsArray(t, h, KindValueArray, 4)
+	h.PinValue(ObjectValue(old))
+	// Keep the block full so that the arrays are allocated elsewhere.
+	for range 16 {
+		h.PinValue(ObjectValue(stepsArray(t, h, KindValueArray, 512)))
+	}
+	h.minorOnly()
+	array := func(cap uint8, elems Ref) Ref {
+		ref, err := h.AllocArrayWithFlags(0, cap, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elems != RefNull {
+			h.ObjSetElems(ref, elems)
+		}
+		return ref
+	}
+	empty := array(0, RefNull)
+	shared := array(0, old)
+	props := array(1, old)
+	if _, err := h.ObjAppendProp(props, ObjectValue(empty)); err != nil {
+		t.Fatal(err)
+	}
+	young := array(0, stepsArray(t, h, KindValueArray, 1))
+	major := array(0, old)
+	if !h.inOldBlock(old) {
+		t.Fatal("the shared store is not in an old block")
+	}
+	v := &Visitor{h: h, skipsOld: true}
+	h.aheadFor = v
+	h.markBatch(&[aheadBatch]Ref{empty, shared, props, young}, 4)
+	if len(h.worklist) != 2 || h.worklist[0] != props || h.worklist[1] != young || v.liveCount != 4 {
+		t.Fatalf("minor marked %d, work %v, want four arrays and work [%d %d]", v.liveCount, h.worklist, props, young)
+	}
+	h.worklist = h.worklist[:0]
+	v.isMajor, v.skipsOld = true, false
+	h.markBatch(&[aheadBatch]Ref{major}, 1)
+	if len(h.worklist) != 1 || h.worklist[0] != major {
+		t.Fatalf("major work %v, want [%d]", h.worklist, major)
+	}
+	h.aheadFor = nil
+}
