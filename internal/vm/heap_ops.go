@@ -283,12 +283,14 @@ func (r *Runtime) headVal(h *heap.ObjectHeader, i int32) Value {
 	return *(*Value)(unsafe.Add(r.refs.Ptr(h.Vals), uintptr(i)*heap.ValueSize))
 }
 
-// headElems is the elements of h's object (objElems).
+// headElems is the elements of h's object (objElems). It and objElems name no
+// helper they can do without: objElems is inlined, near the most Go inlines.
 func (r *Runtime) headElems(h *heap.ObjectHeader) []Value {
-	if headFlags(h)&objHasExt == 0 {
+	if objFlags(h.Aux16)&objHasExt == 0 {
 		return nil
 	}
-	return valuesOf(r.refs.Elems(h))
+	w := r.refs.ElemsWords(h)
+	return *(*[]Value)(unsafe.Pointer(&w))
 }
 
 // headSlot is where headVal's value lies: h's object's until its table is
@@ -498,7 +500,7 @@ func (r *Runtime) objElems(o Object) []Value {
 	if o == 0 {
 		return nil
 	}
-	return r.headElems(r.head(o))
+	return r.headElems(r.refs.Object(heap.Ref(o)))
 }
 
 // objElemsRoom is objElems of the capacity of o's storage.

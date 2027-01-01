@@ -666,6 +666,8 @@ type runtimeTail struct {
 	registered                                      []pendingCleanup
 	// given is the context that ctx leads to, where it is not nil.
 	given givenContext
+	// regStates are the states that Go's handlers run frames by (makeStates).
+	regStates [][]regState
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

@@ -3684,7 +3684,7 @@ func (r *Runtime) jitCalleeFrame(ctx *abi.Context) *frame {
 	f := &s.calleeFrame
 	*f = frame{}
 	f.cl = cl
-	f.locals = unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), cl.fn.LocalCount)
+	f.locals = unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), cl.fn.LocalCount) // elems: registers, no object's
 	f.openUpvalues = s.calleeOpen[idx]
 	// Its receiver, its window's register 1, as jitRegFrameRun's stand-in
 	// has it: not the context's This, the run's, every level's, which a
@@ -3748,7 +3748,7 @@ func (r *Runtime) jitMakeCells(ctx *abi.Context) bool {
 	if n == 0 {
 		return false
 	}
-	locals := unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), fn.LocalCount)
+	locals := unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), fn.LocalCount) // elems: registers, no object's
 	cells := make([]upvalue, n)
 	r.jitPinCellsSlab(cells, nil)
 	sc := r.heap.OpenHandleScope()
@@ -4636,13 +4636,13 @@ func (r *Runtime) jitLeafArgs(ctx *abi.Context, i, n int) []Value {
 		// Most, with no loop.
 		out, from := &r.jit.leafArgs, (*[2]abi.GoArg)(ctx.GoArgs[i:])
 		out[0], out[1] = from[0].Num, from[1].Num
-		return (*[2]Value)(unsafe.Pointer(out))[:]
+		return (*[2]Value)(unsafe.Pointer(out))[:] // elems: the JIT state's, no object's
 	}
 	out := r.jit.leafArgs[:n]
 	for k, from := 0, ctx.GoArgs[i:i+n]; k < len(from) && k < len(out); k++ {
 		out[k] = from[k].Num
 	}
-	return unsafe.Slice((*Value)(unsafe.Pointer(&out[0])), n)
+	return unsafe.Slice((*Value)(unsafe.Pointer(&out[0])), n) // elems: the JIT state's, no object's
 }
 
 // jitArgsInto copies the first n of ctx.Args into buf and returns buf[:n]

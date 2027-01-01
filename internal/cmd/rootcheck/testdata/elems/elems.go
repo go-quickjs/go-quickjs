@@ -3,7 +3,10 @@
 // like it and in order. A line's want says what the check reports there.
 package elems
 
-import "slices"
+import (
+	"slices"
+	"unsafe"
+)
 
 type Value uint64
 
@@ -19,6 +22,18 @@ type Runtime struct {
 
 //go:noinline
 func (r *Runtime) elems(o Object) []Value { return r.store[o] }
+
+// SliceWords is the words of a slice, to be read as one.
+type SliceWords struct {
+	At       unsafe.Pointer
+	Len, Cap int
+}
+
+//go:noinline
+func (r *Runtime) words(o Object) SliceWords {
+	e := r.store[o]
+	return SliceWords{unsafe.Pointer(unsafe.SliceData(e)), len(e), cap(e)} // want
+}
 
 //go:noinline
 func (r *Runtime) slot(o Object, i int) *Value { return &r.fields[o][i] }
@@ -102,6 +117,26 @@ func usedAfter(r *Runtime, o Object) {
 	n := len(e)
 	r.run()
 	use(Value(n), Value(len(e)))
+}
+
+// readAsSlice gives the elements as the words it was given of them.
+func (r *Runtime) readAsSlice(o Object) []Value {
+	w := r.words(o)
+	return *(*[]Value)(unsafe.Pointer(&w))
+}
+
+func wordsAfter(r *Runtime, o Object) {
+	e := r.readAsSlice(o)
+	use(e[0])
+	r.run()
+	use(e[1]) // want
+	w := r.words(o)
+	use(*(*Value)(w.At))
+	r.run()
+	e = *(*[]Value)(unsafe.Pointer(&w)) // want
+	w = r.words(o)
+	r.collect()
+	use((*(*[]Value)(unsafe.Pointer(&w)))[1])
 }
 
 func collected(r *Runtime, o Object) {

@@ -41,6 +41,39 @@ func TestRunsAFile(t *testing.T) {
 	}
 }
 
+// TestMakesEveryKind runs a script that makes each kind of value the heap lays
+// out, empty ones too, and waits for a collection. CI also runs it in a program
+// built without optimizations, as a debugger builds one: whether a pointer is
+// nil is asked there by a load from it, also where the compiler would drop the
+// question, and memory at an empty value's address need not be mapped.
+func TestMakesEveryKind(t *testing.T) {
+	t.Parallel()
+	const want = `calls 179700 0
+empty 0 0 0 [] 0 0 0
+room 2 50 -1 1
+arrays 2,4,6 1,2,3 44850
+strings 300 DEFGHI 13 301 4 0 0
+no entries 0 undefined 0 false 0
+entries 199 199 200 0
+regexps 12ab c x null undefined
+Int8Array 0 0 20 2 0
+Uint8Array 0 0 20 2 0
+Float64Array 0 0 20 2 0
+BigInt64Array 0 0 20 2 0
+objects 0 1 1 1 0 0 37037036703703703670
+collected 0
+`
+	for _, args := range [][]string{nil, {"--jit"}} {
+		if args != nil && !jit.Supported() {
+			continue
+		}
+		code, out, errOut := exec(t, "", append(args, filepath.Join("testdata", "kinds.js"))...)
+		if code != 0 || out != want || errOut != "" {
+			t.Errorf("%v: exit %d, stderr %q, output\n%s\nwant\n%s", args, code, errOut, out, want)
+		}
+	}
+}
+
 // TestStackNamesTheFile pins that a script's stack trace says which file each
 // frame is in, and what -e and standard input are called.
 func TestStackNamesTheFile(t *testing.T) {

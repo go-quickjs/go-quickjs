@@ -145,24 +145,19 @@ func TestRegFarSwitch(t *testing.T) {
 // back, a continue and a break. A body is n statements of one instruction.
 func TestRegJumpsAtTheLimit(t *testing.T) {
 	t.Parallel()
-	var src strings.Builder
-	var want []string
-	src.WriteString("var out = [];\n")
+	// A program for each length: with all twelve in one the process came to 450 MB for the
+	// syntax tree, and comes to 120.
 	for n := 32758; n <= 32769; n++ {
-		body := strings.Repeat("a=a+1|0;", n)
-		fmt.Fprintf(&src, `
+		src := fmt.Sprintf(`
+			var out = [];
 			out.push((function (x) { var a = 0; if (x) { %[1]s } else { a = -7 } return a })(1));
 			out.push((function (x) { var a = 0; if (x) { %[1]s } else { a = -7 } return a })(0));
 			out.push((function (x) { var a = 0; if (x) { a = -7 } else { %[1]s } return a })(1));
 			out.push((function (x) { var a = 0; do { %[1]s } while (--x); return a })(3));
 			out.push((function (x) { var a = 0; for (var i = 0; i < x; i++) { if (i == 1) continue; if (i == 3) break; %[1]s } return a + i })(5));
-		`, body)
-		for _, v := range []int{n, -7, -7, 3 * n, 2*n + 3} {
-			want = append(want, fmt.Sprint(v))
-		}
+			out.join()`, strings.Repeat("a=a+1|0;", n))
+		regFarAnswers(t, src, fmt.Sprintf("%d,-7,-7,%d,%d", n, 3*n, 2*n+3))
 	}
-	src.WriteString("out.join()")
-	regFarAnswers(t, src.String(), strings.Join(want, ","))
 }
 
 // regFarAnswers runs src by the native handlers and by the Go table, and

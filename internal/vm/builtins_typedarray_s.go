@@ -1471,7 +1471,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 				return Undefined, err
 			}
 		}
-		return rt.builtString(sb.String())
+		return sb.built()
 	})
 
 	r.defMethod(p, "toLocaleString", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {

@@ -185,7 +185,7 @@ func jitReuseForm[_ any](form *jitLeafForm, st *abi.GoCallState) {
 			}
 		}
 		n := max(site.l, site.s) + 1
-		l.reuse.set(site, this.Object(), unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), n))
+		l.reuse.set(site, this.Object(), unsafe.Slice((*Value)(jitLevelOf(ctx).Locals()), n)) // elems: registers, no object's
 		v, err := native(r, this, args)
 		if l.reuse.site != nil {
 			l.reuse.set(nil, 0, nil)

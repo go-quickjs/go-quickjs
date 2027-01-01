@@ -436,8 +436,17 @@ type partsBuilder struct {
 	// collection made before the next one would not see (strFlatView).
 	last     string
 	endsHigh bool
+	// room is up to how many bytes a piece is written with no question: what sb has
+	// room for, or 0 where each is one, while units counts what is written and after
+	// a refusal.
+	room     int
 	counting bool
 	units    int
+	// over is that a piece was one too many for the length of a string, and refused
+	// that one was for the memory limit. Neither was written: a copy of what is
+	// written already, with the piece, would be made for nothing. Not the error itself:
+	// one may have a script's value, and a builder is held while the script runs.
+	over, refused bool
 }
 
 func (r *Runtime) newParts() partsBuilder { return partsBuilder{meter: heldMeter{r: r}} }
@@ -451,18 +460,34 @@ func (b *partsBuilder) Grow(n int) error {
 }
 
 func (b *partsBuilder) check() error {
-	if b.overlong() {
-		return b.meter.r.throwStringLength()
+	if b.overlong() || b.refused {
+		return b.failed()
 	}
 	return b.meter.charge(b.sb.Len() + len(b.last))
 }
 
+// failed is why a piece was not written, if one was not.
+func (b *partsBuilder) failed() error {
+	if b.over {
+		return b.meter.r.throwStringLength()
+	}
+	if b.refused {
+		return ErrMemoryLimit
+	}
+	return nil
+}
+
 func (b *partsBuilder) overlong() bool {
+	b.over = b.over || b.tooLong()
+	return b.over
+}
+
+func (b *partsBuilder) tooLong() bool {
 	if b.sb.Len()+len(b.last) <= maxStringLength {
 		return false
 	}
 	if !b.counting {
-		b.counting = true
+		b.counting, b.room = true, 0
 		_, b.units = scanString(b.sb.String())
 	}
 	_, last := scanString(b.last)
@@ -470,10 +495,43 @@ func (b *partsBuilder) overlong() bool {
 }
 
 func (b *partsBuilder) add(s string) {
+	if b.sb.Len()+len(s) <= b.room {
+		b.sb.WriteString(s)
+	} else {
+		b.addAsking(s)
+	}
+}
+
+// addAsking writes the piece s where the length of a string and the memory limit allow
+// it, and counts its code units where there are more bytes than a string may have of
+// those.
+func (b *partsBuilder) addAsking(s string) {
+	b.room = 0
+	if b.over || b.refused {
+		return
+	}
+	n := b.sb.Len() + len(s)
+	if b.counting || n > maxStringLength {
+		if !b.counting {
+			b.counting = true
+			_, b.units = scanString(b.sb.String())
+		}
+		_, more := scanString(s)
+		if b.over = b.units+more > maxStringLength; b.over {
+			return
+		}
+		b.units += more
+	}
+	if n > b.sb.Cap() {
+		// All that is written is copied into more room. The limit is asked about what is
+		// written alone, as check asks: the string made of it has no more.
+		if b.refused = b.meter.charge(n) != nil; b.refused {
+			return
+		}
+	}
 	b.sb.WriteString(s)
-	if b.counting {
-		_, n := scanString(s)
-		b.units += n
+	if !b.counting {
+		b.room = min(b.sb.Cap(), maxStringLength)
 	}
 }
 
@@ -500,10 +558,7 @@ func (b *partsBuilder) write(s string, endsHigh, startsLow bool) {
 		if startsLow {
 			hi, _ := wtf8.DecodeSurrogateAt(b.last, 0)
 			lo, _ := wtf8.DecodeSurrogateAt(s, 0)
-			b.sb.WriteRune(utf16.DecodeRune(hi, lo))
-			if b.counting {
-				b.units += 2
-			}
+			b.add(string(utf16.DecodeRune(hi, lo)))
 			s = s[3:]
 		} else {
 			b.add(b.last)
@@ -518,10 +573,20 @@ func (b *partsBuilder) write(s string, endsHigh, startsLow bool) {
 	b.add(s)
 }
 
+// String is what was written, which is all only if nothing failed.
 func (b *partsBuilder) String() string {
 	b.add(b.last)
 	b.last, b.endsHigh = "", false
 	return b.sb.String()
+}
+
+// built is the string that the pieces make, or why there is none.
+func (b *partsBuilder) built() (Value, error) {
+	s := b.String()
+	if err := b.failed(); err != nil {
+		return Undefined, err
+	}
+	return b.meter.r.builtString(s)
 }
 
 func copyJoinPart(dst []byte, s string) int {

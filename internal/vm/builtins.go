@@ -1615,11 +1615,14 @@ func (r *Runtime) initArrayBuiltins() {
 			}
 		}
 		if ascii {
-			// Every piece was ASCII, so the result is, its length asked
-			// whole there (asciiParts), past the last separators.
-			return asciiParts[struct{}](rt, sb.String())
+			// Every piece was ASCII, so the result is.
+			out := sb.String()
+			if err := sb.failed(); err != nil {
+				return Undefined, err
+			}
+			return Str(rt.asciiString(textBytes(out))), nil
 		}
-		return rt.builtString(sb.String())
+		return sb.built()
 	})
 	r.objFn(r.arrJoinFn).callOp = callOpArrJoin
 

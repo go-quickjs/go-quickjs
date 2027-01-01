@@ -129,7 +129,7 @@ func meterPlansFor(all bool) *meterPlans {
 // write (lookAtRest, lookIdle).
 var meterRootsSkipped = map[string]bool{
 	"stack": true, "frames": true, "cur": true, "meter": true, "hostJobs": true, "weakMaps": true,
-	"regFree": true, "regFreeTyped": true, "cbFree": true, "nativeCtxs": true,
+	"regFree": true, "regFreeTyped": true, "cbFree": true, "nativeCtxs": true, "regStates": true,
 	"heap": true, "refs": true, "scratch": true, "heapStack": true, "shapeTable": true, "templateTable": true,
 	"realmTable": true, "moduleTable": true, "codeTable": true,
 	"mainRealm": true, "realmStack": true, "strConsts": true, "weakRefs": true, "finalizers": true,
@@ -409,7 +409,7 @@ func (m *memoryMeter) look(plan *meterPlan, at unsafe.Pointer) {
 	case meterValues:
 		// Among them the registers a suspended generator keeps, and a
 		// frame's window on the stack.
-		vs := *(*[]Value)(at)
+		vs := *(*[]Value)(at) // elems: a measurement runs no script
 		m.total += int64(len(vs)) * valueSize
 		for _, v := range vs {
 			m.loose(v)
@@ -455,7 +455,7 @@ func (m *memoryMeter) step() {
 	p := m.parts[last]
 	m.in = p.plan
 	if p.plan.op == meterValue {
-		m.stepValues(last, unsafe.Slice((*Value)(p.at), p.n))
+		m.stepValues(last, unsafe.Slice((*Value)(p.at), p.n)) // elems: a measurement runs no script
 		return
 	}
 	if p.n > 1 {

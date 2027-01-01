@@ -221,6 +221,9 @@ func New(cfg Config) *Runtime {
 		r.regTyped = t.typed.or(regTypedDefault)
 		r.noStackScan = t.noStackScan || noStackScanDefault
 	}
+	if regNativeBuilt && !r.runNative {
+		r.makeStates(maxFrames)
+	}
 	if cfg.Debug {
 		r.debug = newDebugState()
 	}

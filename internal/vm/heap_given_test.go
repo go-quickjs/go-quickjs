@@ -31,34 +31,40 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 	rate := runtime.MemProfileRate
 	runtime.MemProfileRate = 1
 	defer func() { runtime.MemProfileRate = rate }()
+	unwound := func(r *Runtime) {
+		func() {
+			defer func() { recover() }()
+			r.Run(compileForTest(t, `for (const x of [1, 2, 3]) [x].forEach(function f(y) { new Array(9).fill(0).map(() => unwind(y)) })`))
+		}()
+		r.Close()
+		r.ReleaseClosed()
+	}
 	for _, c := range []struct {
-		name string
-		jit  bool
-		end  func(r *Runtime)
-		dead bool // what is dead has pointers still
+		name    string
+		jit     bool
+		inTable bool // Go's handlers run it
+		end     func(r *Runtime)
 	}{
-		{"closed", false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
-		{"closed, with the JIT", true, func(r *Runtime) { r.Close(); r.ReleaseClosed() }, false},
-		{"closed by its script", jitBuilt, func(r *Runtime) {
+		{"closed", false, false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
+		{"closed, with the JIT", true, false, func(r *Runtime) { r.Close(); r.ReleaseClosed() }},
+		{"closed by its script", jitBuilt, false, func(r *Runtime) {
 			if _, err := entryRun(t, r, `(function () { [3, 1, 2].sort((a, b) => { measure(); close(); return a - b }) })()`); !errors.Is(err, errGivenClosed) {
 				t.Errorf("a script that closes its runtime ends with %v", err)
 			}
-		}, true},
-		{"its script unwound", false, func(r *Runtime) {
-			func() {
-				defer func() { recover() }()
-				r.Run(compileForTest(t, `for (const x of [1, 2, 3]) [x].forEach(function f(y) { new Array(9).fill(0).map(() => unwind(y)) })`))
-			}()
-			r.Close()
-			r.ReleaseClosed()
-		}, true},
+		}},
+		{"its script unwound", false, false, unwound},
+		{"its script unwound, by Go's handlers", false, true, unwound},
 	} {
 		if c.jit && !jitBuilt {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
-			g := &givenRanges{t: t, dead: c.dead}
-			r := newTestRuntime(t, Config{JIT: c.jit, MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}})
+			g := &givenRanges{t: t}
+			cfg := Config{JIT: c.jit, MemoryLimit: 1 << 40, HeapHooks: &heap.ReserveHooks{OnRelease: g.given}}
+			if c.inTable {
+				cfg.test = &testConfig{native: switchOff}
+			}
+			r := newTestRuntime(t, cfg)
 			g.stack = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
 			r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 				r.heap.CollectAll()
@@ -183,6 +189,114 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 			}
 		})
 	}
+}
+
+// givenStress, in a build with the JIT, has it compile each function as it is first called.
+var givenStress = func(*Runtime) {}
+
+// TestLeftFramesHaveNoPointerToStack closes runtimes whose scripts F has left by a panic, in
+// many places and with as many kinds of frames under it, and finds no pointer into a value
+// stack of theirs, in what is dead neither: they are looked for before Go has swept.
+func TestLeftFramesHaveNoPointerToStack(t *testing.T) {
+	// Serial: holds the collector off, dumps the process's heap, and samples each object made.
+	if heap.StackInGo {
+		t.Skip("the engine's heap is Go's memory, which goes with the last pointer to it")
+	}
+	for _, c := range []struct {
+		name string
+		jit  bool
+		on   testSwitch
+	}{{"Go's handlers", false, switchOff}, {"native handlers", false, switchOn}, {"the JIT", true, switchOn}} {
+		if c.jit && !jitBuilt || c.on == switchOn && !regNativeBuilt {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: as above.
+			defer holdCollectorNow(t)()
+			rate := runtime.MemProfileRate
+			runtime.MemProfileRate = 1
+			defer func() { runtime.MemProfileRate = rate }()
+			type stack struct{ base, size uint64 }
+			var stacks []stack // each with whatever goes back with it
+			left := 0
+			for _, src := range leftScripts {
+				at := uint64(0)
+				r := newTestRuntime(t, Config{JIT: c.jit, test: &testConfig{native: c.on}, HeapHooks: &heap.ReserveHooks{OnRelease: func(base uintptr, size uint64) {
+					if at-uint64(base) < size {
+						stacks = append(stacks, stack{uint64(base), size})
+					}
+				}}})
+				at = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
+				r.SetEvaluator(captureEvaluator)
+				givenStress(r)
+				turn, was := 0, left
+				r.defMethod(r.global, "F", 0, func(*Runtime, Value, []Value) (Value, error) {
+					if turn == 2 {
+						panic("left")
+					}
+					return Int(0), nil
+				})
+				for ; turn < 3; turn++ {
+					func() {
+						defer func() {
+							if recover() != nil {
+								left++
+							}
+						}()
+						if _, err := r.Run(compileForTest(t, "{"+src+"}")); err != nil {
+							t.Errorf("%s: %v", src, err)
+						}
+						r.DrainJobs()
+					}()
+				}
+				if left != was+1 {
+					t.Errorf("%s: left by %d panics, want one", src, left-was)
+				}
+				r.Close()
+				r.ReleaseClosed()
+				r.EndUse()
+			}
+			if len(stacks) != len(leftScripts) {
+				t.Errorf("%d value stacks were given back, want %d", len(stacks), len(leftScripts))
+			}
+			runtime.MemProfileRate = 0
+			d, err := goheap.Read(t.TempDir(), func(v uint64) bool {
+				return slices.ContainsFunc(stacks, func(s stack) bool { return v-s.base < s.size })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, w := range d.Words {
+				if i == 10 {
+					t.Errorf("and %d more", len(d.Words)-i)
+					break
+				}
+				t.Errorf("a pointer is at byte %d of the %d of a thing (%s) made by %s", w.Off, w.Size, w.In, strings.Join(d.Alloc[w.Bucket], " < "))
+			}
+		})
+	}
+}
+
+// leftScripts call F each from another kind of frame.
+var leftScripts = []string{
+	`(function r(n) { return n ? r(n - 1) + 1 : F() })(50)`,
+	`(function r(n) { return n ? [n].map(() => r(n - 1))[0] : F() })(100)`, // more than a block's frames
+	`F.call(1, 2, 3)`, `F.bind(1, 2)(3)`, `Reflect.apply(() => F(), 0, [1, 2])`, `Reflect.construct(function () { F() }, [1, 2, 3])`,
+	`(function () { return [...arguments].map(() => F()) })(1, 2, 3)`,
+	`eval("F()")`, `new Function("F()")()`, `with ({ p: 1 }) { (() => F())() }`,
+	`for (let i = 0; i < 1; i++) { try { F() } finally { continue } }`,
+	`class A { constructor() { F() } }; class B extends A { constructor() { super(...[1, 2]) } }; new B(1, 2)`,
+	`({ get x() { F() } }).x`, `({ set x(v) { F() } }).x = 1`, `1 + { valueOf() { F() } }`, `[1, { toString() { F() } }] < 2`, "`${{ toString() { F() } }}`",
+	`const { a = F() } = {}`, `const [b = F()] = []`,
+	`for (const x of (function* () { yield 1; F() })());`, `[1, 2, 3].values().map(() => F()).toArray()`,
+	`(async () => { await 1; F() })()`, `(async function* () { await 1; F() })().next()`, `new Promise(() => F())`, `Promise.resolve(1).then(() => F())`,
+	`[3, 1, 2].sort((a, b) => F())`, `[1, 2, 3].reduce((a, b) => F())`, `[1, 2].flatMap(() => F())`, `Array.from({ length: 3 }, () => F())`,
+	`[1].concat({ get length() { F() }, [Symbol.isConcatSpreadable]: true })`, `new Int32Array(8).fill(1).map(() => F())`,
+	`new Map([[1, 2]]).forEach(() => F())`, `new Set([1]).union({ size: 1, has() { F() }, keys() { F(); return [].values() } })`, `Object.groupBy([1], () => F())`,
+	`"aXb".replace(/X/, () => F())`, `"abc".split({ [Symbol.split]() { F() } })`, `new Date({ valueOf() { F() } })`,
+	`JSON.stringify({ toJSON() { F() } })`, `JSON.parse("[1,2]", () => F())`,
+	`new Proxy({}, { get() { F() } }).x`, `for (const k in new Proxy({ a: 1 }, { ownKeys() { F(); return [] } }));`,
+	`function T(std, ffi) { "use asm"; var g = ffi.g; function f(x, y) { x = +x; y = y | 0; var a = 0.5; a = a + x; g(y | 0); return +a } return { f: f } } T(globalThis, { g: () => F() }).f(1.5, 2)`,
 }
 
 // TestGivenWhileGoMarks: what a mark of Go's that runs has noted, it looks up before it ends.

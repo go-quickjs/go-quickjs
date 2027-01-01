@@ -442,10 +442,15 @@ may be led to it by chance (`TestMeterLeavesNoPointer`). A closure that is a
 function's own has nothing of what the function captures until its typed code is
 linked, and then the numbers for itself, not a slice into the function
 (`Runtime.takeCaptures`). The second row holds for
-a runtime that is dropped and not closed too, and for one whose making failed.
+a runtime that is dropped and not closed too, and for one whose making failed. Its rule:
+**what has a pointer into the value stack is cleared before the stack goes back**, what
+a panic left as well, so the runtime knows each such thing for as long as it lives. The
+states of the frames that Go's handlers run are made in blocks, with those of the frames,
+and not one by one (`Runtime.makeStates`, `forgetStates`,
+`TestLeftFramesHaveNoPointerToStack`).
 
-- *A whole mark* is needed where something dead may have the pointer still, as
-  the interpreter's states of frames that a panic left. A dead object is not
+- *A whole mark* is needed where structures had the pointer: something dead that
+  no list leads to may have a copy. A dead object is not
   marked, but a word of a frame may lead there by chance; what the mark finds
   dead is swept before the next begins.
 - *Nothing waits after its mark.* What waits is looked at as each of Go's cycles

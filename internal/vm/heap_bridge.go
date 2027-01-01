@@ -638,7 +638,17 @@ func (r *Runtime) forgetStates() {
 			st.regs = nil
 		}
 	}
-	// Those of a run that a panic left are in no list, but the run's context is.
+	// Those of a run that a panic left are in neither list. Of Go's handlers they are in
+	// the blocks, of typed code with its entry, and a native run's with its context.
+	for _, block := range r.regStates {
+		for i := range block {
+			block[i].regs = nil
+		}
+	}
+	r.regStates = nil
+	for _, run := range r.typedRuns {
+		run.st.regs = nil
+	}
 	for _, ctx := range r.nativeCtxs {
 		ctx.st.regs = nil
 		for _, st := range ctx.states {

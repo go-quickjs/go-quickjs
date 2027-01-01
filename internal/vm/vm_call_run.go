@@ -126,9 +126,27 @@ func (r *Runtime) seekFrameBlock() {
 	b := uint(r.frameDepth) / frameBlockSize
 	if b == uint(len(r.frames)) {
 		r.frames = append(r.frames, make([]frame, frameBlockSize))
+		if !regNativeBuilt {
+			r.makeStates(frameBlockSize)
+		}
 	}
 	r.cur = r.frames[b]
 	r.frameBase = int(b) * frameBlockSize
+}
+
+// makeStates puts n states on the runtime's list (regFree), of Go's handlers' runs. A run
+// has a state and at least one frame, and there are as many states as frames: one for each
+// of a block as the block is made, or where a build has native handlers and the runtime
+// does without them, which only tests and tools ask for, for all it may ever have as it
+// starts. So regEnter finds one there, and the runtime knows them all (regStates), that of
+// a run which a panic left too.
+func (r *Runtime) makeStates(n int) {
+	block := make([]regState, n)
+	for i := range block {
+		block[i].r, block[i].next = r, r.regFree
+		r.regFree = &block[i]
+	}
+	r.regStates = append(r.regStates, block)
 }
 
 // topFrame is the frame being executed, or nil when nothing is: read

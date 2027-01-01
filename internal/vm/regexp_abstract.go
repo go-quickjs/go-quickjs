@@ -1132,15 +1132,12 @@ func (r *Runtime) regExpReplaceIn(rx Value, args []Value, fl regexp.Flags, direc
 	if next < size {
 		sb.WriteString(getJ().slice(next, size))
 	}
-	// Made of ASCII alone, a string as long as its bytes -- unless longer
-	// than a string may be, which no check has seen whole, the last
-	// replacement and the tail being written after the last: builtString
-	// throws for it, as for any other.
+	// The last replacement and the tail are written after the last check.
 	t := sb.String()
+	if err := sb.failed(); err != nil {
+		return Undefined, err
+	}
 	if (plain || pieces != nil) && r.strASCII(s) && r.strASCII(tv) {
-		if len(t) > maxStringLength {
-			return r.builtString(t)
-		}
 		return Str(r.asciiString(textBytes(t))), nil
 	}
 	return r.builtString(t)

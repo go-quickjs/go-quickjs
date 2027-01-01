@@ -1033,6 +1033,18 @@ func TestStorageIsReadAfresh(t *testing.T) {
 					t.Errorf("%s is taken for one that runs no script", n)
 				}
 			}
+			// A way to read elements that the check does not know leaves it with fewer.
+			reads := sc.reads()
+			t.Logf("calls that give elements, by package: %v", reads)
+			least := 150 // some fewer than there are
+			if jit, ok := p.pkg.Scope().Lookup("jitBuilt").(*types.Const); !ok {
+				t.Error("package vm does not say whether the JIT is built")
+			} else if constant.BoolVal(jit.Val()) {
+				least = 200 // not on 386, whatever the tags
+			}
+			if n := reads["vm"]; n < least {
+				t.Errorf("package vm has %d calls that give elements, want %d at least: there is a way to read them that the check does not see", n, least)
+			}
 			for at, why := range p.inStorage {
 				if !noted[at] || len(why) < 8 {
 					t.Errorf("%s: an elems note where none is needed, or without a reason", at)
@@ -1042,12 +1054,88 @@ func TestStorageIsReadAfresh(t *testing.T) {
 	}
 }
 
+// storagePlanted is put at the end of a file of package vm's: an object's elements as the
+// words of a slice, used after a script; words that a function of no name known gives, so
+// used; and a slice made of an address that nothing is known of.
+const storagePlanted = `
+func zzWords(r *Runtime, h *heap.ObjectHeader) Value {
+	w := r.refs.ElemsWords(h)
+	e := *(*[]Value)(unsafe.Pointer(&w))
+	_ = r.DrainJobs()
+	return e[0] // want
+}
+
+func zzGiven(r *Runtime, give func() heap.SliceWords) Value {
+	w := give()
+	_ = r.DrainJobs()
+	return (*(*[]Value)(unsafe.Pointer(&w)))[0] // want
+}
+
+func zzUnknown(at unsafe.Pointer) []Value {
+	return *(*[]Value)(at) // want
+}
+
+func zzInOrder(r *Runtime, h *heap.ObjectHeader) Value {
+	_ = r.DrainJobs()
+	w := r.refs.ElemsWords(h)
+	return (*(*[]Value)(unsafe.Pointer(&w)))[0]
+}
+`
+
+// TestStoragePlantedInVM holds the check to what it finds in package vm itself.
+func TestStoragePlantedInVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles package vm with -gcflags=-m and type-checks it")
+	}
+	t.Parallel()
+	ofModule(t)
+	c, err := built("quickjs_jit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := loaded("quickjs_jit", "internal/vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := ""
+	for _, f := range whole.files {
+		if n := whole.fset.Position(f.Pos()).Filename; filepath.Base(n) == "heap_ops.go" {
+			file = n
+		}
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src = append(src, storagePlanted...)
+	p, err := c.read(map[string][]byte{file: src}, fromRoot("internal/vm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got []string
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+			want = append(want, fmt.Sprintf("heap_ops.go:%d", i+1))
+		}
+	}
+	found, _, sc := checkStorage(p, vmStorageRules())
+	for _, f := range found {
+		got = append(got, sc.at(f.pos))
+	}
+	if len(want) != 3 || !slices.Equal(got, want) {
+		t.Errorf("findings at %v, want %v", got, want)
+		for _, f := range found {
+			t.Log(f.String(sc))
+		}
+	}
+}
+
 // TestStorageSample holds the check to a package that has each way a slice of storage is
 // used too late, and to one that uses it, and beside each what is like it and in order.
 func TestStorageSample(t *testing.T) {
 	t.Parallel()
 	r := storageRules{
-		sources:  map[string]uint64{"Runtime.elems": inElems, "Runtime.slot": inProps},
+		sources:  map[string]uint64{"Runtime.elems": inElems, "Runtime.words": inElems, "Runtime.slot": inProps},
 		replaces: map[string]uint64{"Runtime.grow": inElems, "Runtime.growFields": inProps},
 		makes:    set("alloc"), script: set("Runtime.run"),
 	}

@@ -76,6 +76,8 @@ func endingOf(kind, whose uint64) (e ending) {
 type storageRules struct {
 	// sources give a slice or a pointer into storage of a kind.
 	sources map[string]uint64
+	// addresses give the address of an object, where a storage of a kind may lie.
+	addresses map[string]uint64
 	// replaces give their first argument other storage of a kind, or fewer slots; to write
 	// one of the fields in sets does so too.
 	replaces, sets map[string]uint64
@@ -91,13 +93,14 @@ type storageRules struct {
 func vmStorageRules() storageRules {
 	return storageRules{
 		sources: map[string]uint64{
-			"heap.Refs.Elems": inElems, "heap.Refs.ElemsRoom": inElems,
+			"heap.Refs.Elems": inElems, "heap.Refs.ElemsWords": inElems, "heap.Refs.ElemsRoom": inElems,
 			"heap.Refs.Props": inProps, "Runtime.headSlot": inProps,
 			"heap.Refs.Slot": inEntries, "heap.Refs.Slots": inEntries, "jsMap.entriesHdrSlots": inEntries,
 			"heap.RecordWordObj.Vals": inEntries,
 			// Of any array of values.
 			"heap.Heap.ValueArraySlotPtr": anyStorage, "heap.Heap.ValueArrayHeader": anyStorage,
 		},
+		addresses: map[string]uint64{"heap.Heap.Ptr": anyStorage, "heap.Refs.Ptr": anyStorage},
 		replaces: map[string]uint64{
 			"heap.Heap.ObjEnsureElemsCap": inElems, "heap.Heap.ObjSetElems": inElems, "heap.Heap.ObjSetElemsLen": inElems,
 			"heap.Heap.OwnArrayElems":   inElems,
@@ -187,6 +190,7 @@ func checkStorage(p *pkgInfo, r storageRules) (found []storageFinding, noted map
 	c.owners = map[ownerAt]uint64{}
 	c.reach()
 	c.each(c.follow)
+	c.unknown()
 	c.each(c.look)
 	for _, f := range c.fns {
 		for i, l := range c.gives[f] {
@@ -593,9 +597,12 @@ func (c *storageChecker) ends(s *callSite, from []ast.Expr) ending {
 	return e
 }
 
-// slots reports whether t is a slice of values, a pointer to some, or to the header that lies
-// before them.
+// slots reports whether t is a slice of values, the words of one (heap.SliceWords), a pointer
+// to some, or to the header that lies before them.
 func (c *storageChecker) slots(t types.Type) bool {
+	if isWords(t) {
+		return true
+	}
 	var e types.Type
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
@@ -618,6 +625,8 @@ func (c *storageChecker) slots(t types.Type) bool {
 	return false
 }
 
+func isWords(t types.Type) bool { return typeName(t) == "SliceWords" }
+
 // into is what e may lead into, or its i-th result where it is a call of several.
 func (c *storageChecker) into(e ast.Expr, i int) uint64 {
 	e = unparen(e)
@@ -638,6 +647,8 @@ func (c *storageChecker) into(e ast.Expr, i int) uint64 {
 		return c.leads[v]
 	case *ast.SliceExpr:
 		return c.into(x.X, 0)
+	case *ast.StarExpr:
+		return c.address(x.X) // words read as a slice
 	case *ast.UnaryExpr:
 		if y, ok := unparen(x.X).(*ast.IndexExpr); ok && x.Op == token.AND {
 			return c.into(y.X, 0)
@@ -664,6 +675,9 @@ func (c *storageChecker) result(x *ast.CallExpr, i int) (l uint64) {
 	if l := c.r.sources[n]; l != 0 {
 		return l
 	}
+	if isWords(c.typeOf(x)) {
+		l = anyStorage // whoever gives the words of a slice
+	}
 	if c.r.same[n] {
 		return c.into(x.Args[0], 0)
 	}
@@ -683,17 +697,26 @@ func (c *storageChecker) result(x *ast.CallExpr, i int) (l uint64) {
 	return l
 }
 
-// address is what an address that e makes of others may lead into.
+// address is what an address that e makes of others may lead into: storage of any kind where
+// it is an object's, and nothing says of which.
 func (c *storageChecker) address(e ast.Expr) (l uint64) {
+	var any uint64
 	ast.Inspect(e, func(n ast.Node) bool {
 		if x, ok := n.(ast.Expr); ok {
 			l |= c.into(x, 0)
 		}
-		if x, ok := n.(*ast.SelectorExpr); ok {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
 			l |= c.r.sets[c.field(x)]
+		case *ast.CallExpr:
+			_, name := c.function(x)
+			any |= c.r.addresses[name]
 		}
 		return true
 	})
+	if l == 0 {
+		return any
+	}
 	return l
 }
 
@@ -1036,4 +1059,61 @@ func (c *storageChecker) way(s *callSite, kind uint64) string {
 		l, s = append(l, here), next
 	}
 	return strings.Join(l, " > ")
+}
+
+// unknown reports the slices of values that are made of an address, where it is not known
+// what lies there: a slice of an object's storage made in a way that this check does not
+// know would be used at any time with no word of it.
+func (c *storageChecker) unknown() {
+	for _, f := range c.fns {
+		if f.body() == nil {
+			continue
+		}
+		own(f, func(n ast.Node) {
+			if e, ok := n.(ast.Expr); ok && c.raw(e) && c.into(e, 0) == 0 {
+				c.report(storageFinding{in: f, pos: n.Pos(), name: types.ExprString(e), what: "is made of an address, and what lies there is not known"})
+			}
+		})
+	}
+}
+
+// raw reports whether e makes a slice of values of an address.
+func (c *storageChecker) raw(e ast.Expr) bool {
+	if c.info.Types[e].IsType() || !c.slots(c.typeOf(e)) {
+		return false
+	}
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		return isWords(c.typeOf(e))
+	case *ast.StarExpr: // a slice's words
+		y, ok := unparen(x.X).(*ast.CallExpr)
+		if _, slice := c.typeOf(e).Underlying().(*types.Slice); !slice {
+			return false
+		}
+		return ok && c.info.Types[y.Fun].IsType()
+	case *ast.SliceExpr: // an array's
+		y, ok := unparen(x.X).(*ast.CallExpr)
+		return ok && c.info.Types[y.Fun].IsType()
+	case *ast.CallExpr:
+		o, ok := c.object(x.Fun).(*types.Builtin)
+		return ok && o.Name() == "Slice"
+	}
+	return false
+}
+
+// reads is how many calls in each package give a slice of an object's elements, or a pointer
+// into them.
+func (c *storageChecker) reads() map[string]int {
+	n := map[string]int{}
+	for _, f := range c.fns {
+		if f.body() == nil {
+			continue
+		}
+		own(f, func(m ast.Node) {
+			if x, ok := m.(*ast.CallExpr); ok && !c.info.Types[x.Fun].IsType() && c.into(x, 0)&inElems != 0 {
+				n[f.pkg.Name()]++
+			}
+		})
+	}
+	return n
 }

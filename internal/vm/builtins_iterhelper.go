@@ -921,7 +921,7 @@ func (r *Runtime) initIteratorTerminals(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return rt.builtString(sb.String())
+		return sb.built()
 	})
 
 	short("some", true, func(_ Value, stopped bool) Value { return Bool(stopped) })

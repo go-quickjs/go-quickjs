@@ -34,7 +34,7 @@ func matchFillResult[_ any](r *Runtime, arr Object, t *shape, re *regexp.Regexp,
 
 	ah := r.heap.ArrayHeader(heap.Ref(arr))
 	elemsRef := ah.Elems
-	elems := unsafe.Slice((*Value)(r.heap.Ptr(elemsRef)), n)
+	elems := unsafe.Slice((*Value)(r.heap.Ptr(ah.Elems)), n)
 	var anyStr bool
 	for i := 0; i < n; i++ {
 		lo, hi := caps[2*i], caps[2*i+1]

@@ -1,8 +1,10 @@
 package vm
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // TestBuiltStringsKnowThemselves pins that the strings String's methods
@@ -55,7 +57,8 @@ func TestBuiltStringsKnowThemselves(t *testing.T) {
 func TestPartsBuilderSurrogateChain(t *testing.T) {
 	t.Parallel()
 	const hi, lo = "\xed\xa0\xbd", "\xed\xb8\x80"
-	var b partsBuilder
+	r := newTestRuntime(t, Config{})
+	b := r.newParts()
 	b.counting = true
 	b.WriteString("a" + hi)
 	for range 128 {
@@ -64,6 +67,90 @@ func TestPartsBuilderSurrogateChain(t *testing.T) {
 	b.WriteString(lo)
 	if got := b.String(); got != "a"+strings.Repeat("😀é", 128)+"😀" || b.units != 387 {
 		t.Fatalf("joined text %q, %d UTF-16 units", got, b.units)
+	}
+}
+
+// TestPartsRefusedAreNotCopied: a piece by which a string would be longer than one may be,
+// or its runtime past the memory limit, is refused before room is made for it. That is as
+// much again as the pieces before it with it: String.raw, near the longest string, held
+// 640 MB for one that it then refused, on 32 bits where that ends a process.
+func TestPartsRefusedAreNotCopied(t *testing.T) {
+	t.Parallel()
+	heavy(t)
+	r := newTestRuntime(t, Config{})
+	b := r.newParts()
+	b.WriteString("a")
+	b.WriteString(unsafe.String(unsafe.SliceData(make([]byte, maxStringLength)), maxStringLength))
+	if b.WriteString("b"); b.sb.Len() != 1 {
+		t.Errorf("%d bytes are written, want the one before the piece that was refused", b.sb.Len())
+	}
+	if b.sb.Cap() > 1<<10 {
+		t.Errorf("room for %d bytes was made for a string longer than any may be", b.sb.Cap())
+	}
+	for _, end := range []func() error{b.check, func() error { _, err := b.built(); return err }} {
+		if err := end(); err == nil || err.Error() != "RangeError: Invalid string length" {
+			t.Errorf("%v, want RangeError: Invalid string length", err)
+		}
+	}
+
+	const limit = 32 << 20
+	for _, n := range []int{8 << 20, 100} {
+		r := newTestRuntime(t, Config{MemoryLimit: limit})
+		b := r.newParts()
+		piece := strings.Repeat("e", n)
+		had, room := 0, 0
+		for b.check() == nil && b.sb.Len() <= limit+builderChunk {
+			had, room = b.sb.Len(), b.sb.Cap()
+			b.WriteString(piece)
+		}
+		if n > builderChunk && b.sb.Len() != had || b.sb.Len() > limit+builderChunk {
+			t.Errorf("pieces of %d: %d bytes are written under a limit of %d", n, b.sb.Len(), limit)
+		}
+		if b.sb.Cap() != room {
+			t.Errorf("pieces of %d: for the one refused the room of %d bytes was made %d", n, room, b.sb.Cap())
+		}
+		if v, err := b.built(); n > builderChunk && !errors.Is(err, ErrMemoryLimit) {
+			t.Errorf("pieces of %d: %v, %v past the memory limit, want %v", n, v, err, ErrMemoryLimit)
+		}
+	}
+}
+
+// TestPairsRefusedAreNotWritten: a pair whose halves are of two pieces is refused as a
+// piece is: after one that was, and where there is no room for it past the memory limit.
+func TestPairsRefusedAreNotWritten(t *testing.T) {
+	t.Parallel()
+	const (
+		limit = 8 << 20
+		high  = "\xed\xa0\xbd"
+		low   = "\xed\xb8\x80"
+	)
+	r := newTestRuntime(t, Config{MemoryLimit: limit})
+	b := r.newParts()
+	b.WriteString("a")
+	b.WriteString(strings.Repeat("e", 2*limit) + high)
+	b.WriteString(low)
+	if _, err := b.built(); b.sb.Len() != 1 || !errors.Is(err, ErrMemoryLimit) {
+		t.Errorf("%d bytes are written and the error is %v, want the one before the piece that was refused and %v", b.sb.Len(), err, ErrMemoryLimit)
+	}
+
+	b = newTestRuntime(t, Config{MemoryLimit: limit}).newParts()
+	b.sb.Grow(limit + builderChunk) // as if before the limit
+	room := b.sb.Cap()
+	b.sb.WriteString(strings.Repeat("e", room-2))
+	b.WriteString(high)
+	b.WriteString(low)
+	if b.sb.Len() != room-2 || b.sb.Cap() != room {
+		t.Errorf("%d bytes are written with room for %d, want %d and %d", b.sb.Len(), b.sb.Cap(), room-2, room)
+	}
+	if _, err := b.built(); !errors.Is(err, ErrMemoryLimit) {
+		t.Errorf("the error is %v, want %v", err, ErrMemoryLimit)
+	}
+
+	b = r.newParts()
+	b.WriteString("a" + high)
+	b.WriteString(low + "b")
+	if s := b.String(); s != "a\U0001f600b" {
+		t.Errorf("a pair over the boundary makes %q", s)
 	}
 }
 

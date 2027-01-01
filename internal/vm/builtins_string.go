@@ -120,7 +120,7 @@ func (r *Runtime) initStringBuiltins() {
 				return Undefined, err
 			}
 		}
-		return rt.builtString(sb.String())
+		return sb.built()
 	})
 
 	// The receiver of a String method may be a primitive or a wrapper.
@@ -917,7 +917,7 @@ func (r *Runtime) stringReplace(thisStr thisStrFunc, this Value, args []Value, a
 		}
 	}
 	sb.WriteString(r.strFlatView(r.strSubstring(s, pos, r.strLen(s))))
-	return r.builtString(sb.String())
+	return sb.built()
 }
 
 // replacementFor produces the text a single match is replaced with, calling the

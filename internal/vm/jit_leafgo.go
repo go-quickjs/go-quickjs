@@ -11,7 +11,7 @@ import (
 // jitGoArgsView is the one argument of a leaf's call at first of ctx's, where
 // native code wrote it, to be read only.
 func jitGoArgsView(ctx *abi.Context, first int) []Value {
-	return (*[1]Value)(unsafe.Pointer(&ctx.GoArgs[first&(abi.MaxGoArgs-1)].Num))[:]
+	return (*[1]Value)(unsafe.Pointer(&ctx.GoArgs[first&(abi.MaxGoArgs-1)].Num))[:] // elems: ctx's, no object's
 }
 
 // jitLeafGo makes the leaf's call st describes, of the operands native code
@@ -51,7 +51,7 @@ func jitLeafGo(ctx *abi.Context, st *abi.GoCallState, back uintptr) (uintptr, ui
 		} else if n == 2 {
 			out, from := &r.jit.leafArgs, (*[2]abi.GoArg)(ctx.GoArgs[form.first:])
 			out[0], out[1] = from[0].Num, from[1].Num
-			args = (*[2]Value)(unsafe.Pointer(out))[:]
+			args = (*[2]Value)(unsafe.Pointer(out))[:] // elems: the JIT state's, no object's
 		} else {
 			args = r.jitLeafArgs(ctx, form.first, n)
 		}

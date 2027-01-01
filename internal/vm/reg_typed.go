@@ -81,10 +81,11 @@ func (r *Runtime) runRegTyped(f *frame, c *regCode, start int) (Value, error) {
 // typedRun is a code entry running typed code: the depth of its frame,
 // and the native context running it, whose frames entered natively are
 // the depths past it (nativeCtx's depth); nil for the Go table's, which
-// runs that frame alone.
+// runs that frame alone. st is its state, which a panic leaves here.
 type typedRun struct {
 	depth int
 	ctx   *nativeCtx
+	st    *regState
 }
 
 // typedFrame reports whether the frame at depth i runs typed code: one of
@@ -126,17 +127,17 @@ func (r *Runtime) regEnterTyped(f *frame, c *regCode) *regState {
 	st.f, st.c, st.cl = f, c, f.cl
 	st.wb = f.base - int(c.locals)
 	st.regs = regWindow(r.stack, st.wb)
-	r.typedRunStart()
+	r.typedRunStart(st)
 	return st
 }
 
-// typedRunStart starts a typed code entry, its frame the runtime's top
+// typedRunStart starts a typed code entry of state st, its frame the runtime's top
 // (typedFrame); nativeRunTyped gives it its context. Out of line, so that
 // runRegTyped's loop stays as small as runReg's.
 //
 //go:noinline
-func (r *Runtime) typedRunStart() {
-	r.typedRuns = append(r.typedRuns, typedRun{depth: r.frameDepth - 1})
+func (r *Runtime) typedRunStart(st *regState) {
+	r.typedRuns = append(r.typedRuns, typedRun{depth: r.frameDepth - 1, st: st})
 }
 
 // regLeaveTyped gives a typed state back, as regLeave gives one, and ends

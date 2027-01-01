@@ -340,13 +340,19 @@ jobs:
           QUICKJS_ROOTCHECK: linux/amd64
         run: go test -count=1 ./...
 
-      - name: The stack's scan, without optimizations and on 386
+      # A program built without optimizations, as a debugger builds one, asks
+      # by a load whether a pointer is nil, also where the compiler would drop
+      # the question: the last two runs are of such a program, the JIT in the
+      # second, and of a script that makes each kind of value the heap lays out.
+      - name: The stack's scan and a script, without optimizations and on 386
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         run: |
           failed=0
           go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap || failed=1
           GOARCH=386 go test -count=1 ./internal/heap || failed=1
           GOARCH=386 go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap || failed=1
+          go test -count=1 -gcflags='all=-N -l' -run '^TestMakesEveryKind$' ./cmd/qjs || failed=1
+          go test -count=1 -gcflags='all=-N -l' -tags quickjs_jit -run '^TestMakesEveryKind$' ./cmd/qjs || failed=1
           exit $failed
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.

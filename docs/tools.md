@@ -787,7 +787,12 @@ element at a time (`ElementAt`). What is in order all the same says why at the e
 line of the call, or of the store into a field: `// elems: reason`. The note covers that
 line alone, and one that nothing needs fails the test, which holds the list empty.
 `vmStorageRules` in elems.go names what gives storage, what replaces it and what runs a
-script; `testdata/elems` is the sample. It does not see:
+script; `testdata/elems` is the sample.
+
+A way to read elements that the check does not know would leave it blind. So the words of a
+slice (`heap.SliceWords`) are storage whoever gives them; a slice of values made of an
+address is listed where it is not known what lies there; and the test fails where fewer
+calls than some number near today's give elements. It does not see:
 
 - that two names are one object. New storage for an object that the function has made
   itself is in order, unless the slice is of the variable that names it;

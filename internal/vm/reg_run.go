@@ -207,8 +207,8 @@ const regDone = math.MinInt
 // regState is what a register frame's handlers are given besides its
 // registers: the frame, its code, and what the frame ends with. A frame
 // takes one from the runtime's list as it starts and gives it back as it
-// ends (regEnter, regLeave): a frame that a panic leaves keeps its own,
-// which the collector takes.
+// ends (regEnter, regLeave). A frame that a panic leaves keeps its own, whose
+// window is cleared as the runtime closes (forgetStates).
 type regState struct {
 	r    *Runtime
 	f    *frame

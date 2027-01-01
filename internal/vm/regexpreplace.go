@@ -804,7 +804,7 @@ func (b *replacementRuns) result(r *Runtime, s, tv String, n int) (Value, error)
 		}
 	}
 	sb.WriteString(j.slice(pos, r.strLen(s)))
-	return r.builtString(sb.String())
+	return sb.built()
 }
 
 // captureReplacement counts the output while the matcher still has the
@@ -999,7 +999,7 @@ func (b *captureReplacement) result(r *Runtime, s, tv String, spans []int, piece
 		}
 	}
 	sb.WriteString(b.j.slice(next, r.strLen(s)))
-	return r.builtString(sb.String())
+	return sb.built()
 }
 
 func replaceCaptures[_ any](r *Runtime, rx Value, s, tv String, room *[]int, dead, leaf bool) (Value, error) {

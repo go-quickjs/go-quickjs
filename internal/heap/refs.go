@@ -4,12 +4,23 @@ import "unsafe"
 
 // maxValues is more values than one allocation holds: a slice of them made of
 // an array of as many is checked by two comparisons, which unsafe.Slice takes
-// more for.
+// more for. The array is asked whether it is nil, by a load in a program built
+// without optimizations, so it is made only where memory is mapped: at the
+// address of one value at least, or of one byte of text (maxTextBytes).
 const maxValues = MaxValueArrayCap
 
 // maxTextBytes is maxValues for the bytes of a string: no less than three for
 // each unit of the longest.
 const maxTextBytes = 3 << 29
+
+// SliceWords is a slice as Go lays one out. One written so and read as a slice
+// takes no instruction and reads nothing at its address: that of an array's
+// elements need not be mapped where it has none, whose Ref is 0 or whose store
+// ends where the heap's memory does.
+type SliceWords struct {
+	At       unsafe.Pointer
+	Len, Cap int
+}
 
 // stringWords is a string as Go lays one out. One written so and read as a
 // string takes no instruction, where unsafe.String takes six to see that the
@@ -170,11 +181,18 @@ func (b *Refs) ElemsLen(oh *ObjectHeader) uint32 {
 	return (*ArrayHeader)(unsafe.Pointer(oh)).Length
 }
 
+// ElemsWords is the words of Elems, to be read as a slice of the heap's values or
+// of the VM's.
+func (b *Refs) ElemsWords(oh *ObjectHeader) SliceWords {
+	ah := (*ArrayHeader)(unsafe.Pointer(oh))
+	return SliceWords{b.Ptr(ah.Elems), int(ah.Length), int(ah.Length)}
+}
+
 // Elems is the elements of oh's object, which has room for them
 // (ObjFlagHasExt), and no more of the room in their store (ElemsRoom).
 func (b *Refs) Elems(oh *ObjectHeader) []Value {
-	ah := (*ArrayHeader)(unsafe.Pointer(oh))
-	return (*[maxValues]Value)(b.Ptr(ah.Elems))[:ah.Length:ah.Length]
+	w := b.ElemsWords(oh)
+	return *(*[]Value)(unsafe.Pointer(&w))
 }
 
 // Slot is where the value at i of the array of values ref lies, which has it.
@@ -183,7 +201,7 @@ func (b *Refs) Slot(ref Ref, i uint32) *Value {
 }
 
 // Slots is the slots of the array of values, or the ephemeron table, ref, which
-// is not null: those it has written, up to its InitLen.
+// is not null and has room for one: those it has written, up to its InitLen.
 func (b *Refs) Slots(ref Ref) (*ValueArrayHeader, []Value) {
 	va := (*ValueArrayHeader)(b.Ptr(ref))
 	return va, (*[maxValues]Value)(unsafe.Add(unsafe.Pointer(va), ValueArrayHdrSize))[:va.InitLen:va.InitLen]
@@ -204,7 +222,7 @@ func (b *Refs) ElemsRoom(oh *ObjectHeader) []Value {
 	}
 	p := b.Ptr(ah.Elems)
 	va := (*ValueArrayHeader)(unsafe.Add(p, -ValueArrayHdrSize))
-	return (*[maxValues]Value)(p)[:ah.Length:va.AllocCap]
+	return *(*[]Value)(unsafe.Pointer(&SliceWords{p, int(ah.Length), int(va.AllocCap)}))
 }
 
 // No freed string is taken for a flat one.

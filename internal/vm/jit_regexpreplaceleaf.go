@@ -284,6 +284,9 @@ func jitReplacedTemplate[_ any](r *Runtime, re *regexp.Regexp, s, tv String, spa
 	}
 	outStr := sb.String()
 	r.LeaveNoGC()
+	if err := sb.failed(); err != nil {
+		return Undefined, err
+	}
 	if sASCII && tvASCII {
 		return Str(r.newString(outStr)), nil
 	}

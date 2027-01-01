@@ -1424,7 +1424,7 @@ func (h *Heap) AllocFlatASCIIBatch(room int, dst []uint32, count *uint64) error 
 	return nil
 }
 
-// AllocArrayOf allocates an array of n elements, at most CardThreshold, and
+// AllocArrayOf allocates an array of n elements, from 1 to CardThreshold, and
 // their store with it: what AllocArrayWithFlags, AllocValueArray and
 // ObjSetElems make in three calls, each field written once. The elements are
 // 0; the second result is where they lie.

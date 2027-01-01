@@ -42,7 +42,7 @@ func (r *Runtime) growStack(end int) bool {
 // setStack has the stack be the first n slots of what is reserved for it, which the
 // system has been asked for. Its base is where it was.
 func (r *Runtime) setStack(n int) {
-	r.stack = unsafe.Slice((*Value)(r.heapStack.BasePtr()), n)
+	r.stack = unsafe.Slice((*Value)(r.heapStack.BasePtr()), n) // elems: the value stack's, no object's
 	r.stackEnd = n
 	if jitBuilt {
 		r.jitStackRoom()

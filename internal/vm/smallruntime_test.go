@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
@@ -63,6 +64,9 @@ func TestNewRuntimeAllocates(t *testing.T) {
 	}
 	if runtime.GOARCH == "wasm" {
 		most += 64 << 10 // 429 KB are measured there
+	}
+	if regNativeBuilt && !regNativeDefault {
+		most += defaultCallDepthLimit * uint64(unsafe.Sizeof(regState{})) // makeStates, which no host pays
 	}
 	if bytes > most || objects > 2100 {
 		countErrorf(t, "a runtime allocates %d KB, %d objects, want at most %d and 2100", bytes>>10, objects, most>>10)
