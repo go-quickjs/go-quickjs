@@ -141,8 +141,13 @@ func (b *builder) bigAs(blk *Block, x *Value, t Type, gd *guarder) *Value {
 // bigBoxed is x, an unboxed BigInt, as a value: boxed in a keep cell of
 // its own (OpBigBox), as a call's result is kept.
 func (b *builder) bigBoxed(blk *Block, x *Value) *Value {
+	return b.kept(blk, b.f.newValue(blk, OpBigBox, Tagged, x))
+}
+
+// kept is box, a value made in a keep cell of its own (boxes), given one
+// and read from it.
+func (b *builder) kept(blk *Block, box *Value) *Value {
 	f := b.f
-	box := f.newValue(blk, OpBigBox, Tagged, x)
 	box.Index = f.Keeps
 	f.Keeps++
 	cell := f.newValue(blk, OpBigCell, Source, box)

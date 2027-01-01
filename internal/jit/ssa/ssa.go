@@ -534,6 +534,11 @@ const (
 	OpBigBox // i64 -> tagged
 	// OpBigCell is the keep cell OpBigBox (Args[0]) wrote its value to.
 	OpBigCell // tagged -> source
+	// OpNewTarget is the function's new.target as a value (ir.NewTarget):
+	// the function object its header holds (abi.LevelNewTarget), undefined
+	// for none. It writes the value to the context's keep cell Index
+	// (OpBigCell's), as OpBigBox does its own, and that cell alone.
+	OpNewTarget // -> tagged
 	// OpAddI64, OpSubI64 and OpMulI64 exit where the result is outside the
 	// int64 range: a BigInt on the heap, which Go makes.
 	OpAddI64 // i64, i64 -> i64
@@ -840,7 +845,7 @@ var opNames = [...]string{
 	OpMaxF64: "maxf", OpMinF64: "minf", OpFloorF64: "floorf", OpCeilF64: "ceilf", OpTruncF64: "truncf", OpRoundF64: "roundf",
 	OpSignF64: "signf", OpFroundF64: "froundf", OpMathCall: "mathcall", OpRandomF64: "randomf", OpAccessorIs: "accessoris",
 	OpCellNone: "cellnone", OpObjectIs: "objectis", OpTailShallow: "tailshallow", OpJoinCheck: "joincheck",
-	OpBigUnbox: "bigunbox", OpBigBox: "bigbox", OpBigCell: "bigcell", OpAddI64: "addi64", OpSubI64: "subi64", OpMulI64: "muli64", OpCmpI64: "cmpi64", OpConstI64: "consti64",
+	OpBigUnbox: "bigunbox", OpBigBox: "bigbox", OpBigCell: "bigcell", OpNewTarget: "newtarget", OpAddI64: "addi64", OpSubI64: "subi64", OpMulI64: "muli64", OpCmpI64: "cmpi64", OpConstI64: "consti64",
 	OpBigUnboxU64: "bigunboxu", OpBigLow: "biglow", OpBigSign: "bigsign", OpAddW: "addw", OpSubW: "subw", OpMulW: "mulw",
 	OpAndW: "andw", OpOrW: "orw", OpXorW: "xorw", OpShlW: "shlw", OpShrW: "shrw", OpSarW: "sarw", OpZextW: "zextw", OpSextW: "sextw",
 	OpAddU64: "addu64", OpSubU64: "subu64", OpMulU64: "mulu64", OpShlI64: "shli64", OpShlU64: "shlu64",

@@ -391,7 +391,7 @@ func (r *Runtime) jitRegLeftAtSite(x *jitRegInlineLevel) bool {
 	l := r.jit.regLearnedOf(r.jitRegKeyOf(x.cl))
 	switch w.Op() {
 	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI,
-		bytecode.RInstanceOf, bytecode.RInstanceOfNext:
+		bytecode.RInstanceOf, bytecode.RInstanceOfNext, bytecode.RDefineField:
 		return r.jitRegShapeMiss(x)
 	case bytecode.RNewW:
 		for _, t := range jitTargets(l) {
@@ -427,6 +427,10 @@ func (r *Runtime) jitRegShapeMiss(x *jitRegInlineLevel) bool {
 	case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
 		// Its read of its constructor's Symbol.hasInstance
 		// (jitRegInstanceOp).
+	case bytecode.RDefineField:
+		if regKeyedSite(x.cl.reg, x.cl, x.pc) == nil {
+			return false
+		}
 	default:
 		return false
 	}

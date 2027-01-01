@@ -874,18 +874,6 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	r.heap.PinValue(this.HeapValue())
 	defer r.closeHeld(sc)
 
-	// A base class gives the instance its private methods and fields before the
-	// constructor body runs, so the body finds them already there. A derived one
-	// has no instance yet: its super() does this once the parent hands one back.
-	if fd.ctorKind != ctorDerived {
-		if fd.fieldInit() != 0 {
-			// No frame has the arguments yet.
-			r.holdValues(args)
-		}
-		if err := r.initInstanceElements(o, this); err != nil {
-			return Undefined, err
-		}
-	}
 	var res Value
 	if fd.closure != nil && fd.closure.realm == r.Realm {
 		// A compiled constructor of this realm is run directly: nothing
@@ -1656,8 +1644,8 @@ func (r *Runtime) superCall(f *frame, args []Value) error {
 }
 
 // superBind is superCall's after the parent's construction gave res: this
-// bound to it, and the fields of the class whose constructor is running
-// put on the instance.
+// bound to it. The constructor's code then calls its class's instance
+// initializer, where it has one (regcomp's instanceInit).
 func (r *Runtime) superBind(f *frame, parent Object, res Value) error {
 	// `this` is bound once, and the second super() finds it already bound. The
 	// parent still ran: the check comes after the construction, not before it,
@@ -1684,33 +1672,7 @@ func (r *Runtime) superBind(f *frame, parent Object, res Value) error {
 	}
 	f.thisRef.value = f.this
 	f.thisRef.init = true
-	// The fields belong to the class whose constructor is running, which is not
-	// necessarily what is running: super() may be written inside an arrow, and
-	// the arrow inherits the link to the class rather than being it. They are
-	// put on the instance now: after the parent has finished with it, before
-	// this constructor's body sees it.
-	ctor := f.callee
-	if fd := r.objFn(f.callee); fd != nil && fd.superCtor() != 0 {
-		ctor = fd.superCtor()
-	}
-	return r.initInstanceElements(ctor, f.this)
-}
-
-// initInstanceElements gives a new instance the private methods and fields of
-// the class that is constructing it.
-//
-// A class without either has no initializer, which is the common case and costs
-// nothing.
-func (r *Runtime) initInstanceElements(ctor Object, this Value) error {
-	if ctor == 0 {
-		return nil
-	}
-	fd := r.objFn(ctor)
-	if fd == nil || fd.fieldInit() == 0 {
-		return nil
-	}
-	_, err := r.callObject(fd.fieldInit(), this, nil, Undefined)
-	return err
+	return nil
 }
 
 // parentConstructorOf finds the constructor a frame's super() refers to.

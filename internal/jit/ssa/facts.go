@@ -308,8 +308,8 @@ type valueFacts struct {
 	shape objFact
 	not   uint16
 	guard *Value
-	// is is the object the value is known to be, at its address, by a
-	// guard of its identity (OpSameObject), or 0.
+	// is is the object or symbol the value is known to be, at its address, by a
+	// guard of its identity (OpSameObject, OpSameSymbol), or 0.
 	is uint64
 	_  [0]func() // never compared: no equality function
 }
@@ -1288,7 +1288,7 @@ func knownFacts(f *Func, dom *domTree) bool {
 				if readsCases(v) {
 					k.polyOps = append(k.polyOps, v)
 				}
-			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs, OpSameObject, OpSameCode, OpUnbound:
+			case OpObjectOf, OpArrayOf, OpIndexedOf, OpUnboxF64, OpCheckInit, OpKept, OpTypeIs, OpSameObject, OpSameSymbol, OpSameCode, OpUnbound:
 				guards++
 			}
 		}
@@ -1871,6 +1871,9 @@ func (k *factScratch) value(v *Value) {
 		if v.Index == 0 {
 			k.sameObject(v)
 		}
+		return
+	case OpSameSymbol:
+		k.sameObject(v)
 		return
 	case OpTypeIs:
 		if may, sure := typeKinds(v.Index); may != 0 {
@@ -2562,10 +2565,10 @@ func (k *factScratch) kindGuard(v *Value) {
 	}
 }
 
-// sameObject is block's walk of a guard that an object is the one at an
-// address (OpSameObject): none where a dominating guard found the value's
-// object to be that one -- what a value is, no store or call changes --
-// and otherwise what it makes known.
+// sameObject is block's walk of a guard that a value is the object or the
+// symbol at an address (OpSameObject, OpSameSymbol): none where a
+// dominating guard found the value to be that one -- what a value is, no
+// store or call changes -- and otherwise what it makes known.
 func (k *factScratch) sameObject(v *Value) {
 	x := root(v.Args[0]).ID
 	if i := k.vidx[x]; i != 0 && k.vals[i-1].is == v.Const.Bits {

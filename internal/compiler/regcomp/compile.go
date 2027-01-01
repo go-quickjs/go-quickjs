@@ -817,7 +817,7 @@ func (g *gen) layout() bool {
 		return true
 	}
 	for _, cr := range g.rec.classes() {
-		ok := mark(cr.Self) && mark(cr.Install)
+		ok := mark(cr.Self) && mark(cr.Install) && mark(cr.InitSlot)
 		for _, p := range cr.Privates {
 			ok = ok && mark(int32(p.Slot))
 		}
@@ -928,6 +928,7 @@ func (g *gen) farSlots(used, plain []bool, params, lazySlot int, evals bool) []b
 	for _, cr := range g.rec.classes() {
 		near(int64(cr.Self))
 		near(int64(cr.Install))
+		near(int64(cr.InitSlot))
 		for _, p := range cr.Privates {
 			near(int64(p.Slot))
 		}
@@ -1516,6 +1517,15 @@ func (g *gen) body() {
 		if !named {
 			g.fail("an arguments binding the record does not name")
 			return
+		}
+	}
+	if g.fn.Kind == bytecode.KindConstructor {
+		if init, ok := g.rec.InstanceInit(); ok {
+			g.at(lit.Start)
+			g.instanceInit(init, regThis)
+		}
+		for _, f := range g.rec.InstanceFields() {
+			g.stmt(f)
 		}
 	}
 	if lexical {

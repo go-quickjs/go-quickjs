@@ -140,7 +140,7 @@ func (p *Program) Validate() error {
 		case ArgumentRead:
 			left, write = true, true
 			third = in.Third.Slot >= 0
-		case ObjectLiteral, StringConst, BigIntConst, Closure:
+		case ObjectLiteral, StringConst, BigIntConst, Closure, NewTarget:
 			write = true
 		case IterClose, Coercible, StringFreeze:
 			left = true

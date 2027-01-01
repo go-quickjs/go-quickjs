@@ -161,7 +161,6 @@ regTable 159 assign_const vm.rhAssignConst
 regTable 160 check_global_ref vm.rhCheckGlobalRef
 regTable 161 assert_resolved vm.rhAssertResolved
 regTable 162 new_class vm.rhNewClass
-regTable 163 set_field_init vm.rhSetFieldInit
 regTable 164 define_method vm.rhDefineMethod
 regTable 165 class_getter vm.rhClassGetter
 regTable 166 class_setter vm.rhClassSetter
@@ -393,7 +392,7 @@ regTypedTable 159 assign_const vm.rhTMaxS
 regTypedTable 160 check_global_ref vm.rhTLtS
 regTypedTable 161 assert_resolved vm.rhTLeS
 regTypedTable 162 new_class vm.rhTLtU
-regTypedTable 163 set_field_init vm.rhTLeU
+regTypedTable 163 rop(163) vm.rhTLeU
 regTypedTable 164 define_method vm.rhTEq
 regTypedTable 165 class_getter vm.rhTNe
 regTypedTable 166 class_setter vm.rhTJLtS

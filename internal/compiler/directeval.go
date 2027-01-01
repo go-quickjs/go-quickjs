@@ -85,6 +85,7 @@ func (c *compiler) scopeOf(bindings []bytecode.EvalBinding) bytecode.EvalScope {
 		AllowSuperProp:   c.allowSuperProp(),
 		AllowSuperCall:   c.allowSuperCall(),
 		AllowNewTarget:   c.allowNewTarget(),
+		SuperInit:        c.superInit(),
 		VarScopeIsGlobal: c.varScopeIsGlobal(),
 		InFieldInit:      c.inClassFieldInit(),
 		PrivateNames:     c.visiblePrivateNames(),
@@ -298,6 +299,22 @@ func (c *compiler) inClassFieldInit() bool {
 		return c.parent.inClassFieldInit()
 	}
 	return false
+}
+
+// superInit is the hidden binding that holds the instance initializer a
+// super() at the current position runs once it has bound this: the one of
+// the class whose constructor it is written in, or "" where the class has
+// none. An arrow's super() is its maker's, and eval code's the call site's.
+func (c *compiler) superInit() string {
+	switch {
+	case c.fn.Kind == bytecode.KindDerivedConstructor:
+		return c.instanceInit
+	case c.parent == nil:
+		return c.opts.SuperInit
+	case c.fn.Kind == bytecode.KindArrow:
+		return c.parent.superInit()
+	}
+	return ""
 }
 
 // allowSuperCall reports whether `super()` is legal at the current position.

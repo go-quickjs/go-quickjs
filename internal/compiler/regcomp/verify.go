@@ -103,7 +103,7 @@ func Verify(rc *bytecode.RegCode, fn *bytecode.Function) string {
 		case bytecode.RSetProp:
 			ok = reg(a) && reg(b) && site(c)
 		case bytecode.RDefineField:
-			ok = reg(a) && reg(b) && nameOK(rc, fn, pc, c)
+			ok = reg(a) && reg(b) && nameOK(rc, fn, pc, c) && (w.X() == 0 && auxAt(rc, pc) == 0 || w.X() == 1 && keyedSiteOK(rc, fn, pc))
 		case bytecode.RSetIndex:
 			ok = reg(a) && reg(b) && reg(c) && keyedSiteOK(rc, fn, pc)
 		case bytecode.RGetIndex, bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin,
@@ -402,7 +402,7 @@ func coldOK(rc *bytecode.RegCode, fn *bytecode.Function, pc int, w bytecode.RIns
 		return reg(a) && reg(b) && w.C() <= 2
 	case bytecode.RTemplateObject:
 		return reg(a) && int(w.BC()) < len(fn.Templates)
-	case bytecode.RNewClass, bytecode.RSetFieldInit, bytecode.RSuperSpread:
+	case bytecode.RNewClass, bytecode.RSuperSpread:
 		return reg(a) && reg(b)
 	case bytecode.RDefineMethod, bytecode.RClassGetter, bytecode.RClassSetter:
 		return reg(a) && reg(b) && nameOK(rc, fn, pc, w.C())
@@ -416,9 +416,11 @@ func coldOK(rc *bytecode.RegCode, fn *bytecode.Function, pc int, w bytecode.RIns
 		return reg(a) && reg(b) && reg(w.C()) && pc < len(rc.Aux) && rc.Aux[pc] != 0 && int(rc.Aux[pc]) <= int(fn.PropSites)
 	case bytecode.RPrivateName, bytecode.RSuperGet, bytecode.RSuperSet:
 		return reg(a) && nameOK(rc, fn, pc, b)
-	case bytecode.RNewPrivateMethods, bytecode.RInstallPrivateMethods, bytecode.RSuperBase,
+	case bytecode.RNewPrivateMethods, bytecode.RSuperBase,
 		bytecode.RThis, bytecode.RNewTarget, bytecode.RDerivedRet, bytecode.RSuperForward:
 		return reg(a)
+	case bytecode.RInstallPrivateMethods:
+		return reg(a) && reg(b)
 	case bytecode.RSuperCall:
 		return reg(a) && int(w.C())+int(b) <= rc.NumRegs
 	case bytecode.RCheckThis, bytecode.RDeleteSuper:

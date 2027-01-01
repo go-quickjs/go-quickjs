@@ -353,15 +353,6 @@ func nativeSuper(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		f.callee == 0 || !f.newTarget.IsObject() {
 		return 0
 	}
-	fd := r.objFn(f.callee)
-	if fd == nil || fd.fieldInit() != 0 {
-		return 0
-	}
-	if c := fd.superCtor(); c != 0 && c != f.callee {
-		if cfd := r.objFn(c); cfd == nil || cfd.fieldInit() != 0 {
-			return 0
-		}
-	}
 	parent := r.parentConstructorOf(f)
 	if parent == 0 {
 		return 0

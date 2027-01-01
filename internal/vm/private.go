@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"slices"
+
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -67,16 +69,17 @@ func (m *privateMethods) TracePayload(v *heap.Visitor) {
 	}
 	for _, e := range m.entries {
 		v.VisitAtom(uint32(e.key))
-		if e.fn != 0 {
-			v.VisitRef(heap.Ref(e.fn))
-		}
+		v.VisitValue(e.value.HeapValue())
 	}
 }
 
+// privateMethod is one member: its key, the attributes and the value its
+// property has in every instance. An accessor is one member, its two halves
+// in one value.
 type privateMethod struct {
-	key Atom
-	fn  Object
-	op  bytecode.Op
+	key   Atom
+	flags propFlags
+	value Value
 }
 
 // newPrivateMethods returns an empty list, wrapped so that it can live in a
@@ -95,16 +98,36 @@ func (r *Runtime) privateMethodsOf(v Value) *privateMethods {
 	return m
 }
 
-// addPrivateMethod records one member of a class as the class body evaluates it.
+// addPrivateMethod records one member of a class as the class body evaluates
+// it: a method, or an accessor's half, joined to the other where the list has
+// it.
 func (r *Runtime) addPrivateMethod(list Value, key Atom, fn Value, op bytecode.Op) {
 	m := r.privateMethodsOf(list)
 	if m == nil || !fn.IsObject() {
 		return
 	}
-	m.entries = append(m.entries, privateMethod{key: key, fn: fn.Object(), op: op})
-	// The class's body may have run anything since it made the list: a
-	// computed key's call, an await.
-	r.heap.ObjectBarrier(heap.Ref(list.Object()))
+	defer r.heap.ObjectBarrier(heap.Ref(list.Object()))
+	if op == bytecode.OpAddPrivateMethod {
+		m.entries = append(m.entries, privateMethod{key: key, flags: propPrivate, value: fn})
+		return
+	}
+	var get, set Object
+	i := slices.IndexFunc(m.entries, func(e privateMethod) bool { return e.key == key })
+	if i >= 0 && m.entries[i].flags&propAccessor != 0 {
+		old := m.entries[i].value.accessorPair()
+		get, set = r.accessorGetter(old), r.accessorSetter(old)
+	}
+	if op == bytecode.OpAddPrivateGetter {
+		get = fn.Object()
+	} else {
+		set = fn.Object()
+	}
+	pair := r.newAccessor(get, set)
+	if i < 0 {
+		i = len(m.entries)
+		m.entries = append(m.entries, privateMethod{key: key, flags: propAccessor | propPrivate})
+	}
+	m.entries[i].value = pair
 }
 
 // installPrivateMethods gives one instance the private members of its class.
@@ -113,48 +136,32 @@ func (r *Runtime) addPrivateMethod(list Value, key Atom, fn Value, op bytecode.O
 // derived class is after super() has returned, and before any field
 // initializer. A method is not writable, so assigning to one fails the way
 // assigning to any method of a frozen shape would.
+//
+// A class gives every instance the same members in the same order, so each is
+// added as the realm's cache of additions says an object of that layout was
+// given it (deepStore), and the long way the first time.
 func (r *Runtime) installPrivateMethods(this Value, list Value) error {
 	m := r.privateMethodsOf(list)
 	if m == nil || !this.IsObject() {
 		return nil
 	}
 	o := this.Object()
-	for i, e := range m.entries {
-		// An object cannot be given the same private member twice, which a
-		// constructor that returns an object it has already built would
-		// otherwise do. The two halves of an accessor are one member, so only
-		// a key this installation has not already reached counts.
-		if r.objGetOwn(o, e.key).ok() && !hasPrivateKey(m.entries[:i], e.key) {
-			return r.throwTypeError("%s is already present on this object",
-				r.atoms.name(e.key))
+	r.objUndrop(o)
+	for i := range m.entries {
+		e := &m.entries[i]
+		if r.objFlags(o)&objPolyProto == 0 && r.deepStore(o, e.key, e.value) {
+			continue
 		}
-		if !r.objIsExtensible(o) {
-			// A private member is a member like any other: an object closed to
-			// new ones takes none, which a base constructor that sealed `this`
-			// is what usually causes.
-			return r.throwTypeError("cannot add %s to a non-extensible object",
-				r.atoms.name(e.key))
+		before := r.objShape(o)
+		if before == nil || before.loose && before.generic {
+			before = r.ensureShape(o)
 		}
-		switch e.op {
-		case bytecode.OpAddPrivateGetter:
-			r.definePrivateAccessor(o, e.key, e.fn, true)
-		case bytecode.OpAddPrivateSetter:
-			r.definePrivateAccessor(o, e.key, e.fn, false)
-		default:
-			r.objSetOwnRaw(o, e.key, Obj(e.fn), propPrivate)
+		if err := r.addPrivateField(o, e.key, e.value, e.flags); err != nil {
+			return err
+		}
+		if before != nil && !before.loose && r.objFlags(o)&objPolyProto == 0 && r.keyedCacheable(o, e.key) {
+			r.fillDeepAdd(o, before, e.key, e.flags)
 		}
 	}
 	return nil
-}
-
-// hasPrivateKey reports whether a key appears among the entries already
-// installed, which is what tells the second half of an accessor apart from a
-// member the object already had.
-func hasPrivateKey(entries []privateMethod, key Atom) bool {
-	for _, e := range entries {
-		if e.key == key {
-			return true
-		}
-	}
-	return false
 }

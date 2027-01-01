@@ -103,8 +103,9 @@ func (s *jitState) regLinkFor(e *jitRegEntry) *jitLink {
 // make (abi.LinkNotGeneric) is one native callers do not call natively at
 // a call compiled for it either (jitRegCallable): a class's constructor, a
 // getter's, a setter's; one whose call is not its body, a generator's or an
-// async function's; one that reads new.target, or runs a direct eval; one
-// whose frame must have the scopes it was made inside (NeedsScopes);
+// async function's; one that runs a direct eval; an arrow that reads
+// new.target, which its closure may have captured and no generic call checks;
+// one whose frame must have the scopes it was made inside (NeedsScopes);
 // top-level code; and, under WithNodeQuirks, a sloppy function, whose
 // f.arguments reads arguments past its parameters a native call does not
 // keep. One that keeps its arguments (abi.LinkArgs) a generic call makes
@@ -126,7 +127,7 @@ func (r *Runtime) jitRegLinkFlags(cl *closure, c *regCode) uint64 {
 		f |= abi.LinkArgs
 	}
 	if fn.Kind != bytecode.KindNormal && fn.Kind != bytecode.KindArrow && fn.Kind != bytecode.KindMethod ||
-		!jitRegCalled(cl, c) || c.newTarget || fn.HasDirectEval || len(fn.EvalScopes) != 0 || fn.NeedsScopes || r.nodeQuirks && !fn.Strict {
+		!jitRegCalled(cl, c) || c.newTarget && fn.Kind == bytecode.KindArrow || fn.HasDirectEval || len(fn.EvalScopes) != 0 || fn.NeedsScopes || r.nodeQuirks && !fn.Strict {
 		f |= abi.LinkNotGeneric
 	}
 	return f
@@ -2386,7 +2387,7 @@ func (r *Runtime) jitRegConstructable(o Object, argc int) bool {
 	cl := fd.closure
 	switch fd.ctorKind {
 	case ctorBase:
-		if fd.fieldInit() != 0 || cl.fn.Kind != bytecode.KindNormal && cl.fn.Kind != bytecode.KindConstructor {
+		if cl.fn.Kind != bytecode.KindNormal && cl.fn.Kind != bytecode.KindConstructor {
 			return false
 		}
 	case ctorDerived:
@@ -2400,20 +2401,10 @@ func (r *Runtime) jitRegConstructable(o Object, argc int) bool {
 	default:
 		return false
 	}
-	if cl.reg == nil || jitRegReadsNewTarget(cl, cl.reg) || r.objFindOwn(o, atomPrototype) < 0 {
+	if cl.reg == nil || r.objFindOwn(o, atomPrototype) < 0 {
 		return false
 	}
 	return r.jitRegTarget(o, cl, cl.reg, argc)
-}
-
-// jitRegReadsNewTarget reports whether cl's register code c reads
-// new.target, which a frame Go makes of a native callee's level has not --
-// but a class's constructor's, only ever constructed, whose construction,
-// or super(), writes its new.target to its context (abi.Context's
-// NewTarget), where the frames Go makes of its level, and the stand-in
-// its new_target is made on, find it (jitRegPushLevel, jitRegFrameRun).
-func jitRegReadsNewTarget(cl *closure, c *regCode) bool {
-	return c.newTarget && !isClassConstructorKind(cl.fn.Kind)
 }
 
 // jitRegConstructTarget is the closure native code constructs o with, of
@@ -2433,8 +2424,9 @@ func (r *Runtime) jitRegConstructTarget(o Object, argc int) (cl *closure, parent
 
 // jitRegDerivedBase is the class a class o extends, if o's constructor is
 // the one a class without one has, constructor(...args) { super(...args) }
-// (jitRegForwardsSuper), o has no fields to give its instances, and native
-// code constructs with that class (jitRegConstructable); or nil. new o(...)
+// (jitRegForwardsSuper) and nothing else, as one that gives its instances
+// fields does (regcomp's instanceInit), and native code constructs with that
+// class (jitRegConstructable); or nil. new o(...)
 // then does what a construction with that class does, its object made as o
 // makes one -- o's prototype, o's root shape and room, as
 // constructWithTarget makes it for super() to hand on -- and its result
@@ -2444,7 +2436,7 @@ func (r *Runtime) jitRegConstructTarget(o Object, argc int) (cl *closure, parent
 // and DeltaBlue an EditConstraint, a UnaryConstraint's.
 func (r *Runtime) jitRegDerivedBase(o Object, argc int) Object {
 	fd := r.objFn(o)
-	if fd == nil || fd.closure == nil || fd.native != nil || fd.bound || fd.ctorKind != ctorDerived || fd.fieldInit() != 0 ||
+	if fd == nil || fd.closure == nil || fd.native != nil || fd.bound || fd.ctorKind != ctorDerived ||
 		fd.closure.realm != r.Realm || r.objClass(o) != ClassFunction || r.objFindOwn(o, atomPrototype) < 0 || !jitRegForwardsSuper(fd.closure.reg) {
 		return 0
 	}
@@ -2721,6 +2713,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// a class's with no constructor of its own, run with its parent's
 		// code, while o's prototype is still that parent (Parent).
 		site.Derived = cl.fn.Kind == bytecode.KindDerivedConstructor
+		site.NewTarget = site.Derived || cl.fn.UsesNewTarget
 		if parent != 0 {
 			site.Parent = uintptr(parent)
 			k.holders = append(k.holders, parent)
@@ -2825,6 +2818,7 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 		Argc: argc, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: q.p.Code[pc].Left.Slot + 1,
 		Super:  true, Active: uintptr(active), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
+		NewTarget: cl.fn.UsesNewTarget || cl.fn.Kind == bytecode.KindDerivedConstructor,
 		// A parent that keeps its arguments is given them in its context,
 		// as any native callee (FrameArgs).
 		FrameArgs: rc.args,
@@ -2838,15 +2832,13 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 
 // jitRegSuperTarget is the parent d's super() of argc arguments constructs
 // with natively (ssa.CallSite's Super), and the closure whose code it runs,
-// d a derived class of no fields -- which super() would give the instance
-// -- its prototype p a constructor native callers construct with -- a base
-// one of no fields, or a derived one's own, neither reading new.target,
-// which the frames Go makes of a native callee's level do not have -- or, p
+// d a derived class, its prototype p a constructor native callers construct
+// with -- a base one, or a derived one's own -- or, p
 // a class with no constructor of its own, the code of the one it extends,
 // skip, as V8 skips a default derived constructor. nil where there is none.
 func (r *Runtime) jitRegSuperTarget(d Object, argc int) (p, skip Object, cl *closure) {
 	dfd := r.objFn(d)
-	if dfd == nil || dfd.closure == nil || dfd.ctorKind != ctorDerived || dfd.superCtor() != d || dfd.fieldInit() != 0 {
+	if dfd == nil || dfd.closure == nil || dfd.ctorKind != ctorDerived || dfd.superCtor() != d {
 		return 0, 0, nil
 	}
 	code := func(o Object) *closure {

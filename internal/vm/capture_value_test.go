@@ -260,7 +260,7 @@ func captureEvaluator(source string, req EvalRequest) (*bytecode.Function, error
 		popts.Strict = req.Scope.Strict
 		popts.AllowSuperProp, popts.AllowSuperCall, popts.AllowNewTarget = req.Scope.AllowSuperProp, req.Scope.AllowSuperCall, req.Scope.AllowNewTarget
 		copts.EvalScope, copts.EvalWithDepth = req.Scope.Bindings, req.Scope.WithDepth
-		copts.PrivateNames, copts.ArgumentNames, copts.InFieldInit = req.Scope.PrivateNames, req.Scope.ArgumentNames, req.Scope.InFieldInit
+		copts.PrivateNames, copts.ArgumentNames, copts.InFieldInit, copts.SuperInit = req.Scope.PrivateNames, req.Scope.ArgumentNames, req.Scope.InFieldInit, req.Scope.SuperInit
 		copts.AllowSuperProp, copts.AllowSuperCall, copts.AllowNewTarget = req.Scope.AllowSuperProp, req.Scope.AllowSuperCall, req.Scope.AllowNewTarget
 		copts.EvalVarScopeIsGlobal = req.Scope.VarScopeIsGlobal
 	}

@@ -2,7 +2,13 @@
 
 package vm
 
-import "testing"
+import (
+	"sync"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
 
 // privateMemberScript's reads and writes, in code the JIT compiles round
 // after round, its members' sites the interpreter's where the JIT leaves
@@ -68,5 +74,64 @@ func TestJITPrivateCasesOfOneKey(t *testing.T) {
 		if got := r.strGo(v.String()); got != "TypeError,TypeError" {
 			t.Errorf("%s: got %s, want TypeError,TypeError", name, got)
 		}
+	}
+}
+
+// A read or definition of a private member checks that its key, a binding
+// of the class's scope, is the one the code was compiled for (ssa's
+// OpSameSymbol). The binding's loads in an object's making and in the
+// reads after it are one value only once the facts say so, and the
+// repeated check is then dropped there: a peeled loop that makes and reads
+// objects checks no key again. The class made again, whose keys are
+// others, runs the same code and leaves it at the check that is left. Each
+// answer is the interpreter's.
+func TestJITPrivateKeyCheckedOnce(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		const make = k => class {
+			#x; #y;
+			constructor(v) { this.#x = v; this.#y = v + k }
+			get x() { return this.#x }
+			get y() { return this.#y }
+		}
+		let C = make(1), first = C, foreign = new (make(5))(3)
+		const getX = Object.getOwnPropertyDescriptor(C.prototype, "x").get
+		function loop(n) {
+			let o, s = 0
+			for (let i = 0; i < n; i++) { o = new C(i); s += o.x + o.y }
+			return s
+		}
+		const caught = f => { try { return f() } catch (e) { return e.name } }
+	`
+	var mu sync.Mutex
+	compiled, inLoop := 0, 0
+	jitTestSwitch(t, func(jc *jitTestConfig) {
+		jc.ssaOptimized = func(fn *bytecode.Function, f *ssa.Func) {
+			if f.FrameAt != 0 || fn.Name != "loop" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			compiled++
+			for _, g := range f.PeelGuards() {
+				if g.Guard.Op == ssa.OpSameSymbol {
+					inLoop++
+				}
+			}
+		}
+	})
+	var rounds []string
+	for range 60 {
+		rounds = append(rounds, `loop(50)`)
+	}
+	rounds = append(rounds, `C = make(10), loop(50)`, `C = first, loop(9)`, `caught(() => getX.call(foreign))`, `loop(50)`)
+	jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	mu.Lock()
+	defer mu.Unlock()
+	if compiled == 0 || inLoop != 0 {
+		t.Errorf("%d compiles of loop, %d checks of a private key left in its peeled loop, want some and none", compiled, inLoop)
 	}
 }

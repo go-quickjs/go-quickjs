@@ -1060,6 +1060,8 @@ func EvaluateHeap(f *Func, pc int, slots []ir.Value, heap Heap, pollEvery int) (
 				// makes the operation. It has no cursors: a step's guard
 				// leaves where the step would.
 				return exit(v.State, ir.ExitKind(v.Aux))
+			case OpNewTarget:
+				return ir.Exit{}, fmt.Errorf("%w: new.target", ErrUnsupported)
 			case OpCallCell:
 				vals[v.ID] = val{}
 			case OpBigUnbox, OpBigBox, OpBigCell, OpAddI64, OpSubI64, OpMulI64, OpCmpI64, OpConstI64,

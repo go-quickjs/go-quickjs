@@ -220,6 +220,12 @@ go run ./internal/cmd/v8bench -mode micro -n 1 -suite empty_loop,func_call
   one site; classes, arrows and methods made at each turn;
 - private class members, Math.random, the `in` operator, a delete of an
   object's last property;
+- constructors made as a program runs, a function's, a class's and a
+  subclass's, each constructing 64 objects, and several of one function's
+  code alive at one site;
+- `new.target` read by functions called and constructed and by an abstract
+  class, instances of classes that extend `Error`, `Array` and `Map`, and a
+  `Map` made in a function called;
 - an ordinary object's index keys: a table of character codes read, a read
   of its prototype's, keyed stores sparse and dense, for-in and
   `Object.keys`;

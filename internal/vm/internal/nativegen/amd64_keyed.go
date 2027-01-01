@@ -3,6 +3,7 @@ package nativegen
 import (
 	"fmt"
 
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
 
@@ -20,7 +21,6 @@ import (
 // stores the long way and fills the cache. The C operand is the value.
 func (g *nativeGen) keyedStore() {
 	a := g.a
-	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The key (TagString Ref in R9), its atom in EAX.
 	g.checkTagRef(R9, R9, RCX, strTagHigh, g.exit)
 	g.keySet(RCX, R9, RDX)
@@ -31,6 +31,14 @@ func (g *nativeGen) keyedStore() {
 	a.LoadU32(RAX, RCX, off("keyAtom.atom"))
 	a.Op(Test, RAX, RAX, false)
 	a.Jcc(CondS, g.exit)
+	g.auxSite()
+	g.keyedEntries(g.decC)
+}
+
+// auxSite puts in RCX the site Aux[pc] names, &ic[Aux[pc]], or exits
+// where it names none. R8 and R9 are its scratch.
+func (g *nativeGen) auxSite() {
+	a := g.a
 	// The site, Aux[pc]: &ic[Aux[pc]], in RCX.
 	a.Load(R8, RDI, ncRC)
 	a.Load(R8, R8, offRCAux)
@@ -47,6 +55,15 @@ func (g *nativeGen) keyedStore() {
 	a.MovImm(R8, uint64(sizePropCache))
 	a.Imul(RCX, R8)
 	a.Op(Add, RCX, R15, true)
+}
+
+// keyedEntries is keyedStore's store once the key's atom is in EAX, the
+// site in RCX and the object in RSI: by the site's entry or one of its
+// poly's, the value the register of the instruction dec decodes. Anything
+// else exits.
+func (g *nativeGen) keyedEntries(dec func(Reg)) {
+	a := g.a
+	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The object's shape recordID, in EDX.
 	a.LoadU32(RDX, RSI, offHdrAux32)
 	g.keyedEntry(own, trans, poly)
@@ -74,7 +91,7 @@ func (g *nativeGen) keyedStore() {
 	// The instruction word, which the atom took the place of, read again.
 	a.Bind(own)
 	a.Load(RAX, RBX, 0)
-	g.decC(RDX)
+	dec(RDX)
 	a.LoadIdx(R9, R12, RDX, 1, 0) // val in R9
 	a.LoadS32(R8, RCX, offPCIdx)  // idx in R8
 	a.LoadU32(RCX, RSI, offObjVals)
@@ -85,9 +102,68 @@ func (g *nativeGen) keyedStore() {
 	// A transition: the value at the address in RDX added.
 	a.Bind(trans)
 	a.Load(RAX, RBX, 0)
-	g.decC(RDX)
+	dec(RDX)
 	a.LeaIdx(RDX, R12, RDX, 1, 0)
 	g.addTransition(g.exit)
+}
+
+// fieldDefine is define_field at a cache site, a class's field, and with
+// private define_private: the object R[A] given the value R[B] as its own
+// property, named by names[C] or keyed by the private name in R[C], by the
+// site's entries (keyedEntries), which only a define fills (the VM's
+// siteDefine); or, where the site has given up, by the realm's cache of
+// additions (megaWrite's deep), which asks of the prototypes more than a
+// define need. An object literal's field, whose X is 0, has no site and
+// exits before anything is asked, as anything else does.
+func (g *nativeGen) fieldDefine(private bool) {
+	a := g.a
+	given := a.NewLabel()
+	if !private {
+		a.TestImm(RAX, 1<<8, false)
+		a.Jcc(CondE, g.exit)
+	}
+	g.decA(RDX)
+	g.object(RSI, R8, RDX, R9)
+	if private {
+		// A symbol's atom.
+		g.decC(RDX)
+		a.LoadIdx(R9, R12, RDX, 1, 0)
+		g.checkTagRef(R8, R9, RCX, symTagHigh, g.exit)
+		g.refToPtr(RCX, R8, RDX)
+		a.LoadU32(RAX, RCX, offSymAtom)
+		a.Op(Test, RAX, RAX, false)
+		a.Jcc(CondE, g.exit)
+	} else {
+		a.MovRR(RCX, RAX)
+		a.ShiftImm(Shr, RCX, 48, true)
+		a.OpImm(Cmp, RCX, bytecode.RNameFar, false)
+		a.Jcc(CondE, g.exit)
+		a.Load(R9, RDI, ncCC)
+		a.Load(R9, R9, offCCNames)
+		a.LeaIdx(R9, R9, RCX, 4, 0)
+		a.LoadU32(RAX, R9, 0)
+		// An index is Go's.
+		a.Op(Test, RAX, RAX, false)
+		a.Jcc(CondS, g.exit)
+	}
+	g.auxSite()
+	if g.hasDeep {
+		a.LoadU8(R8, RCX, offPCFills)
+		a.OpImm(Cmp, R8, maxCacheFills, false)
+		a.Jcc(CondAE, given)
+	}
+	g.keyedEntries(g.decB)
+	if g.hasDeep {
+		a.Bind(given)
+		a.LoadU8(R8, RSI, offHdrKind)
+		a.OpImm(Cmp, R8, int32(ClassObject), false)
+		a.Jcc(CondNE, g.exit)
+		a.MovRR32(RCX, RAX)
+		a.Load(RAX, RBX, 0)
+		g.decB(RDX)
+		a.LeaIdx(RDX, R12, RDX, 1, 0)
+		a.Jmp(g.deep)
+	}
 }
 
 // keyedEntry goes to own where the keyed site's entry at RCX is of the

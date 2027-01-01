@@ -3306,7 +3306,9 @@ guard of the same value and object, dominated by it, goes. The rounds'
 through any of its guards' pointers, and those load elimination made one
 value: a method read again through its prototype is the method read
 before, and the call's identity check before its inlined body is the
-first's.
+first's. So is a guard that a value is a symbol (`OpSameSymbol`): the key
+of a private member, a binding of the class's scope, read where an object
+is made and again where the member is read.
 
 **Values numbered.** An operation whose value, and whether it exits, its
 operands and its own constants decide alone -- the arithmetic,
@@ -3667,8 +3669,22 @@ evaluation's member asked for another's leaves for Go, and the code compiled
 again calls Go for each (`Generic`, `jitRegPrivateSeen`). What is no object
 leaves for Go too, which throws.
 
-Go makes the rest: a member's definition, a key in a local, and a class's or
-an object literal's other members.
+Go makes the rest: a private method's or accessor's installation
+(`install_private_methods`, without the frame: `jitInstallPrivate`), a key in
+a local, and a class's or an object literal's other members.
+
+**Class fields.** A field's definition, `define_field` with a cache site and
+`define_private`, is a `PropertyWrite` marked `Define`: the additions its
+site met, along their transitions, each asking nothing of the prototypes, as
+a literal's field does, and calling no setter (`jitDefineAdds`). It never
+goes to the megamorphic cache, which says what a store does. What a private
+field's layouts, or a megamorphic site's, do not answer Go defines, on a
+branch of its own (`defineByGo`), and native code goes on: without the
+frame where the object is an ordinary one that takes the property and has
+none (`jitPlainDefine`), else as the interpreter does (`siteDefine`),
+compiled again where the site learned a layout. The instance initializer
+that holds the fields is a function the constructor calls by a site of its
+own (docs/register-interpreter.md, "Class fields"), inlined as any other.
 
 **Keyed stores.** `o[k] = v` (`ir.ArrayWrite`) and a computed key's define
 -- `{ [k]: v }`, a class's field, register code's `define_index`, a whole
@@ -6250,7 +6266,7 @@ instructions, learning the layouts' copies -- an object pattern's rest,
 filling the pool of its layout's (`jitRestPooled`), a
 computed key converted or defined, a literal's `__proto__`; a method's home
 object set, a method defined, a literal's or a class's getter or setter
-defined, a class's field initializer given and a function named after its
+defined, private methods installed and a function named after its
 key, of the closure's names -- and a for...in's cursor, a for...of's cursor
 of an array -- the interpreter's last, where its loop or pattern closed it
 (`arrCursor`), which native code's close gives back as `iter_close` does
@@ -6475,7 +6491,7 @@ than inlined: PdfJS's `isEOF(v)`, `v == EOF` of a token and a sentinel
 object, had left native code at each of its 300 calls in a run.
 
 **On the frame's own state.** What reads only its operands and the frame --
-a `new.target`, a rest parameter's array and an unmapped arguments object of
+an async function's `new.target`, a rest parameter's array and an unmapped arguments object of
 the arguments the frame kept, `arguments[k]` and `arguments.length` of them,
 the cells of code whose captured registers are in cells, a closure, a
 scope's end -- Go makes from native code on the register frame
@@ -6843,7 +6859,7 @@ its arguments -- and a `G` that coerces its receiver given an object
 alone, Go making the call of a primitive, undefined or null, which it
 coerces as Function.prototype.call does. Such a site had been a call of
 Go at every call: Web Tooling's acorn made 155,000 a run, lebab 229,000.
-A construction (`new_w`) of a base constructor that does not read `new.target` -- a plain
+A construction (`new_w`) of a base constructor -- a plain
 function, or a class's constructor with no field to initialize -- is made so
 too, with the constructions its code learned: its receiver taken from a pool
 of objects made as `regConstruct` makes one (`jitNewPool`, `ssa.CallSite`'s
@@ -6875,10 +6891,8 @@ class extended, as its `Function` is. A frame Go makes of such a level has
 the class extended as its function and the class constructed as its
 `new.target`: the call's description names both (`abi.CallState`'s
 `Callees`, `CalleePair`), and a stack trace puts back the frame of the
-constructor that did not run (`skippedConstructor`). A class's constructor of either kind
-that reads `new.target` is constructed so as well: only ever constructed,
-its new.target is its context's, which the frames Go makes of its level
-and the stand-in of them read (`jitRegReadsNewTarget`). A base
+constructor that did not run (`skippedConstructor`). A constructor of any kind that reads
+`new.target` is constructed so as well (see new.target below). A base
 constructor's result, where it is no object, is its receiver, which the
 caller reads from the ended window's register 1; a derived one's is its own.
 A site that has met both kinds constructs with either, so the caller tests
@@ -6912,6 +6926,24 @@ a derived frame it enters the code with that context at each entry
 make its object (`constructUnmade`, or after a `super()` that threw:
 docs/calls.md), it does not run in the code until `super()` has bound its
 this (`jitRegUnmade`): the interpreter goes on with it at the handler.
+
+**new.target.** Code that reads `new.target`, or makes an arrow that does,
+keeps the function its construction gave it in its level's header, 0 for none
+(`abi.LevelNewTarget`), and reads it there as a value (`ir.NewTarget`,
+`ssa.OpNewTarget`: an object or undefined, in a keep cell of its own); the
+frames Go makes of the level read the same word. A
+construction and a `super()` of such a callee (`ssa.CallSite`'s `NewTarget`)
+write it to the context (`abi.Context`'s `NewTarget`), and the callee's entry
+takes it from there and leaves none (`derivedEntry`), as does the exit of a
+call no code runs (`enterExit`): the context's word is 0 at every other time,
+so that a call, of whatever kind of site, writes nothing and its callee finds
+undefined. The `quickjs_verify` build traps at a call or a call in tail
+position that finds another (`verifyNoNewTarget`). Go fills the header of
+code it enters from its frame (`jitRegHeaderFor`). Inlined, a callee's is what
+its call makes it: undefined, or, constructed, the function in its window's
+register 0. An arrow's is its maker's, which its closure captured: native code
+calls one that captured undefined alone (`MakersNewTarget`). A generator's
+and an async function's `new_target` is Go's, from the frame (`ssa.GoHost`).
 
 **Polls.** A native call is no interpreter's, which spends the interrupt
 budget: the callee's code spends the back-edge budget at its start
@@ -9635,12 +9667,11 @@ context's otherwise; amd64.go, arm64 alike):
 | a callee's this (CallThis) | windowSetup, windowForward, callSetupGen | written by the caller just before the call, read at entry |
 | Locals, Stack, Base, Code, Regs, ReturnTo, ResumeBase, RetValue, In, the GoArgs family | the exits, calls of Go and returns | transit: written just before Go or the callee reads them; a level takes its window back from its record or registers after a call |
 | BackEdges | the polls | the run's interrupt budget, shared by design |
-| new.target | super()'s setup (LevelNewTarget); Go's frames and new_target | header: laid for a derived constructor and for any code that reads new.target or makes an arrow that does (bytecode.Function's UsesNewTarget, ssa.Func's NewTarget), taken from the context at entry (derivedEntry) |
+| new.target | super()'s setup and new_target (LevelNewTarget); Go's frames | header: laid for a derived constructor and for any code that reads new.target or makes an arrow that does (bytecode.Function's UsesNewTarget, ssa.Func's NewTarget), taken from the context at entry, which leaves none there (derivedEntry) |
 
 Go reads a level's words for the frames it makes of it the same way:
-new.target from the header (jitLevelNewTarget, for jitRegPushLevel and
-the stand-in jitRegFrameRun makes, from the level's records where no view
-of it was made, jitRegFrameCallee), a construction's receiver from the
+new.target from the header (jitLevelHeaders, for jitRegPushLevel), a
+construction's receiver from the
 window's register 1, where every construction's call setup writes it
 (jitRegConstructs), and a callee frame's this from register 1
 (jitCalleeFrame). Read from the run's context, a class's constructor that

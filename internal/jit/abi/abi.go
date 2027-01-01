@@ -766,8 +766,10 @@ type Context struct {
 	// was timed (TestJITContextStride) until the contexts go.
 	_ uint64
 	// NewTarget is the function object a native construction called, its
-	// callee's new.target, which the caller's code keeps alive: written for
-	// a construction only.
+	// callee's new.target, which the caller's code keeps alive: written by
+	// a construction and a super() of a callee whose header keeps it
+	// (LevelNewTarget), whose entry takes it and leaves 0, as the word is
+	// at every other time, for a call's callee to find none.
 	NewTarget uint64
 	// Instance is, in a derived constructor's context, the object its
 	// construction made, which its super() gives the parent as its
@@ -1925,10 +1927,11 @@ const (
 	// from the context's Instance at its entries.
 	LevelInstanceNum
 	// LevelNewTarget is a derived constructor's new.target, or that of
-	// any code that reads new.target (ssa.Func's NewTarget), and
-	// LevelFunction a derived constructor's function its code runs as: from the
-	// context's NewTarget and Function at its entries, read by its super()s
-	// and by Go for the frames it makes of the level.
+	// any code that reads new.target (ssa.Func's NewTarget), 0 for undefined,
+	// and LevelFunction a derived constructor's function its code runs as: from
+	// the context's NewTarget and Function at its entries, read by its super()s,
+	// by its reads of new.target (ssa.OpNewTarget) and by Go for the frames it
+	// makes of the level.
 	LevelNewTarget
 	LevelFunction
 	// LevelTailFrame, for code with calls of itself in tail position deep

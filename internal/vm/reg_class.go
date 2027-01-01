@@ -2,7 +2,6 @@ package vm
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
-	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // The register form's classes, private names, super and this
@@ -15,19 +14,6 @@ func (r *Runtime) regNewClass(f *frame, c *regCode, pc int, w bytecode.RInstr, r
 	a := regs[w.A()]
 	b := regs[w.B()]
 	return r.linkClass(a, b)
-}
-
-// regSetFieldInit is set_field_init.
-func (r *Runtime) regSetFieldInit(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	a := regs[w.A()]
-	b := regs[w.B()]
-	if a.IsObject() && b.IsObject() {
-		if fd := r.ownFn(a.Object()); fd != nil {
-			fd.setFieldInit(b.Object())
-			r.heap.ObjectBarrier(heap.Ref(a.Object()))
-		}
-	}
-	return nil
 }
 
 // regDefineMethod is define_method.
@@ -127,12 +113,7 @@ func (r *Runtime) regAddPrivateSetter(f *frame, c *regCode, pc int, w bytecode.R
 
 // regInstallPrivateMethods is install_private_methods.
 func (r *Runtime) regInstallPrivateMethods(f *frame, c *regCode, pc int, w bytecode.RInstr, regs *[1 << 16]Value) error {
-	a := regs[w.A()]
-	this, bound := regThisValue(f, regs)
-	if !bound {
-		return r.throwError(errReference, "\"this\" is not bound until super() has been called")
-	}
-	return r.installPrivateMethods(this, a)
+	return r.installPrivateMethods(regs[w.B()], regs[w.A()])
 }
 
 // regDefinePrivateField is define_private, define_private_method.
@@ -143,20 +124,95 @@ func (r *Runtime) regDefinePrivateField(f *frame, c *regCode, pc int, w bytecode
 	op := w.Op()
 	if a.IsObject() {
 		key := regPrivateKey(f, x)
-		// A private field can only be added once. A constructor that
-		// returns an object it has already built would otherwise give
-		// it the same field twice.
-		if r.objGetOwn(a.Object(), key).ok() {
-			return r.throwTypeError("%s is already present on this object", r.atoms.name(key))
+		if op == bytecode.RDefinePrivate {
+			if e := regKeyedSite(c, f.cl, pc); e != nil {
+				return r.regDefineClassField(f.cl, e, key, a, b, true)
+			}
+			return r.addPrivateField(a.Object(), key, b, propWritable|propPrivate)
 		}
-		if !r.objIsExtensible(a.Object()) {
-			return r.throwTypeError("cannot add %s to a non-extensible object", r.atoms.name(key))
+		return r.addPrivateField(a.Object(), key, b, propPrivate)
+	}
+	return nil
+}
+
+// addPrivateField adds the private member keyed key to o, its value v and
+// its attributes flags: a field's, or a method's, which nothing writes.
+func (r *Runtime) addPrivateField(o Object, key Atom, v Value, flags propFlags) error {
+	// It can only be added once. A constructor that returns an object it
+	// has already built would otherwise give it the same field twice.
+	if r.objGetOwn(o, key).ok() {
+		return r.throwTypeError("%s is already present on this object", r.atoms.name(key))
+	}
+	if !r.objIsExtensible(o) {
+		return r.throwTypeError("cannot add %s to a non-extensible object", r.atoms.name(key))
+	}
+	r.objSetOwnRaw(o, key, v, flags)
+	return nil
+}
+
+// regDefineClassField is define_field's for a class's field, and
+// define_private's: v defined as this's own property key by site c, whose
+// entries are a keyed define's (keyedDefine).
+func (r *Runtime) regDefineClassField(cl *closure, c *propCache, key Atom, this, v Value, private bool) error {
+	if !this.IsObject() {
+		return nil
+	}
+	learns := r.jitLearnsNow()
+	err := r.siteDefine(c, this.Object(), key, v, private)
+	r.regFilled(cl, learns)
+	return err
+}
+
+// siteDefine defines v as o's property k, CreateDataProperty's of a
+// class's field or the addition of a private one, at site c, whose key is
+// always k or a private name's each evaluation of the class makes anew: by
+// the site's entries (keyedStore); where it has given up, by the realm's
+// cache of additions (deepStore), which also asks of the prototypes what a
+// define need not; or the long way, and then remembered where it can be
+// -- an own property only where its attributes are the define's, and none
+// of a private field, which is added once.
+func (r *Runtime) siteDefine(c *propCache, o Object, k Atom, v Value, private bool) error {
+	r.objUndrop(o)
+	if keyedStore(r, c, o, k, v, nil) {
+		return nil
+	}
+	gaveUp := c.fills >= maxCacheFills
+	if gaveUp && !k.IsIndex() && r.objFlags(o)&objPolyProto == 0 && r.deepStore(o, k, v) {
+		return nil
+	}
+	before := r.objShape(o)
+	if !gaveUp && (before == nil || before.loose && before.generic) {
+		before = r.ensureShape(o)
+	}
+	want := propDefault
+	if private {
+		want = propWritable | propPrivate
+		if err := r.addPrivateField(o, k, v, want); err != nil {
+			return err
 		}
-		flags := propFlags(propWritable | propPrivate)
-		if op == bytecode.RDefinePrivateMethod {
-			flags = propPrivate
+	} else if err := r.createDataProperty(o, k, v, memberFlags(0)); err != nil {
+		return err
+	}
+	const attrs = propAccessor | propPrivate | propDeleted | propUninit | propDefault
+	if before != nil && !before.loose && r.objFlags(o)&objPolyProto == 0 && r.keyedCacheable(o, k) {
+		next := r.objShape(o)
+		switch {
+		case gaveUp:
+			r.fillDeepAdd(o, before, k, want)
+			return nil
+		case next == before:
+			if i := r.objFindOwn(o, k); i >= 0 && next.keys[i].flags&attrs == want {
+				r.fillCache(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
+				return nil
+			}
+		case !before.unique && next != nil && !next.unique && !next.loose && next.parent == before &&
+			next.key == k && next.flags&attrs == want:
+			r.fillCache(c, propCache{shape: remember(before), next: remember(next), fills: c.fills + 1}, jitBuilt && r.jitOn())
+			return nil
 		}
-		r.objSetOwnRaw(a.Object(), key, b, flags)
+	}
+	if !gaveUp {
+		r.countFill(c)
 	}
 	return nil
 }

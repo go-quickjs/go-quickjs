@@ -218,9 +218,25 @@ func (c *jitPropCode) at(pc int) (bytecode.RInstr, ir.Op, bool) {
 	return c.rc.Code[c.p.Origin[pc]], c.p.Code[pc].Op, true
 }
 
+// nameAt is the name operand n of the register instruction at rpc.
+func (c *jitPropCode) nameAt(rpc int, n uint16) (Atom, bool) {
+	i := uint32(n)
+	if n == bytecode.RNameFar {
+		if rpc >= len(c.rc.FarNames) {
+			return 0, false
+		}
+		i = c.rc.FarNames[rpc]
+	}
+	if int(i) >= len(c.names) {
+		return 0, false
+	}
+	return c.names[i], true
+}
+
 // propertyAt is the property site the program's instruction pc reads or
 // writes -- get_prop's, get_method's, get_method_w's, set_prop's, or
-// add_prop's read or store, which share the store's site -- its register
+// add_prop's read or store, which share the store's site, or a class
+// field's define_field -- its register
 // pc, its key, its cache by the register instruction's C, as src has it
 // (nil past the closure's caches), and whether it is a write, a method's
 // read, or a plain read (get_prop's).
@@ -243,6 +259,16 @@ func (c *jitPropCode) propertyAt(pc int, src jitPropSrc) (rpc int, key Atom, cac
 	}
 	switch w.Op() {
 	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+	case bytecode.RDefineField:
+		// A class's field: its site is its Aux, its key its own.
+		if op != ir.PropertyWrite {
+			return 0, 0, nil, false, false, false, false
+		}
+		rpc = int(c.p.Origin[pc])
+		if key, ok = c.nameAt(rpc, w.C()); !ok {
+			return 0, 0, nil, false, false, false, false
+		}
+		return rpc, key, src.cache(int(c.rc.Aux[rpc])), true, false, false, true
 	default:
 		return 0, 0, nil, false, false, false, false
 	}
@@ -498,7 +524,10 @@ func jitChainCells(site *ssa.PropertySite, src jitPropSrc, fb *jitFeedback) {
 // jitPropertySite is jitPropertyOf's answer before its chains are given
 // their cells.
 func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
-	if w, op, ok := code.at(pc); ok && (w.Op() == bytecode.RGetPrivate || w.Op() == bytecode.RSetPrivate || w.Op() == bytecode.RPrivateIn) && code.p.Code[pc].Private {
+	if w, op, ok := code.at(pc); ok && (w.Op() == bytecode.RGetPrivate || w.Op() == bytecode.RSetPrivate || w.Op() == bytecode.RPrivateIn || w.Op() == bytecode.RDefinePrivate) && code.p.Code[pc].Private {
+		if w.Op() == bytecode.RDefinePrivate {
+			return jitPrivateDefineOf(code, pc, src, fb)
+		}
 		return jitPrivatePropertyOf(code, pc, op, src, fb)
 	}
 	rpc, key, cache, write, _, plain, ok := code.propertyAt(pc, src)
@@ -538,6 +567,9 @@ func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback)
 	}
 	if write {
 		site.Cases, site.Adds = fb.writeCases(p, site, src)
+		if code.p.Code[pc].Define {
+			jitDefineAdds(&site)
+		}
 	} else if site.Shape != 0 && !deep {
 		site.Cases = fb.cases(p, site.Shape)
 	}
@@ -605,6 +637,76 @@ func jitPrivatePropertyOf(code *jitPropCode, pc int, op ir.Op, src jitPropSrc, f
 		ps.Cases = append(ps.Cases, ssa.PropertyCase{Shape: uintptr(unsafe.Pointer(c.shape)), Index: c.idx})
 	}
 	return ps, true
+}
+
+// jitDefineAdds makes the additions of site a field definition's, which its
+// prototypes do not intercept (ssa.PropertyAdd's Define).
+func jitDefineAdds(site *ssa.PropertySite) {
+	define := func(a *ssa.PropertyAdd) {
+		a.Define, a.Key, a.Protos, a.More = true, site.Key, [2]ssa.Holder{}, nil
+	}
+	if site.Add != nil {
+		define(site.Add)
+	}
+	for _, a := range site.Adds {
+		define(a)
+	}
+}
+
+// jitPrivateDefineOf is Property's site for define_private's addition, the
+// program's instruction pc of code: the transitions its site's cache holds
+// by the key its first has (jitPrivateAdds), the key one evaluation of the
+// class minted, which the code checks the key's register holds. A site that
+// has given up is megamorphic; one that holds none answers nothing.
+func jitPrivateDefineOf(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback) (ssa.PropertySite, bool) {
+	rpc := int(code.p.Origin[pc])
+	if !code.cl || rpc >= len(code.rc.Aux) || code.rc.Aux[rpc] == 0 {
+		return ssa.PropertySite{}, false
+	}
+	c := src.cache(int(code.rc.Aux[rpc]))
+	if c == nil {
+		return ssa.PropertySite{}, false
+	}
+	adds, atom, ok := jitPrivateAdds(c)
+	if !ok {
+		return ssa.PropertySite{}, false
+	}
+	sym := src.symbol(atom)
+	if sym == 0 {
+		return ssa.PropertySite{}, false
+	}
+	ps := ssa.PropertySite{Key: uint32(atom), Private: uintptr(sym)}
+	for i := range adds {
+		if a := fb.add(&adds[i], src); a != nil {
+			ps.Adds = append(ps.Adds, a)
+		}
+	}
+	if len(ps.Adds) == 0 {
+		return ssa.PropertySite{}, false
+	}
+	ps.Add, ps.Adds = ps.Adds[0], ps.Adds[1:]
+	jitDefineAdds(&ps)
+	return ps, true
+}
+
+// jitPrivateAdds are the additions a private field's site, its cache c,
+// holds of the key of its first, and that key.
+func jitPrivateAdds(c *propCache) (adds []propCache, atom Atom, ok bool) {
+	add := func(e *propCache) {
+		if e.shape == nil || e.shape == noShape || e.next == nil || e.next == setterNext || e.cell != nil || e.getter ||
+			len(adds) != 0 && e.next.key != atom {
+			return
+		}
+		atom = e.next.key
+		adds = append(adds, propCache{shape: e.shape, next: e.next})
+	}
+	add(c)
+	if p := c.poly; p != nil {
+		for i := range p.n {
+			add(&p.entries[i])
+		}
+	}
+	return adds, atom, len(adds) != 0
 }
 
 // jitPrivateCases are the entries of a private member's site, its cache c,

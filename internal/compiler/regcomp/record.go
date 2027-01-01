@@ -227,6 +227,12 @@ type recordRare struct {
 	// declareLexicalNameMarked). In a debugger's code, where every binding
 	// is captured for the debugger, the register form leaves them so too.
 	unmarked map[uint32]bool
+	// instanceInit is one more than the upvalue that holds the instance
+	// initializer the function calls (NoteInstanceInit), 0 for none.
+	instanceInit uint32
+	// instanceFields are the fields a base constructor makes itself
+	// (NoteInstanceFields).
+	instanceFields []ast.Stmt
 }
 
 // noRare is the rare part of a record that has none, read and never
@@ -1114,8 +1120,9 @@ type ClassRec struct {
 	// is kept in, or -1.
 	Keys []int32
 	// Ctor is the constant of the constructor's function, and Init that of
-	// the instances' field initializer, or -1.
-	Ctor, Init int32
+	// the instances' initializer, or -1, which slot InitSlot holds for the
+	// constructor to call.
+	Ctor, Init, InitSlot int32
 	// Members is, for each of the class's members, the constant of its
 	// function, or -1 for the constructor.
 	Members []int32
@@ -1157,6 +1164,36 @@ func (r *Record) NoteClass(cls *ast.ClassLit, cr *ClassRec) {
 func (r *Record) ClassOf(cls *ast.ClassLit) *ClassRec {
 	return r.read().classes[int32(cls.Start)]
 }
+
+// NoteInstanceInit records that the function, a class's constructor, or an
+// arrow or eval code within a derived one's, calls the class's instance
+// initializer, which its upvalue idx holds: a base constructor as it
+// starts, any other after each super() of its own. It is one binding at
+// every such place.
+func (r *Record) NoteInstanceInit(idx uint32) {
+	if r != nil {
+		r.rareOf().instanceInit = idx + 1
+	}
+}
+
+// InstanceInit is the upvalue of the instance initializer the function
+// calls (NoteInstanceInit), and whether it calls one.
+func (r *Record) InstanceInit() (uint32, bool) {
+	n := r.read().instanceInit
+	return n - 1, n != 0
+}
+
+// NoteInstanceFields records that the function, a base class's constructor,
+// starts with fields, *ast.FieldInit each: its class's, whose text is not
+// the constructor's.
+func (r *Record) NoteInstanceFields(fields []ast.Stmt) {
+	if r != nil {
+		r.rareOf().instanceFields = fields
+	}
+}
+
+// InstanceFields is what NoteInstanceFields recorded.
+func (r *Record) InstanceFields() []ast.Stmt { return r.read().instanceFields }
 
 // NotePrivate records where private name pn's key is.
 func (r *Record) NotePrivate(pn *ast.PrivateName, res Res) {

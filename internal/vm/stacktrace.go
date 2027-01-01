@@ -256,9 +256,10 @@ func (r *Runtime) skippedConstructor(f *frame, i int) Object {
 }
 
 // defaultDerived reports whether fd is a class that extends another and has
-// neither a constructor of its own nor fields.
+// neither a constructor of its own nor fields, whose initializer its code
+// would call after the super() (regcomp's superForwardCounted).
 func defaultDerived(fd *funcData) bool {
-	return fd != nil && fd.closure != nil && !fd.bound && fd.ctorKind == ctorDerived && fd.fieldInit() == 0 &&
+	return fd != nil && fd.closure != nil && !fd.bound && fd.ctorKind == ctorDerived &&
 		fd.closure.reg != nil && fd.closure.reg.rc.Code[0].Op() == bytecode.RSuperForward
 }
 
@@ -888,7 +889,8 @@ func (r *Runtime) writeMethodCall(b *strings.Builder, fr *stackFrame, fnName str
 	}
 	// A name inferred from where the function was assigned, a.b, is a path
 	// already, which V8 writes without the receiver's type.
-	inferred := fr.fn != nil && fnName == fr.fn.TraceName && strings.Contains(fnName, ".")
+	// So is the name of a class's initializer.
+	inferred := fr.fn != nil && fnName == fr.fn.TraceName && (strings.Contains(fnName, ".") || strings.HasPrefix(fnName, "<"))
 	if typeName != "" && !inferred && !strings.HasPrefix(fnName, typeName+".") {
 		b.WriteString(typeName)
 		b.WriteByte('.')

@@ -255,7 +255,7 @@ func inlineBytes(op bytecode.ROp) int {
 		// x === true: LdaTrue, TestReferenceEqual, the jump.
 		bytecode.RJBool, bytecode.RDelete:
 		return 5
-	case bytecode.RSetProp, bytecode.RDefineField, bytecode.RSetIndex, bytecode.RSetIndexI,
+	case bytecode.RSetProp, bytecode.RDefineField, bytecode.RDefinePrivate, bytecode.RSetIndex, bytecode.RSetIndexI,
 		// x op k: Ldar, the operation's Smi form, Star.
 		bytecode.RAddI, bytecode.RSubI, bytecode.RMulI, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI,
 		bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,

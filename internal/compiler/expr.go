@@ -1107,6 +1107,7 @@ func (c *compiler) compileCall(n *ast.Call) {
 	// super(...) invokes the parent constructor with the current `this`.
 	if _, isSuper := n.Callee.(*ast.Super); isSuper {
 		c.facts.reads = true
+		c.noteInstanceInit(c.superInit())
 		if n.Forward {
 			c.facts.superForwards = true
 			return

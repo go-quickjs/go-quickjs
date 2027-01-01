@@ -161,7 +161,6 @@ nativeExitTable 159 assign_const vm.rhAssignConst
 nativeExitTable 160 check_global_ref vm.rhCheckGlobalRef
 nativeExitTable 161 assert_resolved vm.rhAssertResolved
 nativeExitTable 162 new_class vm.rhNewClass
-nativeExitTable 163 set_field_init vm.rhSetFieldInit
 nativeExitTable 164 define_method vm.rhDefineMethod
 nativeExitTable 165 class_getter vm.rhClassGetter
 nativeExitTable 166 class_setter vm.rhClassSetter
@@ -406,7 +405,7 @@ nativeTypedExitTable 159 assign_const vm.nativeTypedExit
 nativeTypedExitTable 160 check_global_ref vm.nativeTypedExit
 nativeTypedExitTable 161 assert_resolved vm.nativeTypedExit
 nativeTypedExitTable 162 new_class vm.nativeTypedExit
-nativeTypedExitTable 163 set_field_init vm.nativeTypedExit
+nativeTypedExitTable 163 rop(163) vm.nativeTypedExit
 nativeTypedExitTable 164 define_method vm.nativeTypedExit
 nativeTypedExitTable 165 class_getter vm.nativeTypedExit
 nativeTypedExitTable 166 class_setter vm.nativeTypedExit
@@ -662,7 +661,7 @@ nativeTypedSlowTable 159 assign_const vm.nativeTypedSlow
 nativeTypedSlowTable 160 check_global_ref vm.nativeTypedSlow
 nativeTypedSlowTable 161 assert_resolved vm.nativeTypedSlow
 nativeTypedSlowTable 162 new_class vm.nativeTypedSlow
-nativeTypedSlowTable 163 set_field_init vm.nativeTypedSlow
+nativeTypedSlowTable 163 rop(163) vm.nativeTypedSlow
 nativeTypedSlowTable 164 define_method vm.nativeTypedSlow
 nativeTypedSlowTable 165 class_getter vm.nativeTypedSlow
 nativeTypedSlowTable 166 class_setter vm.nativeTypedSlow

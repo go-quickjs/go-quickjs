@@ -11,7 +11,7 @@ func (b *builder) accessor(pc int) (*AccessorSite, bool) {
 	if in.Op == ir.ArrayRead {
 		return b.keyedAccessor(pc)
 	}
-	if in.Op != ir.PropertyRead && in.Op != ir.PropertyWrite && in.Op != ir.ReferenceRead || b.fb == nil {
+	if in.Op != ir.PropertyRead && in.Op != ir.PropertyWrite && in.Op != ir.ReferenceRead || in.Define || b.fb == nil {
 		return nil, false
 	}
 	if in.Op == ir.ReferenceRead && in.Dest != in.Left.Slot && b.p.Origin == nil {

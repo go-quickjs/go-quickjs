@@ -7,9 +7,8 @@ import (
 // Constructions: constructWithTarget's of a compiled constructor
 // (constructRun) and of a built-in whose construction is a native leaf,
 // applied without a frame (constructNativeAt); super()'s of its parent
-// (superConstruct), after the parent's instance initializer;
-// a derived constructor's whose object super() makes (constructUnmade);
-// and the realm's Array constructor's leaf (setArrayCtor).
+// (superConstruct); a derived constructor's whose object super() makes
+// (constructUnmade); and the realm's Array constructor's leaf (setArrayCtor).
 //
 // Its functions are variables, each assigned a closure in init, laid
 // out after every other closure of the package, so that no hot code
@@ -28,12 +27,11 @@ var (
 	constructUnmade func(r *Runtime, o Object, fd *funcData, args []Value, newTarget Value) (Value, error)
 
 	// superConstruct is super()'s construction of its parent in frame f,
-	// with f's object as this and new.target, after the parent's instance
-	// initializer: callObject's. The object is the first super()'s that
-	// comes to it, which takes it from the frame's this binding; where that
-	// has none -- a super() before this one took it and threw, or has yet to
-	// return, or none was made (constructUnmade) -- the parent's whole
-	// construction with new.target.
+	// with f's object as this and new.target: callObject's. The object is the
+	// first super()'s that comes to it, which takes it from the frame's this
+	// binding; where that has none -- a super() before this one took it and
+	// threw, or has yet to return, or none was made (constructUnmade) -- the
+	// parent's whole construction with new.target.
 	superConstruct func(r *Runtime, parent Object, f *frame, args []Value, newTarget Value) (Value, error)
 
 	// constructNativeAt is constructWithTarget's construction by a
@@ -103,17 +101,8 @@ func init() {
 			return r.constructWithTarget(Obj(parent), args, newTarget)
 		}
 		f.this, f.thisRef.value = f.thisRef.value, Undefined
-		// A base parent is entered directly rather than through construct,
-		// which would build a second object for the one made for the frame,
-		// so its own instance initializer is run on the way in
-		// (initInstanceElements, written out: a class without fields or
-		// private methods, the common case, has none). A derived parent runs
-		// its own in its own super().
-		if fd := r.objFn(parent); fd != nil && fd.ctorKind != ctorDerived && fd.fieldInit() != 0 {
-			if _, err := r.callObject(fd.fieldInit(), f.this, nil, Undefined); err != nil {
-				return Undefined, err
-			}
-		}
+		// The parent is entered directly rather than through construct,
+		// which would build a second object for the one made for the frame.
 		return r.callObject(parent, f.this, args, newTarget)
 	}
 

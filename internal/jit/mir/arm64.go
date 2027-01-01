@@ -3026,6 +3026,9 @@ func (c *a64Compiler) derivedEntry(t0, t1, t2 arm64.Reg) {
 	if nb != 0 {
 		flush()
 	}
+	if c.header[abi.LevelNewTarget] >= 0 {
+		c.a.Store(a64Ctx, abi.OffNewTarget, arm64.ZR)
+	}
 }
 
 // functionAt is amd64's: the address of the captures of the function at disp of
@@ -6723,6 +6726,7 @@ func (c *a64Compiler) linkTo(lk *a64LinkIn, t *ssa.CallSite, goCall func() arm64
 func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = arm64.Reg(3), arm64.Reg(5), arm64.Reg(6), arm64.Reg(7), arm64.Reg(8)
 	if cs.win {
+		c.verifyNoNewTarget(top)
 		c.callFrame(locals, tmp)
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
@@ -6781,8 +6785,10 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			} else {
 				c.a.Store(calleeCtx, abi.OffThis, high2)
 				c.a.Store(locals, cs.vs, high2)
-				c.movImm(top, uint64(t.Callee))
-				c.a.Store(calleeCtx, abi.OffNewTarget, top)
+				if t.NewTarget {
+					c.movImm(top, uint64(t.Callee))
+					c.a.Store(calleeCtx, abi.OffNewTarget, top)
+				}
 				if t.Parent != 0 {
 					c.movImm(tmp, c.enc.TagObject|uint64(uint32(t.Parent)))
 					c.a.Store(locals, 0, tmp)
@@ -6885,9 +6891,11 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis, high2)
 		}
-		// A construction's new.target, for Go to make its frame with.
-		c.movImm(top, uint64(t.Callee))
-		c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		if t.NewTarget {
+			// A construction's new.target, for its code's header.
+			c.movImm(top, uint64(t.Callee))
+			c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		}
 	} else if t.Super {
 		// As amd64's: the instance, a derived parent's to bind, new.target
 		// handed on, the function whose code runs.
@@ -6899,8 +6907,10 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis, top)
 		}
-		c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
-		c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		if t.NewTarget {
+			c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
+			c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		}
 		c.movImm(top, uint64(derivedFunction(t)))
 		c.a.Store(calleeCtx, abi.OffFunction, top)
 	} else if t.ArrowThis {
@@ -7626,8 +7636,10 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	c.a.Store(locals, 0, b)
 	c.movImm(b, uint64(fn))
 	c.a.Store(ctx, abi.OffFunction, b)
-	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
-	c.a.Store(ctx, abi.OffNewTarget, a)
+	if t.NewTarget {
+		c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
+		c.a.Store(ctx, abi.OffNewTarget, a)
+	}
 }
 
 // loadOwnArgc is amd64's: the current level's argument count into dst.
@@ -11873,6 +11885,18 @@ func (c *a64Compiler) startLabel() arm64.Label {
 	return c.labels[c.entryAt(0).ID]
 }
 
+// verifyNoNewTarget is amd64's, through r.
+func (c *a64Compiler) verifyNoNewTarget(r arm64.Reg) {
+	if !verifyResults {
+		return
+	}
+	none := c.a.NewLabel()
+	c.a.Load(r, a64Ctx, abi.OffNewTarget)
+	c.a.Cbz(r, none, true)
+	c.a.Word(0xD4200000) // BRK
+	c.a.Bind(none)
+}
+
 // tailEntry is register code's entry for another function's call in tail
 // position (ssa.Func's TailEntry), as amd64's: what its call entry makes
 // past the window, of its own frame's size -- the VM's stack's top and
@@ -11890,6 +11914,7 @@ func (c *a64Compiler) tailEntry() {
 	// As amd64's: the frame given, its header, of the closure its caller's
 	// call found.
 	c.a.Store(a64Ctx, abi.OffGiven, a64Ctx)
+	c.verifyNoNewTarget(a64B)
 	c.a.Load(a64B, a64Ctx, abi.OffCallClosure)
 	c.headerAt(a64Stack, a64B)
 	c.functionAt(a64Stack, a64Locals, 0, a64B)
@@ -12602,6 +12627,19 @@ func (c *a64Compiler) bigUnbox(v *ssa.Value, guard a64Guard) {
 // cell, as amd64's.
 func (c *a64Compiler) bigBox(v *ssa.Value) {
 	c.heapBigBox(v)
+}
+
+// newTarget is amd64's: the function object in the header, undefined for
+// none, in v's keep cell.
+func (c *a64Compiler) newTarget(v *ssa.Value) {
+	c.a.Load(a64C, c.kvr(), c.hvo(abi.LevelNewTarget))
+	c.movImm(a64A, c.enc.TagObject)
+	c.a.Op(arm64.Orr, a64A, a64A, a64C, true)
+	c.movImm(a64B, c.enc.Undefined)
+	c.a.CmpImm(a64C, 0, true)
+	c.a.Csel(a64A, a64B, a64A, arm64.EQ, true)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), a64A)
+	c.setG(v, a64A)
 }
 
 // holder finds the property a read whose receiver's shape it knows names,
@@ -14926,6 +14964,8 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.bigWord(v, c.guardFor(v))
 	case ssa.OpBigBox:
 		c.bigBox(v)
+	case ssa.OpNewTarget:
+		c.newTarget(v)
 	case ssa.OpBigElemRead:
 		c.bigElemRead(v, c.guardFor(v))
 	case ssa.OpBigElemWrite:

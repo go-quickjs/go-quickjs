@@ -1744,7 +1744,7 @@ func (s *jitState) regLearnedAdopt(key jitKey, l *jitEntry) *jitEntry {
 // at rpc of c, on the frame whose window is at wb, as the JIT's learning
 // sees it (jitPropOp): get_prop's, get_method's and get_method_w's reads,
 // set_prop's write, add_prop's read and store, which share the store's
-// site; false for any other instruction.
+// site, and a class field's define_field; false for any other instruction.
 func (r *Runtime) jitRegPropOp(f *frame, c *regCode, wb, rpc int) (jitPropOp, bool) {
 	if rpc < 0 || rpc >= len(c.rc.Code) {
 		return jitPropOp{}, false
@@ -1760,6 +1760,14 @@ func (r *Runtime) jitRegPropOp(f *frame, c *regCode, wb, rpc int) (jitPropOp, bo
 		op.write, recv = true, int(w.A())
 	case bytecode.RAddProp, bytecode.RAddPropI:
 		op.update, recv = true, int(w.A())
+	case bytecode.RDefineField:
+		// A class's field, defined through a site of its own.
+		x := regKeyedSite(c, f.cl, rpc)
+		key, ok := jitRegNameOf(c.rc, f.cl, rpc, w.C())
+		if x == nil || !ok || wb+int(w.A()) >= len(r.stack) {
+			return jitPropOp{}, false
+		}
+		return jitPropOp{key: key, recv: r.stack[wb+int(w.A())], c: x, write: true, define: true, caught: c.rc.HandlerAt(rpc) != nil}, true
 	default:
 		return jitPropOp{}, false
 	}
@@ -1831,6 +1839,13 @@ func jitSeenFeedbackInto(l *jitEntry, rc *bytecode.RegCode, ic []propCache, name
 		case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW:
 		case bytecode.RSetProp:
 			write = true
+		case bytecode.RDefineField:
+			// A class's field: what its site has met, its key its own, and
+			// no chain asked.
+			if rpc < len(rc.Aux) && rc.Aux[rpc] != 0 && int(rc.Aux[rpc]) < len(ic) {
+				jitSeenSite(l, rpc, &ic[rc.Aux[rpc]], true, 0, false, deep)
+			}
+			continue
 		default:
 			// add_prop's site is its store's, not its read's.
 			continue
@@ -2439,7 +2454,7 @@ func (r *Runtime) jitRegWriteSeen(f *frame, c *regCode, e *jitRegEntry, rpc int,
 	if x.op.c == nil {
 		return
 	}
-	r.jitPolyWriteSeenOp(r.jitRegLearnedFor(f, e), rpc, x.op.c, x.op.key, true, x.o, x.before)
+	r.jitPolyWriteSeenOp(r.jitRegLearnedFor(f, e), rpc, x.op.c, x.op.key, !x.op.define, x.o, x.before)
 }
 
 // jitRegEnter runs f, the frame regEnterW made for a call of cl, its

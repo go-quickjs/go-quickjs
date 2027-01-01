@@ -296,10 +296,16 @@ const (
 	// Raw is an operation of typed code on raw slots (Program's Kinds),
 	// which Instruction's Raw names (raw.go).
 	Raw
+	// NewTarget is new_target, the frame's new.target at Dest, of a
+	// function that is no generator nor async function: the function a
+	// construction or a super() was made with, or undefined for a call,
+	// which the code's header holds (Program's NewTarget), and an inlined
+	// call's what the call makes it.
+	NewTarget
 )
 
 // LastOp is the last Op: a table by Op has LastOp+1 entries.
-const LastOp = Raw
+const LastOp = NewTarget
 
 // RethrowNormal and RethrowReturn are the kinds a normal completion's
 // record, and a return's, have (Rethrow).
@@ -502,6 +508,10 @@ type Instruction struct {
 	// is the one the code was compiled for. It marks a HasProperty of a
 	// private member too, #x in o, whose key is its Left.
 	Private bool
+	// Define marks a PropertyWrite that defines a class's field, or adds a
+	// private one: nothing up the receiver's prototypes is asked, no setter
+	// is called, and Go makes what the site's shapes do not answer.
+	Define bool
 	// Suspend marks a Host that is a generator's yield, which code a loop's
 	// step resumed natively makes itself, returning the value to the step
 	// (ssa.Block's Yield), and Go makes otherwise.
@@ -659,7 +669,7 @@ func (in *Instruction) Writes() (int, int) {
 	switch in.Op {
 	case Copy, Binary, StringAdd, Unary, StringMethod, TypeTest, BindingCheck, Resolved, HasProperty, DeleteProperty,
 		ArgumentRead, ObjectLiteral, StringConst, BigIntConst, Closure, ParamInit, ParamDefault, ArrayLiteral, StringPart,
-		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep:
+		StringConcat, StringCode, ArrayRead, ArrayKey, ArrayLength, PropertyRead, BindingRead, ReferenceRead, UpvalueRead, IterStep, NewTarget:
 		return in.Dest, -1
 	case CopyPair, StoreLoad, Swap, ArrayUpdate:
 		return in.Dest, in.Extra

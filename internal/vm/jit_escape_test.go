@@ -94,6 +94,17 @@ const escapeSetup = `
 	function K(x) { this.x = x }
 	K.prototype.m = function () { return this.x + 1 }
 	function protos(n) { let s = 0; for (let i = 0; i < n; i++) { const k = new K(i); s += k.m() } return s }
+	class P { #v = 1; w = 2; constructor(x) { this.x = x; this.#v += x } get v() { return this.#v } set v(n) { this.#v = n } has(o) { return #v in o } }
+	function privates(n, at) {
+		let s = 0
+		for (let i = 0; i < n; i++) {
+			const o = new P(i)
+			o.v = o.v + 1
+			if (i === at) { o.extra = 'x'; s += probe({ p: o }, o).length + (o.has(o) ? 1000 : 0) + (o.has({}) ? 5000 : 0) }
+			s += o.v * o.w + o.x
+		}
+		return s
+	}
 `
 
 // escapeRounds drives escapeSetup's functions, each past what native code
@@ -104,18 +115,20 @@ func escapeRounds() []string {
 		at := []string{"-1", "17"}[i/5]
 		rounds = append(rounds, `dist(a, b)`, `dots(40)`, `literal(40)`, `nested(40)`, `branches(40)`,
 			`readsOther(40, `+at+`)`, `throwsIn(40, `+at+`)`, `twice(40, `+at+`)`, `holds(40, `+at+`)`,
-			`constructs(40, `+at+`)`, `stack(40, `+at+`)`, `construct(40)`, `added(40, `+at+`)`, `protos(40)`)
+			`constructs(40, `+at+`)`, `stack(40, `+at+`)`, `construct(40)`, `added(40, `+at+`)`, `protos(40)`, `privates(40, `+at+`)`)
 	}
 	// The constructor's prototype replaced, then a setter on it for the
 	// property its body adds: the code checks both.
 	rounds = append(rounds, `K.prototype = { m() { return this.x * 2 } }, protos(40)`, `protos(40)`, `protos(40)`,
-		`Object.defineProperty(K.prototype, 'x', { set(v) { this.y = v }, get() { return this.y + 100 } }), protos(40)`, `protos(40)`)
+		`Object.defineProperty(K.prototype, 'x', { set(v) { this.y = v }, get() { return this.y + 100 } }), protos(40)`, `protos(40)`,
+		// A getter replaced in place, the pair the code compares.
+		`Object.defineProperty(P.prototype, 'v', { get() { return this.x - 1 } }), privates(40, -1)`, `privates(40, -1)`, `privates(40, 17)`)
 	return rounds
 }
 
 // escapeUnmade are escapeSetup's functions whose code makes none of the
 // objects their loops make, in the warm rounds.
-var escapeUnmade = []string{"dots", "literal", "nested", "branches", "readsOther", "throwsIn", "twice", "holds", "constructs", "stack", "construct", "added", "protos"}
+var escapeUnmade = []string{"dots", "literal", "nested", "branches", "readsOther", "throwsIn", "twice", "holds", "constructs", "stack", "construct", "added", "protos", "privates"}
 
 // Objects nothing but their code sees are not made natively, and where
 // native code leaves while one is live, Go makes it, once for every slot
@@ -133,7 +146,7 @@ func TestJITEscapeAnalysis(t *testing.T) {
 	// Its warm rounds alone: each function's code makes none of its
 	// loop's objects.
 	virtuals, stop := jitVirtualsForTest(t)
-	r := jitAgreesForTestWith(t, jitStressConfig{}, escapeSetup, rounds[:5*14]...)
+	r := jitAgreesForTestWith(t, jitStressConfig{}, escapeSetup, rounds[:5*15]...)
 	stop()
 	for _, name := range escapeUnmade {
 		if code, n := virtuals(r, name); !code || n == 0 {

@@ -28,6 +28,10 @@ func (c *compiler) compileFunctionLiteral(fn *ast.FuncLit, inferredName string) 
 	sub.fn.Generator = fn.Generator
 	sub.fn.Kind = funcKindOf(fn)
 	sub.fn.IsExprBody = fn.ExprBody
+	if fn.Kind == ast.FuncConstructor || fn.Kind == ast.FuncDerivedConstructor {
+		sub.instanceInit = c.instanceInit
+		sub.instanceFields, sub.instanceProps = c.instanceFields, c.instanceProps
+	}
 	if sub.fn.Kind == bytecode.KindArrow {
 		sub.fn.ArrowThisValue = c.thisIsValue()
 	}
@@ -161,7 +165,22 @@ func (c *compiler) compileFunctionBody(fn *ast.FuncLit) {
 	// not grow its table three times. Nothing else builds an object, so nothing
 	// else collects them.
 	if constructible {
-		c.fn.ThisProps = uint8(len(facts.thisProps))
+		c.fn.ThisProps = uint8(min(len(facts.thisProps)+c.instanceProps, maxThisProps))
+	}
+	if c.instanceInit != "" && c.fn.Kind == bytecode.KindConstructor {
+		// A base constructor calls the class's initializer on this before
+		// anything else; a derived one once super() has bound this.
+		c.fn.UsesThis = true
+		c.noteInstanceInit(c.instanceInit)
+	}
+	if len(c.instanceFields) != 0 {
+		// Literals, so that making them here, before the parameters, is making
+		// them where the initializer would.
+		c.fn.UsesThis = true
+		for _, f := range c.instanceFields {
+			c.compileFieldInit(f.(*ast.FieldInit))
+		}
+		c.reg.NoteInstanceFields(c.instanceFields)
 	}
 
 	// A named function expression can refer to itself by name.
@@ -787,8 +806,14 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 
 	ctor := c.synthesizeConstructor(cls)
 	instanceInit := c.instanceInitializer(cls, keyNames, installName)
+	var ownFields []ast.Stmt
+	if instanceInit != nil && cls.Extends == nil && !c.opts.Debug {
+		if ownFields = literalFields(instanceInit.Body); ownFields != nil {
+			instanceInit = nil
+		}
+	}
 	// What the register form makes in the same order (regcomp.ClassRec).
-	cr := &regcomp.ClassRec{Self: -1, Install: -1, Init: -1,
+	cr := &regcomp.ClassRec{Self: -1, Install: -1, Init: -1, InitSlot: -1,
 		Keys: make([]int32, len(cls.Fields)), Members: make([]int32, len(cls.Members))}
 	c.reg.NoteClass(cls, cr)
 
@@ -836,10 +861,23 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 		cr.Install = int32(slot)
 		c.markInitialized(installName)
 	}
+	initName := ""
+	if instanceInit != nil {
+		// The initializer's binding, which the constructor calls it by. It is
+		// given it once the constructor, which captures it, is made, and
+		// before anything can construct an instance.
+		initName = fmt.Sprintf("%%init%d", *c.hiddenCount)
+		*c.hiddenCount++
+		cr.InitSlot = int32(c.declare(initName, bindConst, cls.Start))
+		c.markUninitialized(initName)
+	}
 
 	c.evalComputedFieldKeys(cls, keyNames, cr.Keys)
 	c.traceName = trace
+	outer, outerFields, outerProps := c.instanceInit, c.instanceFields, c.instanceProps
+	c.instanceInit, c.instanceFields, c.instanceProps = initName, ownFields, instanceProps(cls)
 	cr.Ctor = int32(c.compileFunctionLiteral(ctor, name))
+	c.instanceInit, c.instanceFields, c.instanceProps = outer, outerFields, outerProps
 
 	// The class now exists, which is what takes its own name out of the dead
 	// zone. That binding is what lets a static block or a method refer to the
@@ -859,7 +897,9 @@ func (c *compiler) compileClass(cls *ast.ClassLit, inferredName string) {
 	if instanceInit != nil {
 		// The initializer's home object is the prototype, so `super.x` in a
 		// field reads from the parent's prototype, as it does in a method.
+		c.traceName = bytecode.InstanceInitName
 		cr.Init = int32(c.compileFunctionLiteral(instanceInit, ""))
+		c.markInitialized(initName)
 	}
 
 	for i, m := range cls.Members {
@@ -944,10 +984,12 @@ func (c *compiler) compileStaticElements(cls *ast.ClassLit, keyNames []string) [
 	var out []regcomp.ClassStatic
 	for _, el := range elements {
 		if el.field < 0 {
+			c.traceName = bytecode.StaticInitName
 			k := c.compileFunctionLiteral(&ast.FuncLit{
-				Kind:  ast.FuncMethod,
-				Body:  cls.StaticBlocks[el.block].Body,
-				Start: cls.Start,
+				Kind:   ast.FuncMethod,
+				Strict: true,
+				Body:   cls.StaticBlocks[el.block].Body,
+				Start:  cls.Start,
 			}, "")
 			out = append(out, regcomp.ClassStatic{Const: k, Field: -1})
 			// Its home object is the class, so `super.x` there reads from the
@@ -966,8 +1008,10 @@ func (c *compiler) compileStaticElements(cls *ast.ClassLit, keyNames []string) [
 			// A field with no initializer is still created, holding undefined.
 			value = undefinedAt(f.Start)
 		}
+		c.traceName = bytecode.StaticInitName
 		k := c.compileFunctionLiteral(&ast.FuncLit{
-			Kind: ast.FuncMethod,
+			Kind:   ast.FuncMethod,
+			Strict: true,
 			Body: []ast.Stmt{&ast.FieldInit{
 				Key: key, Value: value, Computed: computed, Start: f.Start,
 			}},
@@ -1058,12 +1102,14 @@ func (c *compiler) evalComputedFieldKeys(cls *ast.ClassLit, keyNames []string, s
 // were written. It returns nil for a class that has neither.
 //
 // It is a function of its own rather than a prefix of the constructor because
-// of when it has to run. A base class runs it before the constructor body, but
-// a derived one runs it inside super(), which may be written anywhere in the
-// body -- in a branch, in a loop, inside an arrow -- and only the call that
-// binds `this` runs it, so a second super() adds no second set of fields.
-// Making it a function also keeps the constructor's `arguments` and new.target
-// out of the initializers, which are not theirs to see.
+// of when it has to run. A base constructor calls it before anything of its
+// own, its parameters' defaults included, but a derived one once super() has
+// bound this, and super() may be written anywhere in the body -- in a branch,
+// in a loop, inside an arrow; a second super() throws before its call. Making
+// it a function also keeps the constructor's `arguments` and new.target out
+// of the initializers, which are not theirs to see. The constructor finds it
+// in a hidden binding of the class's scope (noteInstanceInit), as V8's finds
+// its class's under a private symbol.
 func (c *compiler) instanceInitializer(cls *ast.ClassLit, keyNames []string,
 	installName string) *ast.FuncLit {
 	var body []ast.Stmt
@@ -1100,8 +1146,134 @@ func (c *compiler) instanceInitializer(cls *ast.ClassLit, keyNames []string,
 		return nil
 	}
 	return &ast.FuncLit{
-		Kind: ast.FuncMethod, Body: body, Start: cls.Start, End: cls.Start,
+		Kind: ast.FuncMethod, Strict: true, Body: body, Start: cls.Start, End: cls.Start,
 	}
+}
+
+// instanceProps is how many properties class cls gives each instance of its
+// own: its fields, private ones included, as V8 counts them for an
+// instance's size.
+func instanceProps(cls *ast.ClassLit) int {
+	n := 0
+	for _, f := range cls.Fields {
+		if !f.Static {
+			n++
+		}
+	}
+	return n
+}
+
+// literalFields is the body of a base class's instance initializer where it
+// is nothing but fields of literal values, copied, or nil. Making such a
+// field runs no code, reads no binding and, on the new ordinary object a base
+// constructor is given, cannot throw, so nothing can tell that the
+// constructor makes them itself, at its start, and an instance costs no
+// call: `count = 0` is what `this.count = 0` first in the constructor is. V8
+// calls the initializer for these too. A derived class's this is what its
+// parent returned, a Proxy perhaps, whose define may throw or run code in the
+// initializer's frame.
+//
+// The fields are copies because the constructor's text, from which it may be
+// compiled (regcomp.Later), does not hold them, and its record does.
+func literalFields(body []ast.Stmt) []ast.Stmt {
+	fields := make([]ast.Stmt, len(body))
+	for i, s := range body {
+		f, ok := s.(*ast.FieldInit)
+		if !ok || f.Computed {
+			return nil
+		}
+		size := 0
+		c := *f
+		c.Key, c.Value = literalKey(f.Key), literalValue(f.Value, &size)
+		if c.Key == nil || c.Value == nil {
+			return nil
+		}
+		fields[i] = &c
+	}
+	return fields
+}
+
+// literalKey is a copy of a property's key that is not computed, or nil for
+// one of no kind that a field or a literal's property has.
+func literalKey(key ast.Expr) ast.Expr {
+	switch k := key.(type) {
+	case *ast.Ident:
+		c := *k
+		return &c
+	case *ast.PrivateName:
+		c := *k
+		return &c
+	case *ast.StringLit, *ast.NumberLit:
+		return detachedLiteral(key)
+	}
+	return nil
+}
+
+// maxLiteralField is the most literals a field's value has for its
+// constructor to make it: the record keeps a copy of them, and beside the
+// making of more than these the initializer's call is little.
+const maxLiteralField = 32
+
+// literalValue is a copy of e where it is a literal: a primitive one, a
+// negative number, undefined as undefinedAt writes it, or an array or object
+// of them with plain names; else nil. It counts the literals in size.
+func literalValue(e ast.Expr, size *int) ast.Expr {
+	if *size++; *size > maxLiteralField {
+		return nil
+	}
+	switch n := e.(type) {
+	case *ast.NullLit, *ast.BoolLit, *ast.NumberLit, *ast.StringLit:
+		return detachedLiteral(e)
+	case *ast.Unary:
+		if num, ok := n.Operand.(*ast.NumberLit); ok && (n.Op == ast.OpSub || n.Op == ast.OpVoid) {
+			c := *n
+			c.Operand = detachedLiteral(num)
+			return &c
+		}
+	case *ast.ArrayLit:
+		c := *n
+		c.Elements = make([]ast.Expr, len(n.Elements))
+		for i, el := range n.Elements {
+			if el == nil {
+				continue
+			}
+			if c.Elements[i] = literalValue(el, size); c.Elements[i] == nil {
+				return nil
+			}
+		}
+		return &c
+	case *ast.ObjectLit:
+		if n.ProtoDup != 0 {
+			return nil
+		}
+		c := *n
+		c.Props = make([]ast.Property, len(n.Props))
+		for i, p := range n.Props {
+			if p.Kind != ast.PropInit || p.Computed || p.Shorthand || p.Method {
+				return nil
+			}
+			p.Key, p.Value = literalKey(p.Key), literalValue(p.Value, size)
+			if p.Key == nil || p.Value == nil {
+				return nil
+			}
+			c.Props[i] = p
+		}
+		return &c
+	}
+	return nil
+}
+
+// noteInstanceInit records where the function being compiled finds the
+// instance initializer it calls, in the hidden binding name, "" for none.
+func (c *compiler) noteInstanceInit(name string) {
+	if name == "" {
+		return
+	}
+	idx, ok := c.resolveUpvalue(name)
+	if !ok {
+		c.errorf(0, "a class's instance initializer is not reachable here")
+	}
+	c.reg.NoteInstanceInit(idx)
 }
 
 // synthesizeConstructor builds the function that `new` will call: the one the

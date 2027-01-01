@@ -2364,11 +2364,18 @@ func (r *Runtime) deepStore(o Object, key Atom, v Value) bool {
 }
 
 func (r *Runtime) fillDeepStore(o Object, before *shape, key Atom) {
-	const plain = propAccessor | propPrivate | propDeleted | propUninit
+	r.fillDeepAdd(o, before, key, propWritable)
+}
+
+// fillDeepAdd is fillDeepStore's for an addition with attributes want, of
+// those that make a property no plain writable one: a private field's, as
+// a class's initializer adds it (siteDefine), or an assignment's.
+func (r *Runtime) fillDeepAdd(o Object, before *shape, key Atom, want propFlags) {
+	const plain = propAccessor | propPrivate | propDeleted | propUninit | propWritable
 	h := r.head(o)
 	next := r.headShape(h)
 	if before.unique || next == nil || next == before || next.unique || next.loose || next.parent != before ||
-		next.key != key || next.flags&(plain|propWritable) != propWritable || headFlags(h)&objPolyProto != 0 {
+		next.key != key || next.flags&plain != want&plain || headFlags(h)&objPolyProto != 0 {
 		return
 	}
 	var e deepAdd

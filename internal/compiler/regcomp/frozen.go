@@ -36,6 +36,8 @@ type frozenBlock struct {
 	names []string
 	lits  []ast.Expr
 	fns   []*bytecode.Function
+	// fields are the fields constructors make (Record.InstanceFields).
+	fields [][]ast.Stmt
 }
 
 // freezable is the body of f, a function's that freezing gives back whole,
@@ -327,6 +329,8 @@ const (
 	hasWiths
 	hasClasses
 	hasPrivates
+	hasInstanceInit
+	hasInstanceFields
 )
 
 // freezeMap writes m, its keys by their distance from near.
@@ -365,6 +369,8 @@ func (z *freezer) record(r *Record, near int32) {
 		bit(hasWiths, x.withs != nil)
 		bit(hasClasses, x.classes != nil)
 		bit(hasPrivates, x.privates != nil)
+		bit(hasInstanceInit, x.instanceInit != 0)
+		bit(hasInstanceFields, x.instanceFields != nil)
 	}
 	z.uint(has)
 	z.int(int64(r.Completion))
@@ -465,6 +471,7 @@ func (z *freezer) record(r *Record, near int32) {
 				late |= 2
 			}
 			z.uint(late)
+			z.int(int64(c.InitSlot))
 			z.uint(uint64(len(c.Privates)))
 			for _, p := range c.Privates {
 				z.uint(uint64(p.Slot))
@@ -483,6 +490,13 @@ func (z *freezer) record(r *Record, near int32) {
 		freezeMap(z, x.privates, near, func(r Res) {
 			z.uint(uint64(r.Index)<<8 | uint64(r.Kind))
 		})
+	}
+	if x.instanceInit != 0 {
+		index(x.instanceInit)
+	}
+	if x.instanceFields != nil {
+		z.uint(uint64(len(z.fields)))
+		z.fields = append(z.fields, x.instanceFields)
 	}
 }
 
@@ -777,6 +791,7 @@ func (d *thawer) record(near int32) *Record {
 			c := &ClassRec{Self: int32(d.int()), Install: int32(d.int()), Ctor: int32(d.int()), Init: int32(d.int())}
 			late := d.uint()
 			c.LateSelf, c.LateParent = late&1 != 0, late&2 != 0
+			c.InitSlot = int32(d.int())
 			for range d.uint() {
 				c.Privates = append(c.Privates, ClassPrivate{Slot: index(), Name: d.string(near)})
 			}
@@ -792,6 +807,12 @@ func (d *thawer) record(near int32) *Record {
 			v := d.uint()
 			return Res{Kind: ResKind(v), Index: uint32(v >> 8)}
 		})
+	}
+	if has&hasInstanceInit != 0 {
+		x.instanceInit = index()
+	}
+	if has&hasInstanceFields != 0 {
+		x.instanceFields = d.fields[d.uint()]
 	}
 	return r
 }

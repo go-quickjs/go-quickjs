@@ -182,7 +182,7 @@ func keepAcrossStores(f *Func) (bool, *liveStores) {
 			kept[c.ID] = false
 		}
 		order = order[:from]
-		if s.Op == OpBigBox {
+		if s.boxes() {
 			// Its cell written over a value read from it before, which
 			// no cell is left to keep.
 			f.Unsafe = "keep cells run out at a BigInt's box"
@@ -239,8 +239,8 @@ func storeKey(s *Value) uint32 {
 // storeMay reports whether store s, of key, may write the cell at sh.
 func (a *aliases) storeMay(s *Value, key uint32, sh *Value) bool {
 	switch {
-	case s.Op == OpBigBox || allocOnly(s):
-		// A pool's object made, a BigInt boxed: it writes its result's
+	case s.boxes() || allocOnly(s):
+		// A pool's object made, a BigInt boxed, new.target read: it writes its result's
 		// cell alone.
 		return a.mayOwnCell(s, sh)
 	case movesElements(s):
@@ -476,12 +476,17 @@ func keepGroup(values, cs []*Value) []*Value {
 	return append(values, cs...)
 }
 
+// boxes reports whether v is a value made in a keep cell of its own, whose
+// OpBigCell is its source: a BigInt's box (OpBigBox), new.target
+// (OpNewTarget).
+func (v *Value) boxes() bool { return v.Op == OpBigBox || v.Op == OpNewTarget }
+
 // WritesKeepCell reports whether v writes the frame's keep cell v.Index
 // (abi.ExitFrame's KeepBase): a keep (OpKeep), a native call's result
-// (OpCall), a BigInt's box (OpBigBox). mir gives the cells out by these
+// (OpCall), a BigInt's box or new.target (boxes). mir gives the cells out by these
 // writes (core's colorKeeps).
 func (v *Value) WritesKeepCell() bool {
-	return v.Op == OpCall && len(v.Calls()) != 0 || v.Op == OpKeep || v.Op == OpBigBox
+	return v.Op == OpCall && len(v.Calls()) != 0 || v.Op == OpKeep || v.boxes()
 }
 
 // fuseKeepRefs has each keep read the value it copies itself, where that

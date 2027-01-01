@@ -230,7 +230,10 @@ const (
 	RGetIndex
 	// RSetIndex: R[A][R[B]] = R[C].
 	RSetIndex
-	// RDefineField: defines R[A].Names[C] = R[B], as define_field.
+	// RDefineField: defines R[A].Names[C] = R[B], as define_field: an
+	// object literal's field; or, with X 1, where Aux is a cache site, a
+	// class's, whose object may be of any layout, or none an ordinary
+	// one's.
 	RDefineField
 	// RNewObject: R[A] = a new object literal of B properties, site C;
 	// X 1 where its keys are names alone, the index of their hash in
@@ -584,15 +587,14 @@ const (
 	RCheckGlobalRef
 	RAssertResolved
 	// Classes': RNewClass makes R[A] the constructor of a class extending
-	// R[B] (new_class); RSetFieldInit gives constructor R[A] the
-	// instances' field initializer R[B] (set_field_init); RDefineMethod
+	// R[B] (new_class); the value after it, RNone, is no operation's; RDefineMethod
 	// defines R[A]'s method Names[C] = R[B], not enumerable (define_method);
 	// RClassGetter and RClassSetter define accessor R[B] of R[A]
 	// named Names[C], and RClassGetterIndex, RClassSetterIndex and
 	// RClassIndex accessor or method R[C] of R[A] keyed R[B], each not
 	// enumerable, as a class's members are.
 	RNewClass
-	RSetFieldInit
+	RNone
 	RDefineMethod
 	RClassGetter
 	RClassSetter
@@ -603,12 +605,12 @@ const (
 	// name Names[B] (private_name); RNewPrivateMethods, R[A] = a new
 	// list of private methods (new_private_methods); RAddPrivateMethod,
 	// RAddPrivateGetter and RAddPrivateSetter add function R[B] to
-	// list R[A] under key R[C]; RInstallPrivateMethods gives this the
-	// methods of list R[A]; RDefinePrivate, RDefinePrivateMethod,
+	// list R[A] under key R[C]; RInstallPrivateMethods gives object
+	// R[B] the methods of list R[A]; RDefinePrivate, RDefinePrivateMethod,
 	// RDefinePrivateGetter and RDefinePrivateSetter add field,
-	// method or accessor R[B] to R[A] under key R[C]; RPrivateIn, R[A] =
-	// whether R[B] has the private member keyed R[C] (#x in o), its cache
-	// site its Aux.
+	// method or accessor R[B] to R[A] under key R[C], RDefinePrivate's
+	// cache site its Aux; RPrivateIn, R[A] = whether R[B] has the private
+	// member keyed R[C] (#x in o), its cache site its Aux.
 	RPrivateName
 	RNewPrivateMethods
 	RAddPrivateMethod
@@ -1600,7 +1602,7 @@ var rOpNames = [...]string{
 	RArrayPush: "array_push", RArraySpread: "array_spread", RCallSpread: "call_spread",
 	RAssignConst: "assign_const", RCheckGlobalRef: "check_global_ref",
 	RAssertResolved: "assert_resolved", RWrap: "wrap",
-	RNewClass: "new_class", RSetFieldInit: "set_field_init", RDefineMethod: "define_method",
+	RNewClass: "new_class", RDefineMethod: "define_method",
 	RClassGetter: "class_getter", RClassSetter: "class_setter",
 	RClassGetterIndex: "class_getter_index", RClassSetterIndex: "class_setter_index",
 	RClassIndex: "class_index", RPrivateName: "private_name",

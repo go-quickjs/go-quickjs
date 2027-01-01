@@ -443,6 +443,9 @@ type jitPropOp struct {
 	// (jitRegInstanceOp), no value of the program's: that it is no number
 	// says nothing of the operator's code.
 	operator bool
+	// define marks a write that defines a class's field, which asks no
+	// prototype and calls no setter.
+	define bool
 	// caught marks an operation a handler of its frame is in force at,
 	// which takes what it throws: of undefined or null too, Go's from
 	// native code, whose throw native code goes on at the handler with
@@ -681,7 +684,7 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	osh := r.objShape(o)
 	dataSeen := op.c != nil && op.c.shape != nil && op.c.shape != noShape && !op.c.getter && op.c.idx >= 0 ||
 		len(p.cases) != 0 || len(p.reads) != 0 || len(p.adds) != 0
-	if !dataSeen && !p.mega && (op.plain() || op.method || write) {
+	if !dataSeen && !p.mega && !op.define && (op.plain() || op.method || write) {
 		if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 			// A getter or setter on the receiver or its prototypes: learn it
 			// (or mark mega if a second distinct function or >jitPropertyCases
@@ -717,6 +720,11 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 	remember(r.objCacheShape(o))
 	osh = r.objShape(o)
 	p.missed = append(p.missed, jitMissed{osh, max(serial, r.jit.regSerial)})
+	if op.define {
+		// The site's cache learns the layout as the interpreter defines
+		// the field (siteDefine).
+		return
+	}
 	if a, ok := r.jitAccessorCaseOf(o, osh, key, write); ok {
 		// A getter, or a setter, on its prototypes, which the code calls
 		// once compiled again for the receiver's shape too (Accessor).

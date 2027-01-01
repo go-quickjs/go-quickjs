@@ -2488,6 +2488,14 @@ type CallSite struct {
 	// time, the same function, as V8's calls check the function's code, not
 	// the closure.
 	ByCode, Env, Realm uintptr
+	// NewTarget, of a construction (Pool) or a super() (Super), says the
+	// callee's code keeps its new.target in its header (abi's
+	// LevelNewTarget): a derived constructor's, and one that reads
+	// new.target or makes an arrow that does. The call writes it to its
+	// callee's context (abi.Context's NewTarget), which the callee's entry
+	// takes it from and leaves with none, so that a call, which writes
+	// nothing, gives its callee undefined.
+	NewTarget bool
 	// MakersNewTarget, with ByCode, says the function is an arrow that
 	// reads new.target, its maker's: undefined for one made in a call,
 	// which is what native code gives it, and for one made in a
@@ -4252,9 +4260,9 @@ type PropertyAdd struct {
 	Flags  uint8
 	Slot   int32 // 1-based slot index of the added property in Next (next.n), 0 if unknown
 	Protos [2]Holder
-	// Define marks a literal's field (ir.FieldDefine), which its
-	// prototypes do not intercept: none is looked at, and an object it is
-	// not added to exits. Key is then the field's, the VM's atom.
+	// Define marks a literal's or a class's field (ir.FieldDefine, a
+	// PropertyWrite's Define), which its prototypes do not intercept: none
+	// is looked at. Key is then the field's, the VM's atom.
 	Define bool
 	Key    uint32
 	// More are the prototypes past Protos', for a chain deeper than the
@@ -5317,6 +5325,14 @@ func (b *builder) hostOf(pc int) bool {
 			return !b.goCalls()
 		}
 		return !b.cur.site.ReadsArguments && !(b.cur.site.Window && b.cur.site.Arguments) || b.generic(pc)
+	case ir.NewTarget:
+		// The function's own, a value with a keep cell of its own; an
+		// inlined callee's what its call makes it, the function its
+		// window's register 0 holds, or undefined.
+		if b.cur == b.root {
+			return !b.p.NewTarget || b.f.Keeps >= b.f.keepLimit()
+		}
+		return !b.cur.site.Window
 	case ir.IterStep:
 		// A call of Go (GoCall, Step), where the VM answers it. Register
 		// code's loop step writes its register only where the loop goes
@@ -10863,7 +10879,7 @@ func (b *builder) plan() error {
 		case ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead,
 			ir.StringMethod, ir.StringCode, ir.BindingWrite, ir.BindingCheck, ir.Resolved, ir.ObjectLiteral, ir.FieldDefine,
 			ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Closure, ir.CloseUpvalues, ir.HasProperty,
-			ir.DeleteProperty, ir.ArgumentRead:
+			ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			// What native code does not do exits to Go, which resumes after
 			// it. A fixed global's check only deoptimizes: the binding can
 			// never move, so it never fails, and what follows sees its
@@ -11046,7 +11062,7 @@ func (b *builder) plan() error {
 			b.edge(blk, b.blockAt[end+1])
 		case ir.Host, ir.Call, ir.PropertyRead, ir.PropertyWrite, ir.ReferenceRead, ir.BindingRead, ir.BindingWrite, ir.BindingCheck,
 			ir.ObjectLiteral, ir.FieldDefine, ir.ArrayLiteral, ir.StringConst, ir.BigIntConst, ir.UpvalueRead, ir.UpvalueWrite, ir.StringAdd, ir.StringConcat, ir.Rethrow,
-			ir.Closure, ir.CloseUpvalues, ir.HasProperty, ir.DeleteProperty, ir.ArgumentRead:
+			ir.Closure, ir.CloseUpvalues, ir.HasProperty, ir.DeleteProperty, ir.ArgumentRead, ir.NewTarget:
 			if fr := b.inlined[end]; fr != nil {
 				// Into the callee, whose returns go to the block after it.
 				blk.Kind = BlockPlain
@@ -13559,6 +13575,17 @@ func (b *builder) instruction(blk *Block, pc int) {
 				cases = nil
 			}
 		}
+		if in.Define && site.Shape == 0 && len(cases) == 0 && site.Add == nil && len(site.Adds) == 0 {
+			// A field no layout of the site's says how to define: Go's.
+			if !b.goCalls() {
+				blk.ExitKind = ir.HostExit
+				blk.State = state()
+				blk.State.addUse()
+				break
+			}
+			b.defineByGo(blk, operand(in.Left), operand(in.Right), site.Key, state())
+			break
+		}
 		if (in.Op == ir.ReferenceRead || in.Op == ir.PropertyRead) && site.Megamorphic && !in.Private && b.goCalls() &&
 			!b.originGoesOn(pc) {
 			// A megamorphic site's read: what neither the receiver's own
@@ -13659,9 +13686,25 @@ func (b *builder) instruction(blk *Block, pc int) {
 		// transition; or, to an object that has it, stores: of any of the
 		// shapes the site met.
 		f.setProperty(v, nil, cases, site.Add, site.Adds)
+		if in.Define {
+			// A field's definition, never the megamorphic cache's, which
+			// says what a store does. What a private one's layouts, or a
+			// megamorphic one's, do not answer Go defines, on a branch of
+			// its own, as a megamorphic store's -- but in a constructor
+			// inlined where its object is made, whose layouts are the
+			// ones of its class: another exits, and the object need not be
+			// made for the branch.
+			if (site.Megamorphic || in.Private && !b.cur.site.Construct) && b.goCalls() {
+				st, recv := v.State, operand(in.Left)
+				v.Type = Bool
+				miss, _ := b.splitOn(blk, v)
+				b.defineByGo(miss, recv, v.Args[1], site.Key, st)
+			}
+			break
+		}
 		if site.Megamorphic {
 			f.cache(v).Mega = true
-			if in.Op == ir.PropertyWrite && !in.Private && (site.Add == nil || !site.Add.Define) && b.goCalls() {
+			if in.Op == ir.PropertyWrite && !in.Private && b.goCalls() {
 				// What neither the receiver's own table nor the megamorphic
 				// cache has -- a property the write adds, an object of a
 				// shape it never met -- Go writes, on a branch of its own
@@ -14022,6 +14065,24 @@ func (b *builder) instruction(blk *Block, pc int) {
 		no.Const = ir.Bool(false)
 		gd.guard(OpCheckTrue, None, ir.GuardExit, no)
 		b.assign(in.Dest, blk, operand(in.Left))
+	case ir.NewTarget:
+		if b.host(pc) {
+			blk.ExitKind = ir.HostExit
+			blk.State = state()
+			blk.State.addUse()
+			break
+		}
+		if b.cur == b.root {
+			b.assign(in.Dest, blk, b.kept(blk, f.newValue(blk, OpNewTarget, Tagged)))
+			break
+		}
+		if b.cur.site.Construct {
+			b.assign(in.Dest, blk, b.read(b.cur.base, blk))
+			break
+		}
+		v := f.newValue(blk, OpConst, Tagged)
+		v.Const = ir.Value{Kind: ir.Undefined}
+		b.assign(in.Dest, blk, v)
 	case ir.DeleteProperty:
 		if !b.goCalls() {
 			blk.ExitKind = ir.HostExit
@@ -14647,6 +14708,20 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if in.Suspend && b.cur == b.root {
 			blk.Yield, blk.YieldSlot = true, in.Left.Slot
 		}
+	}
+}
+
+// defineByGo makes in blk the call of Go that defines the class field key of
+// recv as val (a PropertyWrite's Define), at state st.
+func (b *builder) defineByGo(blk *Block, recv, val *Value, key uint32, st *FrameState) {
+	f := b.f
+	call := f.newValue(blk, OpCall, Tagged, recv, val)
+	call.Aux, call.State = int(ir.HostExit), st
+	st.addUse()
+	f.cache(call).Calls, call.Index = f.oneSite(CallSite{Go: GoCall, Accessor: AccessorSet, Key: key, Argc: 1, ThisSlot: -1}), f.Keeps
+	f.Keeps++
+	if b.hasCells() {
+		b.reloadAfterCall(blk)
 	}
 }
 

@@ -1038,7 +1038,7 @@ func (c *a64Compiler) heapPropStore(v *ssa.Value, guard a64Guard) {
 			loaded = !again && c.constShapeID(add.From) != 0
 		}
 		c.a.Bind(end)
-		if v.Add() != nil && v.Add().Define {
+		if definesOnly(v) {
 			// A literal's field: added so, or by Go -- on the branch its
 			// result controls, where it has one.
 			if v.Type == ssa.Bool {

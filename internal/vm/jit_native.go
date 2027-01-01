@@ -5204,6 +5204,8 @@ made:
 		}
 		*jitGoKept(ctx) = v
 		return true
+	case (op == bytecode.RDefineField || op == bytecode.RDefinePrivate) && kind == abi.GoCallSet:
+		return r.jitRegDefineMade(ctx, idx, run, rpc, w)
 	case op == bytecode.RGetPrivate && kind == abi.GoCallGet, op == bytecode.RSetPrivate && kind == abi.GoCallSet:
 		// A private accessor's read or write whose function has no code a
 		// native call enters yet: made as the interpreter makes it, of the
@@ -6587,6 +6589,40 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 	return true
 }
 
+// jitRegDefineMade defines a class's field, or a private one, for native
+// code whose site has no layout for the object, as the interpreter does
+// (siteDefine). A site whose cache takes a layout the code lacks has the
+// code compiled again for it, and left once that is due, as a read's or a
+// write's Go makes is.
+func (r *Runtime) jitRegDefineMade(ctx *abi.Context, idx int, run *jitRegRun, rpc int, w bytecode.RInstr) bool {
+	s, f := r.jit, run.f
+	f.pc = uint32(rpc) + 1
+	last, shared := s.ssaCtx, s.ssaSharedGen
+	s.goCalls++
+	r.noteRegGoCall(w, false, Undefined)
+	x := regKeyedSite(run.c, f.cl, rpc)
+	fills := x.fills
+	err := r.regDefineClassField(f.cl, x, Atom(ctx.GoOp>>abi.GoOpIndexShift), jitGoArg(ctx, 0), jitGoArg(ctx, 1), w.Op() == bytecode.RDefinePrivate)
+	if x.fills != fills && !jitCacheMegamorphic(x) && !run.e.invalid {
+		r.jitRegReopt(f.cl, run.e)
+	}
+	s.ssaCtx = last
+	if s.ssaSharedGen != shared {
+		r.jitShareContexts(idx, f)
+	}
+	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+		return false
+	}
+	if err != nil || r.stopped != nil || run.e.invalid || run.leave ||
+		run.e.life != nil && (run.e.life.reopt || len(s.regPendingJobs) != 0) &&
+			r.jitRegCompileDueNow(run, idx) && (run.own >= 0 || !s.regCodeBelowIn(run.e, run.root, idx)) {
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, err: err, due: r.jitLeftForDue(run, err)}
+		return false
+	}
+	*jitGoKept(ctx) = Undefined
+	return true
+}
+
 // jitRegSuperMade is the call of Go native code made from a derived
 // constructor's register code makes at its super_call, w, at register pc
 // rpc (ssa.CallSite's Super, GoCall), on run's frame -- the run's own, or a
@@ -6800,8 +6836,8 @@ func (r *Runtime) regFinishCall(f *frame, c *regCode, wb, rpc int, v Value, err 
 			// them.
 			dest = int(w.A())
 			r.stack[wb+dest+1] = r.stack[wb+int(w.B())]
-		case bytecode.RSetProp, bytecode.RSetPrivate, bytecode.RAddProp, bytecode.RAddPropI:
-			// A setter's result, dropped.
+		case bytecode.RSetProp, bytecode.RSetPrivate, bytecode.RAddProp, bytecode.RAddPropI, bytecode.RDefineField, bytecode.RDefinePrivate:
+			// A setter's result, dropped; a field defined has none.
 			return k.pc, true, nil
 		case bytecode.RIterNext:
 			// A loop's step whose generator Go finished (jitRegGenDone):
@@ -7529,6 +7565,15 @@ func (r *Runtime) jitRegHeaderFor(ctx *abi.Context, si int, f *frame, e *jitRegE
 		// and what its super() natively needs, as a native construction's
 		// context has them (ssa.CallSite's Super).
 		jitRegDerivedContext(r, si, fr, f)
+	} else if slot := fr.Header[abi.LevelNewTarget]; slot >= 0 {
+		// Its new.target, of code that reads it (ssa.Func's NewTarget),
+		// none for a call's.
+		if k := si + int(slot); uint(k) < uint(len(st)) {
+			st[k] = 0
+			if f.newTarget.IsObject() {
+				st[k] = Value(f.newTarget.Object())
+			}
+		}
 	}
 	if slot := fr.Header[abi.LevelArgc]; slot >= 0 && !compact {
 		// Code that keeps its arguments: its frame here has no argument

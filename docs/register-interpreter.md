@@ -569,7 +569,8 @@ program's judged, and the record says where each private name's key is.
 
 What cannot be parsed again as it was keeps its AST: code compiled for a
 debugger, what the walk makes a function of (a class's field initializers
-and static blocks, a default constructor), an asm.js module's functions,
+and static blocks, a default constructor; the literal fields a constructor
+makes are copies its record keeps), an asm.js module's functions,
 whose typed code compiles from the AST too, and a function with an Annex B
 for-in initializer the walk declares in its place. The parser puts a field
 initializer's and a static block's nodes in blocks of their own
@@ -1386,6 +1387,43 @@ while the template lives. One
 entry serves a constructor wherever it is constructed, since its objects
 start from one root; a site's call cache, which the call handlers index by
 its size, does not grow for it.
+
+**Class fields.** What a class gives its instances -- its private methods,
+then its fields in their order -- is a function of its own, the instance
+initializer, as V8's `<instance_members_initializer>` is; the names V8 has
+for it and for the functions of the static fields and blocks are theirs in
+stack traces (`bytecode.InstanceInitName`). It is strict code, a class
+body's. The class keeps it in a hidden binding of its scope
+(`regcomp.ClassRec`'s `InitSlot`), and the class's constructor calls it as
+code of its own, an ordinary `call_method_w` with its site's cache
+(`Record.NoteInstanceInit`): a base constructor on this, before its
+parameters are bound; a derived one, an arrow in it or a direct eval's code
+right after each `super()`, once this is bound. A class with no such
+members has no initializer, and its constructor has nothing for one.
+A derived class without a constructor that has members hands its arguments
+on in a `super_call` of their count, up to four, and `super_forward` past
+them, as its initializer has still to run after the parent.
+
+A base class whose fields are all literals -- numbers, strings, `null`, no
+value, and arrays and objects of them, up to 32 to a field -- has no
+initializer: its constructor makes them itself, at its start
+(`literalFields`, `Record.NoteInstanceFields`). Nothing can tell: a literal
+runs no code and reads no binding, and the ordinary object a base
+constructor is given takes any property. V8 calls the initializer there
+too. Code for a debugger, which stops at each field, keeps the initializer.
+A derived class does as well, as its this is what the parent returned, a
+Proxy or a frozen object perhaps.
+
+A field is `define_field`, or `define_private` or `define_index`, with a
+cache site of its own in its Aux: a property of this whatever setter the
+prototype has, added by the site's entries, a keyed define's
+(`keyedDefine`), which the native handlers read, or past its fills by the
+realm's cache of additions (`siteDefine`). An object literal's
+`define_field` has no site: its X is 0, on which the native handler exits to
+Go before it asks anything, and 1 where there is one. Private methods are added one after another by
+the realm's cache of additions (`installPrivateMethods`). A constructor's
+objects are made with room for the class's fields as for what its body
+assigns to this (`Function.ThisProps`).
 
 **Tail calls.** `tail_call_w` and `tail_call_method_w` are operations of
 their own, so that the ordinary call checks nothing of tail position. While

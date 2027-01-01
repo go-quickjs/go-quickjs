@@ -444,7 +444,7 @@ const (
 
 func storeKind(s *Value) int {
 	switch {
-	case s.Op == OpBigBox || allocOnly(s):
+	case s.boxes() || allocOnly(s):
 		return storeOwn
 	case movesElements(s):
 		return storeMoves

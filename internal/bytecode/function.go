@@ -96,6 +96,9 @@ type EvalScope struct {
 	AllowSuperProp bool
 	AllowSuperCall bool
 	AllowNewTarget bool
+	// SuperInit is the hidden binding that holds the instance initializer a
+	// super() of the evaluated code runs, or "".
+	SuperInit string
 	// VarScopeIsGlobal says whether the call site's own vars are properties of
 	// the global object. What the evaluated code declares goes wherever the
 	// caller's own vars do, so this is what decides between the global object
@@ -456,7 +459,8 @@ type Function struct {
 	// TraceName is what a stack trace calls a function the language leaves
 	// anonymous, as V8's name inferrer calls it: a.b for
 	// `a.b = function () {}` (see the compiler's traceJoin). Only traces read
-	// it; the function's name property is Name's. It is last, so that the
+	// it; the function's name property is Name's. A class's initializers have
+	// the names V8 gives them (InstanceInitName). It is last, so that the
 	// fields a call reads stay where they were.
 	TraceName string
 	// ArrowThisValue is set for an arrow whose this is a value from the
@@ -574,3 +578,11 @@ func (c Constant) String() string {
 func (f *Function) LetsArgumentsOut() bool {
 	return f.MappedArguments && f.ParamCount != 0 && f.MakesArguments && !f.ForwardsArguments
 }
+
+// InstanceInitName and StaticInitName are the TraceNames of the functions
+// that make a class's instance fields and private methods, and of those that
+// run its static fields and blocks: no function to a script.
+const (
+	InstanceInitName = "<instance_members_initializer>"
+	StaticInitName   = "<static_initializer>"
+)

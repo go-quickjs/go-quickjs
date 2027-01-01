@@ -55,6 +55,11 @@ type nativeGen struct {
 	jitInlineL     Label
 	jitInlineBackL Label
 	jitInFailL     Label
+	// deep is megaWrite's addition by the realm's cache of additions, for
+	// set_prop, which fieldDefine goes on at too; hasDeep, that the
+	// variant has it.
+	deep    Label
+	hasDeep bool
 }
 
 const throwAt = 16

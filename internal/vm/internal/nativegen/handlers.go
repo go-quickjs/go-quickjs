@@ -62,6 +62,9 @@ var otherOps = []bytecode.ROp{
 	bytecode.RSuperCall, bytecode.RSuperForward, bytecode.RDerivedRet, bytecode.RIterClose,
 	bytecode.RIterStep, bytecode.RDefineIndex, bytecode.RArgsLen, bytecode.RLit, bytecode.RWithGetThis,
 	bytecode.RWithGet, bytecode.RWithPop,
+	// A class's field and a private one, by their site's entries
+	// (fieldDefine).
+	bytecode.RDefineField, bytecode.RDefinePrivate,
 }
 
 // inOrder are the operations arch's emitter has bodies for, in handlerOps' order,

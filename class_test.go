@@ -1406,3 +1406,25 @@ func TestPrivateMembersAreMembers(t *testing.T) {
 		checkEval(t, tc.src, tc.want)
 	}
 }
+
+// A direct eval's super() runs the class's field initializers once this is
+// bound, as one in the constructor does; and one in an initializer has its
+// this, no arguments, and new.target undefined.
+func TestClassFieldsAndDirectEval(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	v, err := rt.Eval(`
+		class Base { constructor(x) { this.x = x } }
+		class Late extends Base { a = this.x + 1; #b = 2; constructor(s) { eval(s) } b() { return this.#b } }
+		class Inner { a = 1; b = eval("this.a + 1 + typeof new.target"); c = (() => { try { return eval("arguments") } catch (e) { return e.name } })() }
+		const l = new Late("super(4)"), m = new Late("(() => super(5))()"), i = new Inner();
+		let twice; try { new Late("super(1); super(2)"); } catch (e) { twice = e.name }
+		[l.a, l.b(), m.a, m.b(), i.b, i.c, twice].join()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := v.String(), "5,2,6,2,2undefined,SyntaxError,ReferenceError"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}

@@ -1428,9 +1428,6 @@ func (fd *funcData) TracePayload(v *heap.Visitor) {
 		if c.superCtor != 0 {
 			v.VisitRef(heap.Ref(c.superCtor))
 		}
-		if c.fieldInit != 0 {
-			v.VisitRef(heap.Ref(c.fieldInit))
-		}
 	}
 	if x := fd.extra; x != nil {
 		if x.lexThisRef != nil && !(x.lexThisRef.listed && v.Remembering()) {
@@ -1463,7 +1460,6 @@ func (fd *funcData) TracePayload(v *heap.Visitor) {
 type funcClass struct {
 	home      Object
 	superCtor Object
-	fieldInit Object
 }
 
 func (fd *funcData) homeObject() Object {
@@ -1478,13 +1474,6 @@ func (fd *funcData) ctorShape() *shape { return fd.ctorRoot }
 func (fd *funcData) superCtor() Object {
 	if c := fd.cls; c != nil {
 		return c.superCtor
-	}
-	return 0
-}
-
-func (fd *funcData) fieldInit() Object {
-	if c := fd.cls; c != nil {
-		return c.fieldInit
 	}
 	return 0
 }
@@ -1511,12 +1500,6 @@ func (fd *funcData) setCtorShape(s *shape) { fd.ctorRoot = s }
 func (fd *funcData) setSuperCtor(o Object) {
 	if o != 0 || fd.cls != nil {
 		fd.classPart().superCtor = o
-	}
-}
-
-func (fd *funcData) setFieldInit(o Object) {
-	if o != 0 || fd.cls != nil {
-		fd.classPart().fieldInit = o
 	}
 }
 

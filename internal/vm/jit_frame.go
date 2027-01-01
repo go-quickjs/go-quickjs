@@ -93,21 +93,13 @@ func (r *Runtime) jitRegFrameCallee(ctx *abi.Context, root int) (run jitRegRun, 
 // jitRegStandInRun is the register frame a call of Go on native callee
 // level l is made on: a stand-in for its frame, which has none of the
 // VM's (standIn) -- its closure, function object and receiver, its window
-// -- its code and its window.
+// -- its code and its window. Of its new.target it says nothing: native
+// code reads that itself (ssa.OpNewTarget), and an arrow that captures it
+// is made on the level's own frame (jitNeedsMaker).
 func (r *Runtime) jitRegStandInRun(l *jitRegLevel) jitRegRun {
 	f := r.jit.standIn()
 	f.cl, f.base, f.this, f.newTarget = l.cl, l.wb+int(l.c.locals), r.stack[l.wb+1], Undefined
 	f.callee = r.jitRegLevelCallee(l)
-	if isClassConstructorKind(l.cl.fn.Kind) {
-		// A class's constructor's, only ever constructed: its new.target,
-		// which its construction or super() gave its entry, in its
-		// header, read by the level itself (jitLevelHeader): the run's
-		// context, every level's, holds the last construction's, a nested
-		// one's.
-		if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
-			f.newTarget = Obj(Object(*p))
-		}
-	}
 	return jitRegRun{f: f, c: l.c, e: l.e, wb: l.wb}
 }
 

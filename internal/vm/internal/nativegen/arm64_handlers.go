@@ -541,6 +541,9 @@ func armEmitWith(g *armGen) (*block, error) {
 			g.polyOwnStore(poly, ownStore, trans, length)
 			g.arrayLength(length, mega)
 		})
+		if g.op == bytecode.RSetProp {
+			g.deep, g.hasDeep = deep, true
+		}
 		g.mega = append(g.mega, func() { g.megaWrite(mega, store, indexed, deep) })
 		g.megaIdx = append(g.megaIdx, func() { g.megaWriteIndexed(indexed, deep) })
 	})
@@ -1554,6 +1557,8 @@ func armEmitWith(g *armGen) (*block, error) {
 		g.withAbsent()
 	})
 	h(bytecode.RWithPop, g.withPop)
+	h(bytecode.RDefineField, func() { g.fieldDefine(false) })
+	h(bytecode.RDefinePrivate, func() { g.fieldDefine(true) })
 	h(bytecode.RNewArrayK, func() {
 		g.site(rC)
 		a.LoadU32(r8, rC, offPCP1)

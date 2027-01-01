@@ -1243,11 +1243,10 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
-	if jitBuilt && cl.jitEnters && cl.reg != nil && fd.fieldInit() == 0 {
+	if jitBuilt && cl.jitEnters && cl.reg != nil {
 		// The link the owned handlers' bridge enters its code by from now
 		// on, as nativeJITCall gives it to a call's callee: a base
-		// constructor with no fields to initialize, whose frame a
-		// construction's entry makes whole.
+		// constructor, whose frame a construction's entry makes whole.
 		r.jitBridgeLink(cl, cl.reg)
 	}
 	if jitBuilt && cl.jitEnters && cl.reg != nil && r.jitBLTierOn() {
@@ -1261,7 +1260,7 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		// frame (leafForward); the native handler enters it with one,
 		// whose apply_args it makes too, once its objects' room is
 		// settled.
-		if !noted && uint(site) < uint(len(calls)) && fd.fieldInit() == 0 {
+		if !noted && uint(site) < uint(len(calls)) {
 			if p := r.objGetOwnVisible(o, atomPrototype); p.ok() && p.flags()&propAccessor == 0 && p.value().IsObject() {
 				if root := r.shapes.ctorRoot(o, fd, p.value().Object()); root == nil || root.tracked() {
 					if ecl, rc, ok := r.regCtorEntered(o, fd); ok {
@@ -1293,19 +1292,13 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		return Undefined, err
 	}
 	root := r.shapes.ctorRoot(o, fd, proto)
-	if !noted && uint(site) < uint(len(calls)) && (root == nil || root.tracked()) && fd.fieldInit() == 0 {
-		// Its objects' room settled and nothing to give them but what its
-		// body stores: the site's to construct with from now on.
+	if !noted && uint(site) < uint(len(calls)) && (root == nil || root.tracked()) {
+		// Its objects' room settled: the site's to construct with from now
+		// on.
 		r.regCtorNote(at, site, o, cl, rc)
 	}
 	obj := r.newOrdinary(fd, root, proto, root.roomFor(fd))
 	this := Obj(obj)
-	sc := r.heap.OpenHandleScope()
-	r.heap.PinValue(this.HeapValue())
-	defer r.heap.CloseHandleScope(sc)
-	if err := r.initInstanceElements(o, this); err != nil {
-		return Undefined, err
-	}
 	if leaf := leafKind(cl); leaf != bytecode.LeafNone && leaf != bytecode.LeafPure {
 		// A body that only stores its parameters in this, without a frame
 		// where leafCall can.
@@ -1370,10 +1363,9 @@ func regCtorScopesOK(fd *funcData) bool {
 // for a derived class's, and its new.target: a constructor of this realm,
 // a base one (regCtorBase) or a derived class's, with no with or eval
 // scope, of the form's own layout, neither suspending nor with a direct
-// eval, that gives its objects no fields of its own (no instance
-// initializer to run). ok is false for anything else.
+// eval. ok is false for anything else.
 func (r *Runtime) regCtorEntered(o Object, fd *funcData) (cl *closure, rc *regCode, ok bool) {
-	if fd.closure == nil || fd.fieldInit() != 0 {
+	if fd.closure == nil {
 		return nil, nil, false
 	}
 	switch fd.ctorKind {

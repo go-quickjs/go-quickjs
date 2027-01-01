@@ -95,6 +95,9 @@ type Options struct {
 	AllowSuperProp bool
 	AllowSuperCall bool
 	AllowNewTarget bool
+	// SuperInit is the hidden binding of the initializer a super() of the
+	// evaluated code runs (compiler.superInit), or "".
+	SuperInit string
 	// Debug compiles for a debugger: each statement begins with a debug
 	// instruction, a place a debugger can stop, and the function records
 	// what is in scope there, as a direct eval's call site does. The code is
@@ -322,8 +325,17 @@ type compiler struct {
 	bodyScope bool
 
 	// inFieldInit marks the initializer of a class field, which is a function
-	// of its own even though it is compiled into the constructor.
+	// of its own.
 	inFieldInit bool
+
+	// instanceInit, of a class's constructor, is the hidden binding that
+	// holds the class's instance initializer (instanceInitializer), or ""
+	// for a class whose instances are given nothing by one. instanceFields
+	// are the fields its constructor makes itself instead (literalFields),
+	// and instanceProps how many properties either gives an instance.
+	instanceInit   string
+	instanceFields []ast.Stmt
+	instanceProps  int
 
 	// moduleBindingsDone marks the compilation of a module's body, whose
 	// declarations were compiled into the separate function the linker runs.

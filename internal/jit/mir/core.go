@@ -1009,7 +1009,7 @@ func latency(op ssa.Op) int {
 	case ssa.OpObjectOf, ssa.OpArrayOf, ssa.OpIndexedOf, ssa.OpElemRead, ssa.OpBigElemRead, ssa.OpElemCell,
 		ssa.OpLength, ssa.OpPropRead, ssa.OpPropCell, ssa.OpLoadCell, ssa.OpStringProp,
 		ssa.OpStringCode, ssa.OpStringChar, ssa.OpCodeChar, ssa.OpCodeCharOr, ssa.OpTypeofCell, ssa.OpSubstringChar, ssa.OpStringCodePointOr, ssa.OpStringAtOr, ssa.OpCursorCell,
-		ssa.OpUpvalueCell, ssa.OpLocalCell, ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpHolderCell:
+		ssa.OpUpvalueCell, ssa.OpLocalCell, ssa.OpGlobalCell, ssa.OpLexCell, ssa.OpBindingCell, ssa.OpHolderCell, ssa.OpNewTarget:
 		return 4
 	case ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpMaxF64, ssa.OpMinF64, ssa.OpSignF64,
 		ssa.OpMulI32, ssa.OpMulI64, ssa.OpMulW, ssa.OpMulU64:
@@ -2856,7 +2856,7 @@ func (c *core) scan(sc *scanState) {
 				return 0, false
 			}
 			switch x.Op {
-			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell:
+			case ssa.OpCall, ssa.OpMathCall, ssa.OpKeep, ssa.OpKept, ssa.OpBigBox, ssa.OpNewTarget, ssa.OpCallCell, ssa.OpBigCell:
 				return 0, false
 			}
 			return edgeWeights[min(bits.OnesCount64(masks[r.def-1]), 3)], true
@@ -3912,7 +3912,7 @@ func (c *core) allocate() error {
 					}
 				}
 				continue // made only at a state, which uses its operands there
-			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
+			case ssa.OpCall, ssa.OpKeep, ssa.OpBigBox, ssa.OpNewTarget, ssa.OpCallCell, ssa.OpBigCell, ssa.OpMathCall, ssa.OpJoinCheck:
 				kv = append(kv, v)
 				if v.Op == ssa.OpCallCell && c.isLazy(v) {
 					if w := v.Args[0]; w.ID < nv {
@@ -9973,8 +9973,8 @@ func (c *core) noteTold(v *ssa.Value) {
 			return
 		}
 	case ssa.OpPropWrite:
-		if add := v.Add(); add != nil && add.Define && len(v.Adds()) == 0 && v.Type != ssa.Bool {
-			// A literal's field: added here, by Go, or not past here.
+		if definesOnly(v) && len(v.Adds()) == 0 && v.Type != ssa.Bool {
+			// A literal's or a class's field: added here, by Go, or not past here.
 			if o := madeRoot(v.Args[0]); !slices.Contains(c.told, o) {
 				c.told = append(c.told, o)
 			}
@@ -9999,3 +9999,14 @@ func (c *core) noteTold(v *ssa.Value) {
 // nothing, as x is no reference (heapNoRef). The code of a heap that checks
 // what is done to it looks at x where it is stored so (checkPlain).
 func (c *core) plainStore(x *ssa.Value) bool { return c.heapNoRef(x) || c.enc.PlainStores }
+
+// definesOnly reports whether property write v only adds its property, a
+// literal's or a class's field, along the transitions it has
+// (ssa.PropertyAdd's Define): an object of any other layout is Go's.
+func definesOnly(v *ssa.Value) bool {
+	a := v.Add()
+	if a == nil && len(v.Adds()) != 0 {
+		a = v.Adds()[0]
+	}
+	return a != nil && a.Define && v.Const.Bits == 0 && len(v.Cases()) == 0
+}

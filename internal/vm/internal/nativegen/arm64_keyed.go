@@ -1,6 +1,9 @@
 package nativegen
 
-import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
+)
 
 // keyedStore is amd64's: set_index's and define_index's store of a key
 // string by the site's keyed store cache. The object pointer is in rS and
@@ -8,7 +11,6 @@ import . "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 // poly's count in rJ.
 func (g *armGen) keyedStore() {
 	a := g.a
-	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The key (TagString Ref in r9), its atom in rK.
 	a.Load(rT, rCtx, ncStrBits)
 	a.Op(Eor, rT, r9, rT, true)
@@ -23,6 +25,14 @@ func (g *armGen) keyedStore() {
 	a.LoadU32(rK, r8, off("keyAtom.atom"))
 	a.ShiftImm(Lsr, rC, rK, 31, false)
 	a.Cbnz(rC, g.exit, false)
+	g.auxSite()
+	g.keyedEntries(g.regC)
+}
+
+// auxSite is amd64's: the site Aux[pc] names in rC. r8, r9 and rT are its
+// scratch.
+func (g *armGen) auxSite() {
+	a := g.a
 	// The site, Aux[pc]: &ic[Aux[pc]], in rC.
 	a.Load(r8, rCtx, ncRC)
 	a.Load(r8, r8, offRCAux)
@@ -36,6 +46,13 @@ func (g *armGen) keyedStore() {
 	a.MovImm(rT, uint64(sizePropCache))
 	a.Mul(rC, rC, rT)
 	a.Op(Add, rC, rC, rIC, true)
+}
+
+// keyedEntries is amd64's: the store by the site at rC, the key's atom in
+// rK and the object in rS, of the value whose address dec gives.
+func (g *armGen) keyedEntries(dec func(Reg)) {
+	a := g.a
+	poly, loop, next, own, trans := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	// The object's shape recordID, in rD.
 	a.LoadU32(rD, rS, offHdrAux32)
 	g.keyedEntry(own, trans, poly)
@@ -56,7 +73,7 @@ func (g *armGen) keyedStore() {
 	a.B(g.exit)
 	// An own slot: the value at idx, with StickyImmix propBarrier.
 	a.Bind(own)
-	g.regC(r8)
+	dec(r8)
 	a.Load(r9, r8, 0)           // val in r9
 	a.LoadS32(r8, rC, offPCIdx) // idx in r8
 	a.LoadU32(rT, rS, offObjVals)
@@ -66,8 +83,63 @@ func (g *armGen) keyedStore() {
 	g.propStored(rS, r8, r9)
 	// A transition: the value at the address in rD added.
 	a.Bind(trans)
-	g.regC(rD)
+	dec(rD)
 	g.addTransition()
+}
+
+// fieldDefine is amd64's: a class's field, and with private a private
+// one, defined by its site's entries, or by the realm's cache of
+// additions where the site has given up.
+func (g *armGen) fieldDefine(private bool) {
+	a := g.a
+	given := a.NewLabel()
+	if !private {
+		a.TstImm(rW, 1<<8, false)
+		a.BCond(EQ, g.exit)
+	}
+	g.regA(rD)
+	g.object(rS, r8, rD)
+	if private {
+		g.regC(rD)
+		a.Load(r9, rD, 0)
+		a.Load(rT, rCtx, ncSymBits)
+		a.Op(Eor, rT, r9, rT, true)
+		a.ShiftImm(Lsr, rC, rT, 32, true)
+		a.Cbnz(rC, g.exit, true)
+		a.Cbz(rT, g.exit, false)
+		a.MovRR32(r8, rT)
+		g.refToPtr(rC, r8, rD)
+		a.LoadU32(rK, rC, offSymAtom)
+		a.Cbz(rK, g.exit, false)
+	} else {
+		a.ShiftImm(Lsr, rC, rW, 48, true)
+		a.MovImm(rT, bytecode.RNameFar)
+		a.Cmp(rC, rT, false)
+		a.BCond(EQ, g.exit)
+		a.Load(r9, rCtx, ncCC)
+		a.Load(r9, r9, offCCNames)
+		a.AddLsl(r9, r9, rC, 2)
+		a.LoadU32(rK, r9, 0)
+		// An index is Go's.
+		a.ShiftImm(Lsr, rC, rK, 31, false)
+		a.Cbnz(rC, g.exit, false)
+	}
+	g.auxSite()
+	if g.hasDeep {
+		a.LoadU8(r8, rC, offPCFills)
+		a.CmpImm(r8, int64(maxCacheFills), false)
+		a.BCond(HS, given)
+	}
+	g.keyedEntries(g.regB)
+	if g.hasDeep {
+		a.Bind(given)
+		a.LoadU8(r8, rS, offHdrKind)
+		a.CmpImm(r8, int64(ClassObject), false)
+		a.BCond(NE, g.exit)
+		a.MovRR(rC, rK)
+		g.regB(rD)
+		a.B(g.deep)
+	}
 }
 
 // keyedEntry is amd64's: to own or trans where the entry at rC is of the

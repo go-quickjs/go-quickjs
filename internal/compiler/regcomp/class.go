@@ -284,7 +284,10 @@ func (g *gen) specialCallee(m *ast.Member, w int) {
 // register 1.
 func (g *gen) superCall(n *ast.Call, dst int) int {
 	d := g.dest(dst)
+	init, hasInit := g.rec.InstanceInit()
 	switch {
+	case n.Forward && hasInit:
+		g.superForwardCounted(n, d)
 	case n.Forward:
 		g.at(n.TracePos())
 		g.cold(bytecode.RSuperForward, d, 0, 0)
@@ -300,7 +303,58 @@ func (g *gen) superCall(n *ast.Call, dst int) int {
 		g.at(n.TracePos())
 		g.cold(bytecode.RSuperCall, d, len(n.Args), w)
 	}
+	if hasInit {
+		g.instanceInit(init, d)
+	}
 	return d
+}
+
+// superForwardMax is the most arguments superForwardCounted hands on by a
+// super call of their count.
+const superForwardMax = 4
+
+// superForwardCounted compiles the super call of a derived class that
+// declares no constructor but has members to give its instances: the call's
+// own arguments handed on, as super_forward hands them, by a super_call of
+// each count up to superForwardMax and super_forward past it.
+//
+// A constructor that only forwards is passed over by native code, which
+// constructs its parent in its place (the VM's jitRegForwardsSuper). One that
+// goes on to its initializer has code to run after the parent, and its super
+// must be a call native code makes, which a count known at the call is.
+func (g *gen) superForwardCounted(n *ast.Call, d int) {
+	none, count := g.alloc(), g.alloc()
+	g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(none), 0, 0))
+	g.emit(bytecode.MakeR(bytecode.RArgsLen, 0, r16(count), r16(none), 0))
+	w := g.allocN(superForwardMax)
+	key := g.alloc()
+	end := g.newMark()
+	for argc := range superForwardMax + 1 {
+		next := g.newMark()
+		g.jump(bytecode.MakeR(bytecode.RJSNeI, 0, r16(count), uint16(argc), 0), next, true)
+		for i := range argc {
+			g.number(float64(i), key)
+			g.emit(bytecode.MakeR(bytecode.RArgsIndex, 0, r16(w+i), r16(none), r16(key)))
+		}
+		g.at(n.TracePos())
+		g.cold(bytecode.RSuperCall, d, argc, w)
+		g.jump(bytecode.MakeR(bytecode.RJmp, 0, 0, 0, 0), end, false)
+		g.bind(next)
+	}
+	g.at(n.TracePos())
+	g.cold(bytecode.RSuperForward, d, 0, 0)
+	g.forwardsArgs = true
+	g.bind(end)
+}
+
+// instanceInit compiles the call of the class's instance initializer, which
+// upvalue init holds, on this, in register this: what gives the instance its
+// private methods and its fields.
+func (g *gen) instanceInit(init uint32, this int) {
+	w := g.window(2)
+	g.emit(bytecode.MakeRBC(bytecode.RGetUpval, 0, r16(w), init))
+	g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(w+1), r16(this), 0))
+	g.emit(bytecode.MakeR(bytecode.RCallMW, 0, r16(w), r16(w), g.callSite(bytecode.RCallMW)))
 }
 
 // deleteSuper compiles delete super.x and delete super[k], which throw
@@ -366,6 +420,9 @@ func (g *gen) class(cls *ast.ClassLit, dst, name int) int {
 	}
 	if cr.Install >= 0 {
 		scope = append(scope, g.classSlot(cr.Install))
+	}
+	if cr.InitSlot >= 0 {
+		scope = append(scope, g.classSlot(cr.InitSlot))
 	}
 	for _, k := range cr.Keys {
 		if k >= 0 {
@@ -435,7 +492,7 @@ func (g *gen) class(cls *ast.ClassLit, dst, name int) int {
 		fn := g.alloc()
 		g.closureConst(int(cr.Init), fn)
 		g.cold(bytecode.RSetHomeObject, fn, proto, 0)
-		g.cold(bytecode.RSetFieldInit, ctor, fn, 0)
+		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(g.classSlot(cr.InitSlot)), r16(fn), 0))
 	}
 	// The fields' computed keys are evaluated among the methods and their
 	// keys, in the order the elements are written, and the fields'
@@ -607,23 +664,22 @@ func keyName(key ast.Expr) string {
 // fieldInit compiles one field of a field initializer: created on this,
 // a private one added, as compileFieldInit makes it.
 func (g *gen) fieldInit(n *ast.FieldInit) {
-	this := g.alloc()
-	g.thisInto(this, n.Start)
+	this := g.thisExpr(&ast.This{Start: n.Start}, -1)
 	if pn, private := n.Key.(*ast.PrivateName); private {
 		v := g.expr(n.Value, -1)
 		k := g.privateKey(pn)
 		g.at(int(n.Start))
-		g.cold(bytecode.RDefinePrivate, this, v, k)
+		g.keyedSite(g.cold(bytecode.RDefinePrivate, this, v, k))
+		return
+	}
+	if !n.Computed {
+		name := keyName(n.Key)
+		v := g.expr(n.Value, -1)
+		g.at(int(n.Start))
+		g.keyedSite(g.far(g.emit(bytecode.MakeR(bytecode.RDefineField, 1, r16(this), r16(v), g.name16(name))), name))
 		return
 	}
 	k := g.alloc()
-	if !n.Computed {
-		g.expr(&ast.StringLit{Value: keyName(n.Key)}, k)
-		v := g.expr(n.Value, -1)
-		g.at(int(n.Start))
-		g.keyedSite(g.cold(bytecode.RDefineIndex, this, k, v))
-		return
-	}
 	g.into(n.Key, k)
 	g.at(n.Key.Pos())
 	g.cold(bytecode.RToPropertyKey, k, 0, 0)
@@ -645,8 +701,10 @@ func (g *gen) fieldInit(n *ast.FieldInit) {
 // on this.
 func (g *gen) installPrivate(n *ast.InstallPrivateMethods) {
 	l := g.expr(n.Binding, -1)
+	this := g.alloc()
+	g.thisInto(this, n.Start)
 	g.at(int(n.Start))
-	g.cold(bytecode.RInstallPrivateMethods, l, 0, 0)
+	g.cold(bytecode.RInstallPrivateMethods, l, this, 0)
 }
 
 // newTarget compiles new.target.

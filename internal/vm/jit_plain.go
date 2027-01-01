@@ -46,7 +46,14 @@ func (r *Runtime) jitSetPlain(ctx *abi.Context, st *abi.GoCallState) bool {
 		return false
 	}
 	cl, rin, reg := r.jitRegPlainSet(ctx, idx, st)
-	if !reg || cl == nil || rin.Op != bytecode.OpSetProp || !r.jitPlainWrite(cl, rin, obj, jitGoArg(ctx, 1)) {
+	if !reg || cl == nil {
+		return false
+	}
+	if rin.Op == bytecode.OpDefineField {
+		if !r.jitPlainDefine(cl, rin, Atom(ctx.GoOp>>abi.GoOpIndexShift), obj, jitGoArg(ctx, 1)) {
+			return false
+		}
+	} else if rin.Op != bytecode.OpSetProp || !r.jitPlainWrite(cl, rin, obj, jitGoArg(ctx, 1)) {
 		return false
 	}
 	s.plainWrites++
@@ -648,6 +655,37 @@ func (r *Runtime) jitPlainWrite(cl *closure, in jitInstr, obj, val Value) bool {
 		r.jitMegaFillAdd(o, from, key)
 	}
 	return true
+}
+
+// jitPlainDefine defines val as the class field key of obj, a private one
+// where in says, at in's site of cl, without a frame: on an ordinary object
+// that lacks it and may be extended, where it breaks no code, at a site that
+// has given up. A site that has not is filled by the definition made with a
+// frame, or by the interpreter's, which count what it learns.
+func (r *Runtime) jitPlainDefine(cl *closure, in jitInstr, key Atom, obj, val Value) bool {
+	if !obj.IsObject() || int(in.B) >= len(cl.ic) || key.IsIndex() {
+		return false
+	}
+	c, o := &cl.ic[in.B], obj.Object()
+	s := r.objShape(o)
+	if c.fills < maxCacheFills || s == nil || r.objClass(o) != ClassObject || o == r.global ||
+		r.objFlags(o)&(objExtensible|objElemsWatched|objGlobalBindings) != objExtensible || r.objFindOwn(o, key) >= 0 {
+		return false
+	}
+	private := in.A != 0
+	if s.side != nil && s.side.info != nil && r.jitWriteBreaks(o, key) {
+		return false
+	}
+	if r.objValn(o) == r.objValc(o) || r.objFlags(o)&objInlineProps == 0 {
+		want := propDefault
+		if private {
+			want = propWritable | propPrivate
+		}
+		if r.jitAddApart(o, shapeEdge{key, want}) {
+			return false
+		}
+	}
+	return r.siteDefine(c, o, key, val, private) == nil
 }
 
 // jitLeafCall makes a leaf's call native code makes as one (ssa.GoLeaf),

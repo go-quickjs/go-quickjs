@@ -90,11 +90,13 @@ func (rc *RegCode) role(pc int) (x regRole, ok bool) {
 		RInitGlobalLex, RInitModuleLex, RCheckCoercible, RAssertResolved, RAsyncIterCheck, RWithSet,
 		RWithWrite, RWithPush, RStepJLtI, RStepJGtI, RStepJGeI, RStepJLeU:
 		x.read(a)
-	case RInstallPrivateMethods, RSuperSet:
+	case RInstallPrivateMethods:
+		x.read(a, b)
+	case RSuperSet:
 		x.read(a, 1)
 	case RSetProp, RAddProp, RAddIndexK, RAddIndexI, RDefineField, RCopyDataProps, RDefineGetter,
 		RDefineSetter, RSetFuncName, RSetHomeObject, RSetProtoOf, RArrayPush, RArraySpread, RDefineMethod,
-		RClassGetter, RClassSetter, RSetFieldInit, RNewClass, RAddDisposable, RDispose, RDisposeStep,
+		RClassGetter, RClassSetter, RNewClass, RAddDisposable, RDispose, RDisposeStep,
 		RStepJLt, RStepJLe, RJLt, RJNLt, RJLe, RJNLe, RJGt, RJNGt, RJGe, RJNGe, RJSEq, RJSNe, RJEq, RJNe:
 		x.read(a, b)
 	case RSetIndexI:

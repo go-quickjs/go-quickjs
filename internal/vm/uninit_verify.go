@@ -93,7 +93,7 @@ var regMarkerReads = func() (t [256]uint16) {
 		bytecode.RJEq, bytecode.RJNe, bytecode.RAddProp, bytecode.RAddIndexK, bytecode.RAddIndexI,
 		bytecode.RAppend, bytecode.RCopyDataProps, bytecode.RDefineGetter, bytecode.RDefineSetter,
 		bytecode.RSetFuncName, bytecode.RSetHomeObject, bytecode.RSetProtoOf, bytecode.RArraySpread,
-		bytecode.RSetFieldInit, bytecode.RDefineMethod, bytecode.RClassGetter, bytecode.RClassSetter,
+		bytecode.RDefineMethod, bytecode.RClassGetter, bytecode.RClassSetter,
 		bytecode.RAddDisposable, bytecode.RWithWrite, bytecode.RStepJLt, bytecode.RStepJLe)
 	set(readsA|readsC, bytecode.RSetIndexI)
 	set(readsB|readsC,
@@ -118,7 +118,7 @@ var regMarkerReads = func() (t [256]uint16) {
 		bytecode.RSuperCall, bytecode.RIterResume, bytecode.RImport, bytecode.RDispose, bytecode.RDisposeStep,
 		bytecode.RDirectEval, bytecode.RWithPush)
 	for op := range bytecode.ROpCount {
-		if t[op] == 0 {
+		if t[op] == 0 && op != bytecode.RNone {
 			panic(fmt.Sprintf("vm: what %s reads is not listed for the marker's check", op))
 		}
 	}

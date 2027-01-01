@@ -397,6 +397,18 @@ func gatherProperty(s *jitSnapshot, fb *jitRegFeedback) {
 					d.syms[atom] = r.atoms.symbol(atom)
 				}
 			}
+		case bytecode.RDefinePrivate:
+			if rpc >= len(rc.Aux) || rc.Aux[rpc] == 0 {
+				continue
+			}
+			if c := d.cache(int(rc.Aux[rpc])); c != nil {
+				if _, atom, ok := jitPrivateAdds(c); ok {
+					if d.syms == nil {
+						d.syms = map[Atom]Symbol{}
+					}
+					d.syms[atom] = r.atoms.symbol(atom)
+				}
+			}
 		case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW:
 			site := int(w.C())
 			if site >= len(d.ic) || site >= len(rc.SiteName) || int(rc.SiteName[site]) >= len(cl.names) ||

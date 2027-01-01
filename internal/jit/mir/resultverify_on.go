@@ -4,7 +4,9 @@ package mir
 
 // verifyResults is set by the quickjs_verify build tag: after a
 // construction or a super() native code makes, its code checks that the
-// result is an object, and runs into a trap where it is not.
+// result is an object, and runs into a trap where it is not; and at each
+// call and each entry of a call in tail position, that the context gives no
+// new.target (verifyNoNewTarget).
 const verifyResults = true
 
 // verifyDescribed is set by the quickjs_verify build tag: a native call

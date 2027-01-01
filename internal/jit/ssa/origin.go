@@ -1308,7 +1308,7 @@ func liveAcrossSets(f *Func, how int) *liveStores {
 		values += len(b.Values)
 		for _, v := range b.Values {
 			switch {
-			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.Op == OpBigBox:
+			case v.Op == OpPropWrite, v.Op == OpElemStore, v.Op == OpElemWrite, v.Op == OpCall && v.Calls() != nil, v.boxes():
 				l.stores = append(l.stores, v)
 			case v.Type == Tagged && v.Shadow != nil:
 				// A kept value's too, whose shadow is its keep.

@@ -407,7 +407,7 @@ func (r *Runtime) pureConstruct(callee Value, args []Value) (Value, bool) {
 	}
 	o := callee.Object()
 	fd := r.objFn(o)
-	if fd == nil || fd.ctorKind != ctorBase || fd.bound || fd.native != nil || fd.fieldInit() != 0 ||
+	if fd == nil || fd.ctorKind != ctorBase || fd.bound || fd.native != nil ||
 		fd.closure == nil || fd.closure.realm != r.Realm || leafKind(fd.closure) != bytecode.LeafSetThis ||
 		r.objClass(o) != ClassFunction {
 		return Undefined, false

@@ -102,6 +102,9 @@ type armGen struct {
 	jitInlineL     Label
 	jitInlineBackL Label
 	jitInFailL     Label
+	// deep and hasDeep are amd64's.
+	deep    Label
+	hasDeep bool
 }
 
 func (g *armGen) throwPrefix(cont Label) {

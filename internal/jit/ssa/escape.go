@@ -55,7 +55,9 @@ import (
 // every path to a merge (TurboFan merges virtual objects of one map), and
 // its reads are of the shape it has there: one of its own
 // properties is the value stored, one on its prototypes the property's
-// cell there, the prototypes checked from its own on (OpHolderCell). What
+// cell there, the prototypes checked from its own on (OpHolderCell), a
+// getter's or setter's among them, which the code calls or inlines as a
+// made object's (OpAccessorIs). What
 // it does not make checks what its making did of the heap -- its
 // constructor's prototype (OpProtoIs) -- and its additions what theirs did
 // (OpChainCheck): every exit is the one the made object's operations had.
@@ -1202,6 +1204,10 @@ func (e *escaper) use(v *Value, i int, a *Value) {
 		if v.Op == OpLoadCell && i == 0 {
 			return
 		}
+		if r == rolePropCell && v.Op == OpAccessorIs {
+			// The accessor of a property its prototypes have (flow).
+			return
+		}
 	case roleKeep:
 		if v.Op == OpKept && i == 0 {
 			return
@@ -1789,6 +1795,17 @@ func (e *escaper) flow() {
 						case escDynElem:
 							e.setPlan(v, escPlan{kind: escDynLoad, field: v.Args[0]})
 						}
+					}
+				}
+				continue
+			}
+			if v.Op == OpAccessorIs {
+				// The cell is a prototype's (escHolder), whose accessor
+				// the object not made reads as one made does; an accessor
+				// of its own is no value the code holds.
+				if r, o := e.roleOf(v.Args[0]); r == rolePropCell && !o.escaped {
+					if p, ok := e.getPlan(v.Args[0]); ok && p.kind != escHolder {
+						e.escape(o)
 					}
 				}
 				continue

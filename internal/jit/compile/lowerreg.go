@@ -887,7 +887,7 @@ func regDefinition(op bytecode.ROp) bool {
 	case bytecode.RDefineGetterIndex, bytecode.RDefineSetterIndex, bytecode.RClassGetterIndex,
 		bytecode.RClassSetterIndex,
 		bytecode.RAddPrivateMethod, bytecode.RAddPrivateGetter, bytecode.RAddPrivateSetter,
-		bytecode.RDefinePrivate, bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateGetter,
+		bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateGetter,
 		bytecode.RDefinePrivateSetter:
 		// A key in a register, a computed name's or a private name's: the
 		// frame Go makes from native code does not show the registers.
@@ -1541,7 +1541,7 @@ func regHostOnly(p *ir.Program, rc *bytecode.RegCode, fn *bytecode.Function, m l
 		switch in.Op {
 		case ir.Nop, ir.Copy, ir.CopyPair, ir.StoreLoad, ir.Swap, ir.Unary, ir.Update, ir.Jump, ir.Branch, ir.Return,
 			ir.ArrayRead, ir.ArrayWrite, ir.ArrayLength, ir.ArrayKey, ir.ArrayUpdate, ir.UpvalueRead, ir.UpvalueWrite,
-			ir.Coercible, ir.StringMethod, ir.StringCode, ir.Rethrow, ir.ArgumentRead, ir.StringFreeze, ir.StringAdd:
+			ir.Coercible, ir.StringMethod, ir.StringCode, ir.Rethrow, ir.ArgumentRead, ir.StringFreeze, ir.StringAdd, ir.NewTarget:
 		case ir.Binary:
 			host = host || in.Operator == ir.Mod || in.Operator == ir.Pow
 		default:
@@ -1704,7 +1704,15 @@ func (l *regLowering) lower(pc int) {
 		copyTo(int(c), ir.Slot(step))
 		copyTo(int(a), ir.Slot(elem))
 	case bytecode.RDefineField:
+		if pc < len(l.rc.Aux) && l.rc.Aux[pc] != 0 {
+			// A class's field, defined on this through a cache site.
+			l.emit(ir.Instruction{Op: ir.PropertyWrite, Left: reg(a), Right: reg(b), Key: l.name(c), Define: true}, false)
+			break
+		}
 		l.emit(ir.Instruction{Op: ir.FieldDefine, Left: reg(a), Right: reg(b), Key: l.name(c)}, false)
+	case bytecode.RDefinePrivate:
+		// A private field, added to this under the key in register C.
+		l.emit(ir.Instruction{Op: ir.PropertyWrite, Left: reg(a), Right: reg(b), Third: reg(c), Private: true, Define: true}, false)
 	case bytecode.RNewObject:
 		l.emit(ir.Instruction{Op: ir.ObjectLiteral, Dest: int(a)}, false)
 	case bytecode.RNewArray:
@@ -2258,7 +2266,15 @@ func (l *regLowering) lowerCold(pc int, w bytecode.RInstr) {
 		// undefined returned: the this binding, checked bound -- Go's
 		// where not, which throws.
 		l.emit(ir.Instruction{Op: ir.Copy, Dest: int(a), Left: ir.Slot(l.this), Check: true, CheckSlot: l.this}, false)
-	case bytecode.RRestParam, bytecode.RNewTarget:
+	case bytecode.RNewTarget:
+		if l.fn.Generator || l.fn.Async {
+			// A generator's, undefined, and an async function's, which its
+			// frame has at each resumption: Go's, from the frame.
+			l.emit(ir.Instruction{Op: ir.Host, Frame: true, Dest: int(a)}, false)
+			break
+		}
+		l.emit(ir.Instruction{Op: ir.NewTarget, Dest: int(a)}, false)
+	case bytecode.RRestParam:
 		// Go's, from the frame (ir's Frame).
 		l.emit(ir.Instruction{Op: ir.Host, Frame: true, Dest: int(a)}, false)
 	case bytecode.RCloseRegs:
@@ -2955,8 +2971,7 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 		// register 1 -- where a derived constructor's binding is not, the
 		// frame's.
 		r0, wr = 1, a
-	case bytecode.RSuperSet, bytecode.RInstallPrivateMethods:
-		// The private methods are given to this, as super's store is.
+	case bytecode.RSuperSet:
 		r0, r1 = a, 1
 	case bytecode.RSuperGetIndex:
 		r0, r1, r2, wr = b, c, 1, a
@@ -2982,7 +2997,7 @@ func regAccessInto(rc *bytecode.RegCode, pc int, reads, writes []int) (r, w []in
 		bytecode.RPrivateName, bytecode.RNewPrivateMethods, bytecode.RDeleteVar, bytecode.RImportMeta:
 		wr = a
 	case bytecode.RCopyDataProps, bytecode.RSetProtoOf, bytecode.RArrayPush, bytecode.RArraySpread, bytecode.RNewClass,
-		bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RSetFieldInit,
+		bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RInstallPrivateMethods,
 		// An accessor's half, a literal's or a class's, and a function
 		// named after its key, made by Go on their operands (jitRegFrameless),
 		// not a host exit.

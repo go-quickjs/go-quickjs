@@ -166,11 +166,10 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.rhCallWT":                  true,
 
 	// Constructors: the object made is in a handle.
-	"/internal/vm.(*Runtime).regConstruct":         true,
-	"/internal/vm.(*Runtime).construct":            true,
-	"/internal/vm.(*Runtime).constructWithTarget":  true,
-	"/internal/vm.(*Runtime).initInstanceElements": true,
-	"/internal/vm.rsNewW":                          true,
+	"/internal/vm.(*Runtime).regConstruct":        true,
+	"/internal/vm.(*Runtime).construct":           true,
+	"/internal/vm.(*Runtime).constructWithTarget": true,
+	"/internal/vm.rsNewW":                         true,
 
 	// Async functions, which the jobs under way have, and the jobs.
 	"/internal/vm.(*Runtime).regGenCall":    true,

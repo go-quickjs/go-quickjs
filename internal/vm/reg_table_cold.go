@@ -47,7 +47,6 @@ func regColdInit() {
 	regTable[bytecode.RCheckGlobalRef] = rhCheckGlobalRef
 	regTable[bytecode.RAssertResolved] = rhAssertResolved
 	regTable[bytecode.RNewClass] = rhNewClass
-	regTable[bytecode.RSetFieldInit] = rhSetFieldInit
 	regTable[bytecode.RDefineMethod] = rhDefineMethod
 	regTable[bytecode.RClassGetter] = rhClassGetter
 	regTable[bytecode.RClassSetter] = rhClassSetter
@@ -349,11 +348,6 @@ func rhAssertResolved(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regSt
 // rhNewClass is new_class.
 func rhNewClass(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	return st.done(st.r.regNewClass(st.at(pc), st.c, pc, w, regs))
-}
-
-// rhSetFieldInit is set_field_init.
-func rhSetFieldInit(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	return st.done(st.r.regSetFieldInit(st.at(pc), st.c, pc, w, regs))
 }
 
 // rhDefineMethod is define_method.

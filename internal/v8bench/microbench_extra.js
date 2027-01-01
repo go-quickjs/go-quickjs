@@ -8112,3 +8112,316 @@ function array_write_object(n)
     }
     return n * 10;
 }
+
+/* constructions of classes with fields: literals alone, literals beside a
+   constructor's stores, a value made anew, a subclass's after super(), a
+   private field, a private method */
+class ExtraFields { x = 1; y = 2; next = null; }
+class ExtraFieldsCtor { y = 1; next = null; constructor(x) { this.x = x; } }
+class ExtraFieldsMade { list = []; size = 0; }
+class ExtraFieldsSub extends ExtraShape { w = 2; constructor(x, y) { super(x, y); } }
+class ExtraPrivate { #x = 1; constructor(y) { this.y = y; } get x() { return this.#x; } }
+class ExtraPrivateMethod { #one() { return 1; } constructor(x) { this.x = x; } sum() { return this.x + this.#one(); } }
+
+function class_fields(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFields();
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_fields_ctor(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsCtor(j);
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_fields_made(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsMade();
+        s += o.size + o.list.length;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_fields(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraFieldsSub(j, 1);
+        s += o.x + o.w;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_private_field(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraPrivate(j);
+        s += o.x + o.y;
+    }
+    global_res = s;
+    return n;
+}
+
+function class_private_method(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new ExtraPrivateMethod(j);
+        s += o.sum();
+    }
+    global_res = s;
+    return n;
+}
+
+/* constructors made as a program runs -- by a factory, a mixin, a module's
+   function called again -- each constructing 64 objects before the next is
+   made: a function's, a class's, one with fields, one that reads a variable
+   it captured, and a subclass's calling super() */
+function extra_ctor_fn() { return function (x) { this.a = x; this.b = 1; }; }
+function extra_ctor_class() { return class { constructor(x) { this.a = x; this.b = 1; } }; }
+function extra_ctor_fields() { return class { a = 2; b = 1; }; }
+function extra_ctor_captured(k) { return function (x) { this.a = x; this.b = k; }; }
+function extra_ctor_derived() { return class extends ExtraShape { constructor(x) { super(x, 1); this.b = 1; } }; }
+
+function ctor_fresh_fn(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_fn();
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_class(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_class();
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_fields(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_fields();
+        o = new C();
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_captured(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_captured(j);
+        o = new C(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_fresh_derived(n)
+{
+    var j, o, C, s = 0;
+    for (j = 0; j < n; j++) {
+        if ((j & 63) === 0) C = extra_ctor_derived();
+        o = new C(j);
+        s += o.x + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+/* one site constructing with several constructors of one function's code in
+   turn, all alive: two and eight, and two subclasses made so */
+function extra_ctors(make, n)
+{
+    var Cs = [];
+    while (Cs.length < n)
+        Cs.push(make());
+    return Cs;
+}
+
+function ctor_live2(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_class, 2);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 1](j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function ctor_live8(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_class, 8);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 7](j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_live2(n)
+{
+    var j, o, s = 0, Cs = extra_ctors(extra_ctor_derived, 2);
+    for (j = 0; j < n; j++) {
+        o = new Cs[j & 1](j);
+        s += o.x + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+/* new.target read: by a function that constructs itself where it is
+   called, by a function that is called, and by a base class no program may
+   construct alone, through super() */
+function extra_nt_plain(x)
+{
+    if (!new.target)
+        return new extra_nt_plain(x);
+    this.a = x;
+    this.b = 1;
+}
+
+function extra_nt_called(x)
+{
+    if (new.target)
+        throw new TypeError("not a constructor");
+    return x + 1;
+}
+
+class extra_nt_abstract {
+    constructor(x) {
+        if (new.target === extra_nt_abstract)
+            throw new TypeError("abstract");
+        this.a = x;
+    }
+}
+
+class extra_nt_sub extends extra_nt_abstract {
+    constructor(x) { super(x); this.b = 1; }
+}
+
+function new_target_plain(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_nt_plain(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+function new_target_called(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += extra_nt_called(j);
+    global_res = s;
+    return n;
+}
+
+function new_target_abstract(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_nt_sub(j);
+        s += o.a + o.b;
+    }
+    global_res = s;
+    return n;
+}
+
+/* instances of classes that extend a built-in, each with a property of its
+   own, and a Map a function called makes */
+class extra_error extends Error {
+    constructor(x) { super("m"); this.a = x; }
+}
+
+class extra_array extends Array {
+    constructor(x) { super(); this.a = x; }
+}
+
+class extra_map extends Map {
+    constructor(x) { super(); this.a = x; }
+}
+
+function extra_new_map(x)
+{
+    var m = new Map();
+    m.a = x;
+    return m;
+}
+
+function subclass_error(n)
+{
+    var j, s = 0;
+    for (j = 0; j < n; j++)
+        s += new extra_error(j).a;
+    global_res = s;
+    return n;
+}
+
+function subclass_array(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_array(j);
+        s += o.a + o.length;
+    }
+    global_res = s;
+    return n;
+}
+
+function subclass_map(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = new extra_map(j);
+        s += o.a + o.size;
+    }
+    global_res = s;
+    return n;
+}
+
+function new_map_in_call(n)
+{
+    var j, o, s = 0;
+    for (j = 0; j < n; j++) {
+        o = extra_new_map(j);
+        s += o.a + o.size;
+    }
+    global_res = s;
+    return n;
+}

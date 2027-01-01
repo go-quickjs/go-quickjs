@@ -2079,7 +2079,11 @@ func rhTypeof(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 func rsDefineField(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 	st.at(pc)
 	cl := st.cl
-	return st.done(st.r.regDefineField(cl, regName(cl, st.c, pc, w.C()), regs[w.A()], regs[w.B()]))
+	name := regName(cl, st.c, pc, w.C())
+	if w.X() != 0 {
+		return st.done(st.r.regDefineClassField(cl, regKeyedSite(st.c, cl, pc), name, regs[w.A()], regs[w.B()], false))
+	}
+	return st.done(st.r.regDefineField(cl, name, regs[w.A()], regs[w.B()]))
 }
 
 func rsNewObject(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {

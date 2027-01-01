@@ -124,6 +124,14 @@ func TestReparsedFunctionsCompileAlike(t *testing.T) {
 				m() { return [() => super.m(), () => super.x] }
 			}
 			function nt() { return () => new.target }`},
+		// A base class of literal fields alone, which its constructor makes
+		// (literalFields): of every kind of literal, and with parameters
+		// that shadow what a field without a value reads.
+		{src: `function literals() { return class { a; b = 1; c = -1.5; "d e" = "s"; 3 = null; #p = true; #q
+				f = [1, , "x", [void 0]]; g = { a: 1, "b": { c: [] }, 4: 5 }
+				constructor(undefined, a = 2) { this.h = [this.a, this.#q, a] }
+				p() { return this.#p } } }
+			function implicit() { return class { a = 1; #b = 2; b() { return this.#b } } }`},
 		{src: `class F { x = () => this; y = function () { return arguments }; z = () => () => this }
 			function args() { return () => arguments }`},
 		{src: `function outer() { "use strict"; return [function inner(a, b) { return a + b }, () => this] }
@@ -232,7 +240,7 @@ func TestUncalledFunctionsLetGoOfTheirASTs(t *testing.T) {
 		function lits() { const K = 4; return () => K }
 		function called(b) { return b + 1 }
 		function classes() {
-			class C { m() { return "in a method" } f = "in a field"; static { this.s = "in a static block" } }
+			class C { m() { return "in a method" } f = [this, "in a field"]; static { this.s = "in a static block" } }
 			return [C, { o() { return "in an object's method" } }]
 		}`
 	_, fresh := compileText(t, src, false)

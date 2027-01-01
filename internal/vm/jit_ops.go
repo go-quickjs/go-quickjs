@@ -318,6 +318,13 @@ func (r *Runtime) jitRegPlainSet(ctx *abi.Context, idx int, st *abi.GoCallState)
 		// A read (jitPlainRead): get_method's and get_method_w's value is
 		// the method read, which the expansion puts in its registers.
 		op = bytecode.OpGetProp
+	case bytecode.RDefineField, bytecode.RDefinePrivate:
+		// A class's field, or a private one: its site, and whether it is
+		// private; its key is the call's (jitPlainDefine).
+		if rpc >= len(c.rc.Aux) || c.rc.Aux[rpc] == 0 {
+			return nil, jitInstr{}, true
+		}
+		return cl, jitInstr{Op: bytecode.OpDefineField, A: uint32(jitB2i(w.Op() == bytecode.RDefinePrivate)), B: c.rc.Aux[rpc]}, true
 	default:
 		return nil, jitInstr{}, true
 	}
@@ -569,20 +576,19 @@ func jitCellsPoolOf(p *ir.Program, pool **abi.ObjectPool, k *jitFeedback) (uintp
 // -- learning the layouts' copy native code makes next (jitCopyLearn) -- an
 // array's spread of a dense array's elements, an element appended, an
 // object pattern's rest, a computed key converted or defined, a literal's
-// __proto__. Its operands are the instruction's registers (compile's
+// __proto__, a class's private methods installed. Its operands are the instruction's registers (compile's
 // RegAccess), in their order, the stack instruction's; its result goes
 // to the call's keep cell, which the code reads where the instruction
 // writes a register. A class's or a literal's member made -- a method's
 // home object set, a method defined, a literal's or a class's getter or
-// setter defined, a class's field initializer given, a function named
-// after its key -- it makes of cl's names, c its register code. It
+// setter defined, a function named after its key -- it makes of cl's names, c its register code. It
 // reports whether it made it; what it does not make, Go makes on the
 // frame (jitRegOpMade, jitRegWhole).
 func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc int, op bytecode.ROp) bool {
 	var in jitInstr
 	n := int(ctx.GoOp >> abi.GoOpArgcShift & 0xff)
 	switch op {
-	case bytecode.RSetHomeObject, bytecode.RSetFieldInit, bytecode.RDefineMethod, bytecode.RDefineGetter, bytecode.RDefineSetter,
+	case bytecode.RSetHomeObject, bytecode.RDefineMethod, bytecode.RDefineGetter, bytecode.RDefineSetter,
 		bytecode.RClassGetter, bytecode.RClassSetter, bytecode.RSetFuncName:
 		if n != 2 || cl == nil {
 			return false
@@ -614,19 +620,20 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 			if a.IsObject() && b.IsObject() {
 				r.setHome(a.Object(), b.Object())
 			}
-		case bytecode.RSetFieldInit:
-			if a.IsObject() && b.IsObject() {
-				if fd := r.ownFn(a.Object()); fd != nil {
-					fd.setFieldInit(b.Object())
-					r.heap.ObjectBarrier(heap.Ref(a.Object()))
-				}
-			}
 		default:
 			if a.IsObject() {
 				key := regName(cl, c, rpc, regAt(c.code, rpc).C())
 				r.materializeFunctionProp(a.Object(), key)
 				r.objSetOwnRaw(a.Object(), key, b, propWritable|propConfigurable)
 			}
+		}
+		*jitGoKept(ctx) = Undefined
+		return true
+	case bytecode.RInstallPrivateMethods:
+		// The class's private members given to an instance with none of
+		// them, which takes them: throws nothing.
+		if n != 2 || !r.jitInstallPrivate(jitGoArg(ctx, 1), jitGoArg(ctx, 0)) {
+			return false
 		}
 		*jitGoKept(ctx) = Undefined
 		return true
@@ -732,6 +739,23 @@ func (r *Runtime) jitRegFrameless(ctx *abi.Context, cl *closure, c *regCode, rpc
 	}
 	*jitGoKept(ctx) = v
 	return true
+}
+
+// jitInstallPrivate gives this the private members of list, a class's
+// (installPrivateMethods), for native code without its frame, or reports
+// that Go must on it: where the instance has them, or takes no property,
+// which throws, or where code relies on its layout. The members are
+// installed together, so that an instance without the first has none.
+func (r *Runtime) jitInstallPrivate(this, list Value) bool {
+	m := r.privateMethodsOf(list)
+	if m == nil || len(m.entries) == 0 || !this.IsObject() {
+		return false
+	}
+	o := this.Object()
+	if r.objClass(o) != ClassObject || !r.objIsExtensible(o) || r.jitGrowBreaks(o, len(m.entries)) || r.objFindOwn(o, m.entries[0].key) >= 0 {
+		return false
+	}
+	return r.installPrivateMethods(this, list) == nil
 }
 
 // regWholeSite is the call of Go a register instruction run whole makes
@@ -983,11 +1007,16 @@ func (r *Runtime) jitRegSiteMegamorphic(cl *closure, c *regCode, l *jitEntry, rp
 
 // jitRegSiteGaveUp reports whether the cache of the property site at rpc of
 // cl's code c has given up: an instanceof's its read of
-// Symbol.hasInstance's, any other's the instruction's C.
+// Symbol.hasInstance's, a class field's define_field's its Aux's, any
+// other's the instruction's C.
 func jitRegSiteGaveUp(cl *closure, c *regCode, rpc int) bool {
 	w := c.rc.Code[rpc]
 	site := int(w.C())
-	if w.Op() == bytecode.RInstanceOf || w.Op() == bytecode.RInstanceOfNext {
+	switch w.Op() {
+	case bytecode.RDefineField:
+		x := regKeyedSite(c, cl, rpc)
+		return x != nil && jitCacheMegamorphic(x)
+	case bytecode.RInstanceOf, bytecode.RInstanceOfNext:
 		site = int(c.rc.Aux[rpc])
 	}
 	return site < len(cl.ic) && jitCacheMegamorphic(&cl.ic[site])

@@ -621,11 +621,12 @@ func (c *jitLateCallee) Resolve() (ssa.Feedback, bool) {
 // inlined code makes in the callee's cells -- what else reads it, a
 // closure it makes, its arguments, leaves native code, Go making the frame
 // of the closure the call called (jitRegInlined) -- not a generator's or
-// an async function's, nor one that evaluates code, reads new.target, or
+// an async function's, nor one that evaluates code, nor an arrow that
+// reads new.target, which its closure may have captured, nor one that
 // reads or writes through super or a class's private names, or declares
 // what its template's environment binds.
 func jitByCodeInlinable(fn *bytecode.Function) bool {
-	if fn.Async || fn.Generator || fn.HasDirectEval || fn.UsesNewTarget {
+	if fn.Async || fn.Generator || fn.HasDirectEval || fn.UsesNewTarget && fn.Kind == bytecode.KindArrow {
 		return false
 	}
 	rc := fn.RegCode()
@@ -641,7 +642,7 @@ func jitByCodeInlinable(fn *bytecode.Function) bool {
 			bytecode.RDefinePrivateMethod, bytecode.RDefinePrivateSetter, bytecode.RDeleteSuper, bytecode.RDirectEval,
 			bytecode.RForAwaitOfStart, bytecode.RGenEntry, bytecode.RGetPrivate,
 			bytecode.RInitGlobalLex, bytecode.RInitModuleLex, bytecode.RInstallPrivateMethods, bytecode.RNewClass,
-			bytecode.RNewPrivateMethods, bytecode.RNewTarget, bytecode.RPrivateIn, bytecode.RPrivateName,
+			bytecode.RNewPrivateMethods, bytecode.RPrivateIn, bytecode.RPrivateName,
 			bytecode.RSetFuncName, bytecode.RSetHomeObject, bytecode.RSetPrivate, bytecode.RSuperBase, bytecode.RSuperCall,
 			bytecode.RSuperForward, bytecode.RSuperGet, bytecode.RSuperGetIndex, bytecode.RSuperSet, bytecode.RSuperSetIndex,
 			bytecode.RSuperSpread, bytecode.RYield, bytecode.RYieldStar:

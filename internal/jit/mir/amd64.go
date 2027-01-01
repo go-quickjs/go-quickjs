@@ -4444,6 +4444,7 @@ func (c *compiler) linkTo(lk *amd64LinkIn, t *ssa.CallSite, goCall func() amd64.
 func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 	const calleeCtx, locals, tmp, top, high2 = amd64.R8, amd64.R10, amd64.RBX, amd64.R12, amd64.R13
 	if cs.win {
+		c.verifyNoNewTarget(tmp)
 		c.callFrame(locals, cs.frameInX)
 		if t.Forward {
 			c.windowForward(t, locals, calleeCtx)
@@ -4505,7 +4506,9 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 			} else {
 				c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
 				c.a.Store(locals, cs.vs+c.enc.NumOffset, high2)
-				c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+				if t.NewTarget {
+					c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+				}
 				if t.Parent != 0 {
 					c.movImm(tmp, c.enc.TagObject|uint64(uint32(t.Parent)))
 					c.a.Store(locals, c.enc.NumOffset, tmp)
@@ -4611,8 +4614,10 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, high2)
 		}
-		// A construction's new.target, for Go to make its frame with.
-		c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+		if t.NewTarget {
+			// A construction's new.target, for its code's header.
+			c.storeImm(calleeCtx, abi.OffNewTarget, uint64(t.Callee), top)
+		}
 	} else if t.Super {
 		// A super()'s: the instance its construction made, the
 		// parent's receiver -- a derived parent's to bind, its this
@@ -4625,8 +4630,10 @@ func (c *compiler) callSetupSite(cs *amd64CallSetup, t *ssa.CallSite) {
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis+c.enc.NumOffset, top)
 		}
-		c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
-		c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		if t.NewTarget {
+			c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
+			c.a.Store(calleeCtx, abi.OffNewTarget, top)
+		}
 		c.storeImm(calleeCtx, abi.OffFunction, uint64(derivedFunction(t)), top)
 	} else if t.ArrowThis {
 		// The this it captured (arrowThis).
@@ -4823,7 +4830,8 @@ func (c *compiler) headerAt(base, cl amd64.Reg) {
 // its new.target and its function (abi.LevelThisNum, LevelInstanceNum,
 // LevelNewTarget, LevelFunction), and code with calls of itself in tail
 // position its TailFrame and FrameThis -- the words of derivedWords its
-// header lays. A pointer is stored as the context's was, plainly: the
+// header lays. The context's NewTarget it leaves with none (ssa.CallSite's
+// NewTarget). A pointer is stored as the context's was, plainly: the
 // caller's operands keep it alive. It uses t.
 func (c *compiler) derivedEntry(t0, t1, t2 amd64.Reg) {
 	regs := [3]amd64.Reg{t0, t1, t2}
@@ -4851,6 +4859,26 @@ func (c *compiler) derivedEntry(t0, t1, t2 amd64.Reg) {
 	if nb != 0 {
 		flush()
 	}
+	if c.header[abi.LevelNewTarget] >= 0 {
+		// Taken: a call that gives none finds none there.
+		c.a.StoreImm(regCtx, abi.OffNewTarget, 0)
+	}
+}
+
+// verifyNoNewTarget, in a quickjs_verify build, runs into a trap where the
+// context's NewTarget is not none: as it is wherever native code is but
+// between a construction's or a super()'s write of it and its callee's
+// entry (derivedEntry). Through r.
+func (c *compiler) verifyNoNewTarget(r amd64.Reg) {
+	if !verifyResults {
+		return
+	}
+	none := c.a.NewLabel()
+	c.a.Load(r, regCtx, abi.OffNewTarget)
+	c.a.Op(amd64.Test, r, r, true)
+	c.a.Jcc(amd64.CondE, none)
+	c.a.Ud2()
+	c.a.Bind(none)
 }
 
 // areaArgc loads into r how many of the call's arguments the argument area
@@ -9830,6 +9858,7 @@ func (c *compiler) tailEntry() {
 	// nonzero word says so.
 	c.a.Store(regCtx, abi.OffGiven, regCtx)
 	// Its header, of the closure its caller's call found (windowTailJump).
+	c.verifyNoNewTarget(scratchA)
 	c.a.Load(scratchA, regCtx, abi.OffCallClosure)
 	c.headerAt(regStack, scratchA)
 	c.functionAt(regStack, regLocals, 0, scratchA)
@@ -11777,8 +11806,10 @@ func (c *compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b amd64.Reg) {
 	c.storeImm(locals, 0, c.enc.TagObject|uint64(uint32(fn)), b)
 	c.movImm(b, uint64(fn))
 	c.a.Store(ctx, abi.OffFunction, b)
-	c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
-	c.a.Store(ctx, abi.OffNewTarget, a)
+	if t.NewTarget {
+		c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
+		c.a.Store(ctx, abi.OffNewTarget, a)
+	}
 }
 
 // windowForward is windowSetup for register code's f.apply(x, arguments)
@@ -14507,6 +14538,20 @@ func (c *compiler) bigBox(v *ssa.Value) {
 	c.heapBigBox(v)
 }
 
+// newTarget is the function's new.target as a value (ssa's OpNewTarget):
+// the function object in its header (abi.LevelNewTarget), undefined for
+// none, written to the keep cell v.Index as bigBox writes a BigInt's box.
+func (c *compiler) newTarget(v *ssa.Value) {
+	c.a.Load(scratchC, c.kvr(), c.hvo(abi.LevelNewTarget))
+	c.movImm(scratchA, c.enc.TagObject)
+	c.a.Op(amd64.Or, scratchA, scratchC, true)
+	c.movImm(scratchB, c.enc.Undefined)
+	c.a.Op(amd64.Test, scratchC, scratchC, true)
+	c.a.Cmov(amd64.CondE, scratchA, scratchB, true)
+	c.a.Store(c.kvr(), c.keepDisp(v.Index), scratchA)
+	c.setG(v, scratchA)
+}
+
 // holder finds the property a read whose receiver's shape it knows names
 // -- on a prototype, which it checks, or the receiver's own -- into
 // scratchA, the address of its 8-byte Value; and, for a read that met
@@ -17166,6 +17211,8 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.bigWord(v, c.guardFor(v))
 	case ssa.OpBigBox:
 		c.bigBox(v)
+	case ssa.OpNewTarget:
+		c.newTarget(v)
 	case ssa.OpBigElemRead:
 		c.bigElemRead(v, c.guardFor(v))
 	case ssa.OpBigElemWrite:
