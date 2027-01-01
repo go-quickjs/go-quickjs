@@ -1,15 +1,19 @@
 package gopace
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 const mb = 1 << 20
@@ -43,7 +47,6 @@ func TestPacer(t *testing.T) {
 		p          pacer
 		g          figures
 		whole, due bool
-		waiting    bool // due for heaps dropped, or the limit
 	}{
 		{name: "nothing allocated", p: pacer{objects: 50 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
 		{name: "the engine has allocated less than is live on both", p: pacer{alloc: 139 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
@@ -61,26 +64,23 @@ func TestPacer(t *testing.T) {
 		{name: "a little of it, more before the cycle began", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 10 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100)},
 		{name: "a small heap", p: pacer{objects: 3 * mb, dropped: 3 * mb}, g: figuresOf(0, 3*mb, 3*mb, 100)},
 		{name: "heaps grown by less than is live on both", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 389 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100)},
-		{name: "by what is live on both, Go's with them", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 390 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100), due: true, waiting: true},
-		{name: "by half of it at GOGC=50", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 190 * mb}, g: figuresOf(0, 300*mb, 310*mb, 50), due: true, waiting: true},
+		{name: "by what is live on both, Go's with them", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 390 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100), due: true},
+		{name: "by half of it at GOGC=50", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 190 * mb}, g: figuresOf(0, 300*mb, 310*mb, 50), due: true},
 		{name: "heaps grown in a small process", p: pacer{objects: mb, grown: 2 * mb}, g: figuresOf(0, mb, mb, 100)},
-		{name: "in a small process, past Go's least", p: pacer{objects: mb, grown: 4 * mb}, g: figuresOf(0, mb, mb, 100), due: true, waiting: true},
+		{name: "in a small process, past Go's least", p: pacer{objects: mb, grown: 4 * mb}, g: figuresOf(0, mb, mb, 100), due: true},
 		{name: "GOGC=off, heaps grown", p: pacer{objects: 100 * mb, grown: 9000 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
 		{name: "GOGC=off", p: pacer{alloc: 9000 * mb, objects: 100 * mb, dropped: 100 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
 		{name: "near the limit, little allocated", p: pacer{objects: 20 * mb, grown: 5 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb)},
-		{name: "near the limit, heaps grown", p: pacer{objects: 20 * mb, grown: 6 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb), due: true, waiting: true},
-		{name: "near the limit, allocated on Go's heap", p: pacer{objects: 20 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb), due: true, waiting: true},
+		{name: "near the limit, heaps grown", p: pacer{objects: 20 * mb, grown: 6 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb), due: true},
+		{name: "near the limit, allocated on Go's heap", p: pacer{objects: 20 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb), due: true},
 		{name: "near the limit, the last cycle just over", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 81 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb))},
-		{name: "near the limit, the last cycle just over, as much grown as it found alive", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 80 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)), due: true, waiting: true},
+		{name: "near the limit, the last cycle just over, as much grown as it found alive", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 80 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)), due: true},
 		{name: "as much, not a sixteenth of the limit", p: pacer{objects: 2 * mb, grown: 9 * mb, all: 160 * mb}, g: tired(limited(figuresOf(0, 2*mb, 2*mb, off), 50*mb))},
 		{name: "not near the limit", p: pacer{objects: 20 * mb, grown: 90 * mb, all: 99 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)},
-		{name: "near the limit at GOGC=100", p: pacer{objects: 100 * mb, grown: 10 * mb, all: 50 * mb}, g: limited(figuresOf(0, 100*mb, 100*mb, 100), 110*mb), due: true, waiting: true},
+		{name: "near the limit at GOGC=100", p: pacer{objects: 100 * mb, grown: 10 * mb, all: 50 * mb}, g: limited(figuresOf(0, 100*mb, 100*mb, 100), 110*mb), due: true},
 	} {
 		if whole, due := tc.p.look(tc.g); whole != tc.whole || due != tc.due {
 			t.Errorf("%s: a cycle of the whole %v, one of Go's asked for %v, want %v and %v", tc.name, whole, due, tc.whole, tc.due)
-		}
-		if tc.p.waiting != tc.waiting {
-			t.Errorf("%s: scripts wait for the cycle's sweep %v, want %v", tc.name, tc.p.waiting, tc.waiting)
 		}
 	}
 }
@@ -358,6 +358,132 @@ func TestFoundAsksForACycle(t *testing.T) {
 	}
 }
 
+// TestFoundWhileACycleRuns: what a heap finds alive once a cycle that was asked for has
+// begun is none that cycle speaks of, so that one more follows -- one, however often it was
+// due -- though nobody tells or asks for anything more. Where the heap is the first to see
+// that the cycle has ended, by what it finds, that counts for the next as well. With no
+// value given to the host since, there is none.
+func TestFoundWhileACycleRuns(t *testing.T) {
+	// Serial: Go's collections
+	s := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Uint64() == math.MaxUint64 {
+		t.Skip("Go's collector is off")
+	}
+	cycles := func() uint64 {
+		for Collecting() {
+			time.Sleep(time.Millisecond)
+		}
+		metrics.Read(s)
+		return s[1].Value.Uint64()
+	}
+	for _, c := range []struct {
+		name  string
+		given uint64 // since the cycle began
+		after bool   // found once it has ended, and not while it runs
+		want  uint64
+	}{
+		{"while it runs", 9, false, 2},
+		{"while it runs, with nothing given", 0, false, 1},
+		{"after it", 9, true, 2},
+		{"after it, with nothing given", 0, true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: Go's collections
+			runtime.GC()
+			cycles()
+			metrics.Read(s)
+			enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
+			h := NewHeap()
+			defer h.Close()
+			h.Found(0, 0, 1)
+			start := cycles()
+			under, found := make(chan struct{}), make(chan struct{})
+			if !Collect(func() {
+				close(under)
+				<-found
+				runtime.GC()
+			}, nil) {
+				t.Fatal("a cycle is under way")
+			}
+			<-under
+			find := func() {
+				for range 3 {
+					h.Found(enough, enough, 1+c.given)
+				}
+			}
+			if !c.after {
+				find()
+			}
+			close(found)
+			if n := cycles() - start; c.after && n != 1 {
+				t.Fatalf("%d cycles before anything was found, want 1", n)
+			}
+			if c.after {
+				find()
+			}
+			if n := cycles() - start; n != c.want {
+				t.Errorf("%d cycles, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+// TestCyclesRestNearTheLimit: near the limit the host has set, where one is due at each
+// look, the end of a cycle asks for no other before as long has passed as it took, and nor
+// do the looks that follow, what a heap found alive while it ran being among it.
+func TestCyclesRestNearTheLimit(t *testing.T) {
+	// Serial: Go's collections, and its memory limit
+	const limit = 1 << 40
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	runtime.GC()
+	for Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	h := NewHeap()
+	defer h.Close()
+	kept, grown := uint64(limit/16*14), uint64(limit/16*2)
+	h.Holds(limit)
+	h.Found(kept, kept, 1)
+	for Collecting() { // the first look near the limit may have asked for one
+		time.Sleep(time.Millisecond)
+	}
+	const took = 200 * time.Millisecond
+	under := make(chan struct{})
+	for !Collect(func() {
+		close(under)
+		runtime.GC()
+		time.Sleep(took)
+	}, nil) {
+		runtime.Gosched()
+	}
+	<-under
+	begun := Begun() // with it
+	find := func() {
+		if !h.Look(0, 0, true) {
+			t.Fatal("the process is not near its limit")
+		}
+		h.Found(kept+grown, kept+grown, 9)
+	}
+	find()
+	for Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	ended := time.Now()
+	looks := 0
+	for Begun() == begun {
+		find()
+		looks++
+		time.Sleep(time.Millisecond)
+		if time.Since(ended) > 20*time.Second {
+			t.Fatal("no cycle is asked for once that one is long over")
+		}
+	}
+	if rest := time.Since(ended); rest < took*3/4 {
+		t.Errorf("the next cycle began %v after one that took %v, and %d looks", rest, took, looks)
+	}
+}
+
 // TestGoalOfWhatMayBeDropped: what of Go's heap may have been dropped is told of all engine
 // heaps together, and is not taken for alive; one that is closed has none.
 func TestGoalOfWhatMayBeDropped(t *testing.T) {
@@ -427,31 +553,26 @@ func TestCollectOneAtATime(t *testing.T) {
 	<-ended
 }
 
-// TestSoon pins when Go's next cycle is near: five eighths of the way from what
-// its last one found live to the goal.
-func TestSoon(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		g    figures
-		soon bool
-	}{
-		{"just after a cycle", figuresOf(1, 100*mb, 100*mb, 100), false},
-		{"halfway", figuresOf(1, 100*mb, 150*mb, 100), false},
-		{"short of near", figuresOf(1, 100*mb, 162*mb, 100), false},
-		{"near", figuresOf(1, 100*mb, 163*mb, 100), true},
-		{"near at GOGC=50", figuresOf(1, 100*mb, 132*mb, 50), true},
-		{"halfway at GOGC=200", figuresOf(1, 100*mb, 200*mb, 200), false},
-		{"a small heap's least goal", figuresOf(1, 1*mb, 2*mb, 100), false},
-		{"near it", figuresOf(1, 1*mb, 4*mb, 100), true},
-		{"GOGC=off", figuresOf(1, 100*mb, 900*mb, math.MaxUint64), false},
-	} {
-		p := pacer{cycles: 1, objects: tc.g.live}
-		p.look(tc.g)
-		if p.soon != tc.soon {
-			t.Errorf("%s: %v, want %v", tc.name, p.soon, tc.soon)
-		}
+// TestHoldBeginsNone has no cycle begun that is asked for while one hold is left, one
+// beside the last among them.
+func TestHoldBeginsNone(t *testing.T) {
+	// Serial: the cycles asked for are the process's
+	for Collecting() {
+		time.Sleep(time.Millisecond)
 	}
+	ran := func() { t.Error("a cycle ran that was asked for while one was held off") }
+	one, other := Hold(), Hold()
+	one()
+	one()
+	if Collect(ran, nil) || second(ran) != nil || Collecting() {
+		t.Error("a cycle began while one was held off")
+	}
+	other()
+	ended := make(chan bool)
+	if !Collect(func() {}, func() { ended <- true }) {
+		t.Fatal("a cycle refused that nothing holds off")
+	}
+	<-ended
 }
 
 // TestPacerOverflow guards addSat64, mulPercent64, and pacer.look against
@@ -471,8 +592,8 @@ func TestPacerOverflow(t *testing.T) {
 	for _, pct := range []uint64{math.MaxUint64 - 1, math.MaxUint64 / 2} {
 		p := pacer{cycles: 1, objects: 10 * mb, dropped: 5 * mb, grown: 5 * mb}
 		g := figuresOf(1, 10*mb, 10*mb, pct)
-		if whole, due := p.look(g); whole || due || p.soon {
-			t.Fatalf("pct=%d: whole=%v due=%v soon=%v, want all false", pct, whole, due, p.soon)
+		if whole, due := p.look(g); whole || due {
+			t.Fatalf("pct=%d: whole=%v due=%v, want both false", pct, whole, due)
 		}
 	}
 	// Huge g.memory + p.all must saturate to near=true without wrapping below limit.
@@ -591,22 +712,192 @@ func TestIdleDue(t *testing.T) {
 	}
 }
 
-// What was just made ready begins where there is no other CPU to take it up.
+// A heap whose runtime Go's collector has found dropped ends as another looks first after
+// that cycle, on the goroutine that does or one that it starts, and is asked no more:
+// neither the cycle's sweep nor a cleanup is waited for. One that is kept is asked once a
+// cycle.
+func TestDroppedHeapEndsAtTheNextLook(t *testing.T) {
+	// Serial: runs collections, and sets GOMAXPROCS.
+	for _, procs := range []int{1, 4} {
+		t.Run(fmt.Sprint(procs, " CPUs"), func(t *testing.T) {
+			// Serial: as above.
+			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
+			var asked [2]int // under pace's lock
+			var gone bool
+			ended := make(chan int, 4)
+			var heaps [2]*Heap
+			for i := range heaps {
+				h := NewHeap()
+				defer h.Close()
+				heaps[i] = h
+				h.EndsWith(func() bool { asked[i]++; return i == 0 && gone }, func() bool { ended <- i; return false })
+			}
+			look := looker(t)
+			looks := func() (n [2]int, cycles uint32) {
+				look()
+				pace.mu.Lock()
+				defer pace.mu.Unlock()
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				return asked, m.NumGC
+			}
+			runtime.GC()
+			if n, _ := looks(); n[0] == 0 || n[1] == 0 || len(ended) != 0 {
+				t.Errorf("after a cycle that found nothing, asked %v and %d ended", n, len(ended))
+			}
+			pace.mu.Lock()
+			gone = true
+			pace.mu.Unlock()
+			runtime.GC()
+			was, cycles := looks()
+			if procs == 1 && len(ended) == 0 {
+				t.Fatal("the dropped one has not ended with the look")
+			}
+			if i := <-ended; i != 0 {
+				t.Fatal("the kept one ended")
+			}
+			// Another cycle may have run, of one asked for by an earlier test.
+			if n, c := looks(); n != was && c == cycles {
+				t.Errorf("asked %v by a look with no cycle since the last, %v before it", n, was)
+			}
+			runtime.GC()
+			if n, _ := looks(); n[0] != was[0] || n[1] == was[1] || len(ended) != 0 {
+				t.Errorf("asked %v after another cycle, %v before it, and %d ended: want the kept one asked alone", n, was, len(ended))
+			}
+		})
+	}
+}
+
+// looker is a look of a heap that is alive.
+func looker(t *testing.T) func() {
+	h := NewHeap()
+	t.Cleanup(h.Close)
+	return func() { pace.mu.Lock(); h.settle() }
+}
+
+// On one CPU a look gives back what dropped runtimes have for a millisecond, and the next
+// goes on, with no cycle between. They count for nothing from the first on.
+func TestDroppedHeapsEndOverLooks(t *testing.T) {
+	// Serial: runs collections, and sets GOMAXPROCS.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const heaps, parts, part = 6, 5, endMost / 4
+	var gone bool // under pace's lock
+	calls, asked := 0, 0
+	for range heaps {
+		h := NewHeap()
+		defer h.Close()
+		h.holds.Store(64 << 20)
+		left := parts
+		h.EndsWith(func() bool { asked++; return gone }, func() bool {
+			for start := spanclock.Now(); spanclock.Now()-start < part; {
+			}
+			calls++
+			left--
+			return left > 0
+		})
+	}
+	look := looker(t)
+	look()
+	if all := pace.all; all < heaps*64<<20 {
+		t.Fatalf("the heaps hold %d MB", all>>20)
+	}
+	pace.mu.Lock()
+	gone, asked = true, 0
+	pace.mu.Unlock()
+	runtime.GC()
+	looks := 0
+	for was := 0; calls < heaps*parts; was = calls {
+		look()
+		looks++
+		if n := calls - was; n == 0 || n > int(endMost/part) {
+			t.Fatalf("look %d gave back %d parts, each of %v", looks, n, part)
+		}
+		if all := pace.all; all >= 64<<20 {
+			t.Fatalf("%d MB held at look %d by heaps that were dropped", all>>20, looks)
+		}
+	}
+	if asked != heaps {
+		t.Errorf("asked %d times, for %d heaps", asked, heaps)
+	}
+	look()
+	if calls != heaps*parts {
+		t.Errorf("%d parts given back, of %d", calls, heaps*parts)
+	}
+}
+
+// A cycle asked for begins at once where there is no other CPU to take it up, and who
+// asked goes on then: before others that want the CPU, each of which would have it for
+// ten milliseconds.
 func TestLetBeginOnOneCPU(t *testing.T) {
 	// Serial: sets GOMAXPROCS.
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	begun := 0
-	for range 100 {
-		ran := atomic.Bool{}
-		done := make(chan struct{})
-		go func() { ran.Store(true); close(done) }()
-		letBegin()
-		if ran.Load() {
-			begun++
-		}
-		<-done
+	var others atomic.Uint64
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 2 {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					others.Add(1)
+				}
+			}
+		}()
 	}
-	if begun < 50 { // another may have been first
-		t.Errorf("%d of 100 goroutines have run", begun)
+	const rounds = 20
+	first := 0
+	for range rounds {
+		release := make(chan struct{})
+		var ran atomic.Bool
+		var began <-chan struct{}
+		for began == nil {
+			if began = begin(func() { ran.Store(true); <-release }, nil); began == nil {
+				runtime.Gosched() // another's, or the last one's end
+			}
+		}
+		was := others.Load()
+		letBegin(began)
+		now := others.Load()
+		if ran.Load() && now == was {
+			first++
+		}
+		close(release)
+	}
+	// Go's scheduler looks to all that wait now and then, and stops who has had its ten
+	// milliseconds. With the race detector it has the goroutine made or woken last go
+	// behind the others half of the time, at random (runtime.randomizeScheduler).
+	want := rounds * 3 / 4
+	if raceDetector {
+		want = rounds / 10
+	}
+	if first < want {
+		t.Errorf("in %d of %d rounds the cycle began, and who asked went on, before the others ran, want %d", first, rounds, want)
+	}
+}
+
+// raceDetector is whether the test runs with it.
+var raceDetector bool
+
+// What is waited for is the goroutine of the cycle asked for, not of another that somebody
+// asked for since, which on one CPU runs first.
+func TestLetBeginWaitsForItsOwn(t *testing.T) {
+	// Serial: sets GOMAXPROCS.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	for range 20 {
+		var ran atomic.Bool
+		var began <-chan struct{}
+		for began == nil {
+			if began = begin(func() { ran.Store(true) }, nil); began == nil {
+				runtime.Gosched() // the last one's end
+			}
+		}
+		other := second(func() {})
+		letBegin(began)
+		if !ran.Load() {
+			t.Fatal("the cycle asked for had not begun")
+		}
+		<-other
 	}
 }

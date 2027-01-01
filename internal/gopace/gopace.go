@@ -78,12 +78,6 @@ const (
 	look = 4 << 20
 	// goMinHeap is the smallest goal Go gives its heap at GOGC=100.
 	goMinHeap = 4 << 20
-	// soonAt is how many eighths of the way to its goal Go's heap has come when
-	// its next cycle is near. Go begins one at seven tenths of the way at the
-	// earliest, as it does where its marking gets little of a CPU, or the program
-	// allocates fast, and most often past nine: by three quarters of the way, a
-	// busy machine's cycles had all begun before they were near.
-	soonAt = 5
 	// step is how much more the engine heaps come to hold, together, between
 	// two looks at whether a cycle of Go's is due for it.
 	step = 1 << 20
@@ -95,7 +89,8 @@ var pace struct {
 	pacer
 	readings [7]metrics.Sample
 	onCycle  []func()
-	heaps    []*Heap // those that are not gone
+	heaps    []*Heap              // those that are not gone
+	ending   []func() (more bool) // what is left to give back of dropped ones (EndsWith)
 }
 
 // moved is what the engine heaps have come to hold since the last look for it.
@@ -115,9 +110,9 @@ type pacer struct {
 	told    uint64 // more of what has died, told since the last look
 	late    uint64 // what of dropped was told while a cycle asked for had not marked
 	marking bool   // one that was asked for has not
+	waits   bool   // one was due as another was under way (ended)
 	back    bool   // what has died was a runtime's that is to be left unused (GivenBack)
-	soon    bool   // Go's next cycle is near (Soon)
-	waiting bool   // the last cycle that was due was for heaps dropped, or the limit
+	ask     bool   // a cycle is over since the heaps were last asked who was dropped (dead)
 }
 
 // figures are Go's.
@@ -132,16 +127,14 @@ type figures struct {
 }
 
 // Heap is what an engine heap tells the pace of itself. Its methods, but
-// Close and HoldsLess, are for the goroutine that uses the heap.
+// Close, Held and HoldsLess, are for the goroutine that uses the heap.
 type Heap struct {
 	_ [0]func() // nothing compares two: no equality function
 
 	allocated, inUse uint64
-	entered          bool   // a host's call is in the heap's runtime
-	told             bool   // busy is set
-	near             bool   // what Look reported last
-	soon             bool   // what Soon reports, as of the last look, and
-	live             uint64 // what Go's last cycle had found alive then
+	entered          bool // a host's call is in the heap's runtime
+	told             bool // busy is set
+	near             bool // what Look reported last
 
 	dropped atomic.Uint64 // MayBeDropped's last
 
@@ -156,20 +149,88 @@ type Heap struct {
 	// cycle, and how many values its host had been given then, and by that cycle (Found).
 	alive, least    uint64
 	given, givenYet uint64
-	gone            bool
+	kept            uint64 // what Found was just told is kept, else math.MaxUint64
+	// What alive and given were as the last cycle asked for began.
+	aliveThen, givenThen uint64
+	gone                 bool
+
+	dead func() bool // Go's collector has found the runtime dropped (EndsWith)
+	end  func() bool // gives a part of its memory back, and reports whether there is more
 }
 
 // NewHeap is the entry of a heap just made. The pace keeps it until Close,
 // which the heap's end calls, or a cleanup once Go has found the heap dead: it
 // refers to nothing of the heap's.
 func NewHeap() *Heap {
-	h := new(Heap)
+	h := &Heap{kept: math.MaxUint64}
 	pace.mu.Lock()
 	h.at = len(pace.heaps)
 	pace.heaps = append(pace.heaps, h)
 	pace.mu.Unlock()
 	return h
 }
+
+// EndsWith says how it is known that h's runtime was dropped: dead reports whether Go's
+// collector has found it so, and each call of end then gives back a part of what it has,
+// and reports whether there is more. Neither keeps the runtime alive, and end may be
+// called though a cleanup does the same, at once too.
+//
+// Go calls a cleanup once what it is of has been swept, and the goroutine that calls
+// them has a CPU. A cycle asked for (runtime.GC) sweeps a span at a time and lets others
+// run after each, so that where all CPUs are taken -- the only one, by the script -- it
+// has ten milliseconds of others between two, and dropped runtimes waited by the
+// hundred for the end of it. So whoever looks first after a cycle asks for each heap, on
+// its own goroutine, and waits for nobody: a weak pointer has what it names swept.
+func (h *Heap) EndsWith(dead func() bool, end func() (more bool)) {
+	pace.mu.Lock()
+	h.dead, h.end = dead, end
+	pace.mu.Unlock()
+}
+
+// endMost is how long who looks gives memory of dropped runtimes back for, but for the
+// part that it is at then.
+const endMost = time.Millisecond
+
+// endDropped gives back what dropped runtimes have. A script may stand still for it that
+// has nothing to do with them, and the system takes its time by the page: a hundred of
+// them, or one of a gigabyte, are many milliseconds. So it is on a goroutine of its own
+// where another CPU may have that, and else goes on at the next look.
+func endDropped() {
+	if runtime.GOMAXPROCS(0) != 1 {
+		go endFor(math.MaxInt64)
+		return
+	}
+	endFor(endMost)
+}
+
+func endFor(most time.Duration) {
+	for start := spanclock.Now(); ; {
+		pace.mu.Lock()
+		last := len(pace.ending) - 1
+		if last < 0 {
+			pace.mu.Unlock()
+			return
+		}
+		end := pace.ending[last]
+		pace.ending[last] = nil
+		pace.ending = pace.ending[:last]
+		pace.mu.Unlock()
+		more := true
+		for more && spanclock.Now()-start < most {
+			more = end()
+		}
+		if more {
+			pace.mu.Lock()
+			pace.ending = append(pace.ending, end)
+			pace.mu.Unlock()
+			return
+		}
+	}
+}
+
+// Marks reports whether Go's collector marks now, where that can be known. It is set
+// before anything else here is called, or not at all.
+var Marks func() bool
 
 // Holds tells what h has now of the system's memory, for its objects. What they
 // keep on Go's heap its collector counts itself, and what they keep elsewhere --
@@ -192,14 +253,18 @@ func (h *Heap) Holds(n uint64) {
 	}
 }
 
+// Held is what h told of last (Holds). Any goroutine may ask.
+func (h *Heap) Held() uint64 { return h.holds.Load() }
+
 // Found tells what a major collection of h has found alive, and how many values its
 // host has been given, all told: what has come to be alive since Go's last cycle may
 // be alive by those alone, which the host may have dropped, and is garbage only once
 // Go has found that. So it counts as grown, whether the host's call is over or not.
+// kept is what of it is known not to be so, by the last cycle that has told.
 // What h holds would say less: it has the garbage in it that h frees by itself.
 func (h *Heap) Found(alive, kept, given uint64) {
 	pace.mu.Lock()
-	h.alive, h.least, h.given = alive, min(h.least, kept), given
+	h.alive, h.kept, h.given = alive, kept, given
 	h.settle()
 }
 
@@ -246,40 +311,32 @@ func (h *Heap) Look(allocated, inUse uint64, ask bool) bool {
 	return h.near
 }
 
-// Soon reports, as of h's last look, whether Go's next cycle is near, of its
-// own accord, and what the last one found alive. What an engine heap keeps on
-// Go's for its dead objects is alive to that cycle, which sets the goal of the
-// one after for twice as much: a heap that collects first has it freed.
-func (h *Heap) Soon() (live uint64, soon bool) { return h.live, h.soon }
-
-// Begin asks for Go's next cycle, which Soon said is near, once the heap has
-// collected for it.
-func (h *Heap) Begin() {
-	h.soon = false
-	if !Collect(runtime.GC, nil) {
-		return
-	}
-	waited.Store(false)
-	letBegin()
-}
-
 // letBegin has the cycle that was just asked for begin. It is on a goroutine of its
 // own, which another CPU takes up at once. Where there is no other it would wait
 // until this goroutine is stopped, so that this one makes way; else it does not:
 // the collector's idle workers have all CPUs by the time it wants to go on, and a
 // script had stood still for 3 to 6 ms more.
 //
+// It makes way by waiting for that goroutine to say that it runs, by began. Go takes up next the
+// one made last, and then the one that was woken last, which is this. By a yield it would
+// go behind all others that want the CPU, each for its ten milliseconds: a host that
+// dropped trees of 1 MB beside two goroutines that never wait lost a third of its time
+// here, for cycles that mark for 0.2 ms.
+//
 // Nothing stops a goroutine on wasm, where what else is to run -- the worker that
 // freezes functions and lets go of their trees, a cycle asked for where no heap
 // looks (Dropped) -- would wait for the script's end, and a cycle begun mark until
 // then.
-func letBegin() {
-	if runtime.GOARCH != "wasm" && runtime.GOMAXPROCS(0) != 1 {
+func letBegin(began <-chan struct{}) {
+	if runtime.GOARCH == "wasm" {
+		runtime.Gosched()
+		for Collecting() {
+			runtime.Gosched()
+		}
 		return
 	}
-	runtime.Gosched()
-	for runtime.GOARCH == "wasm" && Collecting() {
-		runtime.Gosched()
+	if runtime.GOMAXPROCS(0) == 1 {
+		<-began
 	}
 }
 
@@ -295,7 +352,12 @@ func (h *Heap) MayBeDropped(n uint64) (all uint64) {
 // Close tells that h is gone, on any goroutine, once or more.
 func (h *Heap) Close() {
 	pace.mu.Lock()
-	defer pace.mu.Unlock()
+	h.leave()
+	pace.mu.Unlock()
+}
+
+// leave has h count no more, with pace's lock held.
+func (h *Heap) leave() {
 	if h.gone {
 		return
 	}
@@ -334,8 +396,8 @@ func Goal(own uint64) uint64 {
 }
 
 // Await waits until no cycle asked for is under way, for as long as most at the
-// longest, and reports whether none is. It lets others run and looks again, as
-// helpSweep: a goroutine that sleeps, or waits for a channel with a timer, is woken up to
+// longest, and reports whether none is. It lets others run and looks again:
+// a goroutine that sleeps, or waits for a channel with a timer, is woken up to
 // 20 ms late while the collector's workers have all CPUs. One of them that gets this
 // goroutine's CPU for a yield may keep it for some 7 ms, by which the wait is longer.
 func Await(most time.Duration) bool {
@@ -356,6 +418,17 @@ func Live() uint64 {
 	return r[0].Value.Uint64()
 }
 
+// Now is how many cycles Go's collector has ended, what the last one found live, and
+// what Go's objects take now, the dead that it has not swept among them, in bytes,
+// over the process.
+func Now() (cycles, live, objects uint64) {
+	pace.mu.Lock()
+	defer pace.mu.Unlock()
+	r := samples()[:3]
+	metrics.Read(r)
+	return r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64()
+}
+
 // OnCycle has f called, on a goroutine that holds nothing, at each cycle of
 // the memory as a whole that is none of Go's. f does its work elsewhere.
 func OnCycle(f func()) {
@@ -374,6 +447,14 @@ func Dropped(n uint64) {
 	pace.mu.Lock()
 	pace.told += n
 	(*Heap)(nil).settle()
+}
+
+// Dropped is the package's, told by h's goroutine after a collection of h, which makes
+// way for the cycle that this asks for where there is one CPU (letBegin).
+func (h *Heap) Dropped(n uint64) {
+	pace.mu.Lock()
+	pace.told += n
+	h.settle()
 }
 
 // GivenBack is Dropped where little is expected to be allocated for a while: a
@@ -411,11 +492,30 @@ func (h *Heap) settle() bool {
 	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
 		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load()}
 	pace.held, pace.grown, pace.all = 0, 0, 0
-	for _, o := range pace.heaps {
+	pace.ask = pace.ask || g.cycles != pace.cycles
+	// A weak pointer read while Go marks keeps what it names for another cycle.
+	asks := pace.ask && (Marks == nil || !Marks())
+	// The cycle that has ended is the one that was asked for. When one of Go's own began
+	// is not known: it is taken to have begun just now.
+	known := g.cycles == asked.Load()+1
+	if asks {
+		pace.ask = false
+	}
+	for i := len(pace.heaps) - 1; i >= 0; i-- {
+		o := pace.heaps[i]
+		if asks && o.dead != nil && o.dead() {
+			o.leave()
+			pace.ending = append(pace.ending, o.end)
+			continue
+		}
 		n := o.holds.Load()
 		if g.cycles != pace.cycles {
 			o.then, o.least, o.givenYet = n, o.alive, o.given
+			if known {
+				o.least, o.givenYet = o.aliveThen, o.givenThen
+			}
 		}
+		o.least, o.kept = min(o.least, o.kept), math.MaxUint64
 		held, grown := min(n, o.then), uint64(0)
 		if n > o.then && o != h && !o.busy.Load() {
 			grown = n - o.then
@@ -432,28 +532,32 @@ func (h *Heap) settle() bool {
 	marked := g.cycles != asked.Load() // the last cycle asked for, if one is under way
 	pace.marking = !marked && Collecting()
 	whole, due := pace.look(g)
-	begun := false
+	var began <-chan struct{}
 	gc := runtime.GC
 	if pace.back {
 		gc = debug.FreeOSMemory
 	}
-	if due && (Collect(gc, nil) || marked && collect(gc, nil)) {
-		pace.dropped, pace.late, pace.back, marked, begun = 0, 0, false, false, true
-		waited.Store(pace.waiting)
+	if due {
+		if began = begin(gc, nil); began == nil && marked {
+			began = second(gc)
+		}
+	}
+	pace.waits = due && began == nil
+	if began != nil {
+		pace.dropped, pace.late, pace.back = 0, 0, false
 	}
 	var tell []func()
 	if whole {
 		tell = pace.onCycle
 	}
 	near := pace.near
-	if h != nil {
-		h.soon, h.live = pace.soon, g.live
-	}
+	ending := len(pace.ending) != 0
 	pace.mu.Unlock()
-	if h != nil && (begun || runtime.GOARCH == "wasm") {
-		letBegin()
-	} else if h != nil && marked && waited.Load() {
-		helpSweep()
+	if h != nil && (began != nil || runtime.GOARCH == "wasm") {
+		letBegin(began)
+	}
+	if ending {
+		endDropped()
 	}
 	for _, f := range tell {
 		f()
@@ -496,14 +600,10 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	if more := addSat64(since, p.grown); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
 	}
-	p.soon = false
 	if g.percent == math.MaxUint64 {
-		p.waiting = due
 		return false, due
 	}
 	least := mulPercent64(goMinHeap, g.percent)
-	goal := max(addSat64(g.live, mulPercent64(g.live, g.percent)), least)
-	p.soon = since >= (goal-min(goal, g.live))/8*soonAt
 	if addSat64(p.alloc, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
 		p.alloc, p.objects = 0, g.objects
 		whole = true
@@ -511,7 +611,6 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	if p.grown != 0 {
 		due = due || addSat64(since, p.grown) >= max(mulPercent64(addSat64(g.live, p.held), g.percent), least)
 	}
-	p.waiting = due
 	if p.dropped != 0 {
 		left := g.live - min(g.live, p.dropped)
 		due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
@@ -538,36 +637,55 @@ func Ended() uint64 { return over.Load() }
 // asked is how many cycles Go's collector had run as the last was asked for.
 var asked atomic.Uint64
 
-// waited is whether the last was for heaps dropped, or the limit.
-var waited atomic.Bool
-
 // rested is when, after the last cycle asked for, as long has passed as it took.
 var rested atomic.Int64
 
 // Collect has gc, which runs a cycle of Go's collector, called on a goroutine
 // of its own, and then done, if it is not nil. It reports false where a cycle
 // so asked for is under way.
-func Collect(gc, done func()) bool {
-	if !collecting.CompareAndSwap(0, 1) {
-		return false
+func Collect(gc, done func()) bool { return begin(gc, done) != nil }
+
+// begin is Collect. What it returns is closed once the goroutine that runs gc runs, and
+// is nil where it asked for nothing.
+func begin(gc, done func()) (began <-chan struct{}) {
+	if held.Load() != 0 || !collecting.CompareAndSwap(0, 1) {
+		return nil
 	}
 	return start(gc, done)
 }
 
-// collect is Collect though a cycle asked for is under way, which has marked:
-// this one's start sweeps what that one has not swept yet.
-func collect(gc, done func()) bool {
-	collecting.Add(1)
-	return start(gc, done)
+// held is how many holds there are (Hold).
+var held atomic.Int32
+
+// Hold has no cycle begun that is asked for, until the release it returns is called: as
+// where one is under way, who asks is told that it began none. Turning Go's collector off
+// by its percent keeps it from beginning any itself, and not from running these.
+func Hold() (release func()) {
+	held.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { held.Add(-1) }) }
 }
 
-// start runs gc for Collect, and reports true.
-func start(gc, done func()) bool {
+// second is begin though a cycle asked for is under way, which has marked: this one's
+// start sweeps what that one has not swept yet.
+func second(gc func()) (began <-chan struct{}) {
+	if held.Load() != 0 {
+		return nil
+	}
+	collecting.Add(1)
+	return start(gc, nil)
+}
+
+// start runs gc for begin.
+func start(gc, done func()) <-chan struct{} {
 	cycles := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
 	metrics.Read(cycles)
 	asked.Store(cycles[0].Value.Uint64())
+	began := make(chan struct{})
 	go func() {
 		defer ended()
+		begins()
+		close(began)
 		start := spanclock.Now()
 		begun.Add(1)
 		gc()
@@ -578,15 +696,28 @@ func start(gc, done func()) bool {
 			done()
 		}
 	}()
-	return true
+	return began
+}
+
+// begins notes what the heaps have told of as a cycle that was asked for begins. It says
+// nothing of what they find alive from here on, though that is told before anyone has
+// seen that it ended.
+func begins() {
+	pace.mu.Lock()
+	for _, o := range pace.heaps {
+		o.aliveThen, o.givenThen = o.alive, o.given
+	}
+	pace.mu.Unlock()
 }
 
 // ended has a cycle that was asked for be over, and looks whether what was told to
-// have died before it had marked is due the next (Dropped).
+// have died before it had marked is due the next (Dropped), and what a heap has found
+// alive since it began (Found): that one was due then too, and nobody else may come to
+// ask for it.
 func ended() {
 	collecting.Add(-1)
 	pace.mu.Lock()
-	if pace.late == 0 {
+	if pace.late == 0 && !pace.waits {
 		pace.mu.Unlock()
 		return
 	}
@@ -596,15 +727,15 @@ func ended() {
 // Collecting reports whether a cycle asked for is under way.
 func Collecting() bool { return collecting.Load() != 0 }
 
-// helpSweep has the cycle asked for, which has marked, sweep for a millisecond
-// at most, where dropped runtimes wait for it or memory is near its limit. What it found dead is let go of once it is swept, and runtime.GC lets
-// others run after every span: where all CPUs are taken -- the only one, by the
-// script -- each span had waited for the ten milliseconds a goroutine may run,
-// and dropped runtimes by the hundred for the end of it.
-func helpSweep() {
-	for start := spanclock.Now(); Collecting() && spanclock.Now()-start < time.Millisecond; {
-		runtime.Gosched()
+// Marking reports whether the last cycle asked for is under way and has not marked: no
+// cycle has ended since it was asked for.
+func Marking() bool {
+	if !Collecting() {
+		return false
 	}
+	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(r)
+	return r[0].Value.Uint64() == asked.Load()
 }
 
 // The garbage on Go's heap of a process that does nothing stays there until Go's

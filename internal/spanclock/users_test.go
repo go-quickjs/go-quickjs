@@ -18,7 +18,7 @@ var goClock = map[string]string{
 	"heap.Heap.Polled":       "minutes",
 	"heap.Heap.turnLarge":    "the time between two turns, of which the sum counts",
 	"heap.Heap.collectMajor": "from when the heap is left alone, in minutes",
-	"heap.Heap.nextMajor":    "as long as a collection took after its end, near the limit",
+	"heap.Heap.dueAt":        "as long as a collection took after its end, near the limit",
 	"heap.askWarmLook":       "ten seconds",
 	"heap.Heap.StartProfile": "a seed",
 

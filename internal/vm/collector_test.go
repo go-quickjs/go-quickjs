@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // The collector's percent is the process's (debug.SetGCPercent), and the
@@ -200,8 +202,9 @@ func tbName(t testing.TB) string {
 }
 
 // holdCollector holds the process's collector off for t, until t and its
-// cleanups are done (collector). Held, the collector still runs a cycle that
-// the process's memory limit asks for, and one that ended just before may be
+// cleanups are done (collector), and has none begin that a heap or the
+// process's pace asks for (gopace.Hold). Held, the collector still runs a cycle
+// that the process's memory limit asks for, and one that ended just before may be
 // noticed late; for each a runtime makes a major collection of its own heap as
 // its next turn starts (PollGoGC), which empties the caches and lets go of the
 // code and the layouts that a test counts. The runtimes of t, and of its
@@ -318,7 +321,10 @@ func uncollected(t testing.TB, r *Runtime, what string, run func()) {
 // holdCollectorNow(t)() for a function's run. A test that skips or fails
 // before its release had left the collector off for all tests after it.
 func holdCollectorNow(t testing.TB) (release func()) {
-	release = untilDone(t, collector.hold(tbName(t)))
+	percent, asked := collector.hold(tbName(t)), gopace.Hold()
+	for !gopace.Await(collectorWait) { // one asked for before
+	}
+	release = untilDone(t, func() { asked(); percent() })
 	if t != nil {
 		e := testEntryOf(t)
 		e.mu.Lock()

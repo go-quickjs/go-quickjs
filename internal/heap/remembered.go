@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"runtime"
@@ -64,6 +65,7 @@ type remembered struct {
 	// atoms (name), and of the layout of an object.
 	noted bool
 	names []uint64
+	atom  func(*Visitor, uint32) // what namesOf has the heap do with an atom, made once
 }
 
 // namedAt is what the old objects and the records named when the last
@@ -75,9 +77,53 @@ type remembered struct {
 // before one compares. An owner that names fewer needs no barrier, what is
 // given one that dies in the sweep loses it there, and an atom that is never
 // freed (KeepsAtom) is no matter.
+//
+// It is two lists, in which each owner has its names together: a list of its
+// own for each owner was an object of Go's for each, thousands a collection,
+// which a test of what a script allocates counted as the script's.
 type namedAt struct {
-	objects map[Ref][]uint64
-	records map[recordRef][]uint64
+	owners []namer  // the objects, by their references, and then the records, by theirs
+	names  []uint64 // those of each owner in order
+}
+
+// namer is an old object, ref, or where that is 0 the record rec, whose names
+// are namedAt's from from to to.
+type namer struct {
+	_        [0]func()
+	ref      Ref
+	rec      recordRef
+	from, to int
+}
+
+func (n *namer) compare(m namer) int {
+	if (n.ref == RefNull) != (m.ref == RefNull) {
+		return cmp.Compare(m.ref, n.ref) // records last
+	}
+	return cmp.Or(cmp.Compare(n.ref, m.ref), cmp.Compare(n.rec.table, m.rec.table), cmp.Compare(n.rec.id, m.rec.id))
+}
+
+func (n *namedAt) add(ref Ref, rr recordRef, names []uint64) {
+	from := len(n.names)
+	n.names = append(n.names, names...)
+	n.owners = append(n.owners, namer{ref: ref, rec: rr, from: from, to: len(n.names)})
+}
+
+// of is what the object ref, or where that is 0 the record rr, named, and
+// whether it is one of n's.
+func (n *namedAt) of(ref Ref, rr recordRef) ([]uint64, bool) {
+	i, ok := slices.BinarySearchFunc(n.owners, namer{ref: ref, rec: rr}, func(a, b namer) int { return a.compare(b) })
+	if !ok {
+		return nil, false
+	}
+	return n.names[n.owners[i].from:n.owners[i].to], true
+}
+
+// bytes is what of Go's heap n takes (OfGos).
+func (n *namedAt) bytes() uint64 {
+	if n == nil {
+		return 0
+	}
+	return uint64(cap(n.owners))*uint64(unsafe.Sizeof(namer{})) + uint64(cap(n.names))*8
 }
 
 // atomName is what name is given for the atom id: no table has the number.
@@ -94,11 +140,14 @@ func (c *remembered) namesOf(ref Ref, rr recordRef) []uint64 {
 	h := c.h
 	c.owner, c.rec, c.names, c.noted = ref, rr, c.names[:0], true
 	atoms := h.OnVisitAtom
-	h.OnVisitAtom = func(_ *Visitor, id uint32) {
-		if h.KeepsAtom == nil || !h.KeepsAtom(id) {
-			c.name(atomName(id))
+	if c.atom == nil {
+		c.atom = func(_ *Visitor, id uint32) {
+			if h.KeepsAtom == nil || !h.KeepsAtom(id) {
+				c.name(atomName(id))
+			}
 		}
 	}
+	h.OnVisitAtom = c.atom
 	if ref == RefNull {
 		h.records[rr.table].slots[rr.id].rec.TraceRecord(&c.v)
 	} else {
@@ -128,20 +177,21 @@ func (h *Heap) noteNames() {
 	if h.cfg.Remembered == 0 || !h.spans.whole || (h.minorsAsked+1)%h.cfg.Remembered != 0 {
 		return
 	}
-	n := &namedAt{objects: map[Ref][]uint64{}, records: map[recordRef][]uint64{}}
+	n := &namedAt{}
 	c := &remembered{h: h}
 	c.v = Visitor{h: h, onVisitRef: c.visit, remembered: c}
 	h.settleSpans()
 	h.eachListed(func(ref Ref) {
 		if h.Header(ref).Color() != ColorYoung {
-			n.objects[ref] = slices.Clone(c.namesOf(ref, recordRef{}))
+			n.add(ref, recordRef{}, c.namesOf(ref, recordRef{}))
 		}
 	})
+	slices.SortFunc(n.owners, func(a, b namer) int { return a.compare(b) })
 	for table := range h.records {
 		for id := 1; id < len(h.records[table].slots); id++ {
 			if s := &h.records[table].slots[id]; s.inUse && s.rec != nil {
 				rr := recordRef{RecordTable(table), uint32(id)}
-				n.records[rr] = slices.Clone(c.namesOf(RefNull, rr))
+				n.add(RefNull, rr, c.namesOf(RefNull, rr))
 			}
 		}
 	}
@@ -166,10 +216,7 @@ func (c *remembered) given(ref Ref, rr recordRef) {
 	if c.h.named == nil {
 		return
 	}
-	had, ok := c.h.named.objects[ref]
-	if ref == RefNull {
-		had, ok = c.h.named.records[rr]
-	}
+	had, ok := c.h.named.of(ref, rr)
 	if !ok {
 		return // made old since, or the record since
 	}

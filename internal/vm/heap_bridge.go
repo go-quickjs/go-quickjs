@@ -148,7 +148,7 @@ const (
 // On any failure, partial mappings are immediately released and
 // the error is returned to be recorded as r.initErr.
 func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks, jit bool) error {
-	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps, CountGos: jit}
+	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps}
 	cfg.Records[heap.RecordShape] = realmShapes
 	if n := heapHeld.Load(); n != 0 {
 		cfg.MinorTrigger, cfg.MajorMinBytes = n, n
@@ -263,6 +263,7 @@ func (r *Runtime) armGoGCCanary() {
 	// a tiny allocator block with an unrelated long-lived noscan object.
 	canary := new([4]uint64)
 	r.goGCCanary = weak.Make(canary)
+	r.heap.CycleSeen()
 }
 
 // PollGoGC frees the slots of what the host has dropped if Go's collector has
@@ -802,8 +803,8 @@ func (r *Runtime) HeapStats() heap.MemoryStats {
 // objects, and what its lines hold.
 func (r *Runtime) HeapReport() string {
 	st := r.HeapStats()
-	return fmt.Sprintf("%d minor and %d major collections, %d for a cycle of Go's, gaps filled after %d; %.1f MB of lines in use, %.1f MB live at the last major, %.1f MB committed",
-		st.MinorGCs, st.MajorGCs, st.MajorsForGo, st.GapMajors, float64(st.OccupiedLineBytes)/(1<<20), float64(st.LastMajorLiveBytes)/(1<<20), float64(st.CommittedHeapBytes)/(1<<20))
+	return fmt.Sprintf("%d minor and %d major collections, gaps filled after %d; %.1f MB of lines in use, %.1f MB live at the last major, %.1f MB committed",
+		st.MinorGCs, st.MajorGCs, st.GapMajors, float64(st.OccupiedLineBytes)/(1<<20), float64(st.LastMajorLiveBytes)/(1<<20), float64(st.CommittedHeapBytes)/(1<<20))
 }
 
 // NewString constructs a JavaScript string owned by r.

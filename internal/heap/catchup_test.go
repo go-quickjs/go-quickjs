@@ -363,7 +363,8 @@ func TestDroppedInACycleIsNotKept(t *testing.T) {
 // TestDroppedWhileAMarkIsOpenIsNotKept is TestDroppedInACycleIsNotKept where the mark for
 // the cycle is made in steps, and another cycle runs before it ends. What the mark has
 // reached is alive at its end, whatever the second cycle found: that is not taken for
-// what is kept either, whether the heap is told of that cycle or not.
+// what is kept either, whether the heap is told of that cycle or not, but where it is told
+// and nothing was dropped, by which all given before the second is.
 func TestDroppedWhileAMarkIsOpenIsNotKept(t *testing.T) {
 	// Serial: forces collections (runtime.GC).
 	for _, c := range []struct {
@@ -406,8 +407,12 @@ func TestDroppedWhileAMarkIsOpenIsNotKept(t *testing.T) {
 				}
 				h.CollectMinor()
 			}
-			if n := h.hostRoots.own; n >= droppedSize {
-				t.Errorf("%d MB of %d are taken for kept", n>>20, h.hostRoots.alive>>20)
+			known := uint64(0)
+			if c.told && c.drop == "" {
+				known = uint64(len(held["later"])) * droppedSize
+			}
+			if n := h.hostRoots.own; n < known || n >= known+droppedSize {
+				t.Errorf("%d MB of %d are taken for kept, want %d", n>>20, h.hostRoots.alive>>20, known>>20)
 			}
 			d.cycle(func() {})
 			h.SweepDroppedSinceCycle()

@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 	_ "unsafe" // linkname
 )
 
@@ -22,6 +24,8 @@ var nativeWB struct {
 	pad     [3]byte
 	alignme uint64
 }
+
+func init() { gopace.Marks = func() bool { return nativeWB.enabled || weak.Marks() } }
 
 // gcYieldState is Config.GCYieldMode's: while the collector marks, a runtime
 // whose process has one P waits, at the points Go runs between its

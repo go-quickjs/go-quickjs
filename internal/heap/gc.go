@@ -15,6 +15,7 @@ type Visitor struct {
 	isMajor    bool
 	liveBytes  uint64
 	liveCount  uint64
+	payloads   uint64      // the bytes on Go's heap of the objects gone through
 	promoted   uint64      // of liveBytes, what counts as reached by an open mark (drainPromoted)
 	onVisitRef func(Ref)   // optional override used by VerifyMinor
 	probe      bool        // Probe's
@@ -222,12 +223,15 @@ func (h *Heap) lastInUse() uint64 { return h.lastMajorInUse + h.hostRoots.held.b
 // having back.
 //
 // A larger heap is collected where the realms dropped are half of it or more,
-// and where the two together have twice in use what they had at its last major
-// collection, and four times MajorMinBytes at least: about the rule it goes by
-// for itself. What a dead object or record here keeps on Go's heap -- a
-// program's code and syntax tree, by its template's record -- is not counted
-// here, or only in part, and shows in what Go's cycles find live
-// alone. A cycle that finds Go's heap about as it was collects nothing,
+// and where what is alive on Go's heap beyond what the heap counts there has grown
+// by as much as that and the heap itself were at its last major collection, and the
+// two come to four times MajorMinBytes at least. What a dead object or record here
+// keeps on Go's heap -- a program's code and syntax tree, by its template's record, or
+// what a host's object holds -- is not counted here, or only in part, and shows in what
+// Go's cycles find live alone. What is counted is no news: its own rule goes by it
+// (dueAt), and both together had marked a program that only grows, whose promises have
+// their payloads there, at each doubling.
+// A cycle that finds Go's heap about as it was collects nothing,
 // however many come: how often they do is by what a host allocates, and says
 // nothing of what is dead here, while marking all of a large heap for each,
 // on the script's thread, took up to 9% of a long run.
@@ -243,23 +247,41 @@ func (h *Heap) cycleTells() bool {
 	h.hostRoots.unheard = false
 	h.SweepDroppedHostRoots()
 	freed := h.droppedFreed()
-	live, low := gopace.Live(), h.goLiveLow
-	if low == 0 {
-		// The first since the last major collection: what the cycle before
-		// that one found was more, if it freed much.
-		low = h.goLive
-	}
-	if low == 0 || live < low {
-		low = live
-	}
-	h.goLive, h.goLiveLow = live, low
-	inUse := h.inUse()
-	dropped := h.hostRoots.dropped
-	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && live+inUse < max(2*(low+h.lastInUse()), 4*h.cfg.MajorMinBytes) && !freed {
+	grown := h.goGrown(gopace.Live())
+	inUse, dropped := h.inUse(), h.hostRoots.dropped
+	if inUse > h.cfg.MajorMinBytes+dropped && inUse > 2*dropped && !grown && !freed {
 		h.noteGoal()
 		return false
 	}
 	return true
+}
+
+// goGrown is told what the last of Go's cycles found live, and reports whether that has
+// grown, beyond what the heap has counted on Go's, by as much as it and the heap were at
+// the heap's last major collection. What is counted the heap's own rule goes by (dueAt).
+//
+// Where a major collection has run since the last call, the cycle may have come before
+// it or after. What is new is then reckoned with the most that was counted, and what
+// there was with the least: none is taken for new that the heap has let go of.
+func (h *Heap) goGrown(live uint64) bool {
+	least, most := h.onGo(), h.onGo()
+	if h.countedBefore != 0 {
+		least, most = min(least, h.lastMajorOnGo), max(most, h.countedBefore)
+		h.countedBefore = 0
+	}
+	rest, had := live-min(live, most), live-min(live, least)
+	low := h.goRestLow
+	if low == 0 {
+		// The first since the last major collection: what the cycle before
+		// that one found was more, if it freed much.
+		low = h.goRest
+	}
+	if low == 0 || had < low {
+		low = had
+	}
+	h.goRest, h.goRestLow = had, low
+	last := h.lastInUse()
+	return rest+last >= max(2*(low+last), 4*h.cfg.MajorMinBytes)
 }
 
 const (
@@ -763,6 +785,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 		hdr := (*Header)(ptr)
 		if hdr.Flags&FlagHasExtern != 0 {
 			if s := h.externAt(ptr, hdr); s != nil {
+				v.payloads += s.bytes
 				if p, ok := s.Data.(Payload); ok {
 					p.TracePayload(v)
 				}
@@ -773,7 +796,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 		case KindObject:
 			oh := (*ObjectHeader)(ptr)
 			if oh.Aux16&ObjFlagHasExt != 0 {
-				h.scan(ref, v)
+				h.scanOwn(ref, hdr, v)
 				continue
 			}
 			if isMajor && oh.Aux32 != 0 && (oh.Aux32 >= uint32(len(shapeSlots)) || shapeSlots[oh.Aux32].mark != markGen) {
@@ -1062,7 +1085,7 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 			}
 
 		default:
-			h.scan(ref, v)
+			h.scanOwn(ref, hdr, v)
 		}
 	}
 	v.liveBytes += addLiveBytes
@@ -1136,12 +1159,18 @@ func (h *Heap) scan(ref Ref, v *Visitor) {
 
 	if hdr.HasExtern() {
 		if s := h.externOf(ref, hdr); s != nil {
+			v.payloads += s.bytes
 			if p, ok := s.Data.(Payload); ok && !(v.remembered != nil && v.remembered.payloads[dataOf(p)]) {
 				p.TracePayload(v)
 			}
 		}
 	}
 
+	h.scanOwn(ref, hdr, v)
+}
+
+// scanOwn is scan but for the payload, for who has traced that.
+func (h *Heap) scanOwn(ref Ref, hdr *Header, v *Visitor) {
 	switch hdr.Kind {
 	case KindObject:
 		oh := h.ObjectHeader(ref)
@@ -1530,14 +1559,12 @@ func (h *Heap) collectMinor() {
 	if h.cfg.Steps.On || h.steps.on || h.steps.idle {
 		h.steps.began = h.stepNow()
 	}
-	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil && h.recordsDue() {
-		h.collectMajor()
-		return
-	}
-	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil &&
-		h.minorTrigger > h.cfg.MinorTrigger {
-		estInUse := h.inUse() + h.smallAllocSinceGC
-		if estInUse >= h.nextMajor() {
+	if stroke && !h.cfg.VerifyMinor && h.cfg.Stress == 0 && h.OnAfterMinor == nil {
+		young := uint64(0)
+		if h.minorTrigger > h.cfg.MinorTrigger {
+			young = h.smallAllocSinceGC
+		}
+		if h.grownDue(young) {
 			h.collectMajor()
 			return
 		}
@@ -1797,12 +1824,9 @@ func (h *Heap) collectMinor() {
 		return
 	}
 
-	// Check major growth trigger: bytesInUse >= nextMajor().
-	forGo := h.goCycleNear()
-	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.lookDue() || h.stepsTest() {
+	if h.grownDue(0) || h.lookDue() || h.stepsTest() {
 		if h.inStepsAfter(h.stepNow() - h.steps.began) {
 			h.openMark()
-			h.steps.goNear = forGo
 			h.firstStep()
 			return
 		}
@@ -1814,51 +1838,31 @@ func (h *Heap) collectMinor() {
 			return
 		}
 		h.collectMajor()
-		h.goCycleDue(forGo)
 	}
 }
 
-// goCycleDue is after a major collection, made for the sake of Go's next cycle
-// if forGo is set (goCycleNear): it is asked for.
-func (h *Heap) goCycleDue(forGo bool) {
-	if forGo {
-		h.stats.MajorsForGo++
-		h.goPace.Begin()
+// tellFreed tells Go's pace what a major collection has freed on Go's heap, which had
+// was on it before. All of that was alive to Go's last cycle, or came since, and the
+// goal it set for the next is higher by twice as much: the pace reckons it anew, for all
+// heaps of the process, and asks for a cycle where Go's heap is past it (gopace's
+// Dropped). A program that makes its functions of a text, each with a syntax tree that
+// only a major collection frees, had 400 MB found alive where 250 were.
+//
+// What the minor collections between the opening of a mark in steps and its end let go
+// of is not told: it is of young objects, most of it made since Go's last cycle, so
+// that Go's goal does not have it.
+func (h *Heap) tellFreed(was uint64) {
+	if freed := was - min(was, h.onGo()); freed == 0 {
+		return
+	} else if h.cfg.GoDropped != nil {
+		h.cfg.GoDropped(freed)
+	} else {
+		h.goPace.Dropped(freed)
 	}
-}
-
-// recordsDue reports whether what the records keep has grown, since the last
-// major collection, by as much as that one left in use, and so whether another
-// is due before the heap as a whole has doubled. No minor one
-// frees a record, and what one keeps is Go's memory, which Go's collector then
-// lets grow by as much again: a host that runs a small script of its own text
-// each time, whose every run leaves a dead template, had 30 MB of them. The
-// least they grow by before is half of MajorMinBytes, half of what makes
-// a minor collection due (MinorTrigger), so that one is major where records
-// are more than half of what was allocated.
-func (h *Heap) recordsDue() bool {
-	return h.recordBytes >= h.lastMajorRecords+h.hostRoots.held.records+max(h.cfg.MajorMinBytes/2, h.lastInUse())
 }
 
 // onGo is what the heap has on Go's.
 func (h *Heap) onGo() uint64 { return h.externs.goBytes + h.recordBytes + h.recordSide }
-
-// goCycleNear reports whether a major collection is due for the sake of Go's
-// next cycle, which is near: where what the heap has on Go's has grown since the
-// last major one by an eighth of all that it left in use, and by a sixteenth of
-// what Go's last cycle found alive in the process. To Go's collector all of that
-// is alive, the part that has died here too, and it lets its heap grow to twice
-// of it: a program that makes its functions of a text, each with a syntax tree
-// that only a major collection frees, had 400 MB found alive where 250 were. The
-// cycle is asked for as the collection ends (Begin), before more dies; so one
-// heap collects for a cycle, however many there are.
-func (h *Heap) goCycleNear() bool {
-	live, soon := h.goPace.Soon()
-	if h.cfg.GoSoon != nil {
-		live, soon = h.cfg.GoSoon()
-	}
-	return soon && h.onGo() >= h.lastMajorOnGo+h.hostRoots.held.records+max(h.cfg.MajorMinBytes, h.lastInUse()/8, live/16)
-}
 
 // CollectAll is CollectMajor where little is expected to be allocated for a
 // while: what the heap keeps of the system's memory for that goes back to it,
@@ -2018,7 +2022,6 @@ func (h *Heap) CollectMajor() {
 		h.steps.hold = false
 		h.minorTrigger = h.cfg.MinorTrigger
 		h.collectMajor()
-		defer h.goCycleDue(h.steps.goNear)
 	}
 	h.collectMajor()
 }
@@ -2074,6 +2077,13 @@ func (h *Heap) nextRecordMark() {
 
 // markAll marks what the roots reach, and what v's lists have.
 func (h *Heap) markAll(v *Visitor) {
+	if !h.steps.on {
+		h.hostRoots.young = reach{}
+	} else if h.steps.onYoung {
+		h.drainWorklist(v)
+		h.youngDone(h.reached(v))
+	}
+	h.youngWait = true
 	h.markRoots(v)
 	h.drainWorklist(v)
 	h.scanGoStack(v)
@@ -2083,6 +2093,14 @@ func (h *Heap) markAll(v *Visitor) {
 	if len(h.ephemerons) > 0 {
 		h.processEphemerons(v, nil)
 	}
+	before := h.reached(v)
+	h.markYoung(v)
+	h.drainWorklist(v)
+	if len(h.ephemerons) > 0 {
+		h.processEphemerons(v, nil)
+	}
+	h.youngWait = false
+	h.hostRoots.young.add(before, h.reached(v))
 	if h.TraceLast != nil {
 		h.TraceLast(v, func() {
 			h.drainWorklist(v)
@@ -2103,7 +2121,7 @@ func (h *Heap) collectMajor() {
 	}
 	h.reconcileConsumed()
 	h.checkNew()
-	wasInUse := h.inUse() + h.smallAllocSinceGC
+	wasInUse, wasOnGo := h.inUse()+h.smallAllocSinceGC, h.onGo()
 	h.busy = true
 	startTime, began := h.spanNow(), h.stepNow()
 
@@ -2294,7 +2312,7 @@ func (h *Heap) collectMajor() {
 	h.stats.LastMajorLiveCount = v.liveCount
 	h.noteLeft(behind)
 	h.hostRoots.held, h.hostRoots.dropped = builtRoot{majors: h.stats.MajorGCs + 1}, 0
-	h.goLiveLow = 0
+	h.goRestLow, h.countedBefore = 0, max(h.countedBefore, wasOnGo)
 	h.smallAllocSinceGC = 0
 	h.allocSinceMinor = 0
 	h.gcDue = false
@@ -2330,6 +2348,9 @@ func (h *Heap) collectMajor() {
 
 	h.noteAlive()
 	h.maybeScheduleBackgroundGoGC()
+	if !h.givingBack { // else giveBack tells it
+		h.tellFreed(wasOnGo)
+	}
 
 	if h.cfg.VerifyHeap {
 		Ran.VerifyHeap.Add(1)

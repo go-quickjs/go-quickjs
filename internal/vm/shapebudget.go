@@ -268,10 +268,14 @@ func takeShape[_ any](t *shapeTree, p Object) bool {
 func shapeRoom[_ any](t *shapeTree) bool {
 	if c := t.swept; c == nil || c.Load() || t.sweepEvery != 0 {
 		sweepShapes[struct{}](t)
-	} else if t.stats.Sweeps > 0 && t.rt != nil && t.rt.heap != nil {
-		// Dead shapes are held in r.shapeTable until an engine-heap major GC
-		// kills unreachable RecordShape entries; request one for the next
-		// safepoint so the following sweep can reclaim them.
+	} else if t.stats.Sweeps > 0 && t.count >= maxShapes/2 && t.rt != nil && t.rt.heap != nil {
+		// Dead shapes stay in the runtime's table until a major collection of
+		// the engine's heap finds them so. The heap makes one when it is due by
+		// what has been allocated, the shapes' own bytes among it
+		// (shapeNumbered), and until then the tree grows on. Only a tree that
+		// may be full before asks for one: asked for at the count a sweep is due
+		// at, a program among a million living objects had all of them marked
+		// for every 49,152 layouts it made, some 12 MB.
 		t.rt.heap.RequestMark()
 	}
 	if t.count < maxShapes {

@@ -134,72 +134,76 @@ func (h *Heap) noteDied(was, last, now uint64) {
 	h.keptOf = float32(min(1, float64(grown-died)/float64(died)))
 }
 
-// goGrowth is how much a heap may grow by between two major collections with what
-// it keeps on Go's heap, records and payloads, counted in full. That is what a
-// collection costs by: it marks what the records hold and walks the records
-// themselves. But Go's collector gives them room to grow too, up to twice what lives,
-// and past this size the heap grows by what it has of its own, or by half of what all of
-// it would give, if that is more.
-//
-// Not so with the JIT (Config.CountGos). In Web Tooling's 18 tools the heap itself is
-// alike in both modes, and has up to 76 MB more in use with all of it counted, 28 with
-// the JIT. What differs is Go's heap, 330 MB at the most and 555 with compiled code and
-// feedback on it. Without the JIT the process's peak follows the engine's heap, and
-// rose by those 76 MB, a tenth; with it the peak is Go's heap's, and rose by a
-// hundredth, for a fiftieth of the time.
-const goGrowth = 96 << 20
+// majorGrowth is how many times what the last major collection left the heap grows by
+// before the next, what it has on Go's heap counted twice (dueAt). More is fewer marks
+// and a higher peak.
+const majorGrowth = 2
 
-// nextMajor is the bytes in use at which a major collection is due: once there
-// is as much garbage as the last one left in use, going by how much of what
-// came before that one it found dead (keptOf), and at three times what it left
-// at the latest. A program that loads keeps most of what it makes: at twice
-// what each left, those of Web Tooling's tools found a sixth to a third dead
-// and marked all the rest again.
+// ownBytes is what the heap has in its own lines and large objects, as its last
+// collection left them, with the large ones made since.
+func (h *Heap) ownBytes() uint64 { return h.occupiedLineBytes + h.largeObjectBytes }
+
+// grownDue reports whether the heap has grown enough for a major collection. young is
+// what was allocated in the lines since the last collection and is likely to live,
+// where that is asked before the minor one.
+func (h *Heap) grownDue(young uint64) bool { return h.dueAt(h.ownBytes()+young, h.onGo()) }
+
+// dueAt reports whether a major collection is due with own bytes in the heap's lines and
+// large objects, and onGo on Go's heap. There is this one rule, for what died here and
+// for what the dead keep on Go's heap alike. It is due
 //
-// What of it is on Go's heap, records and payloads, counts in full up to goGrowth,
-// and past that only where Config.CountGos is set.
+//   - once the heap's own memory has grown by as much as has as much garbage in it as
+//     the last one left in use, going by how much of what came before that one it found
+//     dead (untilAsMuchDied). Twice what it left would, of a heap whose gaps are filled,
+//     be twice its lines, on which new objects could each keep a line again: there it is
+//     once the heap has grown, past its gaps, by as much as is alive.
+//   - or once both have grown by majorGrowth times what the last one left of them, what
+//     is on Go's heap counted twice: all of it is alive to Go's collector, the part that
+//     has died here too, and it lets its heap grow by as much again. Of the heap's own
+//     memory no more counts as left than twice what was alive, so that a heap of many
+//     holes does not wait for longer.
 //
-// Twice what the last one left would, of a heap whose gaps are filled, be twice its
-// lines, on which new objects could each keep a line again: there it is due
-// once the heap has grown, past its gaps, by as much as is alive. Where the
-// process is near the limit the host has set for Go's memory, it is due once
-// the heap has grown by a quarter, if as long has passed since the last as that
-// one took: a runtime that lives near the limit spends half its time in them at
-// most, and past twice its size, as ever, what its garbage costs.
-func (h *Heap) nextMajor() uint64 {
-	last := h.lastInUse()
-	grows := h.untilAsMuchDied(last)
-	if !h.cfg.CountGos {
-		grows = max(h.untilAsMuchDied(last-min(last, h.lastMajorOfGos)), grows/2, min(grows, goGrowth))
-	}
-	due := max(last+grows, h.cfg.MajorMinBytes)
+// In either case it has grown by MajorMinBytes at the least, each byte counted once
+// whichever heap it is on. A minor collection is due by bytes of Go's heap counted
+// twice, so that the same count here had every one of a script that makes layouts, or
+// functions of a text, be a major one.
+//
+// Where the process is near the limit the host has set for Go's memory, it is due once
+// the heap has grown by a quarter, if as long has passed since the last as that one
+// took: a runtime that lives near the limit spends half its time in them at most, and
+// else what its garbage costs.
+func (h *Heap) dueAt(own, onGo uint64) bool {
+	held := h.hostRoots.held
+	hadOwn, hadOnGo := h.lastMajorOwn+held.bytes-min(held.bytes, held.records), h.lastMajorOnGo+held.records
+	grewOwn, grewOnGo := own-min(own, hadOwn), onGo-min(onGo, hadOnGo)
+	least := h.untilAsMuchDied(hadOwn)
 	if h.gapped {
-		due = last + max(h.lastMajorLiveBytes, h.cfg.MajorMinBytes)
+		least = h.lastMajorLiveBytes
 	}
-	if h.nearLimit && time.Since(h.majorEnd) >= h.majorTook {
-		due = min(due, last+max(last/4, h.cfg.MinorTrigger))
+	if grewOwn >= max(least, h.cfg.MajorMinBytes) {
+		return true
 	}
-	return due
+	if grewOwn+grewOnGo >= h.cfg.MajorMinBytes && grewOwn+2*grewOnGo >= majorGrowth*(min(hadOwn, 2*h.lastMajorLiveBytes)+2*hadOnGo) {
+		return true
+	}
+	had := hadOwn + hadOnGo
+	return h.nearLimit && own+onGo >= had+max(had/4, h.cfg.MinorTrigger) && time.Since(h.majorEnd) >= h.majorTook
 }
 
 // noteLeft notes after a major collection what is in use, by which the next ones
 // are due, but for behind of it, which is thought to be dead and kept
-// (diedBehind). All that sets those sizes goes through here. An estimate that is
-// more than what there is would have them wrap round, and no major collection be
-// made any more: a heap that is checked panics for that, and for a due size that
-// no rule of nextMajor's comes to.
+// (diedBehind), as large a part of what is on either heap. All that sets those sizes
+// goes through here. An estimate that is more than what there is would have them wrap
+// round, and no major collection be made any more: a heap that is checked panics for it.
 func (h *Heap) noteLeft(behind uint64) {
 	inUse := h.inUse()
 	if behind > inUse && h.poisons() {
 		panic(fmt.Sprintf("heap: %d bytes are thought to have died behind a mark that left %d in use", behind, inUse))
 	}
 	h.lastMajorInUse = inUse - min(behind, inUse)
-	h.lastMajorRecords = h.recordBytes
-	h.lastMajorOnGo = h.onGo()
-	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
-	if h.poisons() {
-		if due, most := h.nextMajor(), 4*h.lastInUse()+h.lastMajorLiveBytes+h.cfg.MajorMinBytes; due > most {
-			panic(fmt.Sprintf("heap: the next major collection is due at %d bytes in use, with %d now: %d at most", due, inUse, most))
-		}
+	left := func(n uint64) uint64 { return n }
+	if part := float64(h.lastMajorInUse) / float64(max(inUse, 1)); behind != 0 {
+		left = func(n uint64) uint64 { return min(n, uint64(float64(n)*part)) }
 	}
+	h.lastMajorOwn, h.lastMajorOnGo = left(h.ownBytes()), left(h.onGo())
 }

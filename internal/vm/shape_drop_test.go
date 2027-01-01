@@ -1,7 +1,10 @@
 package vm
 
 import (
+	"sync/atomic"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // dropRuntime is a runtime holding o, an object JSON.parse made of a
@@ -280,5 +283,48 @@ func TestShapeReviveKeepsTheFirst(t *testing.T) {
 	}
 	if p.next != first || p.firstTransition() != first || p.more[shapeEdge{f.key, f.flags}.word()] != f {
 		t.Errorf("after o's layout put back: the first transition %p (read %p), g1's %p; o's among the others %v", p.next, p.firstTransition(), first, p.more[shapeEdge{f.key, f.flags}.word()] == f)
+	}
+}
+
+// TestLayoutsAskForNoMark: that a sweep of the layouts is due, and no
+// collection has run since the last, has nothing marked. What the layouts take
+// is the heap's, which collects when it is due by that. A program among a
+// million living objects had had all of them marked for every 49,152 layouts it
+// made. Only a tree that is half full asks.
+func TestLayoutsAskForNoMark(t *testing.T) {
+	// Serial: the collector's percent: a cycle of Go's brings a collection too.
+	holdCollector(t)
+	// Of a heap that forces no collections, whatever the lane sets.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}, heapSteps: &heap.StepMode{}}}.withNative(false))
+	defer r.Close()
+	r.heap.SetMajorMinBytes(1 << 30) // none is due by growth
+	tr := r.shapes
+	sweepShapes[struct{}](tr)
+	tr.sweepAt = tr.count + 100
+	made, majors := tr.count, r.heap.MemoryStats().MajorGCs
+	if _, err := r.Run(compileForTest(t, `for (let i = 0; i < 3000; i++) { const o = {}; o["k" + i] = i }`)); err != nil {
+		t.Fatal(err)
+	}
+	if tr.stats.Sweeps == 1 && tr.count < made+3000 {
+		t.Fatalf("%d layouts were made, want 3000", tr.count-made)
+	}
+	if n := r.heap.MemoryStats().MajorGCs - majors; n != 0 {
+		t.Errorf("%d major collections for 3000 layouts made with a sweep due, want none", n)
+	}
+	for _, c := range []struct {
+		count int
+		want  uint64
+	}{{maxShapes/2 - 1, 0}, {maxShapes / 2, 1}} {
+		count, swept := tr.count, tr.swept
+		tr.count, tr.swept = c.count, new(atomic.Bool)
+		majors = r.heap.MemoryStats().MajorGCs
+		if !shapeRoom[struct{}](tr) {
+			t.Errorf("no room at %d layouts", c.count)
+		}
+		tr.count, tr.swept = count, swept
+		r.heap.Safepoint()
+		if n := r.heap.MemoryStats().MajorGCs - majors; n != c.want {
+			t.Errorf("%d major collections asked for at %d layouts, want %d", n, c.count, c.want)
+		}
 	}
 }

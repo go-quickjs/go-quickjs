@@ -1991,20 +1991,8 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
 | Collection | Is due when |
 |---|---|
 | minor | 4 MiB have been allocated since the last collection: small and large objects, payloads and records, together; bytes on Go's heap count twice |
-| major | at the end of a minor one, when as much is taken to be dead as the last major one left in use, and at least 4 MiB are in use, or, where [gaps are filled](#allocation), have grown by as much as is alive; or when records keep 2 MiB more than it left, and as much more as it left in use; or [before a cycle of Go's](#what-goes-by-gos-collector) to which what died here matters; or when the cage's [reserve](#when-memory-runs-out) was opened; or after a [cycle of Go's](#values-a-host-has-dropped) that calls for one; or [two minutes after the last one](#when-a-collection-starts); or when a host asks (`Runtime.GC`) |
+| major | at the end of a minor one, when the heap has [grown by enough](#when-a-major-one-is-due) since the last major one; or when the cage's [reserve](#when-memory-runs-out) was opened; or after a [cycle of Go's](#values-a-host-has-dropped) that calls for one; or [two minutes after the last one](#when-a-collection-starts); or when a host asks (`Runtime.GC`) |
 
-- As much of what is made is taken to die as died of what the heap had grown by
-  before the last major collection (`keptOf`): it is due at twice the bytes in
-  use that one left, where all did, and at three times, the most, where half or
-  less did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what
-  it makes, and a collection at each doubling marked all of it for little.
-  Records and payloads on Go's heap count in full up to a growth of 96 MiB
-  (`goGrowth`), though Go's collector gives them room of its own too: a
-  collection marks what the records hold and walks the records, so that it costs
-  by all that is alive. A larger heap grows by what it has of its own, or by half
-  of what all of it would give, if that is more: without the JIT the process's
-  peak goes by it. With the JIT it goes by Go's heap, and they count in full
-  whatever the size (`Config.CountGos`).
 - The bytes in use are the sum of `OccupiedLineBytes`, `LargeObjectBytes`,
   `GoExternalBytes` and `RecordBytes`
   ([what these are](#statistics)). *Live bytes* is always something else: the
@@ -2014,8 +2002,6 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   collection lets go of stays until Go's collector has run too, which first
   lets as much again be allocated. A function with data of its own has 120 bytes
   there to 48 here.
-- 4 MiB, the least a major collection waits for, is the least Go's heap grows
-  by between its cycles.
 - **The minor trigger adapts.** A minor collection in which half or more of
   what was allocated lives has marked it for nothing: it is doubled then, up to
   what the last major one left in use and 8 MiB (`maxAdaptiveMinor`), and goes
@@ -2023,16 +2009,11 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   time to die; beyond 8 MiB it saves next to nothing, and makes the longest
   pause longer by as much as survives (`TestMinorTriggerGrowsToItsBound`). While it is raised, a minor collection that would
   end with a major one is left out, and the major one made at once.
-- Records have a trigger of their own (`Heap.recordsDue`) since no minor
-  collection frees one, and what it keeps is Go's memory, which Go's collector
-  lets grow by as much again. A host that runs a small script of new text each
-  time, whose every run leaves its templates, otherwise has 4 MiB of them
-  before the first major collection. What records keep besides is counted
-  apart (`RecordSideBytes`) and makes no collection due by itself: the syntax
+- What records keep besides their own bytes is counted
+  apart (`RecordSideBytes`), and as bytes on Go's heap: the syntax
   trees that functions of evaluated code keep until they are first called, and
-  the indexes and keys of layouts. Counted with the rest, the part that lives
-  had put every major collection off, and the peaks of tools with none of it to
-  free rose by a tenth.
+  the indexes and keys of layouts. No minor collection is due by them, since
+  none frees a record.
 - **A quiet heap is collected too** (`Heap.Polled`). One that is only called
   now and then, or whose script is a loop that allocates little and does not
   end, may never allocate enough for a major collection, and would keep for good
@@ -2085,6 +2066,49 @@ major collection. The last ones, where the peak lies, collect for Go's heap and
 use hardly any; but to keep no more than the last two rounds took, and to give the
 rest back block by block, lowered the peak by 3 MB of 625, less than it differs
 from run to run.
+
+### When a major one is due
+
+One rule (`Heap.dueAt`, [gaps.go](../internal/heap/gaps.go)) goes by two sizes: the
+heap's own memory, which is its lines and large objects, and what its payloads
+and records keep on Go's heap. Both are compared with what the last major
+collection left of them. A major collection is due
+
+- **once the heap's own memory has as much garbage in it as that one left in
+  use.** As much of what is made is taken to die as died of what the heap had
+  grown by before that collection (`keptOf`): it is due at twice the bytes in use
+  that one left, where all did, and at three times, the most, where half or less
+  did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what it
+  makes, and a collection at each doubling marked all of it for little. Where
+  [gaps are filled](#allocation) it is due once the heap has grown, past its gaps,
+  by as much as is alive;
+- **or once both together have grown by twice what it left of them, what is on
+  Go's heap counted twice** (`majorGrowth`, `TestMajorGoesByGosHeap`). To Go's
+  collector all of that is alive, the part that has died here too, and it lets
+  its heap grow by as much again: the two growths multiply. A script whose
+  objects have little on Go's heap never comes to this one before the first, and
+  one whose data is there nearly always does.
+
+In either case the heap has grown by 4 MiB at the least, the least that Go's heap
+grows by between its cycles, and each byte counts once for that, whichever heap
+it is on. Counted twice there too, it would be what a minor collection is due at,
+and each of a script that makes layouts, or functions of a text, had been a major
+one (`TestMajorsAmongMinors`). Where the process is near the limit its host has
+set for Go's memory (`GOMEMLIMIT`), a growth by a quarter is enough, if as long has
+passed since the last major collection as that one took
+(`TestMajorNearTheLimit`).
+
+What the factor buys and costs, over 16 programs that keep 200,000 to a million
+objects, each with the JIT and without, on one processor of a Threadripper PRO
+9985WX (sums of each program's median of two runs, and of its highest peak):
+
+| `majorGrowth` | 10^9 instructions | peaks, GB | major collections |
+|---|---:|---:|---:|
+| 1 | 716 | 10.4 | 382 |
+| 1.5 | 680 | 11.5 | 278 |
+| 2 | 649 | 11.6 | 229 |
+| 3 | 643 | 13.2 | 183 |
+| the engine on Go's heap | 697 | 22.2 | |
 
 ### What a heap keeps when nobody calls it
 
@@ -2664,7 +2688,10 @@ on Windows.
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the
   clock says, or as long as the minor collection before it if that is longer
   (`stepPace.afterCycle`), and is ended at once where what is alive on Go's heap has grown by
-  half since it was opened, or 32 MiB if that is more.
+  half since it was opened, or 32 MiB if that is more. Only a cycle that has ended
+  since then can say so, and against all objects there were at the opening, or what a
+  cycle since has found, if less: one under way at the opening finds alive what was
+  made before it (`TestStepsGoOnWhereGoHeapHadGrownBefore`).
 
 A small heap is marked at a stroke all the same (`stepsWorth`). A mark in steps
 costs more than one at a stroke: the smaller nursery, rounds of the roots, a look
@@ -2846,11 +2873,14 @@ drops each result would keep them all. So the engine looks after it:
      the last major collection do not count, at the bytes each was made of:
      they cost a collection next to nothing (`TestDroppedRealmsAreCollected`).
    - *A larger one is* once dropped realms are half of it, or where what Go's
-     cycle found live and this heap's use have together come to twice what they
-     were at the last major collection, and to 16 MiB: the rule for this heap's
-     own growth, over both. For dead records keep programs' code and syntax
+     cycle found live **beyond what this heap counts there**, and this heap's use,
+     have together come to twice what they were at the last major collection, and to
+     16 MiB (`goGrown`). For dead records keep programs' code and syntax
      trees on Go's heap, which this heap counts in part or not at all
-     (`TestGoGrowthMakesAMajorCollection`). The process's other runtimes and
+     (`TestGoGrowthMakesAMajorCollection`). What it does count is no news: its
+     [own rule](#when-a-major-one-is-due) goes by that, and a program that only
+     grows, whose promises have their payloads there, was marked at each doubling
+     by both (`TestGoGrownIsWhatIsNotCounted`). The process's other runtimes and
      its host count in it too, whose growth has a runtime collect once for each
      doubling.
    - *Else not.* That a cycle has run is no reason by itself: how often they do
@@ -2896,7 +2926,7 @@ drops each result would keep them all. So the engine looks after it:
 ### What goes by Go's collector
 
 Go paces its collector by what is allocated on its own heap, which a script no
-longer drives. Four things go by its cycles all the same, and package
+longer drives. Some things go by its cycles all the same, and package
 `gopace`, the process's, tells each what it needs (`TestPacer`,
 `TestDroppedIsCollected`, `TestGrownHeapsAskForACycle`,
 `TestASTsGoWithTheEnginesCycles`):
@@ -2917,39 +2947,31 @@ longer drives. Four things go by its cycles all the same, and package
   told so too: a realm the host has dropped was alive to that cycle, for the
   engine heap held it until it had seen the host's hold dead, and goes with the
   next (`TestDroppedAfterGoCycleFreed`).
-- **A major collection before Go's cycle** (`Heap.goCycleNear`). What the dead
+- **What a major collection freed there** (`Heap.tellFreed`). What the dead
   objects of an engine heap keep on Go's is alive to Go's collector, which lets
-  its heap grow to twice of that. The two growths multiply: uglify-js makes its
-  functions of a text, each with a tree of a megabyte or more, and Go's cycles
-  found 350 to 440 MB alive where 220 were. So a heap has a major collection
-  once Go's heap is five eighths of the way to its goal, before Go may begin a
-  cycle of its own at seven tenths, if what it has on
-  Go's has grown since its last one by an eighth of what that left in use, by a
-  sixteenth of what Go's last cycle found alive in the process, and by 4 MiB.
-  It asks for the cycle as it ends, before more dies. So one heap collects for
-  a cycle, of however many; an idle or a small one never does, and with
-  `GOGC=off` none (`TestMajorBeforeGoCycle`, `TestMajorsForGo`).
+  its heap grow to twice of that: the two growths multiply. When a major
+  collection is due goes by both heaps' growth
+  ([above](#when-a-major-one-is-due)), and as it ends the pace is told how many
+  bytes it has let go of on Go's heap, so that the next cycle comes for those as
+  for a load's trees, whichever heap they are of (`TestFreedIsTold`,
+  `TestGoIsToldWhatDied`, `TestGoCyclesForWhatDied`). With `GOGC=off` no cycle is
+  asked for.
 
-  Octane's CodeLoad pays for it most: it evaluates two programs a run, so that
-  Go's collector runs often and a collection of this heap with it. 300 runs with the
-  JIT on a Threadripper PRO 9985WX, ms a run, medians of 9:
+  One large program gains little by it: 16 that keep up to a million objects took
+  1.4% more instructions, most of those of 300,000 objects at a peak a tenth to a
+  quarter lower. It is for the process of many runtimes, of which each frees a
+  little on the heap they share. Eight runtimes in a process, but one in the last
+  row but one; medians of five runs on one processor of a Threadripper PRO 9985WX,
+  the peaks the highest:
 
-  | | wall | CPU | peak | majors | Go's cycles |
-  |---|---|---|---|---|---|
-  | the engine on Go's heap | 4.74 | 6.34 | 615 MB | 0 | 12 |
-  | now | 5.33 | 7.39 | 314 MB | 18 | 25 |
-  | without these collections | 5.14 | 6.51 | 408 MB | 15 | 16 |
-
-  On a Ryzen 5 3600, 100 runs take 7.86 ms each on Go's heap and 8.96 now, with
-  363 and 198 MB at the peak. On the script's thread the difference is the
-  collections and little else, 2.6 of 28.2 M cycles a run, and no part of them
-  stands out: tracing the templates takes 0.24, the sweep of their caches 0.15,
-  the look ahead 0.36, letting go of the trees 0.13, minor collections 0.74. Tried,
-  and of no use there: records that count once towards a minor collection, not
-  twice (a tenth fewer instructions in the collections and as many cycles); a growth
-  of an eighth or a quarter of what Go has alive, not a sixteenth (as many
-  collections); the trees let go of as a cycle comes near and the collection later
-  (265 MB, 4% more CPU time, the wall time the same).
+  | 10^9 instructions, peak | told | not told |
+  |---|---:|---:|
+  | one grows, the others rest | 8.75, 250 MB | 8.76, 262 MB |
+  | one grows and lets go, again and again | 21.25, 142 MB | 20.58, 178 MB |
+  | each has let go of much and rests, one goes on | 23.84, 231 MB | 21.58, 288 MB |
+  | each a little by turns | 41.73, 58 MB | 36.33, 81 MB |
+  | the host drops values it was given | 3.01, 33 MB | 2.55, 61 MB |
+  | the same with eight | 3.53, 127 MB | 3.48, 173 MB |
 - **Runtimes dropped without `Close`.** One has a few hundred KB on Go's heap,
   however much its own holds, so that Go's goal may be hundreds of them away.
   What the engine heaps have come to hold since Go's last cycle -- blocks that
@@ -2959,10 +2981,20 @@ longer drives. Four things go by its cycles all the same, and package
   for. A heap counts only where a cycle might free it: not the one that is
   growing, nor another that has grown in a host's call that is not over. One
   that is kept counts for its growth once
-  (`TestDroppedRuntimesOfALargeHost`). The goroutine whose heap grows lets
-  others run as it asks, and for a millisecond at most while the cycle has
-  marked and still sweeps: on one CPU the cycle would take a goroutine's ten
-  milliseconds for each span.
+  (`TestDroppedRuntimesOfALargeHost`). What a heap finds alive once a cycle has
+  begun, by values its host was given, counts for the next one, which is asked for as
+  that one ends if it is due by then (`TestFoundWhileACycleRuns`); near a memory limit,
+  where one is due at each look, not before as long has passed as it took
+  (`TestCyclesRestNearTheLimit`). On one CPU the goroutine whose heap
+  grows makes way for the cycle as it asks, by waiting for the goroutine it is
+  on to say that it runs, so that it goes on next and not behind all others
+  that want the CPU. Whoever looks first once a cycle is over asks for each heap
+  whether its runtime was found dropped, by a weak pointer, and has its memory
+  given back (`EndsWith`): the cycle's sweep lets others run after each span,
+  and the cleanups come after it, which with all CPUs taken is ten milliseconds
+  of others at a time. That is on a goroutine of its own, or on one CPU on the
+  one that looks, for a millisecond and one part of 16 MB more at the most; the
+  next look goes on with the rest.
 - **Values dropped, whatever hangs on them.** A host's value is a handle of a
   few words to Go. So each major collection tells the pace what it found alive
   (`Found`), and what was not at Go's last cycle counts as grown too, in the
@@ -2975,17 +3007,30 @@ longer drives. Four things go by its cycles all the same, and package
   dropped, turn by turn, none. By the heap's own goal alone each collection
   found the values alive that Go had not found dead, and went by them for the
   next: a host that dropped arrays of 8 MB came to gigabytes
-  (`TestDroppedValuesDoNotPileUp`). What the large
-  objects allocated since that cycle began come to is not known to be kept: the
-  cycle found them alive whether the host has them or not (`largeSince`,
-  `TestDroppedInACycleIsNotKept`). Where the collection
-  [marks in steps](#marking-in-steps) the host goes on until the mark ends, and
-  another cycle may run meanwhile. What the mark had reached before is alive at
-  its end, though that cycle found it dropped, and so is what came since. So
-  what is known goes by the cycle that the mark was opened for, and where the
-  host was found to have dropped more while it was open, no large object is known
-  to be kept (`noteLook`, `TestDroppedWhileAMarkIsOpenIsNotKept`). So that Go is
-  told in time, a
+  (`TestDroppedValuesDoNotPileUp`). A cycle says
+  nothing of the values that the host was given after it began, and they are alive
+  to the collection that follows it whether the host has them or not. So each value has
+  a number, by the order they were given in, and a major collection marks from those the
+  cycle can tell of first, with all that a script reaches, and from the youngest last:
+  what these alone lead to is not known to be kept, large or small, and what they
+  share with the script or an older value is (`markYoung`, `TestDroppedInACycleIsNotKept`,
+  `TestYoungValuesAreNotKept`). A value that is given again, or whose slot is, is young
+  again (`TestSlotUsedAgainIsYoung`). Of a cycle that nobody asked for it is known when it
+  was seen, not when it began: what was given since the one before was seen counts as
+  young then, which is at most what two cycles have between them
+  (`TestYoungByACycleOfGosOwn`). Where the collection
+  [marks in steps](#marking-in-steps) the youngest are a round of their own, once all
+  else is marked, and what they lead to is marked in steps as well; a mark that is ended
+  at once reads them there (`TestHurriedMarkKeepsTheYoung`). The host goes on until the
+  mark ends, and another cycle may run meanwhile. What the mark had reached before is
+  alive at its end, though that cycle found it dropped. So what is known goes by the last
+  cycle that has told, and where the host was found to have dropped older values while the
+  mark was open, nothing the heap has grown by is known to be kept (`noteLook`,
+  `TestDroppedWhileAMarkIsOpenIsNotKept`): the figure of the mark before stands until the
+  next. So it is too where a mark opens between the end of Go's cycle and the turn's, and
+  has been at values that the cycle found dropped; those that are let go of as it opens,
+  before it reads the others, it has not been at (`TestDroppedAsAMarkOpens`). So that Go
+  is told in time, a
   major collection is due as well once what the host may have dropped has come
   to three quarters of what a cycle is due at, `GOGC` percent of what is alive
   here and on Go's heap (`noteGoal`, `lookDue`), which is asked at each large

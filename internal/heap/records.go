@@ -100,10 +100,8 @@ func (h *Heap) RecordFreed(n uint64) { h.recordBytes -= n }
 
 // RecordKept counts n more bytes of Go's that a record keeps besides, and
 // RecordLet that it keeps n fewer: a function's syntax tree, a layout's index.
-// They are no part of what makes a collection due by the heap's own growth
-// (inUse), which they would put off where they live: a heap that has more in
-// use may grow by more. What dies of them costs memory as Go's next cycle finds
-// it alive, and is counted for that (goCycleNear).
+// They count in when a major collection is due (onGo), and in no other size of the
+// heap's (inUse).
 func (h *Heap) RecordKept(n uint64) { h.recordSide += n }
 
 // RecordLet is RecordKept's undoing.

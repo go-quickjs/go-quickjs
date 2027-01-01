@@ -6,7 +6,7 @@
 # seconds are a CI runner's, as that file's are: these were measured on a CPU
 # that takes 0.58 of one of its seconds, and divided by that.
 TestGoRecursionIsBounded 29
-TestMajorsForGo 25
+TestGoCyclesForWhatDied 19
 TestUnwoundRuntimeGivesItsMemoryBack 11
 TestASTsGoWithTheEnginesCycles 29
 TestDroppedValuesDoNotPileUp 23

@@ -256,6 +256,7 @@ func (h *Heap) drainAhead(v *Visitor) {
 		hdr := (*Header)(ptr)
 		if hdr.Flags&FlagHasExtern != 0 {
 			if s := h.externAt(ptr, hdr); s != nil {
+				v.payloads += s.bytes
 				if p, ok := s.Data.(Payload); ok {
 					p.TracePayload(v)
 				}
@@ -275,7 +276,7 @@ func (h *Heap) drainAhead(v *Visitor) {
 					}
 				}
 			} else if oh.Aux16&ObjFlagHasExt != 0 {
-				h.scan(ref, v)
+				h.scanOwn(ref, hdr, v)
 				continue
 			}
 			if isMajor && oh.Aux32 != 0 && (oh.Aux32 >= uint32(len(shapes)) || shapes[oh.Aux32].mark != markGen) {
@@ -337,7 +338,7 @@ func (h *Heap) drainAhead(v *Visitor) {
 			}
 			continue
 		default:
-			h.scan(ref, v)
+			h.scanOwn(ref, hdr, v)
 			continue
 		}
 		for ; cnt > 0; cnt-- {

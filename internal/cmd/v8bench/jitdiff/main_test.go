@@ -215,7 +215,7 @@ RayTrace           24.9 ms      25.4 cpu        8.3 MB       31135 allocs
   jit: inline refusals: size budget 6; frame's slots 9;
   jit: inline refusals by function: size budget in raytrace.js:709 rayTrace 6; frame's slots in raytrace.js:709 rayTrace 9;
 TOTAL              30.0 ms      30.3 cpu        9.4 MB       35130 allocs
-heap: 0 minor and 0 major collections, 0 for a cycle of Go's, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 9.2 MB committed
+heap: 0 minor and 0 major collections, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 9.2 MB committed
 `
 
 const backgroundRun = `go-quickjs, octane, fixed
@@ -228,7 +228,7 @@ RayTrace           24.9 ms      25.4 cpu        8.3 MB       31135 allocs
   jit: inline refusals: size budget 12; its calls not made 18; callee's feedback not made 2; loop too large 1; several functions: not made past them 1;
   jit: inline refusals by function: size budget in raytrace.js:709 rayTrace 12; its calls not made in raytrace.js:709 rayTrace 11; its calls not made in raytrace.js:426 intersect 7; callee's feedback not made in raytrace.js:709 rayTrace 2; loop too large in raytrace.js:35 (anonymous) 1; several functions: not made past them in raytrace.js:709 rayTrace 1;
 TOTAL              30.0 ms      30.3 cpu        9.4 MB       35130 allocs
-heap: 0 minor and 0 major collections, 0 for a cycle of Go's, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 13.2 MB committed
+heap: 0 minor and 0 major collections, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 13.2 MB committed
 `
 
 // What -modes flags of two such runs, each with its cause where it has one

@@ -4,52 +4,55 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"runtime/metrics"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
-// TestMajorsForGo has runtimes make functions of a text and let go of them,
-// each in a process with a collector of its own, and looks at the major
-// collections that come before Go's cycles: some do, no more than the cycles
-// there are, by whichever runtimes have the most to let go of; none in one that
-// is idle or makes little, though there be a hundred, nor where Go's collector is off, with a limit or
-// without; and as many on one CPU.
-func TestMajorsForGo(t *testing.T) {
+// TestGoCyclesForWhatDied has runtimes make functions of a text and let go of them, each
+// in a process with a collector of its own. The functions' code and syntax trees lie on
+// Go's heap, which would grow to twice what the dead ones keep there: Go's cycles find
+// about as much alive as one program is, by one runtime as by six, on one CPU as on
+// all. No cycle is asked for where Go's collector is off, and no collection made in
+// a runtime that is idle.
+func TestGoCyclesForWhatDied(t *testing.T) {
 	t.Parallel()
-	const child = "QUICKJS_TEST_MAJORS_FOR_GO"
+	const child = "QUICKJS_TEST_GO_CYCLES"
 	if n := os.Getenv(child); n != "" {
 		var busy, rounds int
 		if _, err := fmt.Sscan(n, &busy, &rounds); err != nil {
 			t.Fatal(err)
 		}
-		majorsForGo(t, busy, rounds)
+		cyclesForWhatDied(t, busy, rounds)
 		return
 	}
 	for _, tc := range []struct {
 		name         string
 		busy, rounds int
 		env          []string
+		most         float64 // MB that a cycle finds alive
 		none         bool
 	}{
-		{name: "one runtime", busy: 1, rounds: 600},
-		{name: "many runtimes", busy: 6, rounds: 100},
-		{name: "a hundred with little each", busy: 100, rounds: 2, none: true},
-		{name: "one CPU", busy: 1, rounds: 600, env: []string{"GOMAXPROCS=1"}},
-		{name: "many on one CPU", busy: 6, rounds: 200, env: []string{"GOMAXPROCS=1"}},
+		{name: "one runtime", busy: 1, rounds: 600, most: 110},
+		{name: "six runtimes", busy: 6, rounds: 100, most: 110},
+		{name: "one CPU", busy: 1, rounds: 600, env: []string{"GOMAXPROCS=1"}, most: 110},
+		{name: "six on one CPU", busy: 6, rounds: 200, env: []string{"GOMAXPROCS=1"}, most: 110},
 		{name: "Go's collector off", busy: 1, rounds: 40, env: []string{"GOGC=off"}, none: true},
-		{name: "a limit alone", busy: 1, rounds: 200, env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, none: true},
+		{name: "a limit alone", busy: 1, rounds: 200, env: []string{"GOGC=off", "GOMEMLIMIT=200MiB"}, most: 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if strconv.IntSize == 32 && !tc.none {
 				tc.rounds *= 2 // what dies is half as large there
 			}
-			cmd := exec.Command(os.Args[0], "-test.run=^TestMajorsForGo$", "-test.count=1", "-test.v")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestGoCyclesForWhatDied$", "-test.count=1", "-test.v")
 			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d", child, tc.busy, tc.rounds), "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
 			// It is about when collections are due: none are made to be, and
 			// no heap lists its objects, on Go's.
@@ -63,30 +66,76 @@ func TestMajorsForGo(t *testing.T) {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			_, line, ok := strings.Cut(string(out), "for Go: ")
-			var majors, cycles, least, most, others uint64
-			var peak float64
-			if _, err := fmt.Sscan(line, &majors, &cycles, &least, &most, &others, &peak); err != nil || !ok {
+			var majors, cycles, asked, idle uint64
+			var alive float64
+			if _, err := fmt.Sscan(line, &majors, &cycles, &asked, &idle, &alive); err != nil || !ok {
 				t.Fatalf("%v\n%s", err, out)
 			}
-			t.Logf("%d major collections for %d cycles of Go's, %d to %d a runtime; %.0f MB alive at most", majors, cycles, least, most, peak)
-			switch {
-			case others != 0:
-				t.Errorf("runtimes with little to let go of made %d", others)
-			case tc.none && majors != 0:
-				t.Errorf("%d, want none", majors)
-			case !tc.none && majors == 0 && strconv.IntSize == 64:
-				// On a 32-bit machine a run now and then has none.
-				t.Error("none")
-			case majors > cycles:
-				t.Errorf("%d for %d cycles", majors, cycles)
+			t.Logf("%d major collections, %d cycles of Go's, %d of them asked for; %.0f MB alive at most", majors, cycles, asked, alive)
+			if idle != 0 {
+				t.Errorf("an idle runtime made %d collections", idle)
+			}
+			if tc.none && asked != 0 {
+				t.Errorf("%d cycles were asked for, want none", asked)
+			}
+			if !tc.none && (asked == 0 || alive > tc.most) {
+				t.Errorf("%d cycles were asked for, and one found %.0f MB alive, want some, and at most %.0f", asked, alive, tc.most)
 			}
 		})
 	}
 }
 
-// majorsForGo has busy runtimes by turns make rounds functions each, beside one
-// that is idle and one that makes little, and prints what came of it.
-func majorsForGo(t *testing.T, busy, rounds int) {
+// TestGoIsToldWhatDied: Go's collector sets its goal by what it found alive, and what a
+// major collection has let go of there since is told it, so that a cycle comes for that
+// by itself, though the process allocates nothing more. A process of many runtimes had
+// up to twice the memory at its peak where nobody told.
+func TestGoIsToldWhatDied(t *testing.T) {
+	// Serial: forces collections, in a process of its own.
+	const child = "QUICKJS_TEST_GO_TOLD"
+	if os.Getenv(child) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestGoIsToldWhatDied$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1", "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=", "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=", "QJS_GC_STEPS=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval(`var kept = [], more = []; for (let i = 0; i < 100000; i++) kept.push({["a" + i]: 1, ["b" + i]: 2})`); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	// Go's alone: what its own collector finds alive is what it is told of.
+	figures := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(figures)
+	live, begun := figures[0].Value.Uint64(), gopace.Begun()
+	stats := hostaccess.VM(rt).HeapStats
+	for was, i := stats().MajorGCs, 0; stats().MajorGCs == was; i++ {
+		if _, err := rt.Eval(`kept = null; for (let i = 0; i < 1000; i++) more.push({i})`); err != nil || i == 10000 {
+			t.Fatalf("no major collection was due: %v", err)
+		}
+	}
+	// Go's figures are looked at now and then.
+	for i := 0; i < 1000 && gopace.Begun() == begun; i++ {
+		if _, err := rt.Eval(`0`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gopace.Begun() == begun {
+		t.Fatalf("no cycle of Go's, whose last found %d MB alive, is asked for after most of it was let go of", live>>20)
+	}
+	for gopace.Collecting() {
+		time.Sleep(time.Millisecond)
+	}
+	if metrics.Read(figures); figures[0].Value.Uint64() > live/2 {
+		t.Errorf("Go's cycle found %d MB alive, and the one before %d", figures[0].Value.Uint64()>>20, live>>20)
+	}
+}
+
+// cyclesForWhatDied has busy runtimes by turns make rounds functions each, beside one
+// that is idle, and prints what came of it.
+func cyclesForWhatDied(t *testing.T, busy, rounds int) {
 	text := `
 		var body = "";
 		for (var i = 0; i < 400; i++) body += "function f" + i + "(a, b) { var c = a + b, d = c * a; return g" + i + "(c, d, a, b) + d + c; function g" + i + "(x, y, z, w) { return x + y + z + w + c + d; } }\n";
@@ -116,7 +165,8 @@ func majorsForGo(t *testing.T, busy, rounds int) {
 		}
 		rts = append(rts, rt)
 	}
-	idle, small := open(), open()
+	idle := open()
+	was := hostaccess.VM(idle).HeapStats().MajorGCs
 	peak := uint64(0)
 	for i := range rounds {
 		for _, rt := range rts {
@@ -124,21 +174,16 @@ func majorsForGo(t *testing.T, busy, rounds int) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := small.Eval("little(2000)"); err != nil {
-			t.Fatal(err)
-		}
 		metrics.Read(figures)
 		peak = max(peak, figures[1].Value.Uint64())
 	}
-	made := func(rt *quickjs.Runtime) uint64 { return hostaccess.VM(rt).HeapStats().MajorsForGo }
-	sum, least, most := uint64(0), ^uint64(0), uint64(0)
-	for _, rt := range rts {
-		n := made(rt)
-		sum, least, most = sum+n, min(least, n), max(most, n)
-	}
 	metrics.Read(figures)
-	fmt.Println("for Go:", sum, figures[0].Value.Uint64()-start, least, most, made(idle)+made(small), float64(peak)/(1<<20))
-	for _, rt := range append(rts, idle, small) {
+	majors := uint64(0)
+	for _, rt := range rts {
+		majors += hostaccess.VM(rt).HeapStats().MajorGCs
+	}
+	fmt.Println("for Go:", majors, figures[0].Value.Uint64()-start, gopace.Begun(), hostaccess.VM(idle).HeapStats().MajorGCs-was, float64(peak)/(1<<20))
+	for _, rt := range append(rts, idle) {
 		rt.Close()
 	}
 }

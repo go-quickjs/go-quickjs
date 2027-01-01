@@ -248,9 +248,10 @@ func (c *RootCell) Closed() *ClosedValue {
 type hostRootSlot struct {
 	val      Value
 	gen      uint32
-	inUse    bool
+	no       uint32 // how many had been made before it (hostRootTable.made)
 	weakCell weak.Pointer[RootCell]
 	nextFree uint32
+	inUse    bool
 }
 
 type hostRootTable struct {
@@ -265,17 +266,21 @@ type hostRootTable struct {
 	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
 	given, givenThen uint64 // how many of those made were no realm's, and by the last major collection
 	freed            uint64 // how many were freed, all told
+	freedOld         uint64 // of those not young when they were (isYoung)
 	freedThen        uint64 // and at the last major collection, and
 	heldThen         int    // how many there were then,
 	alive            uint64 // and what it found alive
 	own              uint64 // of which as much is known not to be what the host has dropped
 	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
-	lookAt           uint64 // and what had been allocated as the cycle of Go's it follows began
+	known            uint32 // of the slots made before so many Go's collector has told which were dropped (noteLook)
+	young            reach  // what the last mark found by none but those made since (markYoung)
+	mixed            bool   // or not by them alone: it had been at older ones, which were dropped, before Go told so
 	largeThen        uint64 // the large objects' and the payloads' bytes then (largeInUse)
 	payloads         uint64 // the payloads' bytes at the last collection
 	cycles           uint64 // the cycles asked for that had begun when last looked at (noteCycle),
-	cycleAt          uint64 // what had been allocated as the last did, or none's: math.MaxUint64
+	cycleAt          uint64 // how many had been made as the last did, or none's: math.MaxUint64
 	cycleWas         uint64 // and as the one before it did
+	seen, seenWas    uint32 // how many had been made when a cycle was last seen to have run, and at the one before (CycleSeen)
 	goal             uint64 // by how much it may grow until a cycle of Go's is due (noteGoal)
 	behind           bool   // it has grown past that, and the cycle is late (noteGrown)
 	asked            bool   // the cycle last waited for began since the last major collection
@@ -316,7 +321,7 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	}
 	s := &t.slots[idx]
 	s.val = val
-	s.inUse = true
+	s.inUse, s.no = true, uint32(t.made)
 	s.weakCell = weak.Pointer[RootCell]{}
 	t.liveCount++
 	t.madeSinceGoGC++
@@ -344,6 +349,9 @@ func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
 		delete(t.built, idx)
 	}
 	t.freed++
+	if !t.isYoung(s) {
+		t.freedOld++
+	}
 	s.inUse = false
 	s.val = Undefined
 	s.weakCell = weak.Pointer[RootCell]{}
@@ -362,6 +370,7 @@ func (t *hostRootTable) freeSlot(idx, gen uint32) bool {
 // NewHostRoot allocates a host-root slot for val and returns its RootCell.
 func (h *Heap) NewHostRoot(val Value) *RootCell {
 	h.DrainHostRootCleanups()
+	h.noteCycle()
 	idx, gen := h.hostRoots.allocSlot(val)
 	cell := &RootCell{slot: idx, gen: gen}
 	h.hostRoots.slots[idx].weakCell = weak.Make(cell)
@@ -406,11 +415,14 @@ func (h *Heap) DroppedAtRest() uint64 {
 // that (gopace's Found).
 func (h *Heap) noteAlive() {
 	t := &h.hostRoots
-	was, unknown := t.alive, uint64(0)
+	was, unknown, onGo := t.alive, uint64(0), uint64(0) // and what of that is on Go's heap
 	t.alive = h.inUse()
 	switch {
 	case t.looks:
-		unknown = min(h.largeSince(t.lookAt), t.alive)
+		onGo = min(t.young.payloads, h.externs.goBytes)
+		if unknown = min(t.young.own+onGo, t.alive); t.mixed {
+			unknown, onGo = t.alive-min(t.own, t.alive), 0
+		}
 		t.own, t.looks = t.alive-unknown, false
 	case t.given == t.givenThen:
 		// All it has grown by the script keeps.
@@ -425,23 +437,30 @@ func (h *Heap) noteAlive() {
 	if !goMemory {
 		// What lies on Go's heap its collector counts itself.
 		alive := h.occupiedLineBytes + h.largeObjectBytes
-		h.goPace.Found(alive, alive-min(unknown, alive), t.given)
+		h.goPace.Found(alive, alive-min(unknown-min(onGo, unknown), alive), t.given)
 	}
 }
 
-// noteCycle notes, before a large object is allocated, whether a cycle of Go's that was
-// asked for has begun since the last: what is allocated from here on that cycle says
-// nothing of.
+// noteCycle notes, before the host is given a value, whether a cycle of Go's that was
+// asked for has begun since the last: of what is given from here on that cycle says
+// nothing.
 func (h *Heap) noteCycle() {
 	t := &h.hostRoots
 	if n := gopace.Begun(); n != t.cycles {
-		t.cycles, t.cycleAt, t.cycleWas = n, h.totalAllocated, t.cycleAt
+		t.cycles, t.cycleAt, t.cycleWas = n, t.made, t.cycleAt
 	}
+}
+
+// CycleSeen is that a cycle of Go's has run which began after the last call. Where nobody
+// asked for it, when it began is not known.
+func (h *Heap) CycleSeen() {
+	t := &h.hostRoots
+	t.seen, t.seenWas = uint32(t.made), t.seen
 }
 
 // noteLook is that a cycle of Go's has told of what the host dropped, and that the next
 // major collection, or the mark in steps that is open, is to say what of the rest is
-// kept: of what was allocated since that cycle began it says nothing (noteAlive).
+// kept: of what was given since that cycle began it says nothing (noteAlive).
 //
 // A mark that is open has the host go on until it ends, and more cycles begin and end
 // meanwhile. What the mark reached before one told of it stays alive, dead as it is: the
@@ -451,30 +470,30 @@ func (h *Heap) noteLook() {
 	t := &h.hostRoots
 	h.noteCycle()
 	at := &t.cycleAt
-	if gopace.Begun() != gopace.Ended() && t.cycleWas != math.MaxUint64 {
+	if gopace.Begun() != gopace.Ended() && (t.cycleWas != math.MaxUint64 || gopace.Marking()) {
 		at = &t.cycleWas // the last is still under way, and was not the one that told
 	}
-	if !t.looks {
-		t.looks, t.lookAt = true, *at
+	if t.known = t.seenWas; *at != math.MaxUint64 {
+		t.known = uint32(*at)
 	}
 	*at = math.MaxUint64
-	if h.steps.on && t.freed != h.steps.freed {
-		t.lookAt = 0
-	}
+	t.looks, t.mixed = true, h.steps.on && t.freedOld != h.steps.freedOld
 }
 
-// largeSince is how much of the large objects a major collection found alive were
-// allocated once the heap had allocated at.
-func (h *Heap) largeSince(at uint64) (n uint64) {
-	if at == math.MaxUint64 {
-		return 0
-	}
-	for _, e := range h.oldLOS {
-		if e.at >= at {
-			n += e.allocSz
+// isYoung reports whether Go's collector has yet to tell of the slot's value whether the
+// host has dropped it. A value kept while 2 billion more are given counts as such again.
+func (t *hostRootTable) isYoung(s *hostRootSlot) bool { return int32(s.no-t.known) >= 0 }
+
+// markYoung marks what the host's youngest values reach, once all else that is alive is
+// marked: v's lists are empty. That is what a script does not keep, nor the host for all
+// that is known.
+func (h *Heap) markYoung(v *Visitor) {
+	t := &h.hostRoots
+	for i := 1; i < len(t.slots); i++ {
+		if s := &t.slots[i]; s.inUse && t.isYoung(s) {
+			v.VisitValue(s.val)
 		}
 	}
-	return n
 }
 
 // droppedFreed reports whether what the host was found to have dropped may have been
@@ -663,11 +682,7 @@ func (h *Heap) collectDropped() bool {
 		h.steps.cycled = open
 		return !open
 	}
-	onGo := h.onGo()
 	h.CollectMajor()
-	if now := h.onGo(); now < onGo {
-		gopace.Dropped(onGo - now)
-	}
 	return true
 }
 
@@ -812,6 +827,21 @@ func (h *Heap) maybeScheduleBackgroundGoGC() {
 	}
 	if h.allocSinceGoGC >= 16<<20 && h.hostRoots.madeSinceGoGC >= 4096 {
 		h.triggerBackgroundGoGC()
+	}
+}
+
+// markHostRoots visits the host's values for a major collection, but for the youngest
+// while they are to wait (markYoung).
+func (h *Heap) markHostRoots(v *Visitor) {
+	if !h.youngWait {
+		h.traceHostRoots(v)
+		return
+	}
+	t := &h.hostRoots
+	for i := 1; i < len(t.slots); i++ {
+		if s := &t.slots[i]; s.inUse && !t.isYoung(s) {
+			v.VisitValue(s.val)
+		}
 	}
 }
 

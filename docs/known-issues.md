@@ -547,8 +547,9 @@ Paths are relative to this repository; `go-intl:` paths are in
   - Shapes are taken back by a sweep of the tree (`sweepShapes`), which counts
     what lives and needs a collection to have run since the last. Until one
     has, the tree grows on, its count bounded only by `maxShapes`, 4,194,304
-    shapes, a guard against a runaway; no object is given a layout of its
-    own for the tree's count short of it. New code's literals that name their
+    shapes, a guard against a runaway, and only a tree past half of that asks
+    for a major collection itself (`TestLayoutsAskForNoMark`); no object is
+    given a layout of its own for the tree's count short of it. New code's literals that name their
     keys, and `{}`, make none. The tree learns of a collection from a cleanup the collector
     runs (`runtime.AddCleanup`); it had asked a weak pointer, and Go's
     `weak.Pointer.Value` keeps what it gives alive through a cycle it is

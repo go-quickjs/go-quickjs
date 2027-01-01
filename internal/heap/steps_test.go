@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // stepsHeap is a heap that marks in steps, small as it is, and looks at each,
@@ -519,6 +522,61 @@ func TestStepsEndWhereMemoryIsShort(t *testing.T) {
 	}
 }
 
+// A mark that is waited for on Go's account goes on by steps for all that Go's heap had
+// as it was opened, though the cycle before had not found it: a cycle under way at the
+// opening ends right after, and tells of it for the first time. What has come since has
+// the rest done at once.
+func TestStepsGoOnWhereGoHeapHadGrownBefore(t *testing.T) {
+	// Serial: forces Go's collections.
+	const mb = 1 << 20
+	// So much is alive that the next cycle, of Go's own accord, is not due for what
+	// each case makes before the opening.
+	base := make([]byte, 128*mb)
+	for _, tc := range []struct {
+		name                string
+		before, dead, since int  // MB of Go's: alive at the opening, let go of right after it, made after that
+		found               bool // before by a cycle that ended before the opening
+		want                bool
+	}{
+		{"nothing", 0, 0, 0, false, false},
+		{"found before", 72, 0, 0, true, false},
+		{"not found before", 72, 0, 0, false, false},
+		{"let go of", 0, 128, 0, true, false},
+		{"grown since", 0, 0, 100, false, true},
+		{"grown since, not found before", 72, 0, 128, false, true},
+		{"grown since, by less than was let go of", 0, 128, 100, true, true},
+	} {
+		h, _ := stepsHeapWith(t, StepMode{}, Checks{})
+		h.minorOnly()
+		runtime.GC()
+		cycles, _, _ := gopace.Now()
+		before, dead := make([]byte, tc.before*mb), make([]byte, tc.dead*mb)
+		if tc.found {
+			runtime.GC()
+		} else if now, _, _ := gopace.Now(); now != cycles {
+			t.Fatalf("%s: a cycle of Go's has found what was made: a test of nothing", tc.name)
+		}
+		h.openMark()
+		h.steps.forGo = true
+		runtime.KeepAlive(dead)
+		dead = nil
+		runtime.GC()
+		if h.steps.goGrew() {
+			t.Errorf("%s: Go's heap is said to have grown since the opening by what was there", tc.name)
+		}
+		since := make([]byte, tc.since*mb)
+		runtime.GC()
+		h.steps.began = h.stepNow()
+		h.afterMinor()
+		if s := h.Steps(); (s.Hurried == 1) != tc.want {
+			t.Errorf("%s: %d marks had their rest done at once, want that %v", tc.name, s.Hurried, tc.want)
+		}
+		runtime.KeepAlive(before)
+		runtime.KeepAlive(since)
+	}
+	runtime.KeepAlive(base)
+}
+
 // RequestMark ends the mark that is open and makes no second one, opens one
 // where none is and the heap is worth it, and is a collection at a stroke in a
 // heap that does not mark in steps.
@@ -638,8 +696,8 @@ func TestStepsOpenedForQuietOnce(t *testing.T) {
 		t.Fatal("a mark is open already")
 	}
 	h.cfg.MajorMinBytes = 1
-	if h.inUse() < h.nextMajor() {
-		t.Fatalf("no major collection is due at %d, but at %d", h.inUse(), h.nextMajor())
+	if !h.grownDue(0) {
+		t.Fatalf("no major collection is due at %d", h.inUse())
 	}
 	before := h.steps.stats
 	if !h.openedFor(true) {

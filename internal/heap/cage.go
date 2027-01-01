@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
+	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
 
 const (
@@ -147,14 +148,18 @@ type mappingEntry struct {
 	raw   []byte // exact slice passed to osRelease
 	view  []byte // aligned usable view within raw (may equal raw)
 	isLOS bool
+	back  int // how much of raw has gone back to the system, as release takes it in parts
 }
 
 // mappingSet is the standalone descriptor attached to mappingOwner's cleanup.
 // It holds no reference to *Heap or *Runtime so cleanup can run if a
 // runtime is abandoned without Close().
 type mappingSet struct {
+	// releasing is held for a call of release, before mu.
+	releasing sync.Mutex
+
 	mu       sync.Mutex
-	released bool
+	released bool // or about to be: release was called
 	counted  bool
 	hooks    *ReserveHooks
 	entries  []mappingEntry
@@ -164,11 +169,20 @@ type mappingSet struct {
 	fenced   atomic.Int64 // what of fencesAll is in them
 }
 
-// setPace says which heap ends as the mappings are released.
-func (s *mappingSet) setPace(p *gopace.Heap) {
+// setPace says which heap ends as the mappings of o are released, and tells it how it is
+// known that its runtime was dropped, which has them released before o's cleanup may run.
+func (o *mappingOwner) setPace(p *gopace.Heap) {
+	s := o.set
 	s.mu.Lock()
 	s.pace = p
 	s.mu.Unlock()
+	at := weak.Make(o)
+	p.EndsWith(func() bool { return at.Value() == nil }, func() bool {
+		if p.Held() <= releasePart {
+			return s.release(math.MaxInt) // in no parts, of all the addresses reserved
+		}
+		return s.release(releasePart)
+	})
 }
 
 // gaveBack tells the pace of n bytes that went back to the system without the
@@ -226,36 +240,65 @@ func (s *mappingSet) count(alive bool) {
 	}
 }
 
-// releaseAll releases every mapping in s exactly once (idempotent).
+// releaseAll releases every mapping in s that has not been (idempotent).
 func (s *mappingSet) releaseAll() {
-	s.mu.Lock()
-	if s.released {
-		s.mu.Unlock()
-		return
+	for s.release(math.MaxInt) {
 	}
-	s.released = true
-	entries := s.entries
-	s.entries = nil
-	counted := s.counted
-	s.counted = false
+}
+
+// releasePart is what a script stands still for, on one CPU, as a runtime goes that was
+// dropped (gopace's EndsWith): the system takes under a millisecond for so many pages.
+const releasePart = 16 << 20
+
+// release releases a mapping in s, or gives most bytes of it back to the system where it
+// has more, and reports whether there is more to release. The first call has s count for
+// nothing any more. Two goroutines may come to the same set: who has come for all of it
+// waits until the other has done its part, and who takes parts leaves it to one that is
+// at all of it.
+func (s *mappingSet) release(most int) (more bool) {
+	if most == math.MaxInt {
+		s.releasing.Lock()
+	} else if !s.releasing.TryLock() {
+		return false
+	}
+	defer s.releasing.Unlock()
+	s.mu.Lock()
+	first, counted := !s.released, s.counted
+	s.released, s.counted = true, false
+	var e mappingEntry
+	part := false
+	if len(s.entries) != 0 {
+		e = s.entries[0]
+		if part = len(e.raw)-e.back > most; part {
+			s.entries[0].back += most
+		} else {
+			s.entries = s.entries[1:]
+		}
+	}
+	more = len(s.entries) != 0
 	hooks := s.hooks
 	pace := s.pace
 	s.mu.Unlock()
 
-	if pace != nil {
-		pace.Close()
+	if first {
+		if pace != nil {
+			pace.Close()
+		}
+		warmAll.Add(-s.warm.Swap(0))
+		fencesAll.Add(-s.fenced.Swap(0))
+		if s.rests.Swap(false) {
+			resting.Add(-1)
+		}
+		if counted {
+			liveRuntimes.Add(-1)
+		}
 	}
-	warmAll.Add(-s.warm.Swap(0))
-	fencesAll.Add(-s.fenced.Swap(0))
-	if s.rests.Swap(false) {
-		resting.Add(-1)
-	}
-	if counted {
-		liveRuntimes.Add(-1)
-	}
-	for _, e := range entries {
+	if part {
+		_ = hooks.decommit(e.raw[e.back : e.back+most])
+	} else if len(e.raw) != 0 {
 		_ = hooks.release(e.raw)
 	}
+	return more
 }
 
 // mappingOwner is the Go-heap object kept live via runtime.KeepAlive across

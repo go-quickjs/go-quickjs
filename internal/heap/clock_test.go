@@ -236,11 +236,12 @@ func TestOutrunMarksSettle(t *testing.T) {
 	defer h.Close()
 	const live = 40 << 20
 	for _, first := range []uint64{live, 10 * live} {
-		h.lastMajorInUse, h.keptOf = first, 1
+		h.lastMajorInUse, h.keptOf, h.lastMajorLiveBytes = first, 1, live
 		var was uint64
 		for range 60 {
 			last := h.lastInUse()
-			from := h.nextMajor()
+			h.lastMajorOwn = last
+			from := h.ownDue(0)
 			was = from + from/2
 			now := live + was - from // what came during the mark is dead, and kept
 			behind := (&stepMark{from: from}).diedBehind(was, last, now)
@@ -281,8 +282,8 @@ func TestNoteLeft(t *testing.T) {
 		if (panicked != nil) != poison {
 			t.Errorf("poison %v: one byte more thought dead than there is: panic %v", poison, panicked)
 		}
-		if h.lastMajorInUse != 0 || h.nextMajor() > 4*in+h.cfg.MajorMinBytes {
-			t.Errorf("poison %v: then %d are left, and the next is due at %d", poison, h.lastMajorInUse, h.nextMajor())
+		if h.lastMajorInUse != 0 || h.lastMajorOwn != 0 || h.lastMajorOnGo != 0 || h.ownDue(0) != h.cfg.MajorMinBytes {
+			t.Errorf("poison %v: then %d are left, %d of its own and %d on Go's heap, and the next is due at %d", poison, h.lastMajorInUse, h.lastMajorOwn, h.lastMajorOnGo, h.ownDue(0))
 		}
 	}
 }

@@ -2,6 +2,7 @@ package heap
 
 import (
 	"fmt"
+	"sort"
 	"testing"
 	"time"
 )
@@ -215,14 +216,21 @@ func TestGapsLargerObjects(t *testing.T) {
 	}
 }
 
-// TestMajorGoesByWhatDied: a major collection is due when as much is dead as
-// the last left in use, as much of the growth taken to die as before that one,
-// and at three times what it left at the latest.
+// ownDue is how many bytes in the heap's own lines and large objects, with onGo on
+// Go's heap, have a major collection be due.
+func (h *Heap) ownDue(onGo uint64) uint64 {
+	return uint64(sort.Search(1<<30, func(n int) bool { return h.dueAt(uint64(n), onGo) }))
+}
+
+// TestMajorGoesByWhatDied: with nothing on Go's heap a major collection is due when as
+// much is dead as the last left in use, as much of the growth taken to die as before
+// that one, and at three times what it left at the latest.
 func TestMajorGoesByWhatDied(t *testing.T) {
 	t.Parallel()
 	const mb = 1 << 20
 	h := gapsHeap(t)
 	h.gapped = false
+	h.lastMajorLiveBytes = 20 * mb
 	for _, tc := range []struct {
 		name            string
 		last, was, left uint64
@@ -236,47 +244,48 @@ func TestMajorGoesByWhatDied(t *testing.T) {
 		{"more than it, of what was old", 20 * mb, 40 * mb, 10 * mb, 40 * mb},
 	} {
 		h.keptOf = 0
-		h.recordBytes = tc.left - (h.inUse() - h.recordBytes)
-		h.noteDied(tc.was, tc.last, h.inUse())
-		h.lastMajorInUse = 20 * mb
-		if got := h.nextMajor(); got < tc.want-1024 || got > tc.want+1024 {
+		h.noteDied(tc.was, tc.last, tc.left)
+		h.lastMajorOwn, h.lastMajorOnGo = 20*mb, 0
+		if got := h.ownDue(0); got < tc.want-1024 || got > tc.want+1024 {
 			t.Errorf("%s: due at %d bytes in use, want %d", tc.name, got, tc.want)
 		}
 	}
-	// What is on Go's heap counts as the rest does up to goGrowth, and past that has
-	// its growth from Go's collector, to half of all; with the JIT it counts however
-	// large the heap.
-	h.keptOf = 0
-	for _, tc := range []struct{ of, last, want uint64 }{
-		{0, 200 * mb, 400 * mb},
-		{50 * mb, 200 * mb, 350 * mb},
-		{100 * mb, 200 * mb, 300 * mb},
-		{190 * mb, 200 * mb, 300 * mb},
-		{200 * mb, 200 * mb, 300 * mb},
-		{150 * mb, 160 * mb, 256 * mb},
-		{100 * mb, 100 * mb, 196 * mb},
-		{60 * mb, 96 * mb, 192 * mb},
-		{20 * mb, 20 * mb, 40 * mb},
-	} {
-		h.lastMajorOfGos, h.lastMajorInUse = tc.of, tc.last
-		for _, count := range []bool{false, true} {
-			want := tc.want
-			if count {
-				want = 2 * tc.last
-			}
-			h.cfg.CountGos = count
-			if got := h.nextMajor(); got != want {
-				t.Errorf("%d of %d MB on Go's heap, counted in full %v: due at %d MB in use, want %d", tc.of/mb, tc.last/mb, count, got/mb, want/mb)
-			}
-		}
-	}
-	h.cfg.CountGos = false
-	h.lastMajorOfGos, h.lastMajorInUse = 0, 20*mb
 	h.keptOf = 0.5
 	if h.noteDied(20*mb+100, 20*mb, h.inUse()); h.keptOf != 0.5 {
 		t.Errorf("a collection after 100 bytes made changed what is expected to live, to %v", h.keptOf)
 	}
-	h.recordBytes = 0
+}
+
+// TestMajorGoesByGosHeap: what the heap has on Go's counts twice in how much it may
+// grow by before the next major collection, and once in the least it has to grow by.
+func TestMajorGoesByGosHeap(t *testing.T) {
+	t.Parallel()
+	const mb = 1 << 20
+	h := gapsHeap(t)
+	h.gapped = false
+	for _, tc := range []struct {
+		name            string
+		own, onGo, live uint64 // what the last left, and what of own was alive
+		grows           uint64 // on Go's heap, and nothing else, until it is due
+	}{
+		{"none there", 20, 0, 20, 20},
+		{"as much there", 20, 20, 20, 60},
+		{"most there", 5, 40, 5, 85},
+		{"holes for the most part", 100, 0, 10, 20},
+		{"little of either", 1, 1, 1, 4},
+		{"a new heap", 0, 0, 0, 4},
+	} {
+		h.keptOf = 1
+		h.lastMajorOwn, h.lastMajorOnGo, h.lastMajorLiveBytes = tc.own*mb, tc.onGo*mb, tc.live*mb
+		got := sort.Search(1<<30, func(n int) bool { return h.dueAt(tc.own*mb, tc.onGo*mb+uint64(n)) })
+		if uint64(got) != tc.grows*mb {
+			t.Errorf("%s: due after a growth of %d bytes, want %d MB", tc.name, got, tc.grows)
+		}
+		// Less than was left, of either, is no growth, and what grows beside it counts alone.
+		if h.dueAt(0, 0) || h.dueAt(0, tc.onGo*mb+uint64(got)-1) || !h.dueAt(0, tc.onGo*mb+uint64(got)) {
+			t.Errorf("%s: that the heap's own memory has shrunk changes when it is due", tc.name)
+		}
+	}
 }
 
 // TestMajorNearTheLimit pins when a major collection is due in a process near
@@ -286,11 +295,11 @@ func TestMajorNearTheLimit(t *testing.T) {
 	t.Parallel()
 	const mb = 1 << 20
 	h := gapsHeap(t)
-	if got := h.nextMajor(); got != 4*mb {
+	h.gapped, h.lastMajorOwn, h.lastMajorOnGo, h.lastMajorLiveBytes, h.keptOf = false, 0, 0, 0, 0
+	if got := h.ownDue(0); got != 4*mb {
 		t.Errorf("a new heap's first is due at %d MB in use, want 4", got/mb)
 	}
 	h.cfg.MinorTrigger = 4 * mb
-	h.gapped = false
 	for _, tc := range []struct {
 		name  string
 		near  bool
@@ -303,9 +312,9 @@ func TestMajorNearTheLimit(t *testing.T) {
 		{"a small heap", true, 6 * mb, time.Hour, 10 * mb},
 		{"near it, the last just over", true, 100 * mb, 0, 200 * mb},
 	} {
-		h.nearLimit, h.lastMajorInUse = tc.near, tc.inUse
+		h.nearLimit, h.lastMajorOwn, h.lastMajorLiveBytes = tc.near, tc.inUse, tc.inUse
 		h.majorTook, h.majorEnd = time.Minute, time.Now().Add(-tc.ago)
-		if got := h.nextMajor(); got != tc.want {
+		if got := h.ownDue(0); got != tc.want {
 			t.Errorf("%s: due at %d MB in use, want %d", tc.name, got/mb, tc.want/mb)
 		}
 	}

@@ -26,9 +26,6 @@ type Config struct {
 	// Steps has major collections mark in steps between the minor ones
 	// (stepMark).
 	Steps StepMode
-	// CountGos has what the heap keeps on Go's, records and payloads, count in full in
-	// how much it may grow by between two major collections (goGrowth says why).
-	CountGos bool
 	// Ahead is how large heaps are marked (drainSome).
 	Ahead AheadMode
 	// Records and Externs are how many records of each table and external
@@ -42,10 +39,9 @@ type Config struct {
 	Hooks *ReserveHooks
 	// GoGC overrides runtime.GC() for deterministic dropped-host-value tests.
 	GoGC func()
-	// GoSoon stands for Go's pace in a test of what comes before its cycles
-	// (goCycleNear): what the last one found alive, and whether the next is
-	// near.
-	GoSoon func() (live uint64, soon bool)
+	// GoDropped stands for Go's pace in a test of what it is told has died on
+	// Go's heap (tellFreed).
+	GoDropped func(n uint64)
 }
 
 // MemoryStats reports disjoint memory categories.
@@ -59,7 +55,6 @@ type MemoryStats struct {
 	GoExternalBytes       uint64
 	RecordBytes           uint64 // Go's bytes that records keep (RecordGrew)
 	RecordSideBytes       uint64 // and those they keep besides (RecordKept)
-	MajorsForGo           uint64 // the major collections made for a cycle of Go's (goCycleNear)
 	CollectorListBytes    uint64 // Go's bytes that are the collector's own lists and maps
 	CollectorMetaBytes    uint64 // those, and the table of the payloads
 	MinorGCs              uint64
@@ -80,7 +75,6 @@ type losEntry struct {
 	raw      []byte // full OS mapping on 32-bit
 	allocSz  uint64 // object's allocSize
 	spanSize uint64 // OS page-aligned span size
-	at       uint64 // what the heap had allocated before it
 }
 
 // Heap is one runtime's StickyImmix engine heap and collector.
@@ -138,29 +132,30 @@ type Heap struct {
 	ephemerons     []Ref
 
 	// Value stacks, HandleScope stacks, and HostRoots.
-	stacks           []*ValueStack
-	handleVals       []Value
-	handleValHigh    int
-	handlesSeen      int // how many of handleVals the last collection visited
-	handleAtoms      []uint32
-	handleAtomHigh   int
-	hostRoots        hostRootTable
-	hostRootGoGCs    atomic.Uint64
-	bgGoGCDone       atomic.Bool
-	allocSinceGoGC   uint64
-	goPace           *gopace.Heap
-	nearLimit        bool    // the process's memory is near the limit the host set for Go's
-	externAllocated  uint64  // payloads' and records' bytes, ever (externGrew)
-	recordBytes      uint64  // Go's bytes that records keep (RecordGrew)
-	recordSide       uint64  // Go's bytes that records keep besides (RecordKept)
-	lastMajorRecords uint64  // recordBytes after the last major collection
-	lastMajorOnGo    uint64  // onGo's then
-	lastMajorOfGos   uint64  // what of lastMajorInUse is on Go's heap
-	lookedOnGo       uint64  // onGo's when it last asked for a look at Go's figures, or the least since
-	keptOf           float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
-	goLive           uint64  // what the last of Go's cycles AfterGoCycle was told of found live
-	goLiveLow        uint64  // the least one has since the last major collection, 0 before the first
-	exhausted        bool    // an allocation found no memory (spaceSpent)
+	stacks          []*ValueStack
+	handleVals      []Value
+	handleValHigh   int
+	handlesSeen     int // how many of handleVals the last collection visited
+	handleAtoms     []uint32
+	handleAtomHigh  int
+	hostRoots       hostRootTable
+	hostRootGoGCs   atomic.Uint64
+	bgGoGCDone      atomic.Bool
+	allocSinceGoGC  uint64
+	goPace          *gopace.Heap
+	nearLimit       bool    // the process's memory is near the limit the host set for Go's
+	externAllocated uint64  // payloads' and records' bytes, ever (externGrew)
+	recordBytes     uint64  // Go's bytes that records keep (RecordGrew)
+	recordSide      uint64  // Go's bytes that records keep besides (RecordKept)
+	lastMajorOwn    uint64  // ownBytes after the last major collection (noteLeft)
+	lastMajorOnGo   uint64  // onGo's then
+	lookedOnGo      uint64  // onGo's when it last asked for a look at Go's figures, or the least since
+	keptOf          float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
+	goRest          uint64  // what the last of Go's cycles AfterGoCycle was told of found live that onGo does not count
+	goRestLow       uint64  // the least one has since the last major collection, 0 before the first
+	countedBefore   uint64  // onGo as major collections began since AfterGoCycle was last told of a cycle, the most, 0 where none has
+	youngWait       bool    // the mark is to come to the host's youngest values last (markYoung)
+	exhausted       bool    // an allocation found no memory (spaceSpent)
 
 	// Record tables (shapes, templates, realms, modules, compiled code).
 	records           [numRecordTables]recordTableState
@@ -331,7 +326,7 @@ func New(cfg Config) (*Heap, error) {
 		goPace:       gopace.NewHeap(),
 		remSet:       make([]Ref, 0, 1024),
 	}
-	c.owner.set.setPace(h.goPace)
+	c.owner.setPace(h.goPace)
 	if cfg.Fences || fencesDefault {
 		c.startFences(h)
 	}
@@ -959,7 +954,6 @@ func (h *Heap) makeBlock(ch *cageChunk) *blockMeta {
 
 func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.askIfDue(size)
-	h.noteCycle()
 	ref, mem, raw, err := h.cage.allocLOSSpan(size, zero)
 	if err != nil && (h.cage.finishAside() || h.cage.unfence(0)) {
 		ref, mem, raw, err = h.cage.allocLOSSpan(size, zero)
@@ -984,7 +978,6 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 		raw:      raw,
 		allocSz:  size,
 		spanSize: uint64(len(mem)),
-		at:       h.totalAllocated,
 	}
 	h.youngLOS = append(h.youngLOS, entry)
 	// LOS increments LargeObjectBytes (and allocSinceMinor for trigger),
@@ -2665,7 +2658,6 @@ func (h *Heap) ResetStats() {
 	h.reconcileConsumed()
 	h.stats.MinorGCs = 0
 	h.stats.MajorGCs = 0
-	h.stats.MajorsForGo = 0
 	h.stats.MinorSurvivorBytes = 0
 	h.stats.CardsScanned = 0
 }

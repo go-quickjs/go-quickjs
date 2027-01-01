@@ -160,7 +160,7 @@ func (h *Heap) OfGos() uint64 {
 	if s := &h.spans; h.lists() {
 		n = uint64(cap(s.objs))*uint64(unsafe.Sizeof(objSpan{})) + uint64(cap(s.fresh))*16 + s.starts.bytes() + s.look.bytes()
 	}
-	n += h.verified.refs.bytes()
+	n += h.verified.refs.bytes() + h.named.bytes()
 	if !goMemory {
 		return n
 	}
