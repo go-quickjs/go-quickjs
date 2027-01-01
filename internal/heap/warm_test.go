@@ -36,6 +36,7 @@ func warmed(t *testing.T, hooks *ReserveHooks) *Heap {
 // without the heap's doing, and the heap counts it as free from then on.
 func TestIdleWarmMemoryGoesBack(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "it keeps no memory for its next use")
 	// With hooks no cycle of Go's has it looked at: the test alone does.
 	h := warmed(t, &ReserveHooks{})
 	h.tellHeld()
@@ -88,6 +89,7 @@ func TestIdleWarmMemoryGoesBack(t *testing.T) {
 // taken, and one that has keeps it.
 func TestWarmMemoryOfManyHeaps(t *testing.T) {
 	// Serial: the bound is the process's, and other heaps' memory counts.
+	unfenced(t, "it keeps no memory for its next use")
 	used := warmed(t, nil)
 	var idle []*Heap
 	for range 8 {
@@ -123,6 +125,7 @@ func TestWarmMemoryOfManyHeaps(t *testing.T) {
 // looked at, and the look after it comes with the next cycle.
 func TestWarmMemoryIsLookedAt(t *testing.T) {
 	// Serial: it forces collections of Go's.
+	unfenced(t, "it keeps no memory for its next use")
 	h := warmed(t, nil)
 	seen := func() time.Time {
 		h.cage.warm.mu.Lock()
@@ -150,6 +153,7 @@ func TestWarmMemoryIsLookedAt(t *testing.T) {
 // while the heap is closed.
 func TestWarmMemoryGivenBackInUse(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "it keeps no memory for its next use")
 	h := warmed(t, nil)
 	c := h.cage
 	stop, done := make(chan struct{}), make(chan struct{})

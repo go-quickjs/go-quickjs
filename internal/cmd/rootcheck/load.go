@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -38,6 +37,9 @@ type pkgInfo struct {
 	heapAt, movedAt, stackAt map[string]bool
 	// notes is each line's reason for an exception (// gcroot: reason).
 	notes map[string]string
+	// said is what the compiler's -m says of each package of the module that was
+	// built, those read and all they import.
+	said map[string][]string
 }
 
 func (p *pkgInfo) at(pos token.Pos) string {
@@ -115,58 +117,67 @@ func load(dir, tags string) (*pkgInfo, error) { return loadAll(dir, tags) }
 // outside, which use it, and of all that lie between, as one: a type or a
 // function of dir's is the same in each.
 func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
-	run := func(dir string, args ...string) (string, error) {
+	run := func(dir string, args ...string) (string, string, error) {
 		cmd := exec.Command("go", args...)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
+		var out, errs strings.Builder
+		cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errs
+		err := cmd.Run()
 		if err != nil {
-			err = fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+			err = fmt.Errorf("go %s: %v\n%s%s", strings.Join(args, " "), err, &out, &errs)
 		}
-		return string(out), err
+		return out.String(), errs.String(), err
 	}
-	if len(outside) != 0 {
-		for i, d := range append([]string{dir}, outside...) {
-			d, err := filepath.Abs(d)
-			if err != nil {
-				return nil, err
-			}
-			if i == 0 {
-				dir = d
-			} else {
-				outside[i-1] = d
-			}
+	dirs := append([]string{dir}, outside...)
+	for i, d := range dirs {
+		d, err := filepath.Abs(d)
+		if err != nil {
+			return nil, err
 		}
+		dirs[i] = d
 	}
-	p := &pkgInfo{dir: filepath.Clean(dir), fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
-		stackAt: map[string]bool{}, notes: map[string]string{}, pkgs: map[*types.Package]bool{}}
+	p := &pkgInfo{dir: dirs[0], fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
+		stackAt: map[string]bool{}, notes: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
 	p.info = &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
 		Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
 	}
-	// The packages, each after what it imports, and those that use dir's.
-	self, err := run(dir, "list", "-tags="+tags, "-f", "{{.ImportPath}}", ".")
+	// The packages, each after what it imports, and those that use dir's. The one
+	// build that makes the export data says what -m does as well, so that nothing is
+	// compiled once with it and once without; the flag being the same whatever is
+	// read, Go's build cache has the answer for the next. The cache has it as it was
+	// printed, the files' names relative to where go ran first: so it runs in the
+	// module's root always, with the flag as nobody else spells it.
+	self, _, err := run(p.dir, "list", "-tags="+tags, "-f", "{{.ImportPath}}|{{.Module.Path}}|{{.Module.Dir}}", ".")
 	if err != nil {
 		return nil, err
 	}
-	self = strings.TrimSpace(self)
-	exports, uses, dirs := map[string]string{}, map[string]string{self: p.dir}, []string{self}
-	for _, d := range append([]string{dir}, outside...) {
-		out, err := run(d, "list", "-tags="+tags, "-export", "-deps", "-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}", ".")
-		if err != nil {
-			return nil, err
+	of := strings.SplitN(strings.TrimSpace(self), "|", 3)
+	self, module, root := of[0], of[1], of[2]
+	exports, uses, paths := map[string]string{}, map[string]string{self: p.dir}, []string{self}
+	out, said, err := run(root, append([]string{"list", "-tags=" + tags, "-export", "-deps", "-gcflags=" + module + "/...=-m=1",
+		"-f", "{{.ImportPath}}|{{.Export}}|{{.Dir}}|{{join .Imports \" \"}}"}, dirs...)...)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.SplitN(strings.TrimSpace(l), "|", 4)
+		if len(f) < 4 {
+			continue
 		}
-		for _, l := range strings.Split(out, "\n") {
-			f := strings.SplitN(strings.TrimSpace(l), "|", 4)
-			if len(f) < 4 {
-				continue
+		exports[f[0]] = f[1]
+		for _, i := range strings.Fields(f[3]) {
+			if uses[i] != "" && uses[f[0]] == "" && f[0] != self {
+				uses[f[0]], paths = f[2], append(paths, f[0])
 			}
-			exports[f[0]] = f[1]
-			for _, i := range strings.Fields(f[3]) {
-				if uses[i] != "" && uses[f[0]] == "" && f[0] != self {
-					uses[f[0]], dirs = f[2], append(dirs, f[0])
-				}
-			}
+		}
+	}
+	path := ""
+	for _, l := range strings.Split(said, "\n") {
+		if of, ok := strings.CutPrefix(l, "# "); ok {
+			path = strings.TrimSpace(of)
+		} else if l != "" {
+			p.said[path] = append(p.said[path], l)
 		}
 	}
 	from := &sources{read: map[string]*types.Package{}, exported: importer.ForCompiler(p.fset, "gc", func(path string) (io.ReadCloser, error) {
@@ -175,28 +186,21 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 		}
 		return nil, os.ErrNotExist
 	})}
-	for _, path := range dirs {
+	for _, path := range paths {
 		dir := uses[path]
-		esc, err := run(dir, "build", "-o", os.DevNull, "-tags="+tags, "-gcflags=-m", ".")
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(esc) == "" {
-			// It says something of every function. Silence would read as a
-			// package that has nothing in Go's heap.
-			return nil, fmt.Errorf("go build -gcflags=-m in %s says nothing", dir)
-		}
-		for sc := bufio.NewScanner(strings.NewReader(esc)); sc.Scan(); {
-			m := escapes.FindStringSubmatch(sc.Text())
+		own := 0
+		for _, l := range p.said[path] {
+			file, _, ok := strings.Cut(l, ".go:")
+			if file += ".go"; !filepath.IsAbs(file) {
+				file = filepath.Join(root, file)
+			}
+			if !ok || filepath.Dir(file) != dir {
+				continue // another package's, inlined
+			}
+			own++
+			m := escapes.FindStringSubmatch(l)
 			if m == nil {
 				continue
-			}
-			file := filepath.Join(dir, m[1])
-			if filepath.IsAbs(m[1]) {
-				file = m[1]
-			}
-			if filepath.Dir(file) != filepath.Clean(dir) {
-				continue // another package's, inlined
 			}
 			at := p.file(file) + ":" + m[2]
 			switch {
@@ -207,6 +211,11 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 				p.movedAt[at+" "+m[3]] = true
 			}
 			p.heapAt[at] = true
+		}
+		if own == 0 {
+			// It says something of every function. Silence would read as a
+			// package that has nothing in Go's heap.
+			return nil, fmt.Errorf("the compiler's -m of %s says nothing of its files", path)
 		}
 		ctx := build.Default
 		if tags != "" {

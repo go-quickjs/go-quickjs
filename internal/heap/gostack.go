@@ -590,6 +590,7 @@ func (h *Heap) scanReady(major bool) {
 			copy(s.blocks[c.blockOf(placeOf(c.refOf(ch.base))):], committedChunk[:])
 		}
 	}
+	c.fences.unseen(s.blocks, c)
 	for i, f := range h.spans.fresh {
 		b, next := c.blockOf(placeOf(c.refOf(f[0]))), int32(-1)
 		if s.blocks[b]&scanFresh != 0 {

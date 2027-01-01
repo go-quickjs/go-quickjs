@@ -31,3 +31,6 @@ func osDiscard(mem []byte) error {
 		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_FIXED)
 	return err
 }
+
+// osFence is osDecommit, which leaves mem unreadable.
+func osFence(mem []byte) error { return osDecommit(mem) }

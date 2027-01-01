@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -55,6 +56,15 @@ type barrierRules struct {
 	// what is written into that needs no barrier until another is, so that
 	// who makes another current tells of both.
 	current string
+	// tellers are the functions that tell of a holder, by their receivers' names
+	// too, and things types a name of which is told of, of any package: the rule
+	// of what the JIT keeps has these (names.go).
+	tellers, things map[string]bool
+	// lists are the functions that list a holder until who called them says it is
+	// written, so that all their caller writes after them is told of; keeps those
+	// whose result is a part of their first argument, for functions of package
+	// slices too; and certain the conditions that say there is something to tell of.
+	lists, keeps, certain map[string]bool
 }
 
 type unbarred struct {
@@ -72,6 +82,9 @@ type barrierChecker struct {
 	// to VisitRecord, and their type says nothing of it.
 	numbers map[*types.Var]bool
 	memo    map[types.Type]bool
+	// without is where a call lies that is taken for none that tells, for what the
+	// rule then finds.
+	without [2]token.Pos
 }
 
 // holds reports whether a value of type t has a reference that a barrier is
@@ -97,6 +110,8 @@ func (c *barrierChecker) holds1(t types.Type) bool {
 	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
 		name := n.Obj().Name()
 		switch {
+		case c.things[name]:
+			return true
 		case strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/heap"):
 			return name == "Ref" || name == "Value" || name == "TracedRef"
 		case name == "Runtime":
@@ -191,8 +206,12 @@ func (c *barrierChecker) numbered(x *ast.CallExpr) *types.Var {
 	return v
 }
 
-// number reports whether e names a field that is a record's number.
+// number reports whether e names a field that is a record's number, or one of a
+// field's that is a list of them.
 func (c *barrierChecker) number(e ast.Expr) bool {
+	if x, ok := unparen(e).(*ast.IndexExpr); ok {
+		e = x.X
+	}
 	s, ok := unparen(e).(*ast.SelectorExpr)
 	if !ok {
 		return false
@@ -261,6 +280,9 @@ func (c *barrierChecker) none(e ast.Expr, to string) bool {
 	if tv := c.info.Types[e]; tv.Value != nil || tv.IsNil() {
 		return true
 	}
+	if to != "" && types.ExprString(unparen(e)) == to {
+		return true
+	}
 	switch x := unparen(e).(type) {
 	case *ast.Ident:
 		if c.blanks[x.Name] {
@@ -288,6 +310,12 @@ func (c *barrierChecker) none(e ast.Expr, to string) bool {
 	case *ast.UnaryExpr:
 		return x.Op == token.AND && c.none(x.X, "")
 	case *ast.CallExpr:
+		if c.info.Types[x.Fun].IsType() && len(x.Args) == 1 && types.ExprString(x.Fun) == "unsafe.Pointer" {
+			return c.none(x.Args[0], "") // what lies there, which the type does not say
+		}
+		if c.keeps[types.ExprString(x.Fun)] && len(x.Args) > 0 && c.none(x.Args[0], to) {
+			return true
+		}
 		if id, ok := unparen(x.Fun).(*ast.Ident); ok {
 			switch id.Name {
 			case "make", "new":
@@ -324,8 +352,25 @@ func (c *barrierChecker) inCollection(f *fn) bool {
 }
 
 func (c *barrierChecker) isBarrier(x *ast.CallExpr) bool {
+	if c.leftOut(x) {
+		return false
+	}
 	o, ok := c.object(x.Fun).(*types.Func)
-	return ok && c.barriers[o.Name()]
+	return ok && c.barriers[o.Name()] || c.among(x, c.tellers)
+}
+
+func (c *barrierChecker) leftOut(x *ast.CallExpr) bool {
+	return c.without[0] <= x.Pos() && x.Pos() < c.without[1]
+}
+
+// among reports whether x calls a function of the package that names has.
+func (c *barrierChecker) among(x *ast.CallExpr, names map[string]bool) bool {
+	o, ok := c.object(x.Fun).(*types.Func)
+	if !ok {
+		return false
+	}
+	f := c.byObj[o.Origin()]
+	return f != nil && names[f.name]
 }
 
 // isRoot reports whether o is one of the roots, or a local variable that
@@ -414,6 +459,8 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		what               = map[token.Pos]string{}
 		asks               []asked
 		returns            []token.Pos
+		leaves             [][2]token.Pos // the statements that return, whose calls nothing follows
+		listed             []token.Pos    // where a holder is listed until it is written
 	)
 	own := func(visit func(ast.Node)) {
 		ast.Inspect(f.body(), func(n ast.Node) bool {
@@ -490,8 +537,17 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 			if x.Else != nil {
 				asks = append(asks, c.asks(x.Cond, x.Else, true)...)
 			}
+		case *ast.CaseClause:
+			if len(x.Body) != 0 {
+				cond := "no other case holds"
+				if len(x.List) != 0 {
+					cond = types.ExprString(x.List[0])
+				}
+				asks = append(asks, asked{x.Body[0].Pos(), x.End(), cond})
+			}
 		case *ast.ReturnStmt:
 			returns = append(returns, x.Pos())
+			leaves = append(leaves, [2]token.Pos{x.Pos(), x.End()})
 		case *ast.AssignStmt:
 			for i, l := range x.Lhs {
 				if s, ok := unparen(l).(*ast.SelectorExpr); ok && s.Sel.Name == c.current && typeName(c.info.Types[s.X].Type) == "Runtime" {
@@ -502,9 +558,10 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					continue
 				}
 				v, root := c.field(l, aliases)
-				if s, ok := unparen(l).(*ast.StarExpr); ok && v == nil {
-					// The whole of a payload.
-					if st, ok := c.info.Types[s].Type.Underlying().(*types.Struct); ok {
+				_, whole := unparen(l).(*ast.StarExpr)
+				if _, ok := unparen(l).(*ast.IndexExpr); (ok || whole) && v == nil {
+					// The whole of a payload, or of one in a list.
+					if st, ok := c.info.Types[l].Type.Underlying().(*types.Struct); ok {
 						for j := 0; j < st.NumFields() && v == nil; j++ {
 							if c.traced[st.Field(j)] != "" {
 								v = st.Field(j)
@@ -512,7 +569,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 						}
 					}
 				}
-				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil) {
+				if v == nil || len(x.Lhs) == len(x.Rhs) && c.none(x.Rhs[i], types.ExprString(l)) && (!c.number(l) || c.info.Types[x.Rhs[i]].Value != nil || c.info.Types[x.Rhs[i]].IsNil()) {
 					continue
 				}
 				writes = append(writes, write{l.Pos(), v, root})
@@ -540,7 +597,9 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 					writes = append(writes, write{x.End(), v, root})
 				}
 			}
-			if c.isBarrier(x) {
+			if !c.leftOut(x) && c.among(x, c.lists) {
+				listed = append(listed, x.Pos())
+			} else if c.isBarrier(x) {
 				barriers = append(barriers, x.Pos())
 			} else if s := c.byCall[x]; s != nil && s.collects() {
 				collects = append(collects, x.End())
@@ -558,7 +617,9 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 	})
 	between := func(a, b token.Pos) string {
 		for _, p := range collects {
-			if min(a, b) < p && p < max(a, b) {
+			if min(a, b) < p && p < max(a, b) && !slices.ContainsFunc(leaves, func(l [2]token.Pos) bool {
+				return l[0] < p && p <= l[1] && l[1] <= max(a, b)
+			}) {
 				return what[p]
 			}
 		}
@@ -575,7 +636,19 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 			}
 		}
 		why, cond, ok := "", "", false
+		for _, b := range listed {
+			if b > w.pos {
+				continue
+			}
+			if cond = askedOf(asks, returns, w.pos, b); cond == "" {
+				ok = true
+				break
+			}
+		}
 		for _, b := range barriers {
+			if ok {
+				break
+			}
 			if why = between(w.pos, b); why != "" {
 				continue
 			}
@@ -627,7 +700,8 @@ func (c *barrierChecker) asks(e ast.Expr, body ast.Node, not bool) []asked {
 // owner once it is attached, and a runtime closed collects no more.
 func (c *barrierChecker) sure(t string) bool {
 	return strings.HasSuffix(t, "recordID != 0") || strings.HasSuffix(t, ".heap != nil") || strings.HasSuffix(t, "heapClosed") ||
-		strings.HasSuffix(t, ".owner != 0") || strings.HasSuffix(t, ".owner != heap.RefNull") || strings.HasSuffix(t, ".IsHeapRef()")
+		strings.HasSuffix(t, ".owner != 0") || strings.HasSuffix(t, ".owner != heap.RefNull") || strings.HasSuffix(t, ".IsHeapRef()") ||
+		c.certain[t] || strings.HasPrefix(t, "!") && c.certain["!"+t[strings.LastIndex(t, ".")+1:]]
 }
 
 // askedOf is what the barrier at b asks for that the write at w before it does
@@ -707,7 +781,7 @@ func vmBarrierRules() barrierRules {
 		writers: set("Runtime.addDisposableResource", "Runtime.addDisposeCallback", "generator.keep", "generator.saveWith",
 			"Runtime.suspendGenUpvalues", "regCopyWindow", "forInAgain", "ordElems.toDict", "ordElems.maybeDense", "ordElems.copyFrom",
 			"funcData.setHomeObject", "funcData.setCtorShape", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",
-			"legacyRegExpStatics.setSubject", "passSide", "setRoot", "keyProgramSites"),
+			"legacyRegExpStatics.setSubject", "passSide", "setRoot", "keyProgramSites", "jitNoteSeen"),
 		swept:  set("propCache"),
 		inside: set("rareOf", "classPart"),
 		// A traced reference just made is one every collection visits until one

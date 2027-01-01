@@ -82,7 +82,7 @@ func (h *Heap) tenure(from Built) {
 	h.beginGoStack(false)
 	h.busy = true
 	h.worklist, h.ephemerons = h.worklist[:0], h.ephemerons[:0]
-	v := &Visitor{h: h, skipsOld: !h.poisons()}
+	v := &Visitor{h: h, skipsOld: !h.lists()}
 	liveColor := h.liveColor
 	old := func(ref Ref, hdr *Header) {
 		hdr.Flags = hdr.Flags&^(ColorMask|FlagLogged) | liveColor

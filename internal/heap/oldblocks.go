@@ -45,7 +45,7 @@ func (h *Heap) inOldBlock(ref Ref) bool {
 // table held at the last collection or was given since.
 func (h *Heap) isLiveMinor(ref Ref) bool {
 	if h.inOldBlock(ref) {
-		if h.poisons() && ref != RefNull {
+		if h.lists() && ref != RefNull {
 			h.checkOld(ref)
 		}
 		return ref != RefNull

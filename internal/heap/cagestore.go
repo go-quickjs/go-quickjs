@@ -40,7 +40,7 @@ const (
 // where it is not to be kept, with what it holds as it was.
 func (c *cage) keep() bool {
 	c.settleWarm()
-	if is64Bit == 0 || c.hooks != nil || len(c.chunks) != 1 || !c.chunks[0].committed || c.losFloor != c.stackFloor {
+	if is64Bit == 0 || c.hooks != nil || c.fences != nil || len(c.chunks) != 1 || !c.chunks[0].committed || c.losFloor != c.stackFloor {
 		return false
 	}
 	ch := c.chunks[0]

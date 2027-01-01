@@ -26,7 +26,7 @@ const (
 	// A step takes, with the minor collection before it, stepCapSmall at most
 	// where no more than stepCapFrom was in use after the last major collection,
 	// what lies on Go's heap too, and up to stepCapLarge where stepCapTo was.
-	stepCapSmall, stepCapLarge = 3 * time.Millisecond, 8 * time.Millisecond
+	stepCapSmall, stepCapLarge = 3 * time.Millisecond, 6 * time.Millisecond
 	stepCapFrom, stepCapTo     = 20 << 20, 100 << 20
 	// stepLeast is how long a step is at the least.
 	stepLeast = time.Millisecond
@@ -48,12 +48,24 @@ func newStepPace(alive, last, inUse uint64) stepPace {
 	}
 }
 
+// behind reports whether more has been allocated than was to be. The nursery, a quarter
+// as large as it is while no mark is open, is halved then. A step is as long as may be,
+// so that a mark with work left for W, by its steps' time, has
+//
+//	allow + W/(cap-minor) * (nursery/8 + the largest single allocation)
+//
+// allocated beside it at the most, where nursery is Config's MinorTrigger and minor
+// what a minor collection takes. Whatever that comes to, the heap grows by no more than
+// half of what was in use as the mark was opened, or by 32 MB, before the rest is done
+// at once (afterMinor).
+func (p *stepPace) behind(alloc uint64) bool { return alloc > p.allow }
+
 // step is how long the next step is to take. In all alloc bytes have been
 // allocated since the mark was opened; it has marked marked bytes, in spent; and
 // the minor collection just made took minor.
 func (p *stepPace) step(alloc, marked uint64, spent, minor time.Duration) time.Duration {
 	most := p.cap - minor
-	if alloc > p.allow {
+	if p.behind(alloc) {
 		// Where the minor collection takes the most of the cap, on a slow machine,
 		// the mark would else stay behind for good.
 		most = max(most, minor)

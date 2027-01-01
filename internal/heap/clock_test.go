@@ -146,6 +146,7 @@ func TestFirstStepInTheOpeningPause(t *testing.T) {
 		now := time.Hour // the process has run for long
 		c := newCostHeap(t, true, func() time.Duration { now += time.Microsecond; return now })
 		c.size(20)
+		c.minorOnly() // a mark is opened where nothing is young
 		c.steps.began = c.stepNow()
 		c.openMark()
 		now += late

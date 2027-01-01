@@ -61,6 +61,7 @@ func keptCount() int {
 // finds nothing in it, and the closed heap nothing of the next one's.
 func TestSmallCageIsKept(t *testing.T) {
 	// Serial: the process's kept cages.
+	unfenced(t, "no cage of its is kept for another")
 	if is64Bit == 0 {
 		t.Skip("cages are kept on 64 bits")
 	}
@@ -101,6 +102,7 @@ func TestSmallCageIsKept(t *testing.T) {
 // has room for, and leaves it alone: it is empty two of Go's cycles later.
 func TestKeptCagesAreBounded(t *testing.T) {
 	// Serial: the process's kept cages, and collections.
+	unfenced(t, "no cage of its is kept for another")
 	if is64Bit == 0 {
 		t.Skip("cages are kept on 64 bits")
 	}

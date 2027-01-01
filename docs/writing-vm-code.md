@@ -444,6 +444,7 @@ What no run shows the checks of the code do:
 ```sh
 go run ./internal/cmd/rootcheck -tags quickjs_jit              # Go's memory with references over a call that may collect
 go run ./internal/cmd/rootcheck -barriers -tags quickjs_jit    # writes into payloads and records without a barrier
+go run ./internal/cmd/rootcheck -names -tags quickjs_jit       # names given to what the JIT keeps with no word of it
 go run ./internal/cmd/rootcheck -views -tags quickjs_jit       # a view of a string kept past its use
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit      # writes into what a template's functions share
 go test ./internal/cmd/rootcheck                               # all of them, held to no finding
@@ -500,7 +501,13 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   something else keeps the value alive, which hides most missing barriers from
   a check of what died. With `1` the minor collection's marks are also compared
   with all that can be reached. It costs as much as the heap is large each
-  time: for long tests, a larger N, with `QJS_GC_STRESS=minor,every=M`.
+  time: for long tests, a larger N, with `QJS_GC_STRESS=minor,every=M`. With any
+  N a collection panics at a reference to where no object begins, as with
+  poison.
+- **`QJS_HEAP_POISON=0`**: has stress, and the runtimes of package vm's tests, which
+  poison by themselves, leave dead objects as they were (`Checks`' `Leaves`). With
+  `QJS_GC_STRESS=minor` that shows a word that names a dead object whose tracer
+  asks its kind first, and passes over it once it is overwritten.
 
 A regression test for a heap bug gives its runtime alone the checks
 (`Config{test: &testConfig{heapChecks: &heap.Checks{Stress: heap.StressMajor}}}`,
@@ -522,6 +529,7 @@ finds a breach of it for certain.
 | a built-in is called through `callNative` (2) | `TestBuiltinsRunInOnePlace` |
 | a barrier for a write into a payload or a record, and nothing that may collect in between (3) | `rootcheck -barriers`, for Go's code |
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |
+| what the JIT keeps is listed as it is given a name (3) | `rootcheck -names`, for Go's code; what native code gives back to a pool is in its `nativePools` |
 | a flag that has a tracer visit more is told of (3) | only a run that sets it, with `QJS_GC_VERIFY_MINOR` or marks held open |
 | a call of the host's has the runtime (1) | `TestEveryMethodBesideACollection` and `TestLibraryBesideACollection` with the race detector; every exported method is asked for |
 | a public value is kept until its reader has the runtime (1) | `TestReadsOfValuesKeepThem`, over the package's source; outside it `hostaccess.Pinned` asks, and `rootcheck -outside` finds the use of `hostaccess.Unwrap`, which does not |

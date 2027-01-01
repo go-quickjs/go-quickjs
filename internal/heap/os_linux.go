@@ -36,3 +36,11 @@ func osDecommit(mem []byte) error {
 // osDiscard returns the pages of mem, which stays accessible, to the system: what is
 // read there next is zeros.
 func osDiscard(mem []byte) error { return osDecommit(mem) }
+
+// osFence makes mem, which holds nothing, unreadable until it is committed again.
+func osFence(mem []byte) error {
+	if err := osDecommit(mem); err != nil || len(mem) == 0 {
+		return err
+	}
+	return unix.Mprotect(mem, unix.PROT_NONE)
+}

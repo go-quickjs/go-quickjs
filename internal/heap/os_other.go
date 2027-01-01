@@ -2,7 +2,10 @@
 
 package heap
 
-import "math"
+import (
+	"errors"
+	"math"
+)
 
 // Where the system's memory is not asked for page by page -- WebAssembly,
 // whose memory only grows, and the systems this package has no calls for --
@@ -40,3 +43,6 @@ func osRelease(mem []byte) error             { return nil }
 
 // osDiscard keeps mem: it is Go's.
 func osDiscard(mem []byte) error { return nil }
+
+// osFence is asked of no memory of Go's (canFence).
+func osFence(mem []byte) error { return errors.ErrUnsupported }

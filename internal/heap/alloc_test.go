@@ -313,13 +313,17 @@ func TestHeapLOSRoutingAndMarking(t *testing.T) {
 	}
 
 	// Drop losArr and collect all: its single span must be decommitted/released once.
-	beforeDecomm, beforeRel := decommits, releases
+	beforeDecomm, beforeRel, beforeFenced := decommits, releases, h.cage.fences.large()
 	roots = nil
 	h.CollectAll()
 	if h.MemoryStats().LargeObjectBytes != 0 {
 		t.Fatalf("LargeObjectBytes after dropping LOS = %d, want 0", h.MemoryStats().LargeObjectBytes)
 	}
-	if is64Bit == 1 {
+	if fencesDefault {
+		if n := h.cage.fences.large() - beforeFenced; n < 1200*ValueSize || n > 1200*ValueSize+2*osPageSize {
+			t.Fatalf("%d bytes of large objects more are fenced, want the one's", n)
+		}
+	} else if is64Bit == 1 {
 		if decommits-beforeDecomm < 1 {
 			t.Fatalf("expected LOS span decommit on 64-bit, got delta=%d", decommits-beforeDecomm)
 		}

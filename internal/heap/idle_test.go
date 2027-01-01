@@ -106,6 +106,7 @@ func TestCollectIdleWithoutSteps(t *testing.T) {
 // system refuses keeps them. What is given back is used again.
 func TestCollectIdleGivesFreeBlocks(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, neither given back nor used")
 	for _, refused := range []bool{false, true} {
 		discarded := uint64(0)
 		h, err := New(Config{Hooks: &ReserveHooks{KeepsWarm: func() bool { return false }, Discard: func(mem []byte) error {
@@ -188,6 +189,7 @@ func TestCollectIdleGivesFreeBlocks(t *testing.T) {
 // them; one that is closed leaves its place to another.
 func TestRestingHeapsKeepSome(t *testing.T) {
 	// Serial: how many keep some is the process's.
+	unfenced(t, "what it freed waits, neither given back nor used")
 	rest := func() (h *Heap, kept uint64) {
 		h, err := New(Config{})
 		if err != nil {

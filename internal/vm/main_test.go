@@ -53,6 +53,11 @@ func jitRequired(rc int) int {
 // ran (heap.Ran and testChecks'), where the environment asks for it
 // (lanetest.Report).
 func TestMain(m *testing.M) {
+	if name := os.Getenv("QJS_HEAP_FENCELOG"); name != "" {
+		if err := heap.LogFences(name); err != nil {
+			panic(err)
+		}
+	}
 	rc := jitRequired(m.Run())
 	for _, end := range testMainEnds {
 		rc = end(rc)

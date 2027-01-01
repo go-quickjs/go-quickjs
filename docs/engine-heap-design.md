@@ -276,6 +276,14 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
   last case the tables' spare room on Go's heap goes too
   (`TestCollectAllGivesBack`, `TestLargeObjectsMemoryIsUsedAgain`,
   `TestGrownObjectsMemoryIsUsedAgain`, `TestRuntimeGCAfterAPeak`).
+- The last step of a mark in steps gives nothing back, since each piece is a call
+  of the system: up to 160 of them were more than a millisecond of the longest
+  pauses. What is not to be kept stays committed, with the rest, and is allocated
+  from as that is; each minor collection after gives back 8 MB of it at most, where
+  what lay side by side is one piece ([lateback.go](../internal/heap/lateback.go),
+  `TestLastStepLeavesPagesToMinors`, `TestLatePagesAreUsedFirst`). Where memory is
+  short, or the heap is to be made small, all of it goes at once
+  (`TestLatePagesGoAtOnceWhereMemoryIsShort`).
 - What is kept of the large objects goes back also where the runtime is no
   longer called, and so collects nothing. After each cycle of Go's collector, of
   which a process that does nothing makes one every two minutes, the goroutine
@@ -1069,6 +1077,23 @@ work so does not grow with the functions compiled
 each minor and panics where a young object is in what is not listed, and the
 verifying walk of `VerifyMinor` visits all of it (`TestJITUnlistedIsFound`).
 
+**What the JIT keeps is told of where it is written.** The lists serve an open mark
+too: the last step passes by what a look ahead found clean and no list names since
+([Marking in steps](#marking-in-steps)). A write that tells nobody shows only where a
+collection comes at one moment of a few, so the code is checked:
+`rootcheck -names` ([tools](tools.md#rootcheck)) finds a write of a name into code, a
+learning, a pool, a site's cache or call feedback with no word of it in the same
+function, or with a collection possible between the two, and a table of the JIT's
+state that no collection reads (`TestEveryNameTheJITKeepsIsTold`). Native code is
+outside it. What that writes there is little: it takes from pools, of which no word is
+owed, and gives two things back. A RegExp literal's object goes back once its call is
+over, and Go lists the pool (`giveAndReturn`). The cells of a function's captured
+variables go back as it returns, and need no word: while they are out, each minor
+collection finds them by the level that has them, and gives them to the mark. Which
+functions emit such stores is a list (`nativePools`), which a test holds to the
+emitters' source. The rest of native code's stores go to frames, to tables that each
+collection goes through, and to a call's cache, where its template is listed.
+
 The runtime's other tables of shapes and holders (`sharedCache`, `megaOwn`,
 `hasCache`, `abi.MegaCache`) are swept as well, so that none keeps a dropped
 realm. Its memos of strings, which find a string by its `Ref` or its bytes,
@@ -1829,6 +1854,21 @@ the `TraceRecord` of a record only if the record is touched. So:
    (`settleAwaitState`), and what one payload reaches through another is the
    other's to tell of.
 
+**What a larger table replaces** lies dead until the next major collection, and a word
+left on the goroutine's stack may still lead to it, so that it must name nothing that a
+minor collection frees. Of a young value stored into it just before, it is enough that
+the store was told of as the table's own: the minor collection then keeps the value.
+
+| Replaced | Its stores are told of as | What the old one keeps |
+|---|---|---|
+| a table of properties | the object's | nothing: `ObjReserveProps` leaves it empty (`TestTableThatWasLeftIsEmpty`), and clears the slots inside the object that it moves |
+| an array's elements | the store's own (`ElementBarrier`) | its values, which live as long as it does |
+| a store that arrays share | none: it is not written | the same |
+| a `Map`'s or `Set`'s entries | the store's own | the same |
+| a weak table | the table's own | the same, of the pairs whose key lives; those of a dead key are cleared, since a table that was written is looked at |
+| a record of a few index keys (`KindRecordWord`) | the record's own (`putRecordVal`) | the same |
+| index keys in order, a generator's frame, a string builder's parts, any payload | the object's | nothing the collector comes to: it is on Go's heap, and a collection reads the payload there is |
+
 `internal/cmd/rootcheck -barriers` finds a write that is told of nowhere, too
 late or only under a condition of the barrier's own, with the fields taken from the tracers themselves
 ([tools.md](tools.md#rootcheck)). `TestEveryPayloadWriteTellsABarrier` holds
@@ -1839,7 +1879,7 @@ the check does not see is what native code and the generated handlers store;
 the look at what is remembered ([Checking the
 collector](#checking-the-collector)) is for those, and for a barrier told of
 another object. What the JIT keeps of a function `jitYoung` lists, and
-`checkJITListed` checks.
+`checkJITListed` and `rootcheck -names` check.
 
 ---
 
@@ -2239,6 +2279,14 @@ ms to mark. So the roots are read again, and followed in steps, where the minor
 collections since the round before have kept more than a megabyte
 (`TestLastStepFindsLittleNew`).
 
+A few words of the goroutine's stack may lead to much that nothing else has led to:
+in Web Tooling's tools to 120,000 objects, 2.6 ms of the last step. So the stack is
+read just before it, after the look ahead and in the pause that is to end the mark,
+and what it leads to is followed in steps, up to eight times in a mark, so that it
+ends (`TestLastStepLeavesTheStacksTreeToSteps`). A stroke has none of the readings
+after the first: they are left out of what one is thought to take, by which a small
+heap chooses between the two (`TestStrokeIsToldWithoutTheRounds`).
+
 It is the one step that cannot be cut short, and so has a pause to itself: the
 pause in which the look ahead (below) ends does not go on with it once it has taken
 a millisecond, and the next comes after a sixteenth of the nursery, with little for
@@ -2326,7 +2374,7 @@ the least, may be allocated until it is at its end. Each step makes the part of
 the work left that was allocated, since the step before, of the allowance left. A
 program that allocates fast has long steps, one at rest short ones. A step takes,
 with the minor collection before it, 3 ms at most in a heap that was left with up
-to 20 MiB in use, and up to 8 ms in one with 100 MiB and more. Once the allowance is
+to 20 MiB in use, and up to 6 ms in one with 100 MiB and more. Once the allowance is
 overrun a step may also be as long as the minor collection before it, in any heap:
 on a slow machine that alone may take most of the 3 ms, and the mark would stay open
 until the heap has grown by its bound. The
@@ -2349,7 +2397,12 @@ on Windows.
   of what the heap has grown by since. Once more than that is marked, it is taken
   to be a quarter more than is marked, for as long as so much is in use.
 - The nursery is a quarter as large while a mark is open: four times the steps
-  for what is allocated, each with a shorter minor collection before it.
+  for what is allocated, each with a shorter minor collection before it. Once the
+  allowance is overrun it is half of that: more steps, and none longer. With W of
+  marking left and minor collections of m, at most `allow + W/(cap - m) *
+  (MinorTrigger/8 + the largest single allocation)` is allocated beside a mark
+  (`stepPace.behind`); and the heap grows by half of what it had in use, or 32 MB,
+  before the rest is done at once (`TestOutrunMarkIsBounded`).
 - A round of the roots is the last where marking what it found took under 1 ms.
   Reading them does not count: a large program's take longer than that however
   little is new, and the last step reads them once more anyway
@@ -3060,7 +3113,7 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    a missing barrier too. The first 500 collections come at each back edge
    and call; each further 500 double how many run between two, so that a long
    program ends. `,every=N` has N run throughout.
-2. **Poison** (`QJS_HEAP_POISON`, and with stress always): overwrite with
+2. **Poison** (`QJS_HEAP_POISON`, and with stress but for `Leaves`): overwrite with
    `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
    finds dead on a line that stays for a live neighbor. The heap keeps the
    stretches it allocated and the objects still alive (`spanSet`) to know
@@ -3098,7 +3151,12 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    bindings it lists (`listUnboundThis`), and weak references but an ephemeron
    table's, whose lists `checkCachesListed` and `checkJITListed` check. The
    immortal objects are on pages that cannot be written. The heap lists its
-   objects one by one for it, as it does to poison them.
+   objects one by one for it, as it does to poison them, and one that does looks
+   up each reference a collection visits (`CheckRef`): where no object begins, it
+   panics. Without poison that finds a reference to a dead object which a tracer
+   passes over once the object is overwritten, because it asks its kind first. With a
+   large N there is this check and hardly any look. Stress makes the check too, and
+   with `Leaves` (`QJS_HEAP_POISON=0`) overwrites nothing.
    `TestUnrememberedIsFound`, `TestPlantedStoresAreFound` and
    `TestJITPlantedStoresAreFound` take the barrier from a store of each kind,
    `TestLayoutsAreTold` and `TestJITLayoutsAreTold` from each way of giving an
@@ -3141,6 +3199,7 @@ What no run finds, a check of the code may:
 |---|---|
 | [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
+| `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
 | `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |
 | `TestHeapInventory` | a field of type `uintptr` or `unsafe.Pointer` in package vm, `internal/regexp` or `wasm/wasmjs` that is not in the test's list, with its rule: a type does not show that such a word is an object's address |
 | `TestHeapContextFields` | a field of the native context without a kind |

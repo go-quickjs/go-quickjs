@@ -158,6 +158,7 @@ type mappingSet struct {
 	pace     *gopace.Heap // the entry of the heap that has the mappings
 	warm     atomic.Int64 // what of warmAll is in them
 	rests    atomic.Bool  // the heap is one of resting
+	fenced   atomic.Int64 // what of fencesAll is in them
 }
 
 // setPace says which heap ends as the mappings are released.
@@ -242,6 +243,7 @@ func (s *mappingSet) releaseAll() {
 		pace.Close()
 	}
 	warmAll.Add(-s.warm.Swap(0))
+	fencesAll.Add(-s.fenced.Swap(0))
 	if s.rests.Swap(false) {
 		resting.Add(-1)
 	}
@@ -401,6 +403,7 @@ type cage struct {
 	freeLOSBytes uint64       // what they hold
 	reserve      uint64       // what stays free of the cage until it is spent (Heap.spaceSpent)
 	spent        bool         // the reserve is being used
+	fences       *fences      // what waits unreadable until it is free (Checks' Fences)
 	warm         warmSpans    // committed spans of dead large objects (64-bit)
 	chunks       []*cageChunk // all created chunks (64-bit and 32-bit)
 	decommChunks []*cageChunk // decommitted chunks (64-bit only) available to recommit
@@ -640,6 +643,7 @@ func (c *cage) close() {
 		return
 	}
 	c.closeWarm()
+	c.endFences()
 	// Clear directory entries before unmapping.
 	c.dir.entries = nil
 	c.owner.close()
@@ -685,7 +689,7 @@ func (c *cage) free() uint64 {
 	if is64Bit == 0 {
 		return c.maxBytes32 - min(c.committedBytes, c.maxBytes32)
 	}
-	return c.losFloor - c.chunkNext + uint64(len(c.decommChunks))*ChunkSize + c.freeLOSBytes
+	return c.losFloor - c.chunkNext + uint64(len(c.decommChunks))*ChunkSize + c.freeLOSBytes + c.fences.large()
 }
 
 // hasRoom says n more bytes leave the reserve, if it is not being spent.
@@ -770,7 +774,7 @@ func (c *cage) acquireChunk() (*cageChunk, error) {
 // It reports false where the chunk stays committed, the system having kept
 // its pages: its blocks are the caller's still, and hold what they held.
 func (c *cage) decommitChunk(ch *cageChunk) bool {
-	if !ch.committed || ch.usedBlks != 0 {
+	if !ch.committed || ch.usedBlks != 0 || c.fences.holds() {
 		return false
 	}
 	if is64Bit == 1 {
@@ -1058,7 +1062,7 @@ func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, []byte, error)
 // initializes its own payload.
 func (c *cage) freeLOSSpan(ref Ref, mem, raw []byte, warm uint64) {
 	spanSize := uint64(len(mem))
-	if spanSize == 0 {
+	if spanSize == 0 || c.fenceSpan(ref, mem, raw) {
 		return
 	}
 	if is64Bit == 1 {

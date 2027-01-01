@@ -2,10 +2,25 @@ package heap
 
 import (
 	"math"
+	"os"
+	"testing"
 	"unsafe"
 )
 
 // What only the package's own tests read of a heap, or make in one.
+
+// QJS_HEAP_FENCES=1 has every heap of the package's tests fence what it frees.
+func init() { fencesDefault = os.Getenv("QJS_HEAP_FENCES") == "1" }
+
+// unfenced skips a test of how much memory a heap keeps, gives back or asks the system
+// for, where every heap fences what it frees, and says why. A test of what is alive
+// does not ask for it.
+func unfenced(t *testing.T, why string) {
+	t.Helper()
+	if fencesDefault {
+		t.Skip("in a heap that fences what it frees " + why)
+	}
+}
 
 // Owner returns the mappingOwner to pass to runtime.KeepAlive across mapped accesses.
 func (h *Heap) Owner() any { return h.cage.owner }

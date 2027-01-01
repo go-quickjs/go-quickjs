@@ -348,7 +348,9 @@ func poolGrown(pool *abi.ObjectPool) uint64 {
 // a function's cells too, most of whose first values are young, so that each
 // old cell taken was one that the next minor collection had to look at. A pool
 // being filled (s.fillingPool) keeps its entries, and so does one of a regular
-// expression literal's objects, which are given back to it.
+// expression literal's objects, which are given back to it. The check of a mark in
+// steps visits what a pool has: the steps have drained it, but for one given
+// something that they were not told of.
 func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 	if pool == nil {
 		return
@@ -363,7 +365,7 @@ func traceObjectPool(s *jitState, v *heap.Visitor, pool *abi.ObjectPool) {
 	}
 	keep := (s != nil && pool == s.fillingPool) ||
 		(pool.Source != nil && (*jitPoolSource)(pool.Source).lit != nil)
-	if keep || v.IsVerifying() {
+	if keep || v.IsVerifying() || v.IsChecking() {
 		for i := 0; i < n; i++ {
 			if ref := heap.Ref(pool.Refs[i]); ref != 0 {
 				v.VisitRef(ref)

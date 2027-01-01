@@ -1,6 +1,10 @@
 package heap
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // TestPoisonDeadAmongLive holds that an object found dead is overwritten
 // where the line it lies on stays, its neighbor being alive, by either kind
@@ -89,7 +93,12 @@ func TestStressCollects(t *testing.T) {
 // reference, of an object's that died among them.
 func TestCheckRef(t *testing.T) {
 	t.Parallel()
-	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true}})
+	t.Run("poison", func(t *testing.T) { t.Parallel(); testCheckRef(t, Checks{Poison: true}) })
+	t.Run("lists", func(t *testing.T) { t.Parallel(); testCheckRef(t, Checks{Remembered: 1 << 30}) })
+}
+
+func testCheckRef(t *testing.T, checks Checks) {
+	h, err := New(Config{MinorTrigger: 32 << 20, Checks: checks})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +141,60 @@ func TestCheckRef(t *testing.T) {
 	}()
 	h.TraceRoots = func(v *Visitor) { v.VisitRef(small + 1) }
 	h.CollectMajor()
+}
+
+// TestDeadReferenceFoundWithoutPoison holds that a heap that knows its objects one by
+// one, and overwrites none that dies, stops as it marks a reference to a dead one, in
+// a collection of either kind, given by a root or found in an array. What is
+// overwritten is often passed over by what first asks an object's kind, and the
+// reference is then never found.
+func TestDeadReferenceFoundWithoutPoison(t *testing.T) {
+	t.Parallel()
+	for _, major := range []bool{false, true} {
+		for _, inArray := range []bool{false, true} {
+			t.Run(fmt.Sprintf("major=%t,array=%t", major, inArray), func(t *testing.T) {
+				t.Parallel()
+				h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Remembered: 1 << 30}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer h.Close()
+				must := func(ref Ref, err error) Ref {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+					return ref
+				}
+				small := must(h.AllocFlatASCIIString("abcdefghijkl")) // keeps the line both lie on
+				dead := must(h.AllocFlatASCIIString("mnopqrstuvwx"))
+				given := small
+				h.TraceRoots = func(v *Visitor) { v.VisitRef(small); v.VisitRef(given) }
+				collect := h.CollectMinor
+				if major {
+					collect = h.CollectMajor
+				}
+				collect()
+				if kind := h.Header(dead).Kind; kind != h.Header(small).Kind {
+					t.Fatalf("the dead object was overwritten: its kind is %v", kind)
+				}
+				if inArray {
+					list := must(h.AllocValueArray(KindValueArray, 4))
+					h.ValueArrayHeader(list).InitLen = 1
+					*h.ValueArraySlotPtr(list, 0) = StringValue(dead)
+					given = list
+				} else {
+					given = dead
+				}
+				defer func() {
+					if s := fmt.Sprint(recover()); !strings.Contains(s, "at which no object begins") {
+						t.Errorf("a collection that met the dead object: %s", s)
+					}
+				}()
+				collect()
+			})
+		}
+	}
 }
 
 // TestStressBackoffAcrossEarlySafepoints checks that SafepointAfter honors

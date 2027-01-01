@@ -27,15 +27,57 @@ func watchObject(r *Runtime, o Object) *heapWeakObj {
 func (w *heapWeakObj) alive() bool { return !w.collected }
 
 // Every runtime the tests make overwrites what its collector finds dead, so
-// that a value no root held is no value where it is used.
+// that a value no root held is no value where it is used. That hides a reference to
+// what has died from a tracer that asks an object's kind first and passes over one
+// overwritten: with QJS_HEAP_POISON=0 (heap.Checks' Leaves) they overwrite nothing,
+// for a run by QJS_GC_STRESS or QJS_GC_VERIFY_MINOR, whose heaps look up each
+// reference they visit (heap.Heap.CheckRef). A runtime a test makes with checks of
+// its own has those.
 func init() {
 	testDefaults = append(testDefaults, func(c *testConfig) {
 		if c.heapChecks == nil {
 			checks := heapChecksDefault
-			checks.Poison = true
+			checks.Poison = !checks.Leaves
 			c.heapChecks = &checks
 		}
 	})
+}
+
+// TestProcessLeavesTheDead is for the lane that overwrites nothing
+// (QJS_HEAP_POISON=0): a runtime made as the other tests' does, leaves an object that
+// died as it was, and knows a reference to it for a dead one. A lane of that name
+// whose runtimes poisoned all the same would show nothing.
+func TestProcessLeavesTheDead(t *testing.T) {
+	t.Parallel()
+	if !heapChecksDefault.Leaves {
+		t.Skip("this process overwrites what dies")
+	}
+	r := newTestRuntime(t, Config{})
+	if r.heap.Poisons() {
+		t.Fatal("the runtime overwrites what dies")
+	}
+	if !r.heap.Stressed() {
+		t.Error("the lane does not collect at every safepoint")
+	}
+	// Two strings on one line of the heap, of which one lives.
+	kept, err := r.heap.AllocFlatASCIIString("abcdefghijkl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead, err := r.heap.AllocFlatASCIIString("mnopqrstuvwx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.objSetOwnRaw(r.global, r.atoms.intern("kept"), Str(String(kept)), propDefault)
+	not := ^dead // the goroutine's stack is read for references
+	dead = 0
+	collectApart(r)
+	if err := r.heap.CheckRef(^not); err == nil {
+		t.Error("a reference to what died is taken for sound")
+	}
+	if got, want := r.heap.Header(^not).Kind, r.heap.Header(kept).Kind; got != want {
+		t.Errorf("what died is of kind %v now, was of %v", got, want)
+	}
 }
 
 // collectApart makes a full collection of r's heap for a test of what is let

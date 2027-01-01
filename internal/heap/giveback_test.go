@@ -50,6 +50,7 @@ func peaked(t *testing.T) (h *Heap, kept *Ref) {
 // first nursery's, and Go's heap the tables' room, and the heap works as before.
 func TestCollectAllGivesBack(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, neither given back nor used")
 	const mb = 1 << 20
 	h, kept := peaked(t)
 	h.CollectMajor()
@@ -299,6 +300,7 @@ func TestCollectedWhereQuiet(t *testing.T) {
 // memory asked of the system for each; and once it makes none, a major
 // collection keeps none of their memory.
 func TestLargeObjectsMemoryIsUsedAgain(t *testing.T) {
+	unfenced(t, "what it freed waits, neither given back nor used")
 	if is64Bit != 1 {
 		t.Skip("on 32 bits each is a mapping of its own")
 	}
@@ -351,6 +353,7 @@ func TestLargeObjectsMemoryIsUsedAgain(t *testing.T) {
 // system anew, once some have shown how much that is.
 func TestGrownObjectsMemoryIsUsedAgain(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, neither given back nor used")
 	if is64Bit != 1 {
 		t.Skip("on 32 bits each is a mapping of its own")
 	}

@@ -155,7 +155,7 @@ function deep(d, n, m) { return d > 0 ? 1 + deep(d - 1, n, m) : 0 + run(n, m) }`
 					return
 				}
 				r.heap.CollectMajor()
-				if !r.heap.IsLive(heap.Ref(watched)) {
+				if ref := heap.Ref(watched); r.heap.Fenced(ref) || !r.heap.IsLive(ref) {
 					collected = true
 				}
 			}

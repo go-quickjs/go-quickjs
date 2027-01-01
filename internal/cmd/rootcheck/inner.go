@@ -107,6 +107,7 @@ var innerFar = map[string]far{
 	"heap.SlotRef: s.h.cage.refOf(s.baseAddr + uintptr(idx) * ValueSize)":                        slot,
 	"heap.slowAlloc: h.cage.refOf(ptr)":                                                          start,
 	"heap.trimTables: h.cage.refOf(ch.base)":                                                     walk,
+	"heap.unseen: c.refOf(blk.baseAddr)":                                                         walk,
 	"heap.start: Ref(c.first >> refShift)":                                                       walk,
 	"vm.captureLocal: r.heap.RefOf(uintptr(unsafe.Pointer(target)))":                             slot,
 	"vm.openOn: r.heap.RefOf(uintptr(unsafe.Pointer(slot)))":                                     slot,

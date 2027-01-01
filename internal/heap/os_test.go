@@ -58,6 +58,7 @@ func TestLargeObjectSpansReadZero(t *testing.T) {
 // not take back handed out once each.
 func TestDecommitRefused(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "none of its chunks goes back whole")
 	n := 0
 	h, err := New(Config{MinorTrigger: 1 << 20, Hooks: &ReserveHooks{Decommit: func(mem []byte) error {
 		if n++; n%3 != 0 {
@@ -104,6 +105,7 @@ func TestDecommitRefused(t *testing.T) {
 // leave the process as many mappings as it had.
 func TestFreedSpansAreNoMappings(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "each part that waits is a mapping of its own")
 	if runtime.GOOS != "linux" || is64Bit == 0 {
 		t.Skip("counts Linux's mappings of a cage")
 	}

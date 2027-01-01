@@ -151,6 +151,7 @@ func TestTakenAgain(t *testing.T) {
 			left[b.baseAddr] = true
 		}
 		h.CollectMinor()
+		h.cage.unfence(0) // the blocks are to be used again at once
 		for _, r := range kept[first:] {
 			if !h.IsLive(r) {
 				t.Fatalf("round %d: %#x, a root, was not kept by the minor collection", round, r)
@@ -160,6 +161,7 @@ func TestTakenAgain(t *testing.T) {
 			rng.Shuffle(len(kept), func(i, j int) { kept[i], kept[j] = kept[j], kept[i] })
 			kept = kept[:len(kept)/4*(round/6%2)] // the odd times none, and every block is whole again
 			h.CollectMajor()
+			h.cage.unfence(0)
 		}
 	}
 	for way, name := range [ways]string{"in a hole", "in the overflow", "in the whole block"} {

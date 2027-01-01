@@ -59,6 +59,7 @@ type blockMeta struct {
 	markedLines int
 	usedSinceGC bool
 	inOverflow  bool
+	fenced      bool // it is free, and unreadable (fences)
 	given       bool // it is free, and its pages have gone back to the system (GiveFree)
 	holes       []hole
 	holeBuf     [8]hole

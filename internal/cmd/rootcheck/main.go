@@ -6,6 +6,7 @@
 // With -outside it lists those of the packages that use package vm.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
+//	go run ./internal/cmd/rootcheck -barriers|-names|-shares|-views [-tags quickjs_jit]
 package main
 
 import (
@@ -29,6 +30,7 @@ func main() {
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
 	inFields := flag.Bool("fields", false, "list the fields and variables outside that hold a reference, instead")
+	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
 	flag.Parse()
 	var out []string
 	if *outside != "" {
@@ -70,6 +72,28 @@ func main() {
 			fmt.Println(h.String(p))
 		}
 		fmt.Println("of", all, "variables")
+		return
+	}
+	if *names {
+		r := vmNameRules()
+		found, _ := checkNames(p, r)
+		for _, u := range found {
+			fmt.Println(nameLine(p, u))
+		}
+		unknown, unread := nameTypes(p, r)
+		for _, l := range unknown {
+			fmt.Println("a type with names in it that the rule does not know:", l)
+		}
+		for _, l := range unread {
+			fmt.Println("a field of jitState that no collection reads, or that needs no reason:", l)
+		}
+		all, blind := namesUntold(p, r)
+		for l, at := range blind {
+			if nameTwice[l] == "" {
+				fmt.Printf("%s: %s: the rule finds nothing without this\n", at, l)
+			}
+		}
+		fmt.Println(all, "calls tell")
 		return
 	}
 	if *bars {

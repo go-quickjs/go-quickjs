@@ -7,7 +7,7 @@ import (
 
 // paceRun has a mark of alive bytes, thought to be thought, go on at its pace
 // beside a program that allocates each bytes between two minor collections, of
-// minor each. Marking goes at a megabyte in 0.7 ms. It gives the steps, the
+// minor each, and half of that where the mark is behind. Marking goes at a megabyte in 0.7 ms. It gives the steps, the
 // longest, with its minor collection, and what was allocated until the end.
 func paceRun(t *testing.T, alive, thought, inUse, each uint64, minor time.Duration) (steps int, longest time.Duration, alloc uint64) {
 	t.Helper()
@@ -18,7 +18,11 @@ func paceRun(t *testing.T, alive, thought, inUse, each uint64, minor time.Durati
 		if steps++; steps > 5000 {
 			t.Fatalf("the mark does not end: %d of %d MB", marked>>20, alive>>20)
 		}
-		alloc += each
+		if p.behind(alloc) {
+			alloc += each / 2
+		} else {
+			alloc += each
+		}
 		d := p.step(alloc, marked, spent, minor)
 		longest = max(longest, d+minor)
 		marked += uint64(d) * (1 << 20) / uint64(perMB)
@@ -39,14 +43,14 @@ func TestStepPace(t *testing.T) {
 		alloc                       uint64 // at the most
 	}{
 		{"small", 10 * mb, 10 * mb, 20 * mb, 2 * mb, ms, [2]int{4, 8}, 3 * ms, 16 * mb},
-		{"large", 200 * mb, 200 * mb, 400 * mb, mb, ms / 2, [2]int{23, 27}, 8 * ms, 27 * mb},
-		{"large, and it allocates faster than is kept up with", 200 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{18, 22}, 8 * ms, 41 * mb},
-		{"fast", 200 * mb, 200 * mb, 400 * mb, 16 * mb, ms, [2]int{19, 23}, 8 * ms, 340 * mb},
+		{"large", 200 * mb, 200 * mb, 400 * mb, mb, ms / 2, [2]int{25, 29}, 6 * ms, 27 * mb},
+		{"large, and it allocates faster than is kept up with", 200 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{25, 29}, 6 * ms, 41 * mb},
+		{"fast", 200 * mb, 200 * mb, 400 * mb, 16 * mb, ms, [2]int{27, 31}, 6 * ms, 260 * mb},
 		{"slow", 200 * mb, 200 * mb, 400 * mb, 128 << 10, ms / 2, [2]int{100, 150}, 3 * ms, 50 * mb},
 		{"idle", 50 * mb, 50 * mb, 100 * mb, 0, ms / 4, [2]int{33, 37}, 3 * ms, 0},
 		// What was alive at the last major collection is a tenth of it.
 		{"thought too low", 200 * mb, 20 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{50, 90}, 3 * ms, 180 * mb},
-		{"thought too high", 20 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{2, 5}, 8 * ms, 10 * mb},
+		{"thought too high", 20 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{2, 5}, 6 * ms, 10 * mb},
 		// Then a step may be as long as the minor collection once the allowance is
 		// overrun, and is 1 ms before that.
 		{"a minor collection as long as a step may be", 100 * mb, 100 * mb, 200 * mb, 2 * mb, 10 * ms, [2]int{12, 15}, 20 * ms, 30 * mb},
@@ -56,6 +60,13 @@ func TestStepPace(t *testing.T) {
 		if steps < tc.steps[0] || steps > tc.steps[1] || longest > tc.longest+50*time.Microsecond || alloc > tc.alloc {
 			t.Errorf("%s: %d steps, the longest %v, %d MB allocated; want %d to %d, %v, %d MB at the most",
 				tc.name, steps, longest, alloc>>20, tc.steps[0], tc.steps[1], tc.longest, tc.alloc>>20)
+		}
+		// The bound that behind gives, where the work was thought right.
+		if p := newStepPace(tc.thought, tc.thought, tc.inUse); tc.thought == tc.alive && tc.minor < p.cap {
+			work := time.Duration(tc.alive>>20) * 700 * time.Microsecond
+			if most := p.allow + tc.each + uint64(work/(p.cap-tc.minor)+1)*tc.each/2; alloc > most {
+				t.Errorf("%s: %d MB allocated, more than the bound of %d", tc.name, alloc>>20, most>>20)
+			}
 		}
 	}
 }
@@ -88,7 +99,7 @@ func TestStepPaceAfterCycles(t *testing.T) {
 	}{
 		{7 * mb, ms * 3 / 10, ms / 2, 2},
 		{7 * mb, 11 * ms, 10 * ms, 9},
-		{200 * mb, ms * 17 / 10, ms / 2, 50},
+		{200 * mb, ms * 17 / 10, ms / 2, 62},
 		{200 * mb, 40 * ms, 30 * ms, 270},
 	} {
 		p := newStepPace(tc.alive, tc.alive, 2*tc.alive)

@@ -149,8 +149,8 @@ func (h *Heap) ObjSetValn(obj Ref, newLen uint32) {
 }
 
 // ObjReserveProps ensures obj has room for at least needCap property slots,
-// growing into a new out-of-line PropStore when needed and clearing vacated
-// inline slots so dead references cannot linger on the object.
+// growing into a new out-of-line PropStore when needed and emptying what it leaves,
+// so that dead references linger neither on the object nor in its old table.
 func (h *Heap) ObjReserveProps(obj Ref, needCap uint32) error {
 	curCap := h.ObjValsCap(obj)
 	if needCap <= curCap {
@@ -174,11 +174,16 @@ func (h *Heap) ObjReserveProps(obj Ref, needCap uint32) error {
 	if oldLen > 0 {
 		src := unsafe.Slice((*Value)(h.cage.ptrAt(oh.Vals)), int(oldLen))
 		copy(dstAll[:oldLen], src)
-		// Clear vacated inline slots so dead references cannot linger.
+		// Clear vacated inline slots so dead references cannot linger. A table that is
+		// left has nothing in it: it may be old and hold what is young, of which the
+		// barrier told as the object's, so that once the object has let go of that, a
+		// minor collection frees it. A word of the stack may lead to the table still.
 		if oh.Valn != 255 {
 			for i := range src {
 				src[i] = Undefined
 			}
+		} else {
+			h.ValueArrayHeader(h.ObjPropStoreRef(obj)).InitLen = 0
 		}
 	}
 	clear(dstAll[oldLen:])

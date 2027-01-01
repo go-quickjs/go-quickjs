@@ -317,6 +317,13 @@ func testConfigFor(tb testing.TB, cfg Config) Config {
 	if cfg.test != nil {
 		t.overlay(cfg.test)
 	}
+	if heapChecksDefault.Fences && t.heapChecks != nil && !t.heapChecks.Fences {
+		// A test that names its heap's checks runs with fences where all do: a
+		// hundred places had none, and nothing said so.
+		checks := *t.heapChecks
+		checks.Fences, checks.Leaves = true, !checks.Poison
+		t.heapChecks = &checks
+	}
 	cfg.test = t
 	return cfg
 }

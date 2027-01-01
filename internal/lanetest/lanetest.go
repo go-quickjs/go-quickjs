@@ -29,7 +29,8 @@ var Commit string
 // a look was made; and where QJS_TEST_VERDICTS names a file, adds the line to
 // it, whether one was made or not. A lane reads that file: it has the lines of
 // the programs a test starts as well, and a program that has no line in it
-// ended before this and judges nothing.
+// ended before this and judges nothing. rc is 1 at the least where heaps were to fence
+// what they free and left more than a tenth of it readable (heap.CheckRuns.FencesQuiet).
 func Report(rc int, more ...string) int {
 	name := os.Getenv("QJS_TEST_VERDICTS")
 	if looks := heap.Ran.Remembered.Load(); looks != 0 || name != "" {
@@ -51,6 +52,10 @@ func Report(rc int, more ...string) int {
 				rc = max(rc, 1)
 			}
 		}
+	}
+	if quiet := heap.Ran.FencesQuiet(); quiet != "" {
+		rc = max(rc, 1)
+		fmt.Println(quiet)
 	}
 	if os.Getenv("QJS_TEST_CHECKRUNS") != "1" {
 		return rc

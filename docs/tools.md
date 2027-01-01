@@ -542,6 +542,11 @@ of every variable live over one whether it is rooted
 (docs/engine-heap-design.md, "What Go's memory holds"). Its test holds the list
 empty, plain and with the JIT.
 
+It runs go once for what it reads, in the module's root and with the flag spelled
+`-m=1`: the build cache has the answer for the next run, with files' names relative
+to where go first ran, so that a build of one's own with `-m`, made elsewhere, must
+not be what answers. Its tests read each set of tags once between them (`loaded`).
+
 `-outside` checks the packages that use package vm instead, read together with
 it: the public package, `stdlib`, `wasm/wasmjs`, `inspector` and `cmd/qjs`. A call
 of the host's code there -- a function or an interface it gave, a value printed
@@ -586,6 +591,24 @@ are those the tracers read, `TracePayload` and `TraceRecord` with what they
 call. A finding is mended by the barrier. `vmBarrierRules` in barrier.go names
 the barriers, the functions whose callers tell of what they write, and those
 that need none, each with its reason; `testdata/barriers` is its sample.
+
+```sh
+go run ./internal/cmd/rootcheck -names -tags quickjs_jit
+```
+
+With `-names` it lists instead each write that gives what the JIT keeps -- code, what
+a function learned, a pool, a site's cache, call feedback -- the name of something a
+collection may free, and of which nobody is told (docs/engine-heap-design.md, "What
+the JIT keeps"). The checks are those of `-barriers`, with the calls that list such a
+thing (`jitLearned.took`, `jitYoung.entry` and `pool`, `cacheTook`, `regCallsHold`)
+for barriers. It names, too, a type with names in it that it does not know, a field of
+`jitState` with a name that no collection reads, and a call that tells without which
+it would find nothing. names.go has the types, the functions whose callers tell, and
+the exceptions, each with its reason; `testdata/names` is its sample. It sees no write
+through a pointer to a plain value, and nothing that native code writes: `nativePools`
+lists by hand which functions of the emitters have native code store to a pool, how
+often, and how the collector has what they give back, and a test compares it with the
+emitters' source. A routine that gives something back to a pool goes there.
 
 ```sh
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
@@ -1073,6 +1096,22 @@ milliseconds that its host is away (docs/writing-vm-code.md). 1 has them mark so
 at their own pace (docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
+`QJS_HEAP_FENCES=1` has the heap make what it frees -- blocks and large
+objects' memory -- unreadable, and keep it out of use until 64 MB of it wait, so
+that a reference used after its object died stops the process there, on 64 bits
+too, where memory given back reads as zeros. It goes with the poison and
+without; without, nothing is overwritten, under stress either, and the collector
+runs the ways it has in production. A test that names its heap's checks has
+fences too, and `TestFencesStopADeadReference` fails in a run that would not stop
+a read of what died. A fault in a
+collection says when and by whom the memory was freed. For one elsewhere, native
+code included, `QJS_HEAP_FENCELOG=FILE` has internal/vm's tests write each
+part's history to FILE.PID, a line of 512 bytes with its addresses. The tests of
+internal/heap take `QJS_HEAP_FENCES` too; those of how much memory a heap keeps
+or gives back skip then, each with its reason. No more than 16,384 parts wait in
+a process, by the number of mappings a system allows; a run that left more than a
+tenth of what it freed readable ends with an error that says so, whatever its
+tests found.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check
 it: two of internal/vm's tests, which count what a collection looks at, stand
 aside then.

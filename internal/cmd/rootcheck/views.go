@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -700,14 +698,18 @@ func (c *viewChecker) leaksOf(path string) map[string]leak {
 	}
 	m := map[string]leak{}
 	c.leaks[path] = m
-	cmd := exec.Command("go", "build", "-gcflags="+path+"=-m", path)
-	cmd.Dir = c.p.dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		panic(fmt.Sprintf("go build -gcflags=-m %s: %v\n%s", path, err, out))
+	lines := c.p.said[path]
+	if lines == nil { // another module's, or Go's own
+		cmd := exec.Command("go", "build", "-gcflags="+path+"=-m", path)
+		cmd.Dir = c.p.dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			panic(fmt.Sprintf("go build -gcflags=-m %s: %v\n%s", path, err, out))
+		}
+		lines = strings.Split(string(out), "\n")
 	}
-	for sc := bufio.NewScanner(bytes.NewReader(out)); sc.Scan(); {
-		if s := leaking.FindStringSubmatch(sc.Text()); s != nil {
+	for _, l := range lines {
+		if s := leaking.FindStringSubmatch(l); s != nil {
 			at := s[1][strings.LastIndexAny(s[1], `/\`)+1:] + ":" + s[2]
 			if m[at] == nil {
 				m[at] = leak{}

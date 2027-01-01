@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"sync"
@@ -277,27 +278,44 @@ func (c *cage) keepWarm(sp cageSpan, most uint64) bool {
 
 // trimWarm gives the warm spans back to the system, but for those whose pages it
 // does not take, until most bytes are left.
-func (c *cage) trimWarm(most uint64) {
+func (c *cage) trimWarm(most uint64) { c.trimWarmBy(most, math.MaxUint64) }
+
+// trimWarmBy is trimWarm for by bytes at the most, and returns how many it was. A
+// span of more than that is given back in parts, from its end.
+func (c *cage) trimWarmBy(most, by uint64) (gave uint64) {
 	c.settleWarm()
 	w := &c.warm
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.bytes <= most {
-		return
+		return 0
 	}
 	w.uses++
 	kept := w.spans[:0]
 	for _, sp := range w.spans {
-		if w.bytes <= most || c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]) != nil {
+		n := sp.size
+		if n > by-gave {
+			n = (by - gave) &^ (warmPart - 1)
+		}
+		if w.bytes <= most || n == 0 || c.hooks.decommit(c.mem[sp.off+sp.size-n:sp.off+sp.size]) != nil {
 			kept = append(kept, sp)
 			continue
 		}
-		c.committedBytes -= sp.size
-		c.addWarm(-int64(sp.size))
-		c.insertFreeLOSSpan(sp.off, sp.size)
+		c.committedBytes -= n
+		c.addWarm(-int64(n))
+		c.insertFreeLOSSpan(sp.off+sp.size-n, n)
+		gave += n
+		if sp.size -= n; sp.size != 0 {
+			kept = append(kept, sp)
+		}
 	}
 	w.spans = kept
+	return gave
 }
+
+// warmPart is what the parts of a span that is not given back at once are multiples
+// of: no system's pages are larger.
+const warmPart = 64 << 10
 
 // warmBytes is how much the warm spans hold.
 func (c *cage) warmBytes() uint64 {

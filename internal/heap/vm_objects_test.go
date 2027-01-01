@@ -345,3 +345,66 @@ func TestHeapAdditionalLayoutsAndAtoms(t *testing.T) {
 		t.Fatalf("RecordWord vals corrupted")
 	}
 }
+
+// A table of properties that a larger one replaces is left empty. The barrier tells of
+// a store as the object's: what is young and was stored into the old table just before
+// it grew dies, once the object has let go of it, while the table, which is old, stays
+// until the next major collection. A word on the goroutine's stack that leads to the
+// table has that one scan it, and it would follow a reference to what is dead, in whose
+// place another object may lie.
+func TestTableThatWasLeftIsEmpty(t *testing.T) {
+	t.Parallel()
+	for name, checks := range map[string]Checks{"poison": {Poison: true}, "listed": {Remembered: 1 << 30}, "unchecked": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, err := New(Config{Checks: checks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			h.OpenHandleScope()
+			o, err := h.AllocObject(0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.PinValue(ObjectValue(o))
+			for h.ObjValsLen(o) == 0 || h.ObjValsLen(o) < h.ObjValsCap(o) {
+				if _, err := h.ObjAppendProp(o, Undefined); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.CollectMinor()
+			left := h.ObjPropStoreRef(o)
+			young, err := h.AllocObject(0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*h.ValueArraySlotPtr(left, 1) = ObjectValue(young)
+			h.ObjectBarrier(o)
+			if _, err := h.ObjAppendProp(o, Undefined); err != nil {
+				t.Fatal(err)
+			}
+			now := h.ObjPropStoreRef(o)
+			if now == left || *h.ValueArraySlotPtr(now, 1) != ObjectValue(young) {
+				t.Fatal("the table has not grown, or has lost a value")
+			}
+			*h.ValueArraySlotPtr(now, 1) = Undefined
+			h.CollectMinor()
+			if h.IsLive(young) {
+				t.Fatal("the object is alive")
+			}
+			h.TraceRoots = func(v *Visitor) {
+				if v.IsMajor() {
+					v.VisitRef(left) // as a word on the stack has it
+				}
+			}
+			h.CollectMajor()
+			if h.IsLive(young) {
+				t.Error("the collection has marked what was dead")
+			}
+			if n := h.ValueArrayHeader(left).InitLen; n != 0 {
+				t.Errorf("the table that was left has %d values", n)
+			}
+		})
+	}
+}

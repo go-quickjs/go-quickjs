@@ -895,6 +895,7 @@ func TestLastStepFindsLittleNew(t *testing.T) {
 // only the map is left once the heap was left alone, and what lives goes as it does.
 func TestCollectorsLists(t *testing.T) {
 	t.Parallel()
+	unfenced(t, "what it freed waits, neither given back nor used")
 	h, err := New(Config{Steps: StepMode{On: true, Small: true}})
 	if err != nil {
 		t.Fatal(err)
@@ -957,6 +958,319 @@ func TestCollectorsLists(t *testing.T) {
 	alone("left alone")
 	h.StoreElem(root, 0, Undefined)
 	alone("all dropped")
+}
+
+// What the goroutine's stack alone leads to, once the mark is ready for its last
+// step, is marked in steps, each as long as it is given, and the last step comes
+// when there is no more. It comes too where the stack leads to something else in
+// every pause.
+func TestLastStepLeavesTheStacksTreeToSteps(t *testing.T) {
+	t.Parallel()
+	for trees, objects := range map[int]int{1: 40000, 2 * stepRounds: 8000} {
+		// A goroutine each, whose stack has nothing of the other's heap.
+		t.Run(fmt.Sprint(trees), func(t *testing.T) {
+			t.Parallel()
+			now := time.Duration(0)
+			h, err := New(Config{Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			if !h.ScansStack() {
+				t.Skip("the heap does not read the stack")
+			}
+			h.InFrame = func() bool { return true }
+			h.OpenHandleScope()
+			hidden := make([]uint64, trees)
+			for i := range hidden {
+				hidden[i] = scanOldTree(t, h, objects)
+			}
+			scanWipe()
+			if n := h.stats.MajorGCs; n != 0 {
+				t.Fatalf("%d major collections have let go of the trees", n)
+			}
+			h.markOpened()
+			for i := 0; !h.steps.ready; i++ {
+				if i == 1000 {
+					t.Fatal("the mark is not ready for its last step")
+				}
+				h.minorOnly()
+				h.stepOn(time.Hour)
+			}
+			for i, tree := range hidden {
+				if h.reachedYet(Ref(^tree)) {
+					t.Fatalf("tree %d of %d is reached before the stack has it", i, trees)
+				}
+			}
+			word := [1]uintptr{1}
+			pauses, steps := 0, h.steps.stats.Steps
+			for i := 0; ; i++ {
+				word[0] = uintptr(^hidden[min(i, trees-1)])
+				scanUse(&word)
+				h.minorOnly()
+				before := h.steps.liveCount
+				if h.stepOn(2 * time.Millisecond) {
+					break
+				}
+				if n := h.steps.liveCount - before; n > 21*stepObjects {
+					t.Errorf("a step of 2 ms, by a clock of 0.1 ms a look, marked %d objects", n)
+				}
+				if pauses++; pauses > 100*trees {
+					t.Fatalf("the last step has not come after %d pauses", pauses)
+				}
+			}
+			if h.steps.marksLeft() {
+				t.Error("the last step comes with marks left to it")
+			}
+			if n := h.steps.stats.Steps - steps; n < uint64(objects/(21*stepObjects))+1 {
+				t.Errorf("%d steps marked from the stack", n)
+			}
+			if h.steps.late > stepRounds || trees > 1 && h.steps.late != stepRounds {
+				t.Errorf("the stack was read %d times, want %d at most, and as often as that where it leads to more each time", h.steps.late, stepRounds)
+			}
+			first := Ref(word[0])
+			h.lastStep()
+			if n := scanChain(h, first); n != objects {
+				t.Errorf("%d objects are left of the one that the stack leads to, want %d", n, objects)
+			}
+			scanUse(&word)
+		})
+	}
+}
+
+// scanOldTree makes n old objects of which each refers to the next, and nothing to
+// the first, and returns the first's reference inverted.
+//
+//go:noinline
+func scanOldTree(t *testing.T, h *Heap, n int) uint64 {
+	scope := h.OpenHandleScope()
+	defer h.CloseHandleScope(scope)
+	root := stepsArray(t, h, KindValueArray, 1)
+	h.PinValue(ObjectValue(root))
+	for range n {
+		a := stepsArray(t, h, KindValueArray, 1)
+		h.StoreElem(a, 0, *h.ValueArraySlotPtr(root, 0))
+		h.StoreElem(root, 0, ObjectValue(a))
+	}
+	first := h.ValueArraySlotPtr(root, 0).Ref()
+	h.minorOnly()
+	return ^uint64(first)
+}
+
+// scanChain counts the objects of scanOldTree's from first on.
+func scanChain(h *Heap, first Ref) (n int) {
+	for v := ObjectValue(first); v.IsObject(); v = *h.ValueArraySlotPtr(v.Ref(), 0) {
+		n++
+	}
+	return n
+}
+
+// reachedYet reports whether the open mark has come to ref.
+func (h *Heap) reachedYet(ref Ref) bool {
+	h.beginStep()
+	defer h.endStep(&Visitor{h: h})
+	return h.isLiveMajor(ref)
+}
+
+// What a stroke would take is told from a mark in steps without the rounds of the roots
+// that this one makes and a stroke does not: a heap about as large as is worth steps
+// would else mark in steps again and again, for they cost more.
+func TestStrokeIsToldWithoutTheRounds(t *testing.T) {
+	t.Parallel()
+	const read = time.Millisecond // what reading the roots takes, and all else nothing
+	now, reads := time.Duration(0), 0
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var root Ref
+	h.TraceRoots = func(v *Visitor) {
+		if v.VisitRef(root); v.isMajor {
+			now, reads = now+read, reads+1
+		}
+	}
+	h.OpenHandleScope()
+	root = stepsArray(t, h, KindValueArray, 4)
+	h.CollectMajor()
+	for range 2 {
+		h.markOpened()
+		reads = 1 // as it was opened
+		for i := 0; !h.stepOn(time.Hour); i++ {
+			if i == 100 {
+				t.Fatal("the mark is not ready for its last step")
+			}
+			h.minorOnly()
+		}
+		h.minorOnly()
+		h.stats.MajorGCs = 0 // so that its cost is taken as it is (noteCosts)
+		h.lastStep()
+		// The last step reads them too, as a stroke does.
+		took := time.Duration(h.steps.markCost * float64(max(h.inUse(), 1<<16)))
+		if reads < 3 || took < read || took > 2*read+read/10 {
+			t.Errorf("the roots were read %d times, and marking at a stroke is thought to take %v, want 1 to 2 ms", reads, took)
+		}
+	}
+}
+
+// A program that keeps what it allocates, on a machine too slow for the mark to keep up
+// with: once the mark is behind there are more steps and none is longer, and the heap
+// grows by half, or 32 MB, and what one minor collection sees more, before the rest is
+// done at once.
+func TestOutrunMarkIsBounded(t *testing.T) {
+	t.Parallel()
+	const mb = 1 << 20
+	for _, alive := range []int{40, 100} {
+		const look = 3 * time.Millisecond // between two looks of a step at the clock
+		var h *Heap
+		now := time.Duration(0)
+		h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Clock: func() time.Duration {
+			if h != nil && h.recordMajorActive {
+				now += look
+			} else {
+				now += 10 * time.Microsecond
+			}
+			return now
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.OpenHandleScope()
+		root := stepsArray(t, h, KindValueArray, 1)
+		h.PinValue(ObjectValue(root))
+		grow := func(n int) {
+			for range n / 1024 {
+				a, err := h.AllocValueArray(KindValueArray, 126)
+				if err != nil {
+					t.Fatal(err)
+				}
+				va := h.ValueArrayHeader(a)
+				for i := range uint32(126) {
+					*h.ValueArraySlotPtr(a, i) = Undefined
+				}
+				va.InitLen = 126
+				h.StoreElem(a, 0, *h.ValueArraySlotPtr(root, 0))
+				h.StoreElem(root, 0, ObjectValue(a))
+				h.Safepoint()
+			}
+		}
+		grow(alive * mb)
+		h.CollectMajor()
+		h.minorOnly()
+		if !h.steps.on {
+			h.openMark()
+		}
+		from, most, nursery, last := h.inUse(), time.Duration(0), uint64(0), h.steps.stats
+		for i := 0; h.steps.on; i++ {
+			if i == 400*64 {
+				t.Fatal("the mark is not at its end")
+			}
+			grow(16 << 10)
+			if h.steps.on {
+				if h.steps.stats.Over > last.Over+1 {
+					nursery = max(nursery, h.minorTrigger)
+				}
+				most = max(most, h.steps.took)
+			}
+			if n, bound := h.inUse()+h.smallAllocSinceGC, from+max(from/2, 32*mb)+h.cfg.MinorTrigger/4+mb; n > bound {
+				t.Fatalf("%d MB in use of %d as the mark was opened, want %d at the most", n/mb, from/mb, bound/mb)
+			}
+		}
+		s := h.steps.stats
+		if s.Over-last.Over < 3 || s.Hurried == last.Hurried {
+			t.Errorf("%d MB: the mark was behind at %d steps, hurried %d times: a test of nothing", alive, s.Over-last.Over, s.Hurried-last.Hurried)
+		}
+		if nursery != h.cfg.MinorTrigger/8 {
+			t.Errorf("%d MB: a nursery of %d KB while the mark is behind", alive, nursery>>10)
+		}
+		if limit := h.steps.pace.cap + 2*look; most > limit {
+			t.Errorf("%d MB: a pause of %v, want %v at the most", alive, most, limit)
+		}
+		h.Close()
+	}
+}
+
+// Both bounds at work at once: a program that lets go of what it made some time ago, on
+// a machine too slow for its marks, which are behind, have more steps for that (behind)
+// and are ended by the heap's growth, while each leaves much that is dead, of which a
+// quarter of the heap may count as alive (diedBehind). No mark lets the heap grow by
+// more than its bound, and the heap settles at nine times what is alive at the most.
+func TestOutrunMarksAreBoundedTogether(t *testing.T) {
+	t.Parallel()
+	const mb, kept, aging = 1 << 20, 24, 8 // MB alive for good, and for some time
+	const look = 6 * time.Millisecond      // between two looks of a step at the clock
+	var h *Heap
+	now := time.Duration(0)
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration {
+		if h != nil && h.recordMajorActive {
+			now += look
+		} else {
+			now += 10 * time.Microsecond
+		}
+		return now
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var roots []Ref
+	h.TraceRoots = func(v *Visitor) {
+		for _, r := range roots {
+			v.VisitRef(r)
+		}
+	}
+	add := func() Ref {
+		ref, err := h.AllocValueArray(KindValueArray, 126)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range uint32(126) {
+			*h.ValueArraySlotPtr(ref, i) = Undefined
+		}
+		h.ValueArrayHeader(ref).InitLen = 126
+		return ref
+	}
+	for range (kept + aging) << 10 {
+		roots = append(roots, add())
+		h.Safepoint()
+	}
+	h.CollectMajor()
+	alive, was := h.inUse(), h.steps.stats
+	most, behind, marks := uint64(0), uint64(0), 0
+	next, open, bound := kept<<10, h.steps.on, uint64(0)
+	for i := 0; marks < 12; i++ {
+		if i == 4<<20 {
+			t.Fatalf("%d marks have ended after %d objects", marks, i)
+		}
+		roots[next] = add() // in place of the oldest
+		if next++; next == len(roots) {
+			next = kept << 10
+		}
+		h.Safepoint()
+		n := h.inUse() + h.smallAllocSinceGC
+		most = max(most, n)
+		switch m := &h.steps; {
+		case m.on && !open:
+			bound = m.from + max(m.from/2, 32*mb) + h.cfg.MinorTrigger/4 + mb
+		case !m.on && open:
+			marks++
+			if h.inUse() < h.lastInUse() {
+				t.Fatalf("%d bytes count of %d", h.lastInUse(), h.inUse())
+			}
+			behind = max(behind, h.inUse()-h.lastInUse())
+		}
+		if open = h.steps.on; open && n > bound {
+			t.Fatalf("mark %d: %d MB in use, want %d at the most", marks, n/mb, bound/mb)
+		}
+	}
+	s := h.steps.stats
+	t.Logf("%d MB alive, %d in use at the most; %d of %d marks hurried, %d steps behind, %d MB at the most thought dead", alive/mb, most/mb, s.Hurried-was.Hurried, marks, s.Over-was.Over, behind/mb)
+	if s.Hurried-was.Hurried < 6 || s.Over-was.Over < 30 || behind == 0 {
+		t.Error("the marks keep up with the program: a test of nothing")
+	}
+	if most > 9*alive {
+		t.Errorf("%d MB in use with %d alive, want nine times at the most", most/mb, alive/mb)
+	}
 }
 
 // The last step has a pause to itself, after a minor collection of little: the

@@ -86,3 +86,6 @@ func osDiscard(mem []byte) error {
 	}
 	return nil
 }
+
+// osFence is osDecommit, which leaves mem unreadable.
+func osFence(mem []byte) error { return osDecommit(mem) }

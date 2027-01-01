@@ -10,11 +10,12 @@ import (
 // the heap every variable whose address becomes an unsafe.Pointer, so that
 // its checks can find the variable's bounds, and the engine makes such
 // pointers throughout: those tests' counts, there, are the instrumentation's,
-// not the engine's. escapeProbe allocates nothing but there. It is
+// not the engine's. escapeProbe allocates nothing but there. Nor does a process
+// whose heaps fence what they free, which notes each stretch. It is
 // asked once, as the test binary starts: AllocsPerRun panics in a test
 // running in parallel, and the first to ask may be one (jitMarkingModes).
 var allocsOrdinary = func() func() bool {
-	ordinary := testing.AllocsPerRun(10, escapeProbe) == 0
+	ordinary := testing.AllocsPerRun(10, escapeProbe) == 0 && !heapChecksDefault.Fences
 	return func() bool { return ordinary }
 }()
 
@@ -32,6 +33,6 @@ func escapeProbe() {
 func skipUnlessAllocsOrdinary(t *testing.T) {
 	t.Helper()
 	if !allocsOrdinary() {
-		t.Skip("allocations are counted only in an ordinary build: checkptr=2 moves variables to the heap")
+		t.Skip("allocations are counted only in an ordinary build, checkptr=2 moving variables to the heap, and without fences")
 	}
 }

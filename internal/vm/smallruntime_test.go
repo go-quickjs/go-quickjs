@@ -307,6 +307,9 @@ func TestRuntimeNearTheGoLimit(t *testing.T) {
 // of 150 MB, has the runtime's memory back, but for about what a new one takes.
 func TestRuntimeGCAfterAPeak(t *testing.T) {
 	t.Parallel()
+	if heapChecksDefault.Fences {
+		t.Skip("in a heap that fences what it frees what it freed waits, and is not given back")
+	}
 	for name, src := range map[string]string{
 		"objects":  `var keep = []; for (let i = 0; i < 900000; i++) keep.push({id: i, name: "n" + i, tags: [i, i + 1]})`,
 		"closures": `var keep = []; for (let i = 0; i < 300000; i++) keep.push(() => i)`,

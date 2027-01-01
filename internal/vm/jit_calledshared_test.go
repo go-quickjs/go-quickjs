@@ -47,7 +47,7 @@ function deep(d, n, m) { return d > 0 ? 1 + deep(d - 1, n, m) : 0 + run(n, m) }`
 		if n := len(r.jit.calleeWords); n != 0 {
 			t.Errorf("%d callers' words are noted past the collection", n)
 		}
-		if live := r.heap.IsLive(watched); !live {
+		if r.heap.Fenced(watched) || !r.heap.IsLive(watched) {
 			dead++
 		} else if dead != 0 {
 			back++
