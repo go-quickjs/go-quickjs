@@ -5,6 +5,28 @@ which of them a change must run and when; this document says what each
 does and what its flags are. [optimizing.md](optimizing.md) says how to
 read their results.
 
+## What a tool ends with
+
+A script that takes a tool's 0 for a pass has to know what 0 says. Of the tools a
+change is held to, 1 is a finding, 2 that the tool could not look, and what has looked
+at nothing does not end with 0, but where the table says otherwise. `go run` ends with 1
+whatever else the program it ran ended with, and prints that: build the tool to tell
+them apart.
+
+| tool | ends with 1 for | prints and ends with 0, to be read |
+|---|---|---|
+| `rootcheck` | a finding of the one list it was asked for (`-list`: none) | the count of calls it cannot follow; `-lost`, `-fields`, `-uncovered`, `-why`, `-held`. A gate is its test with `QUICKJS_ROOTCHECK=all` ([rootcheck](#rootcheck)) |
+| `hoistcheck` | a sum moved that is not known | a known sum that is no longer moved; "nothing to check" with a Go that moves none, as all after 1.27.4 |
+| `hotdiff` | a function that differs, or that one build or neither has | what a build may be without; with `-parity`, the functions it notes |
+| `compilediff` | output that differs, and a compile that panics here | `dump` and `show`, which compare nothing |
+| `compilediff native` | a compile that differs, or that one run alone made | how many compiles have no code, refused in both |
+| `jitdiff` | a crashed compile, a run that failed or answered wrong, at either build; no benchmark compared; an error | every flag of its table |
+| `placements compare` | a build off its layout, a run that failed, nothing compared; an error | whatever is slower; what `-force` lets go on |
+| `v8bench` | a run that throws, a name of `-suite` there is none of, `-want`'s answers, a crashed compile | every other count of `-jitreport`; `-mode score` |
+| `manyruns` | a process that failed, of v8bench with `-want` | |
+| `layoutpad -check` | an anchor off its place; 4 for an equality function, 5 for both, 3 where it has no targets for the machine or the toolchain and checked nothing | |
+| `testslow` | as the command it runs, and where a test did not end or the time is over `-budget` | the slowest tests; tests that skip (`skipsall`); a `-run` of no test, without `-procs` or `-shard` |
+
 ## v8bench
 
 `internal/cmd/v8bench` runs the V8 v7 suite. `-mode fixed` does the same
