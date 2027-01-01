@@ -377,6 +377,11 @@ func WithJITMemoryLimit(bytes int64) Option {
 // 64 checks made while the collector marks, so a change from 1 is seen at
 // the next mark phase and one to 1 within 64 such checks.
 //
+// WithGCYield(false) has the Runtime not wait, either, for a collection of Go's
+// that is to find which Values the host has dropped, where much may be. That wait
+// is none of what is said above: it comes between scripts and at the end of the
+// host's calls, with any number of Ps (docs/embedding.md, "The collector's pace").
+//
 // Deprecated: the option goes in v0.52.0. The wait stays, by the rule that
 // holds without the option: a Runtime waits where nothing else wants the P.
 func WithGCYield(on bool) Option {

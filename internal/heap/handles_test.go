@@ -2,6 +2,7 @@ package heap
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 )
 
@@ -71,5 +72,59 @@ func TestHandlesAreSeenOnce(t *testing.T) {
 		}
 		l[7].Set(h, ObjectValue(ref))
 		check("set", 3, l)
+	}
+}
+
+// TestHostRootsAreSeenOnce: a minor collection is given the values of the chunks of slots
+// in which one was given since the last collection of its kind, one that took a slot let
+// go of among them, and of no other; a major one is given all.
+func TestHostRootsAreSeenOnce(t *testing.T) {
+	t.Parallel()
+	for _, major := range []bool{false, true} {
+		h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true, VerifyMinor: true, Remembered: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		h.TraceRoots = func(*Visitor) {}
+		const n = 4*rootSlots + rootSlots/2
+		text := func(i int) string { return fmt.Sprint("value ", i) }
+		give := func(i int) *RootCell {
+			ref, err := h.AllocFlatASCIIString(text(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h.NewHostRoot(StringValue(ref))
+		}
+		cells := make([]*RootCell, n)
+		for i := range cells {
+			cells[i] = give(i)
+		}
+		check := func(what string, want int) {
+			t.Helper()
+			if got := h.MinorVisits(); got != want {
+				t.Errorf("major %v, %s: %d values are given to a minor collection, want %d", major, what, got, want)
+			}
+			if got := h.MajorVisits(); got != n {
+				t.Errorf("major %v, %s: %d values are given to a major collection, want %d", major, what, got, n)
+			}
+		}
+		check("given", n)
+		h.CollectMinor()
+		check("collected", 0)
+		h.ReleaseHostRoot(cells[2*rootSlots])
+		cells[2*rootSlots] = give(2 * rootSlots)
+		check("one slot given anew", rootSlots)
+		if major {
+			h.CollectMajor()
+		}
+		h.CollectMinor()
+		check("collected again", 0)
+		for i, c := range cells {
+			if got := h.CopyGo(h.hostRoots.at(c.slot).val.Ref()); got != text(i) {
+				t.Fatalf("major %v: value %d is %q", major, i, got)
+			}
+		}
+		runtime.KeepAlive(cells)
 	}
 }

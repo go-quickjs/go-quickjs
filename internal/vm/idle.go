@@ -103,8 +103,12 @@ type idleState struct {
 	after func(d time.Duration, f func())
 	clock uint32
 	// timer is the last look's, which the runtime's end stops: a host may make and
-	// close thousands in the time it would wait.
+	// close thousands in the time it would wait. It is not here where a goroutine of a
+	// synctest bubble has set it, which only another of the bubble's may stop.
 	timer atomic.Pointer[time.Timer]
+	// bubble says that the runtime was made in a synctest bubble, whose goroutines alone
+	// may wake who waits for its jobs (idleOver): no other looks at it.
+	bubble bool
 	// eager, for a test, has each look collect, whatever was allocated, and
 	// another look follow at once.
 	eager bool
@@ -307,8 +311,13 @@ const inUse = math.MaxUint64
 
 func init() {
 	gopace.EachCycle(cycleOver)
-	gopace.OnTurn(func() { cycleOver() })
+	gopace.OnTurn(func() { turnOver() })
 }
+
+// turnOver is cycleOver after a turn, on a goroutine of a host's. In a synctest bubble it
+// does nothing: the other runtimes' timers are not to be the bubble's, and the end of Go's
+// next cycle has them looked at.
+func turnOver() bool { return !gopace.InBubble() && cycleOver() }
 
 // rests has look called once values are found dropped, of a runtime that nobody calls.
 func (r *Runtime) rests(look func()) {
@@ -316,6 +325,9 @@ func (r *Runtime) rests(look func()) {
 		return
 	}
 	r.idle.rest.Store(&look)
+	if r.idle.bubble {
+		return
+	}
 	resting.mu.Lock()
 	if !r.idle.listed {
 		r.idle.listed = true
@@ -386,7 +398,7 @@ func lookAtResting() {
 // as much, so that the time to wait is counted by that. One that nobody uses in a process
 // that does not allocate has idleAfter.
 func (r *Runtime) settle() {
-	if r.idle.never {
+	if r.idle.never || r.idle.bubble {
 		return
 	}
 	resting.mu.Lock()
@@ -528,7 +540,11 @@ func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, 
 		after(d, look)
 		return
 	}
-	if t := r.idle.timer.Swap(time.AfterFunc(d, look)); t != nil {
+	t := time.AfterFunc(d, look)
+	if gopace.InBubble() {
+		t = nil
+	}
+	if t = r.idle.timer.Swap(t); t != nil {
 		t.Stop() // whose look would do nothing
 	}
 }

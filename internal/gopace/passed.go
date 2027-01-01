@@ -30,6 +30,10 @@ func Passed() uint64 {
 	return passed.n.Load()
 }
 
+// Counted is what Passed was last to say, for one who has asked: while there is an engine
+// heap every cycle is counted.
+func Counted() uint64 { return passed.n.Load() }
+
 // EachCycle has f called as each cycle is counted, on Go's goroutine for cleanups, and as
 // long as it returns true they are counted though nobody asks. It is called as the program
 // is initialized.

@@ -606,7 +606,7 @@ func (h *Heap) settle() bool {
 	}
 	near := pace.near
 	ending := len(pace.ending) != 0
-	stands := began == nil && !pace.stands && pace.dropped >= idleLeast && g.percent != math.MaxUint64
+	stands := began == nil && !pace.stands && pace.dropped >= idleLeast && g.percent != math.MaxUint64 && !InBubble()
 	pace.stands = pace.stands || stands
 	made := g.made + pace.made
 	pace.mu.Unlock()
@@ -980,6 +980,9 @@ var idled, idleDropped atomic.Uint64
 // that goes on allocating has cycles for that, and so asks for none here.
 func Idle(dropped uint64) {
 	idleDropped.Add(dropped)
+	if InBubble() {
+		return
+	}
 	n, was := idled.Add(1), allocated()
 	time.AfterFunc(idleWait, func() {
 		if idled.Load() != n || allocated()-was >= idleMakes {

@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -174,5 +175,21 @@ func TestGoGrownIsWhatIsNotCounted(t *testing.T) {
 			}
 		}
 		h.recordSide = 0
+	}
+}
+
+// TestCycleMissedAcrossTheWrap has a cycle noted as the count's low 32 bits are about to
+// come round: it has been missed once two more are counted, and no sooner, wherever between
+// that lies.
+func TestCycleMissedAcrossTheWrap(t *testing.T) {
+	t.Parallel()
+	const last = math.MaxUint32
+	for _, seen := range []uint32{0, 1, 1000, last - 1000, last - 2, last - 1, last} {
+		root := hostRootTable{missedAt: seen + 2}
+		for more, want := range []bool{false, false, true, true, true} {
+			if got := root.missed(seen + uint32(more)); got != want {
+				t.Errorf("seen at %d and %d more counted: missed is %v, want %v", seen, more, got, want)
+			}
+		}
 	}
 }

@@ -257,6 +257,158 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 	}
 }
 
+// TestCollectedPastACanaryAWaitingFrameKeeps has a host run a script that leaves garbage,
+// and then wait in one frame, in which lies a word that is the address of the canary, as one
+// left on the stack is that nothing has written over. Go preempts the host there as it marks,
+// and takes the word for a pointer. The small heap is collected all the same, at the first
+// poll with two cycles counted since the canary was made. Where only a canary's death tells
+// of a cycle it is not collected at all while the host goes on so.
+func TestCollectedPastACanaryAWaitingFrameKeeps(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	holdCollector(t) // no cycle but those
+	r := newTestRuntime(t, Config{})
+	garbage := compileForTest(t, `for (let i = 0; i < 20000; i++) ({ i, next: [i] }); 0`)
+	run := func() (majors uint64) {
+		t.Helper()
+		was := r.heap.MemoryStats().MajorGCs
+		if _, err := r.Run(garbage); err != nil {
+			t.Fatal(err)
+		}
+		return r.heap.MemoryStats().MajorGCs - was
+	}
+	run()
+	for round := range 3 {
+		armed := gopace.Passed()
+		for {
+			canary := r.goGCCanary
+			var begin, done atomic.Bool
+			go func() {
+				for !begin.Load() {
+					runtime.Gosched()
+				}
+				for was := gopace.Passed(); gopace.Passed() == was; {
+					runtime.GC()
+					runtime.Gosched() // for the goroutine that counts it
+				}
+				done.Store(true)
+			}()
+			waitWithWord(uintptr(unsafe.Pointer(canary.Value())), &begin, &done)
+			if canary.Value() == nil {
+				t.Fatal("the word in the waiting frame did not keep the canary")
+			}
+			counted := gopace.Passed() - armed
+			if majors := run(); majors != 0 {
+				if majors != 1 {
+					t.Errorf("round %d: %d major collections at one poll", round, majors)
+				}
+				break
+			}
+			if counted >= 2 {
+				t.Fatalf("round %d: no major collection with %d cycles counted since the canary was made", round, counted)
+			}
+		}
+	}
+}
+
+// waitWithWord waits for done in one frame that holds word, and calls nothing.
+//
+//go:noinline
+func waitWithWord(word uintptr, begin, done *atomic.Bool) {
+	words := [4]uintptr{word, word, word, word}
+	begin.Store(true)
+	n := 0
+	for !done.Load() {
+		n++
+	}
+	keptWord = words[n&3]
+}
+
+// keptWord has waitWithWord's words be read once it has waited.
+var keptWord uintptr
+
+// TestGoCycleIsSeenPastAKeptCanary has something keep each canary, as a word left on the
+// stack of the goroutine that polls may. A cycle of Go's is told of once two are counted
+// since the last that was, no later, and from then on each as it is counted; so is each once
+// nothing keeps them. In all, polls are told no more often than cycles have ended: none
+// twice of one, as a canary dies whose cycle was told of already.
+func TestGoCycleIsSeenPastAKeptCanary(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	for _, values := range []int{0, 1} {
+		t.Run(fmt.Sprintf("values=%d", values), func(t *testing.T) {
+			// Serial: forces collections (runtime.GC).
+			holdCollector(t) // no cycle but those
+			// Go's alone: its collector's cycles are counted.
+			ended := func() int {
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				return int(m.NumGC)
+			}
+			began := ended()
+			r := newTestRuntime(t, Config{})
+			var held []*heap.RootCell
+			for range values {
+				held = append(held, r.heap.NewHostRoot(Undefined.HeapValue()))
+			}
+			var canary *[4]uint64
+			keep, all, late := true, 0, 0
+			// step has cycles run until one more is counted, and polls. It returns how
+			// many are counted before the polls and after, and how many of those were
+			// told.
+			step := func() (before, after uint64, told int) {
+				for was := gopace.Passed(); nativeWB.enabled || gopace.Passed() == was; {
+					runtime.GC()
+					runtime.Gosched() // for the goroutine that counts it
+				}
+				before = gopace.Passed()
+				for range 5 {
+					last := r.goGCCanary
+					r.PollGoGC()
+					if r.goGCCanary != last {
+						told++
+					}
+					if keep {
+						canary = r.goGCCanary.Value()
+					}
+				}
+				all += told
+				return before, gopace.Passed(), told
+			}
+			_, seen, _ := step() // that of the runtime's making
+			for range 3 {
+				if keep, canary = true, r.goGCCanary.Value(); canary == nil {
+					t.Fatal("no canary after a poll")
+				}
+				for told := 0; told == 0; {
+					var before uint64
+					if before, _, told = step(); told == 0 {
+						if late++; before >= seen+2 {
+							t.Fatalf("the canary kept, no poll was told with %d cycles counted since the last that was", before-seen)
+						}
+					}
+				}
+				for i := range 6 {
+					if keep = i < 3; !keep {
+						runtime.KeepAlive(canary)
+						canary = nil
+					}
+					var told int
+					if _, seen, told = step(); told == 0 {
+						t.Errorf("cycle %d after the first told, canaries kept %v: no poll was told", i+1, keep)
+					}
+				}
+			}
+			if n := ended() - began; all > n {
+				t.Errorf("polls were told %d times of %d cycles", all, n)
+			}
+			if n := r.heap.HostRootsLiveCount(); n != values {
+				t.Errorf("%d slots in use, want %d", n, values)
+			}
+			t.Logf("polls were told %d times of %d cycles, and %d times of one as the next was counted", all, ended()-began, late)
+			runtime.KeepAlive(held)
+		})
+	}
+}
+
 // TestGoCycleIsSeenBesideCalls has a host call in, again and again, while Go
 // marks. Each call looks whether a cycle of Go's is over; looking at a weak
 // pointer for it while Go marks keeps what that names for another cycle, so

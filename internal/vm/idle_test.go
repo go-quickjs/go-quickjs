@@ -565,8 +565,10 @@ func TestIdleByTheClock(t *testing.T) {
 			t.Errorf("memory given back %d times, want once", n)
 		}
 		buf := make([]byte, 1<<20)
-		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if strings.Contains(g, "synctest bubble") && (strings.Contains(g, "lookIdle") || strings.Contains(g, "gopace")) {
+		all := strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n")
+		_, own, _ := strings.Cut(all[0][:strings.IndexByte(all[0], '\n')], "synctest bubble ")
+		for _, g := range all {
+			if strings.Contains(g, "synctest bubble "+own) && (strings.Contains(g, "lookIdle") || strings.Contains(g, "gopace")) {
 				t.Errorf("a goroutine is left:\n%s", g)
 			}
 		}
@@ -577,6 +579,67 @@ func TestIdleByTheClock(t *testing.T) {
 		r.Close()
 		r.ReleaseClosed()
 	})
+}
+
+// A host that tests with synctest beside other runtimes, or with one that it has made
+// before: Go ends the process where a bubble's timer is stopped, or a channel made in a
+// bubble is sent on, from another place. So the process's looks at its runtimes are not
+// made by a bubble's goroutines, and a runtime that is made in a bubble is looked at by
+// that bubble's alone.
+func TestIdleBesideABubble(t *testing.T) {
+	t.Parallel()
+	product := func() *Runtime {
+		r := newTestRuntime(t, Config{})
+		r.BeginUse()
+		r.idle.never, r.idle.after, r.idle.eager = false, nil, false
+		r.EndUse()
+		return r
+	}
+	run := func(r *Runtime, src string) {
+		if _, err := entryRun(t, r, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const little = `globalThis.few = 1`
+	before, other := product(), product()
+	run(before, little)
+	run(other, idleTestGarbage)
+	if before.idle.timer.Load() == nil || other.idle.timer.Load() == nil {
+		t.Error("no timer is known that the runtime's end is to stop")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		run(before, little)
+		run(before, idleTestGarbage)
+		if turnOver() {
+			t.Error("the process's runtimes are looked at by a goroutine of a bubble")
+		}
+		for _, src := range []string{little, idleTestGarbage} {
+			within := product()
+			run(within, src)
+			resting.mu.Lock()
+			if within.idle.listed || within.idle.settles {
+				t.Error("a runtime made in a bubble is looked at from elsewhere")
+			}
+			resting.mu.Unlock()
+			had := within.heap.MemoryStats().GivenBack
+			time.Sleep(2 * idleAfter)
+			synctest.Wait()
+			within.BeginUse()
+			if n := within.heap.MemoryStats().GivenBack - had; n != 1 && src != little {
+				t.Errorf("a runtime made in a bubble gives memory back %d times by the bubble's clock, want once", n)
+			}
+			within.EndUse()
+			within.Close()
+			within.ReleaseClosed()
+		}
+	})
+	if !turnOver() {
+		t.Error("the process's runtimes are not looked at after a turn")
+	}
+	for _, r := range []*Runtime{before, other} {
+		r.Close()
+		r.ReleaseClosed()
+	}
 }
 
 // An entry made within a use of the runtime's, as those that serve a debugger's

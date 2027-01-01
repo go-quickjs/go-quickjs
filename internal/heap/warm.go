@@ -59,8 +59,8 @@ type warmSpans struct {
 
 	going  []cageSpan // no longer warm, for giveAside to give back
 	aside  bool       // it runs
-	giving bool       // and is in a call of the system, without the lock
-	given  sync.Cond  // that has ended
+	giving bool       // and is in a call of the system, with under and without mu
+	under  sync.Mutex // locked before mu is let go of
 
 	listed bool      // it is in warmCages
 	seen   uint32    // uses at the last look
@@ -231,9 +231,8 @@ func (c *cage) takeGone() {
 // closeWarm has no other goroutine touch the cage's memory from here on.
 func (c *cage) closeWarm() {
 	c.warm.mu.Lock()
-	for c.warm.going = nil; c.warm.giving; {
-		c.warm.given.Wait()
-	}
+	c.warm.going = nil
+	c.warm.awaitGiven()
 	c.warm.spans, c.warm.gone = nil, nil
 	c.addWarm(-int64(c.warm.bytes))
 	c.warm.mu.Unlock()
@@ -357,7 +356,7 @@ func (c *cage) trimAside(most uint64) {
 	}
 	w.spans = kept
 	if !w.aside {
-		w.aside, w.given.L = true, &w.mu
+		w.aside = true
 		go c.giveAside()
 	}
 }
@@ -369,9 +368,7 @@ func (c *cage) finishAside() bool {
 	w := &c.warm
 	w.mu.Lock()
 	some := w.giving || len(w.going) != 0
-	for w.giving {
-		w.given.Wait()
-	}
+	w.awaitGiven()
 	for _, sp := range w.going {
 		c.giveSpan(sp, c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]))
 	}
@@ -379,6 +376,18 @@ func (c *cage) finishAside() bool {
 	w.mu.Unlock()
 	c.settleWarm()
 	return some
+}
+
+// awaitGiven waits, with the warm spans' lock held, for the end of the call of the system
+// that giveAside is in. By a mutex: Go ends the process where a goroutine wakes one of a
+// synctest bubble's from a sync.Cond, or by a channel that was made there.
+func (w *warmSpans) awaitGiven() {
+	for w.giving {
+		w.mu.Unlock()
+		w.under.Lock()
+		w.under.Unlock()
+		w.mu.Lock()
+	}
 }
 
 // giveSpan notes, with the warm spans' lock held, that sp went back to the system, or that
@@ -409,12 +418,13 @@ func (c *cage) giveAside() {
 			w.going = w.going[:len(w.going)-1]
 		}
 		w.giving = true
+		w.under.Lock()
 		w.mu.Unlock()
 		err := c.hooks.decommit(c.mem[sp.off : sp.off+sp.size])
 		w.mu.Lock()
 		w.giving = false
 		c.giveSpan(sp, err)
-		w.given.Broadcast()
+		w.under.Unlock()
 	}
 	w.aside = false
 	runtime.KeepAlive(c.owner)

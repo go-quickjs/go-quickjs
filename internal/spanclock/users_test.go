@@ -21,6 +21,7 @@ var goClock = map[string]string{
 	"heap.Heap.dueAt":        "as long as a collection took after its end, near the limit",
 	"heap.askWarmLook":       "ten seconds",
 	"heap.Heap.StartProfile": "a seed",
+	"gopace.InBubble":        "it asks whether a reading has a monotonic part, not what the time is",
 
 	// Now, a call of the system on Windows, at each poll of native code is a
 	// cost in every small loop.

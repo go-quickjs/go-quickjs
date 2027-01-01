@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -295,7 +296,7 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 		}
 		return len(refs)
 	}
-	w.aside, w.given.L = true, &w.mu // as if giveAside had yet to begin
+	w.aside = true // as if giveAside had yet to begin
 	for range 3 {
 		if n := fill(); n != 64 {
 			t.Errorf("room for %d objects of 4 MB, want 64", n)
@@ -308,7 +309,9 @@ func TestTrimmedAsideIsThereInNeed(t *testing.T) {
 }
 
 // TestClosedWhileMemoryGoesBackAside: a heap that is closed while another goroutine gives a
-// piece of its memory back waits for that piece, and lets go of its memory after.
+// piece of its memory back waits for that piece, and lets go of its memory after. Its
+// goroutine is a synctest bubble's, and the other is not: Go would end the process where
+// one woke the other in any way but a mutex's.
 func TestClosedWhileMemoryGoesBackAside(t *testing.T) {
 	t.Parallel()
 	unfenced(t, "it keeps no memory for its next use")
@@ -336,7 +339,7 @@ func TestClosedWhileMemoryGoesBackAside(t *testing.T) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		h.Close()
+		synctest.Test(t, func(*testing.T) { h.Close() })
 	}()
 	// What is left to give is taken from the other goroutine, and it is waited for.
 	for waits := false; !waits; runtime.Gosched() {

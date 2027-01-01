@@ -23,6 +23,8 @@ type Config struct {
 	// NoStackScan has no collection read the goroutine's stack, as where the
 	// check of how Go lays it out has failed (ScansStack).
 	NoStackScan bool
+	// NoWaits has the host never wait for Go's collector (CatchUp).
+	NoWaits bool
 	// Steps has major collections mark in steps between the minor ones
 	// (stepMark).
 	Steps StepMode
@@ -2600,6 +2602,9 @@ func (h *Heap) tellHeld() {
 // heap comes to hold until Left is held by someone.
 func (h *Heap) Entered() {
 	h.called = true
+	if h.hostRoots.behind {
+		h.hostRoots.enteredAt = h.madeAll()
+	}
 	h.goPace.Entered()
 }
 

@@ -1404,6 +1404,8 @@ at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_AMX=
 find AMX on any CPU, and skip.
 `QUICKJS_FRESH_PAGES=1` makes the child of its `TestFreshPages`, a process in which no
 other test has placed code; that test sets it.
+`QUICKJS_TEST_BUBBLE=1` makes those of internal/vm's `TestFirstRuntimeInABubble`, whose
+first runtime is made in a synctest bubble; that test sets it.
 `QUICKJS_TEST_LOST_STORE=1` makes the child of
 `TestLostStoreCannotBeHidden`, which loses one; that test sets it.
 `QJS_TEST_SEED=N` gives internal/heap's `TestStackScanRandom` the seed that a

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	intl "github.com/go-quickjs/go-intl"
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
@@ -235,7 +236,7 @@ func New(cfg Config) *Runtime {
 		steps = *cfg.test.heapSteps
 	}
 	r.atoms.keepDead = checks.Stress != 0
-	if err := r.initHeap(checks, steps, stackSize, cfg.HeapHooks, jitBuilt && cfg.JIT); err != nil {
+	if err := r.initHeap(checks, steps, stackSize, cfg.HeapHooks, jitBuilt && cfg.JIT, cfg.GCYieldMode == GCYieldOff); err != nil {
 		r.initErr = &noHeapError{what: "heap", err: err}
 		return r
 	}
@@ -255,6 +256,7 @@ func New(cfg Config) *Runtime {
 	}
 	// Package vm's own tests are in the runtime without a call.
 	r.idle.shuts = HeapsShut && cfg.test == nil
+	r.idle.bubble = gopace.InBubble()
 	return r
 }
 

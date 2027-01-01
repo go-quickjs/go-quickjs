@@ -766,7 +766,29 @@ of Go's, a runtime with 4 MB in use or less makes a full one of its own as the
 host next calls it; a larger one does where the process's memory has grown to
 twice what it was at its last, since part of it may be code of programs that are
 gone, or where the host was found to have dropped half of its values or more. So
-a call may take as long as such a collection. A host that hands out large values
+a call may take as long as such a collection.
+
+A host may drop values faster than Go's collector tells of them, most of all on one
+CPU. Once 64 MB and more may be such, and as much as Go would let its own heap grow
+by, the runtime waits for a collection of Go's: before a script it is given, as a large
+object is made, and at the end of a call from the host that made something, though it
+ran no script. A buffer's bytes, which are on Go's heap, count a quarter. A wait goes on
+for 10 ms at the most, and longer only where other goroutines have the CPU then. The
+ends of calls have one wait for a collection of Go's, however many come while it runs. A
+call that only reads has none, nor has the end of a call within a function of the host's
+that a script called, nor a host that Go has found to have dropped nothing.
+
+On one CPU, a host that had 200,000 buffers of 64 KB made and dropped each at once waited
+at the end of one call in 4,000, 7 ms at the longest. It took 1.9 s, and 515 MB at its
+peak, where it takes 2.1 s and 1,040 MB when it never waits. Beside two goroutines that
+have the CPU all the while no collection of Go's ends within a wait: once two waits in a
+row have gone by so, the host waits for one collection in eight alone, until one ends in
+time. It waited 9 or 10 times, 54 ms at the longest, and came to 1.2 GB in some runs, as it
+does when it never waits, and to 600 MB in others. On six CPUs it never waited, and came to
+47 MB at the most. (An AMD Ryzen 9 9950X3D2 with other work on it, under Linux, five runs each.)
+
+`WithGCYield(false)` has it never wait, and the memory grows until Go gets there by
+itself. A host that hands out large values
 says at once that it is done with one by `Value.Release`, with a runtime by
 `Close`, and has what they let go of collected by `Runtime.GC` when it suits it.
 [Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) is about Go's collector
@@ -778,3 +800,7 @@ A `Runtime` is not safe for concurrent use. Give each goroutine its own, which
 also isolates untrusted scripts from one another. Runtimes share nothing unless
 a host shares it: a `SharedArrayBuffer`, or a message, which `stdlib`'s workers
 post.
+
+A test of the host's may make and use runtimes in a `testing/synctest` bubble if
+they are without the JIT. One with the JIT (`WithJIT`) is not supported there for
+now.

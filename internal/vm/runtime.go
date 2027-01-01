@@ -564,6 +564,7 @@ type runtimeTail struct {
 	// goGCCanary detects Go garbage collections synchronously without a
 	// cleanup goroutine: once Go collects the unreferenced canary, Value()
 	// reads nil and PollGoGC frees the slots of what the host has dropped.
+	// One that a word on the stack keeps is given up for the next (toldByGo).
 	goGCCanary weak.Pointer[[4]uint64]
 	// jobNow is the job under way, or nil, and those that wait for its end
 	// after it (job.next): roots

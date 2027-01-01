@@ -410,3 +410,96 @@ func TestEveryOtherValueDropped(t *testing.T) {
 		})
 	}
 }
+
+// TestHostWithoutTurnsWaits: a host that is given values and drops them, and runs no program,
+// waits for Go's collector as its calls end once much may be dropped that this has not
+// come to. It does not wait in a function of its own that a script calls, nor
+// WithGCYield(false), nor where it keeps what it is given. A call that only reads does not
+// either (heap's TestCatchUpAsACallEnds).
+func TestHostWithoutTurnsWaits(t *testing.T) {
+	// Serial: holds off the cycles of Go's that the process's heaps ask for.
+	if math.MaxUint == math.MaxUint32 && testing.Short() {
+		t.Skip("takes a third of a gigabyte")
+	}
+	// Go's next cycle is due by it, and else comes of the calls' own garbage every 4 MB.
+	ballast := make([]byte, 64<<20)
+	defer runtime.KeepAlive(ballast)
+	runtime.GC()
+	const most = 400 // values of 800 KB each, of small objects: a large one's allocation may wait itself
+	calls := most    // for a host that is not to wait: twice what the first, which is to, waited after
+	for _, c := range []struct {
+		name        string
+		keeps, asks bool
+		opts        []quickjs.Option
+	}{
+		{name: "drops", asks: true},
+		{name: "keeps", keeps: true},
+		{name: "WithGCYield(false)", opts: []quickjs.Option{quickjs.WithGCYield(false)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: as its parent.
+			rt := quickjs.New(c.opts...)
+			defer rt.Close()
+			h := apitest.Heap(rt)
+			makes := evalIn(t, rt, `(() => Array.from({ length: 200 }, () => new Array(500).fill(1)))`)
+			waits := func() uint64 { return h.MemoryStats().CatchUps }
+			var kept []quickjs.Value
+			give := func() quickjs.Value {
+				v, err := makes.Call()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.keeps {
+					kept = append(kept, v)
+				}
+				return v
+			}
+			if !c.keeps { // Go is to have found something dropped
+				for range 3 {
+					give()
+					runtime.GC()
+				}
+			}
+			release := gopace.Hold()
+			defer release()
+			made := 0
+			for made < calls && waits() == 0 {
+				give()
+				made++
+			}
+			if got := waits() != 0; got != c.asks {
+				t.Fatalf("waited: %t, want %t, after %d values", got, c.asks, made)
+			}
+			if c.asks {
+				calls = 2 * made
+			}
+			runtime.KeepAlive(kept)
+			if !c.asks {
+				return
+			}
+			// Behind still, for no cycle has told.
+			for range most {
+				if give(); h.Behind() {
+					break
+				}
+			}
+			if !h.Behind() {
+				t.Fatal("not behind")
+			}
+			if err := rt.Set("give", func() {
+				before := waits()
+				for range 40 { // 32 MB: a wait is due by each few
+					give()
+				}
+				if waits() != before {
+					t.Errorf("%d waits within a function that a script called, want none", waits()-before)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.Eval("give()"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

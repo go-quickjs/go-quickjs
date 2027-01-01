@@ -212,6 +212,7 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).EnterGuard":       true,
 	"/internal/vm.(*Runtime).enterGoroutine":   true,
 	"/internal/vm.(*Runtime).entrySafepoint":   true,
+	"/internal/vm.(*Runtime).catchUp":          true,
 	"/internal/vm.(*EntryGuard).exit":          true,
 	"/internal/vm.(*EntryGuard).Exit":          true,
 	"/internal/vm.(*EntryGuard).ExitTo":        true,

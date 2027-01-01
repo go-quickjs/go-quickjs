@@ -534,3 +534,154 @@ func TestGivingAsksAgain(t *testing.T) {
 		t.Errorf("%d KB in use after it, of %d", now>>10, left>>10)
 	}
 }
+
+// TestCatchUpAsACallEnds: a host that runs no script waits as its call ends, as another does
+// between turns: where Go has found it to have dropped something, and in a call that
+// allocated; and once for a cycle, however many calls end while that goes on. The next
+// cycle is another, though it began as soon as the wait for the one before was over.
+func TestCatchUpAsACallEnds(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	if gopace.Goal(0) > 1<<40 {
+		t.Skip("Go's collector is off")
+	}
+	var gate sync.Mutex
+	var begun atomic.Int32
+	slow := func() { begun.Add(1); gate.Lock(); gate.Unlock(); runtime.GC() }
+	text := strings.Repeat("x", 4<<20)
+	host := func(cfg Config) (h *Heap, give func(cells []*RootCell, n int) []*RootCell) {
+		cfg.GoGC = slow
+		h, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(h.Close)
+		return h, func(cells []*RootCell, n int) []*RootCell {
+			for range n {
+				// The allocation itself does not wait.
+				h.hostRoots.waitedAt = h.madeAll()
+				s, err := h.AllocFlatASCIIString(text)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cells = append(cells, h.NewHostRoot(StringValue(s)))
+			}
+			return cells
+		}
+	}
+	h, give := host(Config{})
+	kept := give(nil, 40)
+	// call is one of the host's that is given n values, and reports whether it waited.
+	call := func(n int) bool {
+		h.hostRoots.behind = true
+		h.Entered()
+		defer h.Left()
+		kept = give(kept, n)
+		h.hostRoots.waitedAt = 0
+		waits := h.stats.CatchUps
+		h.CatchUpCalled()
+		return h.stats.CatchUps != waits
+	}
+	idle := func() {
+		for !gopace.Await(waitMost) {
+		}
+	}
+	h.CollectMajor()
+	idle()
+	if !h.Behind() {
+		t.Fatal("not behind with 160 MB")
+	}
+	if call(1) {
+		t.Error("a host waited that has dropped nothing")
+	}
+	for kept[0] = nil; h.hostRoots.found == 0; h.SweepDroppedHostRoots() {
+		runtime.GC()
+	}
+	if idle(); call(0) {
+		t.Error("a call waited that made nothing")
+	}
+
+	gate.Lock()
+	for was := begun.Load(); begun.Load() == was; { // one of the pace's may be under way
+		if !call(1) {
+			t.Fatal("a call did not wait for a cycle that none had waited for")
+		}
+		for begun.Load() == was && gopace.Collecting() {
+			runtime.Gosched()
+		}
+	}
+	for range 3 {
+		if call(1) {
+			t.Error("waited again for the same cycle")
+		}
+	}
+	gate.Unlock()
+	idle()
+
+	// The wait for one is over, and the next is under way.
+	for over := false; !over; idle() {
+		h.stats.WaitedMost = 0
+		if !call(1) {
+			t.Fatal("did not wait though the cycle was over")
+		}
+		over = time.Duration(h.stats.WaitedMost) < waitMost
+	}
+	// long has call come while a cycle goes on, and reports whether it waited.
+	long := func() bool {
+		gate.Lock()
+		for !gopace.Collect(slow, nil) {
+			gopace.Await(waitMost)
+		}
+		waited := call(1)
+		if waited && call(1) {
+			t.Error("waited twice for one cycle")
+		}
+		gate.Unlock()
+		idle()
+		return waited
+	}
+	for i := range 2 {
+		if !long() {
+			t.Errorf("did not wait for the cycle after the one that was waited for, %d", i)
+		}
+	}
+	// Two waits in a row have gone by.
+	next := func() (n int) {
+		for n = 1; !long(); n++ {
+			if n > 2*tryAgain {
+				t.Fatal("never waits again")
+			}
+		}
+		return n
+	}
+	for range 2 {
+		if n := next(); n == 1 || n > tryAgain { // the pace's own cycles may count
+			t.Errorf("waited again for the cycle %d after two waits in vain, want %d", n, tryAgain)
+		}
+	}
+	for n := 0; h.hostRoots.inVain != 0; n++ { // one is over within the wait
+		if n > 4*tryAgain {
+			t.Fatal("counts waits in vain though a cycle was over in time")
+		}
+		call(1)
+		idle()
+		gopace.Collect(slow, nil)
+		idle()
+	}
+	if !long() {
+		t.Error("did not wait for the cycle after one that was over in time")
+	}
+	if !long() {
+		t.Error("one wait in vain was enough to leave the next out")
+	}
+	runtime.KeepAlive(kept)
+
+	h, give = host(Config{NoWaits: true})
+	kept = give(nil, 40)
+	if h.CollectMajor(); h.Behind() {
+		t.Error("behind, though it is never to wait")
+	}
+	runtime.KeepAlive(kept)
+}

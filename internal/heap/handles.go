@@ -234,6 +234,7 @@ type rootChunk struct {
 	cells     []weak.Pointer[RootCell] // of those in use that are not grouped; it may be shorter
 	free      uint32                   // the first of a list of free ones, by its place here, plus 1
 	used      int                      // how many are in use
+	given     uint64                   // how many had been made (hostRootTable.made) with the last that was given a slot here
 	gen       uint32                   // where the generations of the slots made here begin
 	most      uint32                   // the highest that one of them has come to
 	saturated bool                     // one has come to the end of its generations: these stay
@@ -249,6 +250,7 @@ type hostRootTable struct {
 	dropped          uint64               // the bytes of those freed since then
 	madeSinceGoGC    int
 	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
+	visited          uint64 // and as the last minor collection visited them (traceHostRoots)
 	given, givenThen uint64 // how many of those made were no realm's, and by the last major collection
 	freed            uint64 // how many were freed, all told
 	freedOld         uint64 // of those not young when they were (isYoung)
@@ -271,9 +273,13 @@ type hostRootTable struct {
 	asked            bool   // the cycle last waited for began since the last major collection
 	told             bool   // the next safepoint is to collect for what a cycle told of (Giving)
 	unheard          bool   // a cycle told of nothing there, which the next turn is to hear of (Unheard)
+	missedAt         uint32 // how many cycles are to be counted for one to have run unseen since CycleSeen (CycleMissed)
 	found, foundThen uint64 // how many Go's collector had found dropped, and by the last major collection
 	madeThen         uint64 // and what had been allocated by then
 	waitedAt         uint64 // what had been allocated when the host last waited for one
+	waitedFor        uint64 // the last cycle asked for that it waited for and that went on, by its number (gopace.Ended)
+	inVain           int    // how many of its waits went by, since the last cycle that ended within one
+	enteredAt        uint64 // what had been allocated as the host's call began (Entered)
 	lookedAt         uint64 // the cycles counted (gopace.Passed) as the slots were last looked through (LookDropped)
 	when             Looks
 	lookFrom         int    // the chunk at which a look in parts goes on, 0 where none is under way,
@@ -315,6 +321,7 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	t.liveCount++
 	t.madeSinceGoGC++
 	t.made++
+	c.given = t.made
 	if !val.IsRecordNumber() {
 		t.given++
 	}
@@ -490,6 +497,23 @@ func (h *Heap) CycleSeen() {
 	t := &h.hostRoots
 	t.seen, t.seenWas = uint32(t.made), t.seen
 	t.groups.marked, t.groups.armed = max(t.groups.marked, t.groups.armed), t.made
+	t.missedAt = uint32(gopace.Passed()) + 2
+}
+
+// CycleMissed reports whether a cycle of Go's has run since the last call of CycleSeen that
+// its caller has not seen: two have been counted since, between which lies the whole mark of
+// one. The first may be the one that was seen, counted late.
+func (h *Heap) CycleMissed() bool { return h.hostRoots.missed(uint32(gopace.Counted())) }
+
+// missed is CycleMissed with counted cycles counted. The count's low 32 bits come round:
+// which of two is the later is by how far apart they are.
+func (t *hostRootTable) missed(counted uint32) bool { return int32(counted-t.missedAt) >= 0 }
+
+// CycleCounted is CycleSeen where CycleMissed told: of what is counted from now on the next
+// is one more.
+func (h *Heap) CycleCounted() {
+	h.CycleSeen()
+	h.hostRoots.missedAt--
 }
 
 // noteLook is that a cycle of Go's has told of what the host dropped, and that the next
@@ -597,6 +621,11 @@ const (
 	behindLeast = 64 << 20
 	// waitMost is the longest it waits at a time.
 	waitMost = 10 * time.Millisecond
+	// tryAgain is how many cycles after one that went on a call's end waits again, once two
+	// in a row have. Beside threads that have the CPU all the while a host waited 1.65 s of
+	// its 5.2 at every cycle, 0.27 at each eighth and 0.16 and 0.12 at each sixteenth and
+	// thirty-second, and it is to find soon that they are gone.
+	tryAgain = 8
 )
 
 // noteGrown is after each collection. A host is behind once what it may have dropped has
@@ -609,7 +638,7 @@ func (h *Heap) noteGrown() {
 	n := h.grown()
 	onGo := min(n, h.externs.goBytes)
 	here, all := n-onGo, h.goPace.MayBeDropped(onGo)
-	t.behind = t.goal != math.MaxUint64 && n >= h.cfg.MajorMinBytes && here+all >= t.goal && here+all/4 >= behindLeast
+	t.behind = !h.cfg.NoWaits && t.goal != math.MaxUint64 && n >= h.cfg.MajorMinBytes && here+all >= t.goal && here+all/4 >= behindLeast
 }
 
 // lookDue reports, as a large object is allocated and after a minor collection, whether a
@@ -649,8 +678,11 @@ func (h *Heap) waitForGo() bool {
 	h.stats.WaitedMost = max(h.stats.WaitedMost, uint64(spanclock.Now()-start))
 	t.waitedAt = h.madeAll()
 	if !over {
+		t.waitedFor = gopace.Ended() + 1
+		t.inVain++
 		return false
 	}
+	t.inVain = 0
 	h.SweepDroppedSinceCycle()
 	return t.asked || h.droppedFreed()
 }
@@ -659,6 +691,26 @@ func (h *Heap) waitForGo() bool {
 // (waitDue). It reports whether the heap was collected for what the cycle found.
 func (h *Heap) CatchUp() bool {
 	return h.waitDue(1) && !h.closed && h.waitForGo() && h.collectDropped()
+}
+
+// Behind reports whether the host is behind Go's collector (noteGrown), and so whether
+// CatchUpCalled is to be asked.
+func (h *Heap) Behind() bool { return h.hostRoots.behind }
+
+// CatchUpCalled is CatchUp as a call of the host's ends that no other is under. A host that
+// makes its values without a script comes to no turn, and had Go's collector as far behind
+// as the CPUs others left it. Only a call that has allocated waits, so that reading costs
+// nobody a wait, and none for a cycle that was waited for before. A host of which Go has
+// found nothing dropped yet may be one that keeps all it is given, and does not wait. Where
+// others have the CPU no cycle ends within a wait, which gains nothing then: after two in a
+// row it is tried at every so many cycles alone.
+func (h *Heap) CatchUpCalled() bool {
+	t := &h.hostRoots
+	if t.found == 0 || h.madeAll() == t.enteredAt || gopace.Collecting() && gopace.Ended()+1 == t.waitedFor ||
+		t.inVain > 1 && gopace.Ended()+1 < t.waitedFor+tryAgain {
+		return false
+	}
+	return h.CatchUp()
 }
 
 // Giving is called before the host is given a value, within a turn or a call that goes
@@ -965,9 +1017,23 @@ func (h *Heap) markHostRoots(v *Visitor) {
 	}
 }
 
+// traceHostRoots visits the host's values: a minor collection's those alone that lie in a
+// chunk which was given one since the last. What that one visited is old, as a slot's value
+// is never another until the slot is given anew.
 func (h *Heap) traceHostRoots(v *Visitor) {
-	for c := range h.hostRoots.chunks {
-		slots := h.hostRoots.chunks[c].slots
+	t := &h.hostRoots
+	visited := uint64(0)
+	if v.PassesSeen() {
+		visited = t.visited
+	}
+	if !v.isMajor && v.Sweeps() {
+		t.visited = t.made
+	}
+	for c := range t.chunks {
+		if t.chunks[c].given <= visited {
+			continue
+		}
+		slots := t.chunks[c].slots
 		for i := range slots {
 			if s := &slots[i]; s.inUse {
 				v.VisitValue(s.val)

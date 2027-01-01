@@ -147,8 +147,8 @@ const (
 // initHeap attaches a StickyImmix engine heap and ValueStack to the runtime.
 // On any failure, partial mappings are immediately released and
 // the error is returned to be recorded as r.initErr.
-func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks, jit bool) error {
-	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps}
+func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize int, hooks *heap.ReserveHooks, jit, noWaits bool) error {
+	cfg := heap.Config{Checks: checks, Hooks: hooks, NoStackScan: r.noStackScan, Externs: realmExterns, Steps: steps, NoWaits: noWaits}
 	cfg.Records[heap.RecordShape] = realmShapes
 	if r.test != nil {
 		cfg.GoDropped = r.test.goDropped
@@ -302,7 +302,16 @@ func (r *Runtime) toldByGo() bool {
 		return r.heap.DroppedFound()
 	}
 	if r.goGCCanary.Value() != nil {
-		return false
+		// Or it is kept: where it is made and read its address stays on this
+		// goroutine's stack, in words that a frame laid there later need not write,
+		// and Go takes every word of the frame in which it preempts the goroutine as
+		// it marks for a pointer. Then the count tells, a cycle later.
+		if !r.heap.CycleMissed() {
+			return false
+		}
+		r.armGoGCCanary()
+		r.heap.CycleCounted()
+		return true
 	}
 	r.armGoGCCanary()
 	return true

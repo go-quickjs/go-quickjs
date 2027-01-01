@@ -1031,7 +1031,8 @@ object. Each write that these would miss says so:
 | a record | `TouchRecord` |
 | an inline cache | its place on `youngCaches` |
 | compiled code and what it learned | its place on `jitYoung` |
-| a root | nobody: every collection visits it |
+| a value the host is given | the chunk its slot lies in: how many had been given in all with the last there (`rootChunk.given`, `TestHostRootsAreSeenOnce`) |
+| another root | nobody: every collection visits it |
 
 ### Payloads
 
@@ -2669,7 +2670,7 @@ passing over saves. These are all there are:
 | a realm's modules | the write (`addModule`): the realm is a record, and touched |
 | a realm's registries and templates, but the new ones | the minor collection visits the new, where the realm is current; a write into another realm touches it (`keepRegistry`), and so does leaving one (`popRealm`) |
 | what is not new in a payload's list | [above](#marking-in-steps): each entry was new to one minor collection |
-| handles' atoms and what is not new in the handles, in held lists, in the runtime's queues and tables; the modules a fetch has met; the keys `JSON.stringify` was asked for; the RegExps the runtime keeps; code that runs, was retired or is held to be given out (`jitState`) | they are roots, and the last step reads all of each. What is taken from one before that and put elsewhere, the holder there is told of |
+| handles' atoms and what is not new in the handles, in the slots of the host's values, in held lists, in the runtime's queues and tables; the modules a fetch has met; the keys `JSON.stringify` was asked for; the RegExps the runtime keeps; code that runs, was retired or is held to be given out (`jitState`) | they are roots, and the last step reads all of each. What is taken from one before that and put elsewhere, the holder there is told of |
 | the texts of keys, results of `RegExp.prototype.exec` that may be used again (`reuseTable`) | nothing: they are weak, and the last step's sweep asks of each, as no look ahead passes by a realm |
 | the layouts that caches name; what compiled code and its feedback name | the lists of what was filled since the mark was opened |
 | WebAssembly's objects | the last step walks them again (`WalksFrom`) |
@@ -3295,6 +3296,16 @@ longer drives. Some things go by its cycles all the same, and package
   for it: 10 ms at a time, as it calls in or at a large allocation, and again
   after a thirty-second of the goal more (`waitDue`, `TestCatchUp`,
   `TestDroppedValuesBesideALargeGoHeap`).
+- **A host that runs no script** has no turns, and waits as its call ends
+  (`CatchUpCalled`): by the same rule, for as long, at the end of the outermost call
+  alone, where a collection could be made as well. It is held to more there, since the
+  host does not expect a wait of a call that sets a property. One that allocated nothing
+  has none; one cycle is waited for once, however many calls end while it runs; where two
+  waits in a row went by without the cycle's end, as others have the CPU, every eighth
+  cycle alone is waited for until one ends in time (`tryAgain`), which gives the host its
+  time back and has it come to somewhat more memory; and a host of which Go has found no
+  value dropped does not wait, as it may keep all it is given (`TestCatchUpAsACallEnds`, `TestHostWithoutTurnsWaits`). `WithGCYield(false)`
+  turns every one of these waits off (`Config.NoWaits`).
 - **Buffers dropped** count with the large objects in all this, though they lie on Go's
   heap: Go frees one two cycles after the host has dropped it, the first of which finds
   it alive by its object, and sets the goal of the second by that. So a goal takes

@@ -201,7 +201,9 @@ func (g *EntryGuard) exit() {
 	if r.releaseDue {
 		r.releaseClosed()
 	} else if !g.active && r.frameDepth == 0 && r.hostCalls == 0 {
-		r.entrySafepoint()
+		if r.heap == nil || !r.heap.Behind() || !r.catchUp() {
+			r.entrySafepoint()
+		}
 	}
 	if r.heap != nil {
 		r.heap.Left()
@@ -223,6 +225,19 @@ func (r *Runtime) entrySafepoint() {
 			r.safepointGC()
 		}
 	}
+}
+
+// catchUp has the host wait, as its call ends, for Go's collector to tell what it has
+// dropped, where that is much and late (heap.Heap.CatchUpCalled), and reports whether what
+// was told of has been collected. A collection must be one that entrySafepoint could make.
+//
+//go:noinline
+func (r *Runtime) catchUp() bool {
+	if r.heapClosed || r.noGC != 0 || r.stopped != nil || r.heap.Spent() || !r.mayCollect() || !r.heap.CatchUpCalled() {
+		return false
+	}
+	r.armGoGCCanary()
+	return true
 }
 
 // nestedSafepoint is entrySafepoint for an entry within another. A function of the host's
