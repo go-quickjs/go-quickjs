@@ -7,7 +7,7 @@ package heap
 // The layout lock's levers for linux/amd64 plain (internal/vm/layoutlock.txt): each
 // pad's byte stores, -1 for a pad left out.
 const (
-	layoutPadNXH = 251
-	layoutPadNXO = 22
-	layoutPadNXP = 388
+	layoutPadNXH = 365
+	layoutPadNXO = 607
+	layoutPadNXP = 877
 )
