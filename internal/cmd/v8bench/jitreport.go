@@ -199,7 +199,6 @@ func reportStart(r runtimeOf) {
 	}
 	baselineSwitches()
 	vm.JITBaselineCount = *blCountFlag
-	vm.JITBaselineStencils = *blStencilFlag
 	if *blCodeFlag != "" && vm.JITBaselineHook == nil {
 		f, err := os.Create(*blCodeFlag)
 		if err != nil {
@@ -1011,9 +1010,9 @@ func reportTier(r runtimeOf) {
 }
 
 // reportBaseline prints what the baseline tier did since the last report:
-// its compiles, their instructions, the share of them that are stencils,
+// its compiles, their instructions, the share of them that it owns,
 // code bytes an instruction, compile time an instruction, and where
-// -jitbaselinecount counted them, the operations whose stencils missed
+// -jitbaselinecount counted them, the owned operations that missed
 // most and whose instructions their handlers ran most.
 func reportBaseline(v *vm.Runtime) {
 	st := v.JITBaselineStats()
@@ -1057,8 +1056,8 @@ func reportBaseline(v *vm.Runtime) {
 		return
 	}
 	took, bg := st.Time-was.Time, st.BgTime-was.BgTime
-	fmt.Printf("  baseline: %d compiled, %d instructions, %.1f%% stencils, holds %.2f MiB, %.1f bytes an instruction, %.3f µs an instruction (%.2f ms on the goroutine, %.2f ms in the background)\n",
-		n, insns, 100*float64(st.Stencils-was.Stencils)/float64(max(insns, 1)), float64(st.Bytes)/(1<<20),
+	fmt.Printf("  baseline: %d compiled, %d instructions, %.1f%% owned, holds %.2f MiB, %.1f bytes an instruction, %.3f µs an instruction (%.2f ms on the goroutine, %.2f ms in the background)\n",
+		n, insns, 100*float64(st.Owned-was.Owned)/float64(max(insns, 1)), float64(st.Bytes)/(1<<20),
 		float64(st.Bytes)/float64(max(st.Insns, 1)), (took+bg).Seconds()*1e6/float64(max(insns, 1)),
 		took.Seconds()*1e3, bg.Seconds()*1e3)
 	fmt.Printf("  baseline: %d budget checks, %d compiles in the background, %d zone growths, %d buffers outgrown into the heap\n", st.Dues-was.Dues, st.BgCompiles-was.BgCompiles, st.ZoneGrows-was.ZoneGrows, st.Outgrown-was.Outgrown)

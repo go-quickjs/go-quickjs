@@ -246,22 +246,10 @@ func (ar *arch) build(l *Layout, want func(*variant) bool) (*Output, error) {
 			out.Files = append(out.Files, File{Name: "native_typed_baseline_" + ar.goarch + ".s", Data: ar.typedBaselineSource(v, tv, p, b, tb)})
 		}
 		if v.baseline {
-			// The baseline tier's stencils, from the same layout: the
-			// feedback variant's part of a handler reads the JIT's fields.
-			set, err := ar.stencilsFrom(l)
-			if err != nil {
-				return nil, err
-			}
-			out.Files = append(out.Files, stencilFile(ar.goarch, set))
+			out.Files = append(out.Files, baselineSlotsFile(ar.goarch))
 		}
 	}
 	return out, nil
-}
-
-// stencilsFrom makes ar's stencils (stencil.go) from layout l: none, since
-// the stencil baseline tier is being retired.
-func (ar *arch) stencilsFrom(l *Layout) ([]Stencil, error) {
-	return nil, nil
 }
 
 // in reports whether a build for goarch, on this host's GOOS, with the

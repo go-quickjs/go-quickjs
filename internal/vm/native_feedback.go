@@ -32,7 +32,7 @@ func nativeBLAt() (left, poll uintptr) {
 func nativeFeedbackTableAddr() uintptr
 
 // nativeBaselineTable is the baseline tier's table (jit_baseline.go,
-// nativegen's stencil.go), generated with the feedback dispatcher's.
+// nativegen's bltable.go), generated with the feedback dispatcher's.
 var nativeBaselineTable = nativeBaselineTableAddr()
 
 // nativeBaselineTableAddr is the baseline table's address.

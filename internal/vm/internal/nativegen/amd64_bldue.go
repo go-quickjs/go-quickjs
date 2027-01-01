@@ -10,8 +10,8 @@ import (
 // its back edges their distances; the add that overflows has spent it,
 // and the template is noted as due in the runtime's ring (Runtime's blDue),
 // which Go reads at its next stop (blDrain) -- never entered for it, as
-// V8's tick enqueues a function for the batch compiler. Stencils count
-// nothing: their template has baseline code.
+// V8's tick enqueues a function for the batch compiler. Baseline
+// code counts nothing: its template has it.
 
 // blRunWorkAMD64 puts in RCX the work of the run a return at RBX ends: its
 // position, plus one.

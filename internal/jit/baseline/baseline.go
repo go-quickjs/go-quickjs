@@ -220,7 +220,7 @@ type Layout struct {
 	CtxScrV0 int32
 	// MegaEntry is the address of the megamorphic step of get_prop,
 	// get_method_w and set_prop in the handlers' block (MegaOps), which a
-	// stencil's miss of the site's entries enters, past the handler's own
+	// miss of the site's entries enters, past the handler's own
 	// checks (nativegen's noteMegaEntry, whose registers it sets), or 0.
 	// The code reaches it by the plain dispatcher's table, at
 	// PlainMegaSlot and the words after, whose address the context holds
@@ -1799,9 +1799,8 @@ func entryDiv(size int32) (shift uint8, inv uint64) {
 	return shift, inv
 }
 
-// MegaOps are the operations whose handlers' megamorphic steps a
-// stencil's miss of its site's entries enters (Layout's MegaEntry), by
-// their index there.
+// MegaOps are the operations whose handlers' megamorphic steps a miss of
+// the site's entries enters (Layout's MegaEntry), by their index there.
 var MegaOps = [...]bytecode.ROp{bytecode.RGetProp, bytecode.RGetMethodW, bytecode.RSetProp}
 
 // megaIndex is op's index in MegaOps, or -1.

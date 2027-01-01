@@ -1856,13 +1856,10 @@ type jitState struct {
 	// blFirst says every template is given baseline code at its first
 	// run, and blOnly that the optimizing tier compiles nothing
 	// (JITBaselineFirst, JITBaselineOnly, jitTestConfig's baselineFirst).
-	// blHot, blCold and blFix are the baseline compiles' reused buffers;
-	// blBytes what the baseline code made holds, with its maps, which the
-	// budget counts (held); blCompiles, blInsns, blStencilInsns and
+	// blBytes is what the baseline code made holds, with its maps, which the
+	// budget counts (held); blCompiles, blInsns, blOwnedInsns and
 	// blTime what the compiles made and took.
 	blFirst, blOnly, blTier bool
-	blHot, blCold           []byte
-	blFix                   []blFixup
 	// blCodes are the functions' baseline code, by their register code,
 	// and when each was last seen used: the flush's tick and the cache's
 	// epoch. The register codes are held weakly, so that the code of a
@@ -1874,10 +1871,10 @@ type jitState struct {
 	// blLook is the cache's epoch at its last look at them (blVictims).
 	blLook uint64
 	// blTyped counts the typed codes given baseline code (jitBLTypedCompile).
-	blTyped                                      int
-	blBytes, blCompiles, blInsns, blStencilInsns int
-	blTime                                       time.Duration
-	blMisses, blRuns                             [256]uint64
+	blTyped                                    int
+	blBytes, blCompiles, blInsns, blOwnedInsns int
+	blTime                                     time.Duration
+	blMisses, blRuns                           [256]uint64
 	// blEntryFails counts the baseline code's entries whose loads found
 	// no number (baseline's Template.EntryFails).
 	blEntryFails uint64

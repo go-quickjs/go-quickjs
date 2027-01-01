@@ -4,11 +4,8 @@ package vm
 
 import (
 	"cmp"
-	"encoding/binary"
 	"math"
-	"os"
 	"slices"
-	"strings"
 	"time"
 	"unsafe"
 	"weak"
@@ -20,10 +17,10 @@ import (
 // The baseline tier (internal/jit/README.md, "The baseline tier"): a
 // template's register code compiled to machine code that does what the
 // feedback dispatcher's handlers do, instruction by instruction, with no
-// dispatch between them. Each instruction of an operation that has a
-// stencil (jit_stencils_<arch>.go, nativegen's stencil.go) is its stencil,
-// copied and patched; every other's enters its handler, which goes on in
-// baseline code through the baseline table's resume stub. The code runs on
+// dispatch between them. Each instruction of an operation the compiler owns
+// (internal/jit/baseline) is its template's code; every other's enters its
+// handler, which goes on in baseline code through the baseline table's resume
+// stub (nativegen's bltable.go). The code runs on
 // the interpreter's frame, its pinned registers and its context: a frame
 // whose template has baseline code runs in it from its next dispatch on,
 // wherever that dispatch is -- a call's entry, a return, the end of an
@@ -31,39 +28,6 @@ import (
 // is the baseline table there (nativeSetTop, and the feedback variant's
 // returns and back edges), whose every operation's entry finds the
 // instruction's code by the template's pc map (jitBLMap).
-
-// blHole is a stencil's hole (nativegen's Hole): where it is in the
-// stencil, its kind, and its kind's argument.
-type blHole struct {
-	at   int32
-	kind uint8
-	arg  int32
-}
-
-// blStencil is an operation's stencil: its code at off in blStencilCode,
-// n bytes, of which the first hot are its own path's; its holes, nholes
-// of blStencilHoles from holes.
-type blStencil struct {
-	off, n, hot, holes, nholes int32
-}
-
-// The holes' kinds (nativegen's stencil.go).
-const (
-	blHoleWord = 1 + iota
-	blHoleNext
-	blHoleBranchSC
-	blHoleBranchBC
-	blHoleRel
-	blHoleNext2
-	blHoleA16
-	blHoleB16
-	blHoleC16
-	blHoleSB
-	blHoleSC
-	blHoleBC
-	blHoleLattice
-	blHoleMiss
-)
 
 // jitBaseline is a function's baseline code: its register code's, in a
 // runtime, which every template of the function runs (blGive); V8-like:
@@ -78,9 +42,8 @@ type jitBaseline struct {
 	// offset in the code.
 	pcmap []uint32
 	// insns is how many register instructions it compiled, bytes how
-	// many bytes of code it holds, stencils of the instructions how many
-	// are stencils.
-	insns, bytes, stencils int
+	// many bytes of code it holds.
+	insns, bytes int
 	// lattice is the compiling template's operand lattice as the compile
 	// read it, whose bits the code's guards take as recorded: ORed into
 	// the lattice of each template given the code (blGive). icSites,
@@ -88,10 +51,6 @@ type jitBaseline struct {
 	// global sites' epochs and counts the code reads of a template.
 	lattice                         []uint8
 	icSites, consts, epochs, counts int
-	// solo says the code is its template's alone, which no other template
-	// of the function is given: the stencils' (JITBaselineStencils), whose
-	// addresses of the lattice are the template's.
-	solo bool
 }
 
 // JITBaselineFirst gives every template baseline code at its function's
@@ -145,7 +104,7 @@ func (r *Runtime) blAdopt(cc *closureCode, c *regCode) bool {
 func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 	b := u.b
 	n := len(c.rc.Code)
-	if b == nil || b.solo && cc.jitBL != b || len(cc.ic) < b.icSites || len(cc.consts) < b.consts {
+	if b == nil || len(cc.ic) < b.icSites || len(cc.consts) < b.consts {
 		return false
 	}
 	if b.counts > 0 {
@@ -192,20 +151,6 @@ func (r *Runtime) blGive(cc *closureCode, c *regCode, u *blUse) bool {
 // which the baseline tier's gate measures with.
 var JITBaselineOnly bool
 
-// blDebugSkip are operations whose stencils a debugging run leaves to
-// their handlers (QJS_BLSKIP, a comma-separated list of names, or "all").
-var blDebugSkip = func() (skip [256]bool) {
-	v := os.Getenv("QJS_BLSKIP")
-	for _, name := range strings.Split(v, ",") {
-		for op := range 256 {
-			if name == "all" || name != "" && bytecode.ROp(op).String() == name {
-				skip[op] = true
-			}
-		}
-	}
-	return
-}()
-
 // JITBaselineHook, where set, is called with each template's baseline
 // code as it is placed: its address and length, the start of its cold
 // part, and each instruction's operation and offset in it (a tool's,
@@ -214,19 +159,19 @@ var blDebugSkip = func() (skip [256]bool) {
 var JITBaselineHook func(base uintptr, size, cold int, ops []bytecode.ROp, offs []uint32, coldAt []uint32, coldTags []string)
 
 // JITBaselineCount has the baseline compiles of every runtime count, in
-// its JIT's state, each stencil's misses into its handler and each run of
-// an instruction its handler runs, by operation (JITBaselineStats): a
+// its JIT's state, each owned instruction's misses into its handler and each
+// run of an instruction its handler runs, by operation (JITBaselineStats): a
 // tool's switch (v8bench's -jitbaselinecount), which adds a count to each.
 var JITBaselineCount bool
 
 // JITBaselineStats is what the baseline tier did in a runtime: the
 // templates it compiled, their register instructions and of those how many
-// are stencils, the bytes of code and maps it holds, the time its compiles
-// took, and, where JITBaselineCount counted them, by operation, the
-// stencils' misses and the runs of instructions their handlers run.
+// the compiler owns, the bytes of code and maps it holds, the time its compiles
+// took, and, where JITBaselineCount counted them, by operation, the owned
+// instructions' misses and the runs of instructions their handlers run.
 type JITBaselineStats struct {
-	Compiles, Insns, Stencils, Bytes int
-	Time                             time.Duration
+	Compiles, Insns, Owned, Bytes int
+	Time                          time.Duration
 	// BgTime is the background workers' time (Time is the runtime's
 	// goroutine's).
 	BgTime time.Duration
@@ -255,7 +200,7 @@ func (r *Runtime) JITBaselineStats() JITBaselineStats {
 		return JITBaselineStats{}
 	}
 	s := r.jit
-	return JITBaselineStats{Compiles: s.blCompiles, Insns: s.blInsns, Stencils: s.blStencilInsns, Bytes: s.blBytes,
+	return JITBaselineStats{Compiles: s.blCompiles, Insns: s.blInsns, Owned: s.blOwnedInsns, Bytes: s.blBytes,
 		Time: s.blTime, BgTime: s.blBgTime, Dues: s.blDues, BgCompiles: s.blBgCompiles, ZoneGrows: s.blZoneGrows, Outgrown: s.blOutgrown, Misses: s.blMisses, HandlerRuns: s.blRuns, EntryFails: s.blEntryFails, Phases: s.blPhases}
 }
 
@@ -491,203 +436,6 @@ func blHandlerSlot(op bytecode.ROp) int32 {
 	return int32(blHandlerBase + int(op))
 }
 
-// jitBLCompile makes cc's baseline code of c, its register code, and
-// gives the template it. It reports whether it did: not where the
-// architecture has no stencils, nor where the arena or the budget has no
-// room.
-//
-// TODO: all but its call of jitBLCompileTC, which compiles every runtime's
-// baseline code, is to be removed with the stencils (docs/jit-design.md, "To
-// be removed: the stencils").
-func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
-	if !JITBaselineStencils {
-		return r.jitBLCompileTC(cc, c)
-	}
-	if len(blStencilCode) == 0 || nativeBaselineTable == 0 || len(cc.jitRegOps) < len(c.rc.Code)+2 {
-		// The stencils record into the template's lattice by its bytes'
-		// addresses: it is made at the template's first run.
-		return false
-	}
-	s := r.jitState()
-	if s.unavailable || s.blCodes[weak.Make(c)] != nil {
-		// The stencils' code is its template's alone, and one template of
-		// a function holds it at a time.
-		return false
-	}
-	clock := jitBLClock()
-	t0 := clock()
-	n := len(c.rc.Code)
-	hot, cold := s.blHot[:0], s.blCold[:0]
-	pcmap := make([]uint32, 2+n)
-	const coldBit, pcBit = 1 << 40, 1 << 41
-	fix := s.blFix[:0]
-	stencils := 0
-	count := JITBaselineCount
-	// misses are, where the compile counts, the stencils' misses in the
-	// cold part, each sent through a count of its own past it.
-	var misses []blMiss
-	for pc := range n {
-		pcmap[2+pc] = uint32(len(hot))
-		w := regAt(c.code, pc)
-		op := w.Op()
-		st := blStencils[op]
-		if blDebugSkip[op] {
-			st.n = 0
-		}
-		if st.n == 0 {
-			// Its handler: RBX is the instruction's address, RAX its
-			// word; the handler's dispatch comes back by the resume stub.
-			// A fused operation the feedback dispatcher runs unfused is
-			// the handler of the operation it runs it as.
-			hop := op
-			if u := blUnfused[op]; u != 0 {
-				hop = bytecode.ROp(u)
-			}
-			if count {
-				hot = blCount(hot, &s.blRuns[op])
-			}
-			hot = append(hot, 0x48, 0x8B, 0x03, 0x41, 0xFF, 0xA5)
-			hot = binary.LittleEndian.AppendUint32(hot, uint32(8*blHandlerSlot(hop)))
-			continue
-		}
-		stencils++
-		code := blStencilCode[st.off : st.off+st.n]
-		hotBase, coldBase := len(hot), len(cold)
-		hot = append(hot, code[:st.hot]...)
-		cold = append(cold, code[st.hot:]...)
-		// place is where the stencil's byte at is, by its part.
-		place := func(at int) int {
-			if at < int(st.hot) {
-				return hotBase + at
-			}
-			return coldBit | (coldBase + at - int(st.hot))
-		}
-		// in is the code from a stencil's byte at, by its place.
-		in := func(at int) []byte {
-			if at&coldBit != 0 {
-				return cold[at&^coldBit:]
-			}
-			return hot[at:]
-		}
-		drop := false
-		for _, h := range blStencilHoles[st.holes : st.holes+st.nholes] {
-			at := place(int(h.at))
-			switch h.kind {
-			case blHoleWord:
-				binary.LittleEndian.PutUint64(hot[at:], uint64(w))
-			case blHoleNext:
-				if int(h.at) == int(st.hot)-4 && pc+1 < n {
-					// The jump that ends the stencil's own path: the next
-					// instruction's code follows.
-					drop = true
-					continue
-				}
-				fix = append(fix, blFixup{at, pcBit | (pc + 1)})
-			case blHoleA16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.A())*8)
-			case blHoleB16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.B())*8)
-			case blHoleC16:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.C())*8)
-			case blHoleSB:
-				binary.LittleEndian.PutUint32(in(at), uint32(int32(int16(w.B()))))
-			case blHoleSC:
-				binary.LittleEndian.PutUint32(in(at), uint32(w.SC()))
-			case blHoleBC:
-				binary.LittleEndian.PutUint32(in(at), w.BC())
-			case blHoleLattice:
-				binary.LittleEndian.PutUint64(in(at), uint64(uintptr(unsafe.Pointer(&cc.jitRegOps[0])))+uint64(pc)+uint64(h.arg))
-			case blHoleNext2:
-				fix = append(fix, blFixup{at, pcBit | (pc + 2)})
-			case blHoleBranchSC:
-				fix = append(fix, blFixup{at, pcBit | (pc + 1 + int(w.SC()))})
-			case blHoleBranchBC:
-				fix = append(fix, blFixup{at, pcBit | (pc + 1 + int(int32(w.BC())))})
-			case blHoleRel:
-				fix = append(fix, blFixup{at, place(int(h.arg))})
-			case blHoleMiss:
-				if count {
-					misses = append(misses, blMiss{at: at &^ coldBit, op: op, slot: h.arg})
-				}
-			}
-		}
-		if drop {
-			hot = hot[:len(hot)-5]
-		}
-	}
-	// Past the last instruction, which never falls through: a trap.
-	hot = append(hot, 0x0F, 0x0B)
-	for _, m := range misses {
-		// The miss jumps to a count of its own, and on to the handler.
-		thunk := len(cold)
-		cold = blCount(cold, &s.blMisses[m.op])
-		cold = append(cold, 0x48, 0x8B, 0x03, 0x41, 0xFF, 0xA5)
-		cold = binary.LittleEndian.AppendUint32(cold, uint32(8*m.slot))
-		cold[m.at] = 0xE9
-		fix = append(fix, blFixup{coldBit | (m.at + 1), coldBit | thunk})
-	}
-	coldAt := len(hot)
-	all := append(hot, cold...)
-	resolve := func(p int) int {
-		switch {
-		case p&pcBit != 0:
-			pc := p &^ pcBit
-			if pc < 0 || pc >= n {
-				return coldAt - 2
-			}
-			return int(pcmap[2+pc])
-		case p&coldBit != 0:
-			return coldAt + p&^coldBit
-		}
-		return p
-	}
-	for _, f := range fix {
-		at, to := resolve(f.at), resolve(f.to)
-		binary.LittleEndian.PutUint32(all[at:], uint32(int32(to-(at+4))))
-	}
-	s.blHot, s.blCold, s.blFix = hot[:0], cold[:0], fix[:0]
-	if !s.blMakeRoom(len(all) + 4*len(pcmap)) {
-		return false
-	}
-	placed, err := jit.PlaceRaw(s.arena, all)
-	if err != nil {
-		return false
-	}
-	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
-	b := &jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(all), stencils: stencils, solo: true}
-	if h := JITBaselineHook; h != nil {
-		ops := make([]bytecode.ROp, n)
-		for pc := range n {
-			ops[pc] = regAt(c.code, pc).Op()
-		}
-		h(placed.Base(), len(all), coldAt, ops, pcmap[2:], nil, nil)
-	}
-	cc.jitBL = b
-	s.blInstalled(cc, c, &blUse{b: b})
-	s.blBytes += b.bytes + 4*len(pcmap)
-	s.blCompiles++
-	s.blInsns += n
-	s.blStencilInsns += stencils
-	s.blTime += clock() - t0
-	return true
-}
-
-// blMiss is a stencil's miss a counting compile sends through a count:
-// at, in the cold part, of op, whose handler is the baseline table's slot.
-type blMiss struct {
-	at   int
-	op   bytecode.ROp
-	slot int32
-}
-
-// blCount appends to code a count of one at *n: movabs rax, n; inc qword
-// [rax]. RAX is the instruction's word again after it.
-func blCount(code []byte, n *uint64) []byte {
-	code = append(code, 0x48, 0xB8)
-	code = binary.LittleEndian.AppendUint64(code, uint64(uintptr(unsafe.Pointer(n))))
-	return append(code, 0x48, 0xFF, 0x00)
-}
-
 // jitBLClock is the clock the baseline compiles are timed by: the
 // runner's (JITCompileClock), which a tool sets to one finer than
 // time.Now's steps on Windows, or time's.
@@ -698,11 +446,6 @@ func jitBLClock() func() time.Duration {
 	start := time.Now()
 	return func() time.Duration { return time.Since(start) }
 }
-
-// blFixup is a rel32 of baseline code to patch once its parts are laid:
-// at, in its hot part or, with jitBLCompile's coldBit, its cold one; to
-// the same, or, with pcBit, an instruction's code.
-type blFixup struct{ at, to int }
 
 // blTypedUse is a typed code's baseline code and the templates given it,
 // the linked closure's and its twin's (jitBLTypedCompile): when it was
@@ -1128,12 +871,12 @@ func (s *jitState) blVictims(v []jitVictim, now uint64) []jitVictim {
 }
 
 // jitBLStats is what the baseline tier did in r: the templates it
-// compiled, the instructions, of those stencils, the bytes of code and
+// compiled, the instructions, of those the owned ones, the bytes of code and
 // map it holds, and the time its compiles took.
-func (r *Runtime) jitBLStats() (compiles, insns, stencils, bytes int, took time.Duration) {
+func (r *Runtime) jitBLStats() (compiles, insns, owned, bytes int, took time.Duration) {
 	if r.jit == nil {
 		return
 	}
 	s := r.jit
-	return s.blCompiles, s.blInsns, s.blStencilInsns, s.blBytes, s.blTime
+	return s.blCompiles, s.blInsns, s.blOwnedInsns, s.blBytes, s.blTime
 }

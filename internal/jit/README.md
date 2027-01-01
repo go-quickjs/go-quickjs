@@ -9853,8 +9853,8 @@ where the function has it, or else at its budget's check (`blAdopt`,
 compile's lattice ORed into its own: the code records only at sites
 whose feedback the compile had not met, so the bits it takes as recorded
 must be the template's too (V8-like: Sparkplug's code records at every
-site). A drop takes the code from every template given it. Typed code and
-the stencils' code (`JITBaselineStencils`) are their template's alone.
+site). A drop takes the code from every template given it. Typed code is
+its template's alone.
 
 **Feedback.** The code's property sites feed the optimizing tier as the
 handlers' do: a miss is the handler's, which fills the site's entries,

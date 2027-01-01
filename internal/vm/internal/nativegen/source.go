@@ -69,7 +69,7 @@ func (ar *arch) source(v *variant, p, b *block) []byte {
 		if b.resume >= 0 {
 			resume = Slot{Own: true, Off: b.resume}
 		}
-		s.WriteString("\n// regNativeBaselineTable is the baseline tier's table (nativegen's\n// stencil.go): every operation's entry the resume stub, then the\n// feedback table's slots past its operations', its operations'\n// entries, and its address.\n")
+		s.WriteString("\n// regNativeBaselineTable is the baseline tier's table (nativegen's\n// bltable.go): every operation's entry the resume stub, then the\n// feedback table's slots past its operations', its operations'\n// entries, and its address.\n")
 		interp := "regNativeFeedbackTable"
 		writeTable(&s, v, "regNativeBaselineTable", baselineTable(t, resume, interp))
 		s.WriteString("\n// nativeBaselineTableAddr is the baseline table's address.\n")

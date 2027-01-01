@@ -108,12 +108,6 @@ type Asm struct {
 	// finished says Finish has made the code: a label's place is then
 	// where movedPast says.
 	finished bool
-	// Long keeps every jump's displacement at 32 bits: Finish shortens
-	// none. Code that another program copies in parts and relocates --
-	// the baseline tier's stencils (internal/vm/internal/nativegen) -- is
-	// made so, since a part's jump to another reaches wherever the parts
-	// are laid.
-	Long bool
 	// Sized has each jump's length chosen as it is emitted, Finish then
 	// only patching displacements: a jump to a bound label is as short as
 	// its displacement allows, a jump to one not yet bound a 32-bit one,
@@ -605,7 +599,6 @@ func (a *Asm) Finish() ([]byte, error) {
 	// jump that may be shortened is a fixJmp or a fixJcc, k-fixJmp at most
 	// 1, and loses k+2 bytes shortened: their values, 1 and 2, give both.
 	open := a.open[:0]
-	long := a.Long
 	anyShort := false
 	for i, f := range fixups {
 		lb := labels[f.label]
@@ -614,7 +607,7 @@ func (a *Asm) Finish() ([]byte, error) {
 			panic(fmt.Sprintf("amd64: label %d never bound", f.label))
 		}
 		k := f.kind()
-		if uint(k-fixJmp) > 1 || long {
+		if uint(k-fixJmp) > 1 {
 			continue
 		}
 		start := int(f.start)
@@ -909,7 +902,6 @@ func (a *Asm) finishPadded() (code []byte, done bool, err error) {
 	short := grow(a.short, n)
 	a.short = short
 	open := a.open[:0]
-	long := a.Long
 	anyShort := false
 	for i, f := range fixups {
 		lb := labels[f.label]
@@ -918,7 +910,7 @@ func (a *Asm) finishPadded() (code []byte, done bool, err error) {
 			panic(fmt.Sprintf("amd64: label %d never bound", f.label))
 		}
 		k := f.kind()
-		if uint(k-fixJmp) > 1 || long {
+		if uint(k-fixJmp) > 1 {
 			continue
 		}
 		shortLo, shortSpan := 128, uint(255)

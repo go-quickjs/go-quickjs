@@ -54,7 +54,7 @@ type variant struct {
 	// routine (slotBLCont).
 	owned bool
 	// baseline says the variant's file has the baseline tier's table
-	// (stencil.go), its block the resume stub, and its table, last, the
+	// (bltable.go), its block the resume stub, and its table, last, the
 	// baseline table's address (blSlotBL): the feedback variant's.
 	baseline bool
 }
@@ -232,7 +232,7 @@ func typedBaselineTable(tt []Slot, resume Slot) []Slot {
 	return bt
 }
 
-// baselineTable is the baseline table (stencil.go) of t, the feedback
+// baselineTable is the baseline table (bltable.go) of t, the feedback
 // variant's table, its operations' entries resume, interp the table a
 // frame whose template's baseline code is gone goes back to: the feedback
 // one.

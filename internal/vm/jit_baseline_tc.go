@@ -33,15 +33,7 @@ import (
 // register code compiled by templates that hold the block's numbers in
 // registers, prove their types locally and read the property caches at
 // their fixed addresses, every operation it does not own run by its
-// handler. JITBaselineStencils keeps the copy-and-patch stencils instead
-// (jitBLCompile's), for comparing the two.
-
-// JITBaselineStencils has the baseline tier copy the stencils rather than
-// compile its templates: a tool's switch (v8bench's -jitbaselinestencils).
-//
-// TODO: to be removed, with the stencils: the tier's first design, which no
-// runtime uses (docs/jit-design.md, "To be removed: the stencils").
-var JITBaselineStencils bool
+// handler.
 
 // blLayout is the compiler's view of the package's layout (baseline.Layout).
 var blLayout = func() *baseline.Layout {
@@ -663,7 +655,7 @@ func (r *Runtime) blTypedCompile(cl, tw *closure, t *regCode, u *blTypedUse) boo
 	}
 	pcmap := b.pcmap
 	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
-	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: len(t.rc.Code), bytes: len(b.code), stencils: b.st.Owned}
+	bl := &jitBaseline{code: placed, pcmap: pcmap, insns: len(t.rc.Code), bytes: len(b.code)}
 	m := uintptr(unsafe.Pointer(&pcmap[0]))
 	for _, cc := range []*closureCode{tw.closureCode, cl.closureCode} {
 		cc.jitBLTyped, cc.jitBLTypedMap = bl, m
@@ -700,9 +692,9 @@ var blDebugRepeat, _ = strconv.Atoi(os.Getenv("QJS_BLREPEAT"))
 // own.
 var blRepeatC baseline.Compiler
 
-// jitBLCompileTC is jitBLCompile by the compiler: the baseline code of c,
-// made for cc.
-func (r *Runtime) jitBLCompileTC(cc *closureCode, c *regCode) bool {
+// jitBLCompile makes the baseline code of c, cc's register code, and gives cc
+// it. It reports whether it did: not where the arena or the budget has no room.
+func (r *Runtime) jitBLCompile(cc *closureCode, c *regCode) bool {
 	clock := jitBLClock()
 	t0 := clock()
 	in, ok := r.jitBLInput(cc, c)
@@ -1137,8 +1129,8 @@ var blDebugDump = os.Getenv("QJS_BLDUMP")
 var blRepeatMu sync.Mutex
 
 // jitBLInstall gives b's function its code, placed, and gives the code to
-// the template it was made for. Where the function has code already -- a
-// compile of the stencils' -- the code is given back.
+// the template it was made for. Where the function has code already, the code
+// is given back.
 func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	s := r.jit
 	cc, c := b.cc, b.c
@@ -1150,7 +1142,7 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 	pcmap := b.pcmap
 	binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Pointer(&pcmap[0])), 8), uint64(placed.Base()))
 	t := b.t
-	b.u.bl = jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code), stencils: b.st.Owned,
+	b.u.bl = jitBaseline{code: placed, pcmap: pcmap, insns: n, bytes: len(b.code),
 		lattice: t.Lattice, icSites: t.ICSites, consts: t.Consts, epochs: t.Epochs, counts: t.Counts}
 	bl := &b.u.bl
 	if h := JITBaselineHook; h != nil {
@@ -1173,7 +1165,7 @@ func (r *Runtime) jitBLInstall(b *blBuilt, placed *jit.RawCode) {
 		s.blOutgrown++
 	}
 	s.blInsns += n
-	s.blStencilInsns += b.st.Owned
+	s.blOwnedInsns += b.st.Owned
 }
 
 // jitBLBatch is how many instructions of templates due their baseline
@@ -1207,7 +1199,7 @@ func (r *Runtime) jitBLEnqueue(cc *closureCode, c *regCode) {
 	if r.jitTest.blBatch != 0 {
 		batch = r.jitTest.blBatch
 	}
-	if batch <= 0 || s.blFirst || JITBaselineFirst || JITBaselineStencils {
+	if batch <= 0 || s.blFirst || JITBaselineFirst {
 		r.jitBLCompile(cc, c)
 		return
 	}

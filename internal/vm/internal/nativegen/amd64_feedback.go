@@ -72,8 +72,7 @@ type feedbackHooks struct {
 // what it records before it goes on in plain's handler, by h.plain. It
 // reports false for an unfused operation, whose handler is another's
 // (feedbackUnfused), and makes nothing then. In the variant's block h.plain
-// jumps through the table and h.later lays the code at once, so that the
-// block is what it was before the stencils were made from the same code.
+// jumps through the table and h.later lays the code at once.
 func feedbackPartAMD64(a *Asm, v *variant, op bytecode.ROp, h feedbackHooks) bool {
 	if _, ok := feedbackUnfused[op]; ok {
 		return false
@@ -315,7 +314,7 @@ func blCallerAMD64(a *Asm, skip Label) {
 }
 
 // blResumeAMD64 is the resume stub, every operation's entry of the
-// baseline table (stencil.go): at a dispatch in a frame whose template
+// baseline table (bltable.go): at a dispatch in a frame whose template
 // has baseline code -- RBX the instruction, RAX its word -- it jumps to the
 // instruction's code by the template's pc map (closureCode's jitBLMap: the
 // code's address, then a 32-bit offset in it for each instruction), and

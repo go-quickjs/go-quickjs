@@ -57,7 +57,7 @@ func baselineRunSrc(t testing.TB, src string) (string, *Runtime) {
 }
 
 // TestBaselineTables checks the baseline table against the feedback
-// table, as nativegen's stencil.go lays it out: every operation's entry
+// table, as nativegen's bltable.go lays it out: every operation's entry
 // the resume stub, the feedback table's slots past its operations', its
 // operations' entries, its address; and the feedback table's last slot
 // the baseline table's address.
