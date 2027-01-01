@@ -398,7 +398,7 @@ func (a *api) service(s *jspiStack) error {
 					s.result.Reject(v)
 					return nil
 				}
-				if errors.Is(err, errStackCanceled) {
+				if err == errStackCanceled { // which nothing wraps
 					return nil
 				}
 				return err

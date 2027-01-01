@@ -1081,6 +1081,7 @@ func init() {
 	hostaccess.VM = func(rt any) *vm.Runtime { return rt.(*Runtime).rt }
 	hostaccess.Usable = func(rt any) error { return rt.(*Runtime).closedOrInitErr() }
 	hostaccess.Wrap = func(rt any, v vm.Value) any { return wrapValue(rt.(*Runtime).rt, v) }
+	hostaccess.Held = func(rt any, err error) error { return heldThrown(rt.(*Runtime).rt, err) }
 	hostaccess.Unwrap = func(v any) vm.Value {
 		val := v.(Value)
 		if val.closed() {

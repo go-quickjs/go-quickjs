@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"errors"
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -136,10 +135,10 @@ func (r *Runtime) holdThrown(err error) {
 	}
 }
 
-// visitThrown visits what err throws, wrapped or not, if it is an exception.
+// visitThrown visits what err throws, if it is an exception: nothing in this package wraps
+// one, and an error of the host's is not to be asked what it wraps in a collection.
 func visitThrown(v *heap.Visitor, err error) {
-	var t *Thrown
-	if err != nil && errors.As(err, &t) && t != nil {
+	if t, ok := err.(*Thrown); ok {
 		t.TracePayload(v)
 	}
 }

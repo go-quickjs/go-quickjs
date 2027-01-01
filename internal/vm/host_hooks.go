@@ -364,7 +364,12 @@ func init() {
 	}
 	HostToStringTag = func(r *Runtime) Atom { return r.atoms.internSymbol(r.wellKnown.toStringTag) }
 	HostPreventExtensions = func(r *Runtime, o Object) { r.objClearFlags(o, objExtensible) }
-	HostCheckInterrupt = func(r *Runtime) error { return r.checkInterruptNow() }
+	HostCheckInterrupt = func(r *Runtime) error {
+		if r.debugWaits() {
+			r.DebugDrain() // the caller comes to no safepoint
+		}
+		return r.checkInterruptNow()
+	}
 	HostBufferSource = func(r *Runtime, v Value) ([]byte, bool) {
 		if !v.IsObject() {
 			return nil, false

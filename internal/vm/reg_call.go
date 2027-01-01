@@ -956,7 +956,7 @@ func (r *Runtime) regEnterScoped(o Object, cl *closure, rc *regCode, base, argc 
 		f.locals = r.stack[base+2 : base+2+p : base+2+p]
 	}
 	if pollGC {
-		r.safepointGC()
+		r.checkedSafepoint()
 	}
 	var v Value
 	var err error

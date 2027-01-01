@@ -1727,7 +1727,8 @@ slower.
   list of those that keep nothing over a call that the frames, the value stack
   or a handle do not have too (`holdsNothing` in
   [heap_noscan.go](../internal/vm/heap_noscan.go)): the interpreter's loop, its
-  calls and constructors, async functions, jobs and modules. A function that
+  calls and constructors, the same of typed code (an asm.js module's), async
+  functions, jobs and modules. A function that
   nobody has read is not on it, so that a new one is safe from the start: it
   holds collections off until it returns. Built-ins that call back, getters,
   generators, `super()`, spread calls and `eval` do.

@@ -148,7 +148,7 @@ type Runtime struct {
 
 	// ctx carries cancellation from the embedding host. The interpreter checks
 	// it periodically, which is how a timeout or a cancelled request stops a
-	// runaway script.
+	// runaway script. It is the host's as the engine asks it (givenContext).
 	ctx context.Context
 	// abort stops whatever the runtime runs once it is closed, with or
 	// without a context in force: it is how a host ends a worker, which may be
@@ -662,6 +662,8 @@ type runtimeTail struct {
 	// (sweepWeakCollections).
 	weakRefsSeen, finalizersSeen, objFinalizersSeen int
 	registered                                      []pendingCleanup
+	// given is the context that ctx leads to, where it is not nil.
+	given givenContext
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

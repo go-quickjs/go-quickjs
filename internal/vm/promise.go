@@ -427,7 +427,7 @@ func (r *Runtime) thrownValue(err error) Value {
 	if t, ok := err.(*Thrown); ok {
 		return t.Value
 	}
-	return Str(r.newString(err.Error()))
+	return Str(r.newString(r.errText(err)))
 }
 
 // enqueueJob adds a microtask, which runs in the async context it was queued
@@ -739,9 +739,9 @@ func (r *Runtime) runMicrotasks() error {
 		if err := r.checkInterrupt(); err != nil {
 			return err
 		}
-		if r.asked || r.heap != nil && (r.heap.MarkOpen() || r.heap.Stressed()) {
+		if r.asked || r.debugWaits() || r.heap != nil && (r.heap.MarkOpen() || r.heap.Stressed()) {
 			// A collection is due, or a step of one may be.
-			r.safepointGC()
+			r.checkedSafepoint()
 		}
 	}
 	// For what is asked for by nobody: what the host dropped.

@@ -252,7 +252,7 @@ func rhTCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int
 						r.stackTop = saved
 						return st.done(err)
 					}
-					r.safepointGC()
+					r.checkedSafepoint()
 				}
 				if top > r.stackTop {
 					r.stackTop = top
@@ -346,7 +346,7 @@ func (r *Runtime) regEnterWTyped(o Object, cl *closure, rc *regCode, base, argc 
 			r.stackTop = saved
 			return Undefined, err
 		}
-		r.safepointGC()
+		r.checkedSafepoint()
 	}
 	if top > r.stackTop {
 		r.stackTop = top

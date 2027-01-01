@@ -1182,7 +1182,7 @@ mk0(1); mk0(1); mk1(1); mk1(1); mk2(1); mk2(1); mk3(1); mk3(1); mk4(1); mk4(1);`
 					calls, min = links-links0, 300
 				}
 				if calls < min || bridged-bridged0 < min || beneath < 8 {
-					t.Errorf("calls by %s %d, levels entered by the bridge %d (want %d of each); calls Go finished beneath them %d of %d (want 8)",
+					countErrorf(t, "calls by %s %d, levels entered by the bridge %d (want %d of each); calls Go finished beneath them %d of %d (want 8)",
 						c.name, calls, bridged-bridged0, min, beneath, r.jit.resumed-resumed0)
 				}
 				t.Logf("calls by %s %d, bridged %d, calls Go finished %d, %d of them beneath", c.name, calls, bridged-bridged0, r.jit.resumed-resumed0, beneath)

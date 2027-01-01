@@ -93,6 +93,15 @@ func TestContextDoneAskedOnce(t *testing.T) {
 			if d, e := c.counts(); d != 1 || e != 0 {
 				t.Errorf("Done() closed at its later calls: Done() asked %d times, Err() %d; want 1 and 0", d, e)
 			}
+			// A long BigInt operation asks whether it can be stopped, and not
+			// the context for that.
+			c = &countingCtx{Context: context.Background(), first: make(chan struct{}), later: make(chan struct{})}
+			if v, err := run(c, "'' + (7n ** 100000n * 3n ** 200000n) % 1000003n"); err != nil || v == "" {
+				t.Errorf("a long BigInt operation: %v %v", v, err)
+			}
+			if d, e := c.counts(); d != 1 || e != 0 {
+				t.Errorf("a long BigInt operation: Done() asked %d times, Err() %d; want 1 and 0", d, e)
+			}
 			// The first closed: the program stops at its first check, with
 			// Err(), asked once.
 			c = &countingCtx{Context: context.Background(), first: make(chan struct{}), later: make(chan struct{}), err: context.Canceled}

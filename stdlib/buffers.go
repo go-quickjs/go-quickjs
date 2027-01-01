@@ -28,11 +28,11 @@ type buffers struct {
 // buffersOf is rt's buffers, made as the first of the library that asks is
 // installed, when no script has been at the getters, and kept on ArrayBuffer
 // where none sees them.
-func buffersOf(rt *quickjs.Runtime) (*buffers, error) {
+func buffersOf(rt *quickjs.Runtime) (_ *buffers, err error) {
 	r := hostaccess.VM(rt)
 	r.BeginUse()
 	defer r.EndUse()
-	var err error
+	defer func() { err = hostaccess.Held(rt, err) }()
 	get := func(v vm.Value, name string) vm.Value {
 		if err == nil {
 			v, err = r.GetProp(v, r.Intern(name))

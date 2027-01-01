@@ -60,6 +60,28 @@ var callbacks = []callback{
 		rt.SetRandomSource(hostRandom{cb})
 		return nil
 	}, src: `Math.random(); on()`},
+	{of: "Runtime.EvalContext, its context's Err", direct: func(rt *quickjs.Runtime, cb func()) error {
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := rt.Set("cancel", func() { cancel() }); err != nil {
+			return err
+		}
+		_, err := rt.EvalContext(hostContext{ctx, cb}, `try { cancel(); for (;;); } finally { on() }`)
+		if errors.Is(err, context.Canceled) {
+			_, err = rt.Eval("on()") // the context's own end, after which the runtime goes on
+		}
+		return err
+	}},
+	{of: "Runtime.EvalContext, its context's error's text", direct: func(rt *quickjs.Runtime, cb func()) error {
+		ctx := &endedContext{context.Background(), make(chan struct{}), hostStop{hostError{cb}}}
+		if err := rt.Set("cancel", func() { close(ctx.done) }); err != nil {
+			return err
+		}
+		_, err := rt.EvalContext(ctx, `new Promise(() => { cancel(); for (;;); }); on()`)
+		if errors.Is(err, context.Canceled) {
+			_, err = rt.Eval("on()") // as above
+		}
+		return err
+	}, ends: []string{"panic", "exit"}}, // a call made while the script stops runs nothing
 	{of: "Runtime.SetModuleLoader", install: func(rt *quickjs.Runtime, cb func()) error {
 		rt.SetModuleLoader(func(s, _ string) (string, string, error) { cb(); return "on()", s, nil })
 		return nil
@@ -161,15 +183,23 @@ var callbacks = []callback{
 	}, ends: []string{"recovered"}}, // the host's own call, with no frames for a panic to leave
 }
 
-// hostError, hostKey and hostRandom are host types whose methods the
-// engine calls.
+// hostError, hostStop, hostKey, hostRandom and hostContext are host types whose
+// methods the engine calls.
 type (
+	hostContext struct {
+		context.Context
+		cb func()
+	}
 	hostError  struct{ cb func() }
+	hostStop   struct{ hostError }
 	hostKey    struct{ cb *func() }
 	hostRandom struct{ cb func() }
 )
 
+func (c hostContext) Err() error { c.cb(); return c.Context.Err() }
+
 func (e hostError) Error() string   { e.cb(); return "an error" }
+func (e hostStop) Unwrap() error    { return context.Canceled }
 func (k hostKey) String() string    { (*k.cb)(); return "a key" }
 func (r hostRandom) Uint64() uint64 { r.cb(); return 1 }
 
@@ -179,7 +209,7 @@ const (
 	goValue = "a Go value, converted: a function or a sequence in it is Runtime.Set's, and the text of an error or a key " +
 		"in it is taken by the host's own call, after which a runtime unwound runs nothing"
 	ownCall  = "used by the host's own call, with no script to go on"
-	aContext = "a context's methods, which any goroutine may call and so use no runtime"
+	aContext = "a context's methods, of which Done is asked as a run begins and Err as the script ends (EvalContext's)"
 	fromGo   = "called by a Go function that script called, which asks as it returns (Runtime.Set)"
 	between  = "called between jobs, as AsyncWork.Post's is"
 	outside  = "called on a goroutine that is not the runtime's"
@@ -212,7 +242,7 @@ var hostCode = map[string]map[string]string{
 		"Runtime.ThrowReferenceError(args)": ownCall, "Runtime.ThrowSyntaxError(args)": ownCall, "Runtime.ThrowTypeError(args)": ownCall,
 		"Runtime.ThrowURIError(args)": ownCall,
 
-		"Realm.EvalFileContext(ctx)": aContext, "Realm.RunProgramContext(ctx)": aContext, "Runtime.EvalContext(ctx)": aContext,
+		"Realm.EvalFileContext(ctx)": aContext, "Realm.RunProgramContext(ctx)": aContext, "Runtime.EvalContext(ctx)": "",
 		"Runtime.EvalFileContext(ctx)": aContext, "Runtime.EvalModuleContext(ctx)": aContext, "Runtime.RunJobsContext(ctx)": aContext,
 		"Runtime.RunProgramContext(ctx)": aContext, "Value.Await(ctx)": aContext, "Value.CallContext(ctx)": aContext, "Value.CallWithThisContext(ctx)": aContext,
 	},

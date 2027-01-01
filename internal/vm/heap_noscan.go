@@ -133,6 +133,16 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.nativeCallH":                  true,
 	"/internal/vm.nativeCallMiss":               true,
 
+	// The same of typed code.
+	"/internal/vm.(*Runtime).regEnterWTyped":  true,
+	"/internal/vm.(*Runtime).runRegTyped":     true,
+	"/internal/vm.(*Runtime).nativeRunTyped":  true,
+	"/internal/vm.(*Runtime).nativeLoopTyped": true,
+	"/internal/vm.nativeTypedExit":            true,
+	"/internal/vm.nativeTypedSlow":            true,
+	"/internal/vm.nativeCallMissTyped":        true,
+	"/internal/vm.rhTCallW":                   true,
+
 	// What a build with the JIT runs a function through, compiled or not: a
 	// runtime whose collector cannot read the stack has no compiled code.
 	"/internal/vm.(*Runtime).jitRegEnter": true,
@@ -198,18 +208,19 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).executeAsyncModule":    true,
 
 	// The question itself, and an entry's.
-	"/internal/vm.(*Runtime).EnterEntry":     true,
-	"/internal/vm.(*Runtime).EnterGuard":     true,
-	"/internal/vm.(*Runtime).enterGoroutine": true,
-	"/internal/vm.(*Runtime).entrySafepoint": true,
-	"/internal/vm.(*EntryGuard).exit":        true,
-	"/internal/vm.(*EntryGuard).Exit":        true,
-	"/internal/vm.(*EntryGuard).ExitTo":      true,
-	"/internal/vm.enteredBy":                 true,
-	"/internal/vm.(*Runtime).safepointGC":    true,
-	"/internal/vm.(*Runtime).spaceSpent":     true,
-	"/internal/vm.(*Runtime).mayCollect":     true,
-	"/internal/vm.(*Runtime).GC":             true,
+	"/internal/vm.(*Runtime).EnterEntry":       true,
+	"/internal/vm.(*Runtime).EnterGuard":       true,
+	"/internal/vm.(*Runtime).enterGoroutine":   true,
+	"/internal/vm.(*Runtime).entrySafepoint":   true,
+	"/internal/vm.(*EntryGuard).exit":          true,
+	"/internal/vm.(*EntryGuard).Exit":          true,
+	"/internal/vm.(*EntryGuard).ExitTo":        true,
+	"/internal/vm.enteredBy":                   true,
+	"/internal/vm.(*Runtime).checkedSafepoint": true,
+	"/internal/vm.(*Runtime).safepointGC":      true,
+	"/internal/vm.(*Runtime).spaceSpent":       true,
+	"/internal/vm.(*Runtime).mayCollect":       true,
+	"/internal/vm.(*Runtime).GC":               true,
 }
 
 // listHoldsNothing lists a function that is a variable's value, which has a

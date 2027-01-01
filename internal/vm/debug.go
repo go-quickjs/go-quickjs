@@ -53,7 +53,7 @@ type debugState struct {
 	// work (checkInterruptInside).
 	inside bool
 	// posted is the work other goroutines posted for the runtime's, and
-	// hasWork says some waits, for the next interrupt check to run.
+	// hasWork says some waits, for the next checkedSafepoint to run.
 	posted  debugInbox
 	hasWork atomic.Bool
 	// inactive turns every breakpoint off, keeping them where they are.
@@ -544,18 +544,23 @@ func (r *Runtime) debugLoad(fn *bytecode.Function) {
 }
 
 // debugInterrupt turns a pause asked for from another goroutine into one at
-// the next statement, and runs what other goroutines posted, but inside a
-// built-in's own work. The interrupt check calls it.
+// the next statement. The interrupt check calls it. What other goroutines
+// posted waits for the safepoint after the check (debugWaits).
 func (r *Runtime) debugInterrupt() {
 	d := r.debug
-	if !d.inside && d.hasWork.Load() {
-		r.DebugDrain()
-	}
 	if d.requested.Load() {
 		d.requested.Store(false)
 		d.pauseNext = true
 		d.rearm()
 	}
+}
+
+// debugWaits reports whether other goroutines have posted work that the
+// safepoint after a check is to run (checkedSafepoint). That may run a script,
+// and so collect, which the check itself must not: a call's comes before its
+// frame has all of its arguments.
+func (r *Runtime) debugWaits() bool {
+	return r.debug != nil && !r.debug.inside && r.debug.hasWork.Load()
 }
 
 // debugStatement is a debug instruction, of statement idx, a debugger

@@ -214,6 +214,9 @@ function step(k) { let s = 0; for (let i = 0; i < 4; i++) s += outer(v); return 
 	for _, levels := range []int{0, math.MaxInt} {
 		t.Run(fmt.Sprint(levels), func(t *testing.T) {
 			t.Parallel()
+			// With a collection wanted at every few calls a hundred levels never wait in
+			// native code at once.
+			collectWhenDue(t)
 			broken := 0
 			setTestSwitch(t, func(c *testConfig) {
 				c.jit.breaks = &jitBreaks{n: 3, levels: levels, onBroke: func(name string, level int) {

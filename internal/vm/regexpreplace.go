@@ -2,7 +2,6 @@ package vm
 
 import (
 	"encoding/binary"
-	"errors"
 	"strings"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -140,8 +139,8 @@ func execMatchAllASCII[_ any](r *Runtime, rx Value, s String, spans []int, whole
 			spans, next, err = regexp.MatchAllASCIIInto[struct{}](re, spans, j.bytes, check, r.tick, whole)
 			r.LeaveNoGC()
 		}
-		if errors.Is(err, regexp.ErrComplexity) {
-			err = r.throwError(errSyntax, "%s", err.Error())
+		if err == regexp.ErrComplexity {
+			err = r.throwError(errSyntax, "%s", regexp.ErrComplexity.Error())
 		}
 		if next < 0 {
 			// The match that found nothing left lastIndex at 0.

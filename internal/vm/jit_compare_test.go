@@ -292,11 +292,11 @@ func TestJITCompareAfterGenerators(t *testing.T) {
 			// 240,000 comparisons, a quarter of them inner's: a few made by
 			// Go before the code is compiled, none after.
 			if made < 200000 {
-				t.Errorf("comparisons made natively %d, of 240,000", made)
+				countErrorf(t, "comparisons made natively %d, of 240,000", made)
 			}
 			// 60,000 calls of side, from outer's level.
 			if ins < 50000 {
-				t.Errorf("calls made by the handlers %d, of 60,000", ins)
+				countErrorf(t, "calls made by the handlers %d, of 60,000", ins)
 			}
 		})
 	}
@@ -377,7 +377,7 @@ func TestJITCompareTakesItsStateWhole(t *testing.T) {
 			// count put back made jitLevel refuse the call (the loop's top
 			// frame's Go frame not made): 892 of them.
 			if r.jitInOn() && calls < 35000 {
-				t.Errorf("comparisons' calls of valueOf made natively %d, of about 44,000", calls)
+				countErrorf(t, "comparisons' calls of valueOf made natively %d, of about 44,000", calls)
 			}
 		})
 	}

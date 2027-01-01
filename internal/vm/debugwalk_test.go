@@ -3,6 +3,8 @@ package vm
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestDebuggerWorkWaitsForTheScript posts a debugger's work as a built-in goes over
@@ -59,9 +61,51 @@ func TestDebuggerWorkWaitsForTheScript(t *testing.T) {
 			if got := r.strGo(v.String()); got != walk.want {
 				t.Errorf("%s, want %s", got, walk.want)
 			}
-			calls := strings.Contains(walk.src, "=>") // which runs script in the walk
+			// Which runs script in the walk, or makes its text with calls after it.
+			calls := strings.Contains(walk.src, "=>") || strings.Contains(walk.src, "entries")
 			if ran != 1 || within != 0 && !calls {
 				t.Errorf("the work ran %d times, %d within the walk", ran, within)
+			}
+		})
+	}
+}
+
+// TestDebuggerWorkWaitsForTheFrame posts a debugger's work for the check of each call
+// that a built-in makes of a function with an array of its arguments, which has them
+// once its frame is made and nothing before: the work, which collects, waits for that.
+func TestDebuggerWorkWaitsForTheFrame(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, setup, call string }{
+		{"rest", `var p = new Proxy({}, { get(...a) { return a[1] } })`, `"a" + (p[1e6 + i] - 1e6)`},
+		{"arguments", `var p = new Proxy({}, { get() { return arguments[1] } })`, `"a" + (p[1e6 + i] - 1e6)`},
+		{"has", `var k, p = new Proxy({}, { has(...a) { k = a[1]; return true } })`, `(1e6 + i in p, "a" + (k - 1e6))`},
+		{"define", `var d, p = new Proxy({}, { defineProperty(...a) { d = a[2]; return true } })`, `(Reflect.defineProperty(p, "x", { value: "a" + i }), d.value)`},
+		{"apply", `var p = new Proxy(() => 0, { apply(...a) { return a[2] } })`, `p("a" + i, i)[0]`},
+		{"construct", `var p = new Proxy(class {}, { construct(...a) { return a[1] } })`, `new p("a" + i, i)[0]`},
+		{"derived", `class B { constructor(...a) { this.a = a } } class D extends B {} var p = new Proxy(D, {})`, `new p("a" + i).a[0]`},
+		{"replace", `var f = (...a) => a[0]`, `("a" + i).replace(/a\d+/, f)`},
+		{"split", `class R extends RegExp { constructor(...a) { super(...a); this.f = a[1] } } var x = new R("b", "g")`, `(x[Symbol.split]("abc"), "a" + i)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{Debug: true, test: &testConfig{noStackScan: true, heapChecks: &heap.Checks{Poison: true}}})
+			ran := 0
+			r.defMethod(r.global, "post", 0, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+				rt.DebugPost(func() { ran++; rt.heap.CollectMajor() })
+				rt.fillCalls(int(args[0].Number()))
+				return Undefined, nil
+			})
+			v, err := r.Run(compileForTest(t, c.setup+`; var bad = [];
+				for (var i = 0; i < 400; i++) { post(1 + i % 8); var got = `+c.call+`; if (got !== "a" + i) bad.push(i + ": " + got) }
+				bad.length + " " + bad.slice(0, 3)`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.strGo(v.String()); got != "0 " {
+				t.Errorf("wrong %s", got)
+			}
+			if ran < 300 {
+				t.Errorf("the work ran %d times", ran)
 			}
 		})
 	}

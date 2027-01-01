@@ -262,6 +262,9 @@ func vmRules() rules {
 			// What the debugger was sent runs where the script stands, between two
 			// instructions; by type alone any func() might be it.
 			"Runtime.DebugDrain",
+			// A host's error is asked with collections held off, and what comes after
+			// that does nothing, or panics (hostAnswered).
+			"Runtime.errText",
 			// The caches' check of the tests' builds.
 			"Runtime.verifyPropCache",
 			// It waits for a collection that is under way, or closes the runtime.

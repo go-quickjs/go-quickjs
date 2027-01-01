@@ -249,8 +249,10 @@ function f(n) { var s = 0; for (var i = 0; i < n; i++) s += JSON.stringify(i & 7
 		if !e.life.loopSlow {
 			t.Skipf("f's calls of Go were judged to pay")
 		}
-		if st.goCalls > 4*jitSSAProbe {
-			t.Errorf("%d calls of Go made natively after the loop was judged slow at %d", st.goCalls, st.runGoCalls)
+		// Each retry is judged by as many, and collections forced at the loop's safepoints have
+		// it entered, and so retried, more often.
+		if n := jitSSAProbe * uint64(1+e.life.slowBackoff); st.goCalls > n {
+			t.Errorf("%d calls of Go made natively, want %d at the most: judged %d times", st.goCalls, n, 1+e.life.slowBackoff)
 		}
 	})
 }

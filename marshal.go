@@ -494,6 +494,9 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 //
 // dst must be a non-nil pointer. A *any receives the natural Go form: nil for
 // null and undefined, bool, float64, string, []any or map[string]any.
+//
+// Where the script throws on the way -- a getter, a valueOf -- the error says
+// where in the value it was, and errors.As finds the *Error in it.
 func (v Value) Decode(dst any) (err error) {
 	rv := reflect.ValueOf(dst)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
@@ -511,7 +514,8 @@ func (v Value) Decode(dst any) (err error) {
 		return ErrClosed
 	}
 	defer g.ExitTo(&err)
-	err = decodeInto(v.rt, v.v, rv.Elem())
+	// The one way out: what a getter or a conversion threw is held for the host.
+	err = heldThrown(v.rt, decodeInto(v.rt, v.v, rv.Elem()))
 	g.Complete()
 	return err
 }

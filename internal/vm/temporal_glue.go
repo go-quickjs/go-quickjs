@@ -64,8 +64,7 @@ func (r *Runtime) temporalErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	var thrown *Thrown
-	if errors.As(err, &thrown) {
+	if r.stopped != nil || isThrown(err) {
 		return err
 	}
 	msg := err.Error()

@@ -284,7 +284,7 @@ func (l *regexpLeaf[_]) matchOf(r *Runtime, this Value, args []Value, dead Objec
 	r.LeaveNoGC()
 	if err != nil {
 		if !l.framed(r) {
-			if check == nil && errors.Is(err, regexp.ErrComplexity) {
+			if check == nil && err == regexp.ErrComplexity {
 				l.spend(re, s, 0)
 			}
 			return Undefined, r.leafAgain()
@@ -361,7 +361,7 @@ func (l *regexpLeaf[_]) stateful(r *Runtime, o Object, d *regexpData, s String, 
 			// on a global or a sticky RegExp (statefulCheck) -- has written
 			// nothing yet, and errs with nothing made, as match's does.
 			if !l.framed(r) {
-				if check == nil && errors.Is(err, regexp.ErrComplexity) {
+				if check == nil && err == regexp.ErrComplexity {
 					l.spend(re, s, start)
 				}
 				return Undefined, r.leafAgain()
@@ -406,8 +406,8 @@ func (l *regexpLeaf[_]) framed(r *Runtime) bool {
 // failed is match's error where the matcher's match failed, as
 // regexpMatch makes it: the step budget's SyntaxError, or the check's.
 func (l *regexpLeaf[_]) failed(r *Runtime, err error) (Value, error) {
-	if errors.Is(err, regexp.ErrComplexity) {
-		return Undefined, r.throwError(errSyntax, "%s", err.Error())
+	if err == regexp.ErrComplexity {
+		return Undefined, r.throwError(errSyntax, "%s", regexp.ErrComplexity.Error())
 	}
 	return Undefined, err
 }

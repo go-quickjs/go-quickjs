@@ -404,7 +404,7 @@ function inlined(n, at) { var s = 0; for (var i = 0; i < n; i++) { set(i, at); i
 							}
 							after := r.JITStats()
 							if after.Guards != before.Guards || after.Hosts != before.Hosts {
-								t.Errorf("equal writes left the code: %d guards, %d host exits", after.Guards-before.Guards, after.Hosts-before.Hosts)
+								countErrorf(t, "equal writes left the code: %d guards, %d host exits", after.Guards-before.Guards, after.Hosts-before.Hosts)
 							}
 							for i, e := range codes {
 								if e.invalid {

@@ -344,15 +344,29 @@ func defaultLocale(host intl.Locale) string {
 // Its Done() is asked once, here, and its Err() once after that has closed
 // (ctxEnded): a context whose Done() gives another channel later is checked
 // on the first, and a context whose Done() is nil, which never ends, is not
-// checked at all. A long BigInt operation alone asks Done() again, whether
-// it is nil (bigStoppable), and is checked on the first.
+// checked at all.
 func (r *Runtime) SetContext(ctx context.Context) {
-	r.ctx, r.ctxDone, r.ctxErr, r.edgeStamp = ctx, nil, nil, 0
+	var done <-chan struct{}
 	if ctx != nil {
-		r.ctxDone = ctx.Done()
+		done = ctx.Done()
+	}
+	r.ctx, r.ctxDone, r.ctxErr, r.edgeStamp = nil, done, nil, 0
+	r.given = givenContext{ctx, done}
+	if ctx != nil {
+		r.ctx = &r.given
 	}
 	r.ClearStop()
 }
+
+// A givenContext is the host's context with the Done() it gave as it was
+// installed. The engine asks for that in the middle of built-ins, where a
+// method of the host's, which may call the runtime, must not run.
+type givenContext struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c *givenContext) Done() <-chan struct{} { return c.done }
 
 // SetAbort makes the runtime stop whatever it is running, from then on, once
 // done is closed, as a cancelled context stops what it was given to.
@@ -380,7 +394,9 @@ func (r *Runtime) ctxEnded() error {
 	select {
 	case <-r.ctxDone:
 		if r.ctxErr == nil {
-			r.ctxErr = r.ctx.Err()
+			depth := r.askingHost()
+			r.ctxErr = r.given.Context.Err()
+			r.hostAnswered(depth)
 		}
 		return r.ctxErr
 	default:
@@ -388,8 +404,33 @@ func (r *Runtime) ctxEnded() error {
 	}
 }
 
+// askingHost begins what asks a context or an error for something by a method that may be
+// the host's own, and may call the runtime: in the middle of a built-in, which expects no
+// collection, nor frames that such a call left behind (hostAnswered).
+func (r *Runtime) askingHost() (depth int) {
+	r.EnterNoGC()
+	return r.frameDepth
+}
+
+// hostAnswered ends what askingHost began at frame depth depth.
+func (r *Runtime) hostAnswered(depth int) {
+	r.LeaveNoGC()
+	if r.LeftSince(depth) {
+		r.unwoundCheck(depth)
+	}
+}
+
+// errText is err's text. What stopped the script may be an error of the host's, its
+// context's.
+func (r *Runtime) errText(err error) string {
+	depth := r.askingHost()
+	text := err.Error()
+	r.hostAnswered(depth)
+	return text
+}
+
 // Context returns the context the running code stops for, or nil for none.
-func (r *Runtime) Context() context.Context { return r.ctx }
+func (r *Runtime) Context() context.Context { return r.given.Context }
 
 // ContextDone is the Done() of the context the running code stops for,
 // asked once, where SetContext installed it: nil where there is none, or

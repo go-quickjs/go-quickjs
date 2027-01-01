@@ -660,7 +660,7 @@ func (r *Runtime) wrapEvalError(err error) error {
 	if _, ok := err.(*Thrown); ok {
 		return err
 	}
-	msg := strings.TrimPrefix(err.Error(), "quickjs: ")
+	msg := strings.TrimPrefix(r.errText(err), "quickjs: ")
 	msg = strings.TrimPrefix(msg, "SyntaxError: ")
 	return r.throwError(errSyntax, "%s", msg)
 }

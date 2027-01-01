@@ -798,3 +798,38 @@ func TestWithoutDebugger(t *testing.T) {
 		})
 	}
 }
+
+// TestDebugPostWaitsForTheHost: work posted while a function of the host's makes objects,
+// whose entries collect as they end, runs once the script goes on and not before: the host
+// is in the middle of something.
+func TestDebugPostWaitsForTheHost(t *testing.T) {
+	t.Parallel()
+	rt := New(WithDebugger())
+	defer rt.Close()
+	vmrt := rt.rt
+	ran := 0
+	if err := rt.Set("make", func() error {
+		vmrt.DebugPost(func() { ran++ })
+		had := vmrt.Heap().GCCycles()
+		for i := 0; vmrt.Heap().GCCycles() < had+3; i++ {
+			if o := rt.NewObject(); i == 1<<24 {
+				t.Error("no collection")
+				break
+			} else if err := o.Set("x", i); err != nil {
+				return err
+			}
+		}
+		if ran != 0 {
+			t.Errorf("the work ran %d times in the host's function", ran)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Eval("make(); for (var i = 0; i < 1e4; i++);"); err != nil {
+		t.Fatal(err)
+	}
+	if ran != 1 {
+		t.Errorf("the work ran %d times once the script went on", ran)
+	}
+}

@@ -27,8 +27,8 @@ func (r *Runtime) bigCheck() func() error {
 // bigStoppable reports whether the host can stop a long operation: a
 // context that can end, an abort, a memory limit.
 //
-// It asks the context for its Done() rather than read the one SetContext
-// kept (ctxDone), which bigInterrupt checks, on purpose: with ctxDone here
+// It asks for the kept Done() by a call (givenContext) rather than read it
+// (ctxDone), as bigInterrupt does, on purpose: with ctxDone here
 // jitBigLeafMake, which has this inlined twice, comes out as other code,
 // and 256-bit BigInt arithmetic then runs 12 to 16% slower on a Zen 2 once
 // other code has run before it in the process, in as many instructions.

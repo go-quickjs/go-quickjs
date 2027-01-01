@@ -25,7 +25,7 @@ import (
 // global's value, not the WebAssembly.Global -- and each module its imports
 // name is a module it imports from, resolved against its name; an import of
 // its source phase gives the WebAssembly.Module.
-func Install(rt *quickjs.Runtime, opts ...Option) error {
+func Install(rt *quickjs.Runtime, opts ...Option) (err error) {
 	if rt == nil {
 		return errors.New("wasmjs: no runtime")
 	}
@@ -42,6 +42,7 @@ func Install(rt *quickjs.Runtime, opts ...Option) error {
 	}
 	r.BeginUse()
 	defer r.EndUse()
+	defer func() { err = hostaccess.Held(rt, err) }()
 	// What the namespace builds on is taken now, before a script can
 	// replace it.
 	proxy, err := r.GetProp(vm.Obj(r.Global()), r.Intern("Proxy"))
@@ -352,8 +353,7 @@ func (a *api) throwError(proto vm.Object, msg string) error {
 // failure that is not a JavaScript exception -- the host stopping the
 // script -- has none.
 func thrownValue(err error) (vm.Value, bool) {
-	var t *vm.Thrown
-	if errors.As(err, &t) {
+	if t, ok := err.(*vm.Thrown); ok { // which nothing wraps
 		return t.Value, true
 	}
 	return vm.Undefined, false

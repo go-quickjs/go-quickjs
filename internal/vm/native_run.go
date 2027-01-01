@@ -409,7 +409,7 @@ func (r *Runtime) nativeRestart(st *regState, ctx *nativeCtx) bool {
 		st.err = r.stopped
 		return false
 	}
-	r.safepointGC()
+	r.checkedSafepoint()
 	return true
 }
 
@@ -451,7 +451,7 @@ func (r *Runtime) nativeRestartDeep(s *regState, ctx *nativeCtx) bool {
 		s.err = r.stopped
 		return false
 	}
-	r.safepointGC()
+	r.checkedSafepoint()
 	return true
 }
 

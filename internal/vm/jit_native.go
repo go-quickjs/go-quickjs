@@ -4264,7 +4264,7 @@ func (r *Runtime) jitRegStretchEnd(st *jitStretch, err error) (ctx *abi.Context,
 		if s.reporting {
 			s.regEndWhy = "code closed"
 			if err != nil {
-				s.regEndWhy = err.Error()
+				s.regEndWhy = r.errText(err)
 			}
 		}
 		return nil, Undefined, false, c, e

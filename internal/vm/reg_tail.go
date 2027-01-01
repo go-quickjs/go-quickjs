@@ -285,7 +285,7 @@ func (r *Runtime) regRestartRun(f *frame) (Value, error) {
 			if err = r.checkInterruptNow(); err != nil {
 				break
 			}
-			r.safepointGC()
+			r.checkedSafepoint()
 		}
 		if jitBuilt && f.cl.jitEnters && f.cl.reg == rc {
 			v, err = r.jitRegEnter(f, f.cl, rc, f.base-int(rc.locals), 0)

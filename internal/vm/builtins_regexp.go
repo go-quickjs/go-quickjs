@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -624,8 +623,8 @@ func (r *Runtime) regexpMatch(this Value, s String) ([]int, *regexp.Regexp, erro
 	// result -- before anything else can run, and so before the next match.
 	caps, err := j.match(re, r.legacyRegExp.spare(), start, check)
 	r.LeaveNoGC()
-	if errors.Is(err, regexp.ErrComplexity) {
-		return nil, nil, r.throwError(errSyntax, "%s", err.Error())
+	if err == regexp.ErrComplexity {
+		return nil, nil, r.throwError(errSyntax, "%s", regexp.ErrComplexity.Error())
 	}
 	if err != nil {
 		return nil, nil, err
@@ -802,8 +801,8 @@ func (r *Runtime) execMatchAllFrom(o Object, s String, fullUnicode bool, spans [
 	if leaf && err != nil && r.stopped == nil {
 		return spans, r.leafAgain()
 	}
-	if errors.Is(err, regexp.ErrComplexity) {
-		err = r.throwError(errSyntax, "%s", err.Error())
+	if err == regexp.ErrComplexity {
+		err = r.throwError(errSyntax, "%s", regexp.ErrComplexity.Error())
 	}
 	if serr := r.setLastIndex(o, Int(max(next, 0))); serr != nil {
 		return spans, serr
@@ -921,8 +920,8 @@ func (r *Runtime) splitBuiltinFrom(d *regexpData, s String, limit int64, fullUni
 		q = p
 	}
 	r.LeaveNoGC()
-	if errors.Is(loopErr, regexp.ErrComplexity) {
-		loopErr = r.throwError(errSyntax, "%s", loopErr.Error())
+	if loopErr == regexp.ErrComplexity {
+		loopErr = r.throwError(errSyntax, "%s", regexp.ErrComplexity.Error())
 	}
 	if loopErr != nil {
 		return r.splitPieces(d, s, spans, last, loopErr)

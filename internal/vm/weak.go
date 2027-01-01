@@ -1,8 +1,6 @@
 package vm
 
 import (
-	"errors"
-
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	weak "github.com/go-quickjs/go-quickjs/internal/weakref"
 )
@@ -382,8 +380,7 @@ func (r *Runtime) runCleanups() {
 // reportUncaught hands the host an exception a job threw that nothing can
 // catch.
 func (r *Runtime) reportUncaught(err error) {
-	var thrown *Thrown
-	if r.onUncaughtException != nil && errors.As(err, &thrown) {
+	if r.onUncaughtException != nil && isThrown(err) {
 		r.onUncaughtException(err)
 	}
 }

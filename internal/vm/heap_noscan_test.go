@@ -204,6 +204,10 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 		{"rest parameters", `function v(...a) { W(); return a.length + arguments.length } for (let i = 0; i < 30; i++) v(1, {}, [], 4)`},
 		{"bound", `const v = (function () { return W() }).bind({}); for (let i = 0; i < 30; i++) v(1)`},
 		{"exceptions", `for (let i = 0; i < 15; i++) try { W(); throw {} } catch (e) { W() }`},
+		{"asm.js", `const m = (function (g, f) { "use asm"; var w = f.w;
+			function inner(n) { n = n | 0; while (n) { w(); n = (n - 1) | 0 } }
+			function run(n) { n = n | 0; while (n) { inner(3); w(); n = (n - 1) | 0 } }
+			return { run: run } })(globalThis, { w: W }); m.run(10)`},
 		{"async", `(async () => { for (let i = 0; i < 30; i++) { W(); await i } })()`},
 		{"jobs", `let n = 0; (function f() { W(); if (++n < 30) Promise.resolve().then(f) })()`},
 	} {

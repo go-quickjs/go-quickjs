@@ -189,7 +189,7 @@ func TestJITTailGivesRunFrameGeneric(t *testing.T) {
 		// and, by the runs' ends, where r0 or r1, learned while wide was 2
 		// and inlined in a ring function's code, leaves at its return.
 		if calls := 40 * (1024 - tailCallDepth); exits > uint64(calls/40) {
-			t.Errorf("10 runs of 8 recursions 1,024 deep left native code at %d calls in tail position, want at most %d of %d", exits, calls/40, calls)
+			countErrorf(t, "10 runs of 8 recursions 1,024 deep left native code at %d calls in tail position, want at most %d of %d", exits, calls/40, calls)
 		}
 	}
 	t.Run("native", func(t *testing.T) {
@@ -265,6 +265,6 @@ func TestJITDeepTailCallThroughCall(t *testing.T) {
 	d := r.RegNativeStats().HostOps["tail_call_method_w"] - before["tail_call_method_w"]
 	t.Logf("tail_call_method_w: %d host exits", d)
 	if d > 40 {
-		t.Errorf("tail_call_method_w: %d host exits over some 6,000 deep calls through call, want few", d)
+		countErrorf(t, "tail_call_method_w: %d host exits over some 6,000 deep calls through call, want few", d)
 	}
 }

@@ -101,7 +101,7 @@ function runs(k) {
 					// rounds it (typedWriteElem).
 					goStores := !rounds && strings.HasPrefix(made, "Uint8Clamped") && strings.HasPrefix(call, "a.map(")
 					if n > 2000 && !strings.Contains(made, `"s"`) && !goStores {
-						t.Errorf("a check due at call %d: %d calls of Go for 10000 elements", at, n)
+						countErrorf(t, "a check due at call %d: %d calls of Go for 10000 elements", at, n)
 					}
 				}
 			})

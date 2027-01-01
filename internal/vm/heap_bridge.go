@@ -420,14 +420,14 @@ func (r *Runtime) checkInterruptCall(o Object, this Value, args []Value, newTarg
 // Nor may args lie on the argument stack past its end, where any call that the
 // callee makes would write.
 func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Value) {
-	if r.heap == nil || !r.heap.Asked() {
+	if r.heap == nil || !r.heap.Asked() && !r.debugWaits() {
 		return
 	}
 	i := len(r.argStack)
 	r.argStack = append(append(r.argStack, Obj(o), this, newTarget), args...)
 	at := r.atCall
 	r.atCall = true
-	r.safepointGC()
+	r.checkedSafepoint()
 	r.atCall = at
 	clear(r.argStack[i:])
 	r.argStack = r.argStack[:i]
@@ -521,6 +521,18 @@ func (r *Runtime) safepointGC() {
 		r.fillsHeld()
 	}
 	r.heap.ClearStack()
+}
+
+// checkedSafepoint is safepointGC where the script stands after a check for an
+// interrupt: between two of its instructions, at a call's entry, or between two
+// jobs. What a debugger posted runs here first, which may be a script: a caller has
+// nothing at hand that a function of the script's could change. The other safepoints,
+// an entry's end above all, are the host's, in whose functions none of that runs.
+func (r *Runtime) checkedSafepoint() {
+	if r.debugWaits() {
+		r.DebugDrain()
+	}
+	r.safepointGC()
 }
 
 // spaceSpent is a safepoint of a runtime whose engine heap has come to its

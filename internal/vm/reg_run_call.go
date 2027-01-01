@@ -120,7 +120,7 @@ func rhCallW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int 
 						r.stackTop = saved
 						return st.done(err)
 					}
-					r.safepointGC()
+					r.checkedSafepoint()
 				}
 				if top > r.stackTop {
 					r.stackTop = top

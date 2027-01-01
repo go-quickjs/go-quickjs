@@ -834,12 +834,37 @@ func wrapThrown(rt *vm.Runtime, err error) error {
 	if err == nil {
 		return nil // before thrown, which As has on Go's heap
 	}
-	var thrown *vm.Thrown
-	if errors.As(err, &thrown) {
+	// The engine wraps no exception, and what stopped a script may be an error of the host's,
+	// which is not asked for one.
+	if thrown, ok := err.(*vm.Thrown); ok {
 		return &Error{value: wrapValue(rt, thrown.Value), stack: thrown.Stack(), thrown: thrown}
 	}
 	return err
 }
+
+// heldThrown is err, from the engine, for the host to keep where its text is to
+// stay as it is: an exception, however deep in err, is held as wrapThrown holds
+// it, and errors.As finds the *Error.
+func heldThrown(rt *vm.Runtime, err error) error {
+	if err == nil {
+		return nil
+	}
+	var thrown *vm.Thrown
+	if !errors.As(err, &thrown) {
+		return err
+	}
+	held := wrapThrown(rt, thrown) // first: until then nothing holds what was thrown
+	return &thrownWithText{text: err.Error(), err: held}
+}
+
+// thrownWithText is an *Error under a text of its own.
+type thrownWithText struct {
+	text string
+	err  error
+}
+
+func (e *thrownWithText) Error() string { return e.text }
+func (e *thrownWithText) Unwrap() error { return e.err }
 
 // Error is the thrown value as a string, as Value's String has it. Of an
 // error object it is the error's name and message also once a panic has

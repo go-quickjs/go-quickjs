@@ -361,7 +361,7 @@ func (r *Runtime) regBackEdge(st *regState, pc, target int) int {
 	if err := r.checkInterruptPoll(); err != nil {
 		return st.fail(err)
 	}
-	r.safepointGC()
+	r.checkedSafepoint()
 	// The temporaries past what the loop's head has live are stale: a
 	// value a call's window was given stays there until the window is
 	// used again.

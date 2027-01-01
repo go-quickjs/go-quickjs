@@ -34,7 +34,7 @@ func newDebugState() *debugState {
 
 // DebugPost runs fn on the runtime's goroutine, from any goroutine: during a
 // pause, by whoever is waiting on DebugReady there; while code runs, at the
-// next interrupt check between two of its instructions, not inside a
+// safepoint of the next check between two of its instructions, not inside a
 // built-in's own work; and while the runtime waits for work of its host's,
 // as a job of the host's loop.
 func (r *Runtime) DebugPost(fn func()) {

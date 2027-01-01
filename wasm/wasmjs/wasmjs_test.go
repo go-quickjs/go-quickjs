@@ -250,6 +250,60 @@ func TestInterruptWasm(t *testing.T) {
 	}
 }
 
+// askedStop is a host's context, once done, and the error it ended with, whose methods note
+// what asks them.
+type askedStop struct {
+	context.Context
+	done chan struct{}
+	note func(method string)
+}
+
+func (a *askedStop) Done() <-chan struct{} { return a.done }
+func (a *askedStop) Err() error            { return a }
+func (a *askedStop) Error() string         { a.note("Error"); return "stopped by the host" }
+func (a *askedStop) Unwrap() error         { a.note("Unwrap"); return nil }
+func (a *askedStop) Is(error) bool         { a.note("Is"); return false }
+func (a *askedStop) As(any) bool           { a.note("As"); return false }
+
+// TestStopIsNotAsked: what stops wasm may be an error of the host's own, whose methods may
+// call the runtime; the bridge passes it on and asks it nothing.
+func TestStopIsNotAsked(t *testing.T) {
+	t.Parallel()
+	const setup = `
+		const mod = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,2,7,1,1,109,1,102,0,0,
+			3,2,1,0,7,7,1,3,114,117,110,0,1,10,6,1,4,0,16,0,11]));
+		const run = new WebAssembly.Instance(mod, { m: { f() { end(); for (;;); } } }).exports.run;`
+	for _, src := range []string{`run()`, `WebAssembly.promising(run)()`} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+			rt := newRuntime(t)
+			var asked []string
+			ctx := &askedStop{context.Background(), make(chan struct{}), func(method string) {
+				at := make([]uintptr, 64)
+				frames := runtime.CallersFrames(at[:runtime.Callers(3, at)])
+				for f, more := frames.Next(); more; f, more = frames.Next() {
+					if strings.Contains(f.Function, "wasm/wasmjs.") {
+						asked = append(asked, method+" in "+f.Function)
+						return
+					}
+				}
+			}}
+			if err := rt.Set("end", func() { close(ctx.done) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.Eval(setup); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.EvalContext(ctx, src); !errors.Is(err, ctx) {
+				t.Errorf("%v (%T), want what stopped it", err, err)
+			}
+			if len(asked) != 0 {
+				t.Errorf("asked: %q", asked)
+			}
+		})
+	}
+}
+
 // TestPromisingSuspends pins a promising call's life: an ordinary import
 // and a suspending one, called from the call's goroutine, run on the
 // runtime's; the call returns its promise at the suspension, resumes when

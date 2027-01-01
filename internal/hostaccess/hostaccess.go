@@ -36,6 +36,10 @@ var (
 	Wrap    func(rt any, v vm.Value) any
 	Pinned  func(v any) vm.Value
 	ValueVM func(v any) *vm.Runtime
+	// Held is an error of the VM's as a function of a package outside returns
+	// it: an exception is held for as long as the host keeps the error, and
+	// errors.As finds the *quickjs.Error. The text stays as it is.
+	Held func(rt any, err error) error
 	// Unwrap is Pinned with nothing kept and nothing asked, for tests alone
 	// (internal/cmd/rootcheck).
 	Unwrap func(v any) vm.Value
