@@ -193,8 +193,14 @@ func TestJITUnlistedIsFound(t *testing.T) {
 			}
 			// The object is dead to the minor, which the lists tell nothing of
 			// it, and the verifier's walk finds what still names it.
+			// So does the check of the pools after it, of a pool the lists were told
+			// of before.
 			var missing []heap.Ref
 			r.heap.OnBeforeMinor = nil
+			if found := panicsForTest(func() { r.jit.young.checkPools(false) }); found != (c.name == "a pool") {
+				t.Errorf("the check of the pools finds it: %v", found)
+			}
+			r.jit.young.all = nil
 			r.heap.OnMinorVerify = func(refs []heap.Ref) { missing = refs }
 			r.heap.SetChecks(heap.Checks{VerifyMinor: true})
 			r.heap.CollectMinor()
@@ -203,6 +209,13 @@ func TestJITUnlistedIsFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// panicsForTest reports whether f panics.
+func panicsForTest(f func()) (did bool) {
+	defer func() { did = recover() != nil }()
+	f()
+	return false
 }
 
 // Native code marks the card of the property it stores into: a young object

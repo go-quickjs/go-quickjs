@@ -86,6 +86,7 @@ func vmNameRules() barrierRules {
 		whole  = "every collection goes through all of them (sweepJITCmps)"
 		theirs = "it makes a list for its caller, whose store of it the rule sees"
 		away   = "it only takes away, and names nothing new"
+		listed = "the site has a cache only where the template was listed as it was looked up, ahead of every write, and nothing is run between"
 	)
 	return barrierRules{
 		rules:  vmRules(),
@@ -95,9 +96,9 @@ func vmNameRules() barrierRules {
 		lists: set("jitState.fill"),
 		keeps: set("slices.Clone", "slices.Clip", "slices.Delete", "slices.DeleteFunc", "jitLearnedLive", "jitInlinedLive"),
 		// A pool made where the JIT keeps nothing yet is in no list of its; a
-		// template on the list is told of already; and with no template at a cache is
-		// its caller's own (regCtorThis).
-		certain:  set("r.jit != nil", "!regCallsYoung", "at != nil"),
+		// template on the list is told of already; and where regCtorThis is given no
+		// template, the cache is its caller's own.
+		certain:  set("r.jit != nil", "!regCallsYoung", "Runtime.regCtorThis: at != nil"),
 		barriers: map[string]bool{},
 		roots:    set("Runtime", "jitState"),
 		makers:   map[string]bool{},
@@ -106,26 +107,42 @@ func vmNameRules() barrierRules {
 			"Runtime.jitAddAccessorCase", "jitAddReadCase", "jitAddDeepRead", "Runtime.jitAddDeepReadOf", "Runtime.jitFillCache", "Runtime.jitFillKeyed"),
 		blanks: set("Undefined", "Null", "noShape", "dictShape"),
 		except: map[string]string{
-			"Runtime.jitRegSubmit":       "the job is in regJobs, which every collection visits",
-			"jitLearnedByCode":           theirs,
-			"jitLearnedByCodeAll":        theirs,
-			"Runtime.jitCmpLearn":        whole,
-			"Runtime.jitCmpFill":         whole,
-			"jitParked.pool":             "the code being parked is listed as that ends, and the last step goes over everything then (regParkEntry)",
-			"jitCopyCaches":              "a compile's copy, nobody's but its snapshot's",
-			"propCache.jitNotePrimWrite": "it marks that a primitive's property was written, and names nothing",
-			"Runtime.polyReread":         away,
-			"cacheSweep.prop":            away,
-			"Runtime.megaOwnBack":        "the table is the turn's, which a collection lets go of whole",
-			"seedSites":                  "the roots are the realm's, which has them and was told of them (traceKept, seedLiterals)",
-			"Runtime.fillSetterCache":    "the fill has told of the site, and what is put back was there before it",
-			"Runtime.jitNoteCallFeed":    "it lists the template, by the one way or the other",
-			"regForget":                  away,
-			"jitState.regKeepOSR":        "the code was listed as it was placed (entry), and the last step goes by listed code to all it names",
-			"jitState.regOSRAtInstall":   away,
-			"Runtime.regCallSlow":        "the site has a cache only where the template was listed as it was looked up, ahead of every write",
-			"Runtime.releaseRegCalls":    "what is kept was the cache's, which was listed as it was filled, and with a listed template its twin is looked at (sweepFilledCaches)",
-			"shapeTree.siteRoot":         "the layout has no number yet, and the site is listed as it gets one (flushPendingShapes)",
+			"Runtime.jitRegSubmit, jitEntry: osrJob":              "the job is in regJobs, which every collection visits",
+			"jitLearnedByCode, jitInline: cb":                     theirs,
+			"jitLearnedByCode, jitInline: cbObj":                  theirs,
+			"jitLearnedByCode, jitInline: cl":                     theirs,
+			"jitLearnedByCode, jitInline: obj":                    theirs,
+			"jitLearnedByCode, jitInline: tmpl":                   theirs,
+			"jitLearnedByCodeAll, jitInline: cl":                  theirs,
+			"jitLearnedByCodeAll, jitInline: obj":                 theirs,
+			"jitLearnedByCodeAll, jitInline: tmpl":                theirs,
+			"Runtime.jitCmpLearn, jitRegEntry: cmps":              whole,
+			"Runtime.jitCmpFill, propCache: shape":                whole,
+			"jitParked.pool, jitParked: pools":                    "the code being parked is listed as that ends, and the last step goes over everything then (regParkEntry)",
+			"jitCopyCaches, propPoly: seen":                       "a compile's copy, nobody's but its snapshot's",
+			"jitCopyCaches, propCache: poly":                      "a compile's copy, nobody's but its snapshot's",
+			"propCache.jitNotePrimWrite, by the call":             "it marks that a primitive's property was written, and names nothing",
+			"Runtime.polyReread, propCache: shape":                away,
+			"cacheSweep.prop, propPoly: entries":                  away,
+			"cacheSweep.prop, propCache: shape":                   away,
+			"cacheSweep.prop, propCache: poly":                    away,
+			"Runtime.megaOwnBack, propPoly: mega":                 "the table is the turn's, which a collection lets go of whole",
+			"seedSites, propCache: shape":                         "the roots are the realm's, which has them and was told of them (traceKept, seedLiterals)",
+			"Runtime.fillSetterCache, propCache: next":            "the fill has told of the site, and what is put back was there before it",
+			"Runtime.fillSetterCache, propCache: shape":           "the fill has told of the site, and what is put back was there before it",
+			"Runtime.jitNoteCallFeed, by the call, told":          "it lists the template, by the one way or the other",
+			"Runtime.jitNoteCallFeed, by the call, told (2)":      "it lists the template, by the one way or the other",
+			"Runtime.jitNoteCallFeed, by the call, told (3)":      "it lists the template, by the one way or the other",
+			"regForget, jitEntry: jitLearned":                     away,
+			"jitState.regOSRAtInstall, jitEntry: osr":             away,
+			"Runtime.regCallSlow, regCallCache: callee, told":     listed,
+			"Runtime.regCallSlow, regCallCache: callee, told (2)": listed,
+			"Runtime.regCallSlow, regCallCache: cl, told":         listed,
+			"Runtime.regCallSlow, by the call, told":              listed,
+			"Runtime.regCallSlow, by the call, told (2)":          listed,
+			"Runtime.regCallSlow, regCallCache: callee, told (3)": listed,
+			"Runtime.releaseRegCalls, regCallSeen: callee, told":  "what is kept was in the caches, which a typed twin shares, and was told of as they were filled",
+			"shapeTree.siteRoot, propCache: shape":                "the layout has no number yet, and the site is listed as it gets one (flushPendingShapes)",
 		},
 	}
 }
@@ -153,6 +170,8 @@ var nameTwice = map[string]string{
 	"Runtime.jitPolySeenOp, jitPolySiteAt":           "it sets marks of the site alone",
 	"Runtime.jitRegSiteTop, jitPolySiteAt":           "it sets marks of the site alone",
 	"Runtime.jitRegHostSeen, jitPolySiteAt":          "it sets marks of the site alone",
+	"Runtime.jitNoteCallFeed, r.regCallsHold":        "one of the two tells, as the template has call caches or none",
+	"Runtime.jitNoteCallFeed, r.callsListed":         "one of the two tells, as the template has call caches or none",
 	"jitState.regUnpark, s.unparkedNow":              "of the code and the pools, whose names it puts back by their slots; the learning is told of before",
 	"rsNewW, st.r.regCallsHold":                      "the construction it is ahead of tells of its own (regCtorNote)",
 }
@@ -225,12 +244,7 @@ func (k nameKinds) check(p *pkgInfo, r barrierRules) (l []unbarred, used map[str
 		if f.body() == nil || c.inCollection(f) || c.writers[f.name] {
 			continue
 		}
-		found := c.checkFn(f)
-		if c.except[f.name] == "" {
-			l = append(l, found...)
-		} else if len(found) != 0 {
-			used[f.name] = true
-		}
+		l = append(l, c.excused(f, used)...)
 	}
 	sort.Slice(l, func(i, j int) bool { return l[i].pos < l[j].pos })
 	return l, used
@@ -243,7 +257,7 @@ func (k nameKinds) untold(p *pkgInfo, r barrierRules) (all int, blind map[string
 	blind = map[string]string{}
 	c := k.checker(p, r)
 	for _, f := range c.fns {
-		if f.body() == nil || c.inCollection(f) || c.writers[f.name] || c.except[f.name] != "" || c.tellers[f.name] || c.lists[f.name] {
+		if f.body() == nil || c.inCollection(f) || c.writers[f.name] || c.tellers[f.name] || c.lists[f.name] {
 			continue
 		}
 		var calls []*ast.CallExpr
@@ -259,7 +273,7 @@ func (k nameKinds) untold(p *pkgInfo, r barrierRules) (all int, blind map[string
 		})
 		for _, x := range calls {
 			all++
-			if c.without = [2]token.Pos{x.Pos(), x.End()}; len(c.checkFn(f)) == 0 {
+			if c.without = [2]token.Pos{x.Pos(), x.End()}; len(c.excused(f, map[string]bool{})) == 0 {
 				blind[f.name+", "+types.ExprString(x.Fun)] = p.at(x.Pos())
 			}
 			c.without = [2]token.Pos{}

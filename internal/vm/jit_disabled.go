@@ -182,6 +182,8 @@ func (*Realm) traceJIT(*Runtime, *heap.Visitor)       {}
 func (*closureCode) traceJIT(*Runtime, *heap.Visitor) {}
 func (*closureCode) sweepJITWeak(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {
 }
+func (*closureCode) jitNamesTold(bool, func(heap.Ref) bool, func(heap.RecordTable, uint32) bool) {
+}
 func (*Runtime) traceJITRoots(*heap.Visitor)                        {}
 func (*Runtime) traceJITKeptTemplates(_ *heap.Visitor, mark func()) { mark() }
 func (*Runtime) jitDrainRest(*restLayout)                           {}

@@ -179,7 +179,8 @@ is written: `cacheTook` for a property site, `regCallsHold` for a call's,
 `SweepRecordWeak` or what it calls, writes nothing where nothing has died, and
 asks `isRecordLive` also where it sees for itself that a layout is gone
 (`shape.dead`, `recordGone`). `QJS_GC_STEPS=every=1,objects=1000,hold=4` with
-`QJS_HEAP_POISON=1` finds one that is not told of.
+`QJS_HEAP_POISON=1` finds one that is not told of, in a cache or a record whether or
+not what it names dies, and in what the JIT learned where that dies.
 
 A layout is such a name in a cache. It lives as long as its prototype does
 without the cache (`askCachedShape`), but not where it is one object's own

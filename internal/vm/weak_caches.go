@@ -266,9 +266,72 @@ func (r *Runtime) sweepFilledCaches(isLive func(heap.Ref) bool, isRecordLive fun
 			w.init(cc)
 		}
 	}
+	if r.heap.Noted() {
+		r.told = toldBy(&r.filled)
+	}
 	clear(r.filled.props)
 	clear(r.filled.calls)
 	r.filled.props, r.filled.calls = r.filled.props[:0], r.filled.calls[:0]
+}
+
+// toldCaches are the caches that were on the lists of the last step under way, in a
+// heap that poisons, for its check of those that were on none (namesTold).
+type toldCaches struct {
+	props  map[*propCache]bool
+	calls  map[*closureCode]bool
+	tables map[*regCallCache]bool // those of calls, which a typed twin shares
+}
+
+func toldBy(f *filledCaches) *toldCaches {
+	t := &toldCaches{map[*propCache]bool{}, map[*closureCode]bool{}, map[*regCallCache]bool{}}
+	for _, c := range f.props {
+		t.props[c] = true
+	}
+	for _, listed := range f.calls {
+		for _, cc := range [...]*closureCode{listed, listed.regSeenOf()} {
+			t.calls[cc] = true
+			if len(cc.regCalls) != 0 {
+				t.tables[&cc.regCalls[0]] = true
+			}
+		}
+	}
+	return t
+}
+
+// namesTold asks isLive and isRecordLive of all that a template names by those of
+// its caches that were listed for the last step, or that it looks at always. What
+// the JIT has learned apart from them has its own check (checkJITSwept).
+func (r *Runtime) namesTold(rec heap.Record, isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	if rec == nil {
+		r.told = nil
+		return
+	}
+	t, ok := rec.(*templateRecord)
+	if !ok || t.cc == nil {
+		return
+	}
+	cc := t.cc
+	w := cacheSweep{isMajor: true, looking: true, isLive: isLive, isRecordLive: isRecordLive}
+	if cc.ctorInit != nil {
+		w.init(cc)
+	}
+	for i := range cc.ic {
+		if r.told.props[&cc.ic[i]] {
+			w.prop(&cc.ic[i])
+		}
+	}
+	if cc.fwd != nil {
+		for i := range cc.fwd {
+			if r.told.props[&cc.fwd[i]] {
+				w.prop(&cc.fwd[i])
+			}
+		}
+	}
+	calls := r.told.calls[cc] || len(cc.regCalls) != 0 && r.told.tables[&cc.regCalls[0]]
+	if calls {
+		w.calls(cc)
+	}
+	cc.jitNamesTold(calls, isLive, isRecordLive)
 }
 
 // askCachedShapes lists, for the end of the major collection under way, the
@@ -472,6 +535,9 @@ func (w *cacheSweep) calls(cc *closureCode) {
 	for i := range cc.regCalls {
 		rc := &cc.regCalls[i]
 		if w.deadObj(rc.callee) || (rc.this.IsHeapRef() && !w.isLive(rc.this.HeapValue().Ref())) || w.deadShape(rc.protoShape) {
+			if jitBuilt && rc.kind != 0 {
+				cc.regCallDied(i)
+			}
 			*rc = regCallCache{}
 			continue
 		}

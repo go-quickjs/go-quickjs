@@ -185,6 +185,9 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	h.LookPart = r.lookPart
 	h.TraceFilled = r.traceFilledCaches
 	h.SweepFilled = r.sweepFilledCaches
+	if checks.Poison {
+		h.NamesTold = r.namesTold
+	}
 	h.OnDue = r.collectSoon
 	w := weak.Make(r)
 	h.OnDropped(func() {

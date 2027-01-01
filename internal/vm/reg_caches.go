@@ -113,9 +113,9 @@ type regCallSeen struct {
 }
 
 // regSeenDied tags a site's regCallSeen whose function the collector took
-// before its cache was made again (regCallsRestored): the site ran, which
-// the JIT's feedback reads (jitCallDied). Past every kind and mark a
-// cache's kind holds.
+// before its cache was made again (regCallsRestored), or while the cache held
+// it (regCallDied): the site ran, which the JIT's feedback reads (jitCallDied).
+// Past every kind and mark a cache's kind holds.
 const regSeenDied = 128
 
 // newRegCalls makes cc's call caches for its register code's n call
@@ -245,6 +245,28 @@ func (cc *closureCode) setCallsSeen(seen []regCallSeen) {
 	} else if seen != nil {
 		h.regSeen = &seen
 	}
+}
+
+// regCallDied notes of site i of cc's call caches, which a collection of the
+// engine's heap empties as what it held has died, that it ran, as a turn's end
+// notes it of a function that dies after (regSeenDied): without the note the
+// site is to the JIT one that no run has reached, and a call of a closure made
+// anew each time -- the usual one that dies young -- is compiled as a
+// deoptimization, or not, by when the last collection came. The function itself
+// is gone; what the site called before it is in its feedback.
+func (cc *closureCode) regCallDied(i int) {
+	seen := cc.callsSeen()
+	if i >= len(seen) {
+		n := len(cc.regCalls)
+		if seen == nil {
+			n++ // nothing is left to make again (regCallsRestored)
+		}
+		grown := make([]regCallSeen, n)
+		copy(grown, seen)
+		seen = grown
+		cc.setCallsSeen(seen)
+	}
+	seen[i] = regCallSeen{kind: regSeenDied}
 }
 
 // releaseRegCallsAtCycle is releaseRegCalls once each of the cycles of Go's

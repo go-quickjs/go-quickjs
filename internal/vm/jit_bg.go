@@ -857,12 +857,12 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		}
 	}
 	if j.osrAt != 0 {
-		if e.code != nil {
-			// The function's, which a frame waiting at the loop goes on
-			// in at its next check (jitRegLoopCode); a refusal keeps
-			// nothing, as on the spot.
-			s.regKeepOSR(j.cl, e)
-		}
+		// The function's, which a frame waiting at the loop goes on in at
+		// its next check (jitRegLoopCode). A refusal is kept too, as on the
+		// spot, so that the loop asks no more: let go of, it was asked for
+		// again at the next check that found a frame there, which is each
+		// turn of a loop whose code leaves at each (jitRegLoop).
+		s.regKeepOSR(j.cl, e)
 		return
 	}
 	if e.code == nil && old != nil && old.code != nil && !old.invalid {

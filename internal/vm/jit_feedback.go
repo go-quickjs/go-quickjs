@@ -2051,7 +2051,7 @@ func (f *jitRegFeedback) literalSite(l *jitLiteral) (ssa.LiteralSite, bool) {
 	if l.root != nil {
 		k.shapes = append(k.shapes, remember(l.root))
 	}
-	return ssa.LiteralSite{Pool: uintptr(unsafe.Pointer(l.pool)), Shared: l.shared}, true
+	return ssa.LiteralSite{Pool: uintptr(unsafe.Pointer(l.pool)), Shared: l.shared, Reused: l.lit != nil}, true
 }
 
 // regLitPool is the address of the pool of the RegExp literal whose RegExp

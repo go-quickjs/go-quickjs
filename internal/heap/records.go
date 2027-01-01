@@ -2,6 +2,7 @@ package heap
 
 import (
 	"fmt"
+	"slices"
 	"time"
 	"unsafe"
 )
@@ -142,8 +143,12 @@ func (h *Heap) NamesWeakly(table RecordTable, id uint32) {
 // NamesLayout is NamesWeakly for the name of the layout of that number, which
 // is no news to the mark where it has reached the layout.
 func (h *Heap) NamesLayout(table RecordTable, id, layout uint32) {
-	if h.steps.on && layout != 0 && !h.isRecordReached(RecordShape, layout) {
-		h.TouchRecord(table, id)
+	if h.steps.on && layout != 0 {
+		if !h.isRecordReached(RecordShape, layout) {
+			h.TouchRecord(table, id)
+		} else if h.noted != nil {
+			h.noted.add(nameOf(table, id), nameOf(RecordShape, layout))
+		}
 	}
 }
 
@@ -308,6 +313,47 @@ type recordLook struct {
 
 	object func(Ref) bool // isLive and isRecordLive, made once for all records
 	record func(RecordTable, uint32) bool
+
+	// names are what the record named, noted where notes says so.
+	notes bool
+	names []weakName
+}
+
+// weakName is an object, by its reference, or a record (nameOf), in a word: a struct of
+// the two would have the compiler make an equality function.
+type weakName uint64
+
+func nameOf(table RecordTable, id uint32) weakName {
+	return 1<<63 | weakName(table)<<32 | weakName(id)
+}
+
+// parts are the object or the record that n is.
+func (n weakName) parts() (Ref, recordRef) {
+	if n>>63 == 0 {
+		return Ref(n), recordRef{}
+	}
+	return RefNull, recordRef{table: RecordTable(n >> 32 & 0xff), id: uint32(n)}
+}
+
+// notedNames is what a look ahead found, for checkNames.
+type notedNames struct {
+	// of is what each record found clean named then, and what it was given since
+	// that need not be told of (NamesLayout).
+	of map[weakName][]weakName
+	// reached are the layouts that the mark had reached by the look's end, by number.
+	reached []bool
+}
+
+func (m *notedNames) add(rec, n weakName) {
+	if l, ok := m.of[rec]; ok {
+		m.of[rec] = append(l, n)
+	}
+}
+
+// known reports whether n is a layout that the mark had reached as the look was done.
+func (m *notedNames) known(n weakName) bool {
+	_, rec := n.parts()
+	return rec.id != 0 && rec.table == RecordShape && int(rec.id) < len(m.reached) && m.reached[rec.id]
 }
 
 func (h *Heap) newLook() *recordLook {
@@ -317,6 +363,9 @@ func (h *Heap) newLook() *recordLook {
 }
 
 func (l *recordLook) isLive(ref Ref) bool {
+	if l.notes && ref != RefNull {
+		l.names = append(l.names, weakName(ref))
+	}
 	if !l.dead && !l.h.isLiveMajor(ref) {
 		// Neither names the record of an earlier question (Ask's helper).
 		l.dead, l.ref, l.rec = true, ref, recordRef{}
@@ -325,6 +374,9 @@ func (l *recordLook) isLive(ref Ref) bool {
 }
 
 func (l *recordLook) isRecordLive(table RecordTable, id uint32) bool {
+	if l.notes && id != 0 {
+		l.names = append(l.names, nameOf(table, id))
+	}
 	if !l.dead && !l.h.isRecordReached(table, id) {
 		l.dead, l.ref, l.rec = true, RefNull, recordRef{table: table, id: id}
 	}
@@ -348,11 +400,71 @@ const GoneBefore = "what was gone before"
 
 // at reports whether the record in s names nothing that is dead.
 func (l *recordLook) at(s *recordSlot) bool {
-	l.dead = false
+	l.dead, l.names = false, l.names[:0]
 	l.h.looking = true
 	s.rec.SweepRecordWeak(true, l.object, l.record)
 	l.h.looking = false
 	return !l.dead
+}
+
+// Noted reports whether a look ahead noted what each record named, for a check that is
+// to come (NamesTold).
+func (h *Heap) Noted() bool { return h.noted != nil }
+
+// noteNames keeps, in a heap that poisons, what the record of that number, just
+// looked at and found clean, names weakly (checkNames).
+func (l *recordLook) noteNames(rec weakName) {
+	if l.h.noted == nil {
+		l.h.noted = &notedNames{of: map[weakName][]weakName{}}
+	}
+	l.h.noted.of[rec] = append(l.h.noted.of[rec][:0], l.names...)
+}
+
+// noteReached keeps which layouts the mark has reached, as the look is done with the
+// records.
+func (l *recordLook) noteReached() {
+	if m := l.h.noted; m != nil {
+		m.reached = m.reached[:0]
+		for i := range l.h.records[RecordShape].slots {
+			m.reached = append(m.reached, l.h.isRecordReached(RecordShape, uint32(i)))
+		}
+	}
+}
+
+// checkNames panics where the record in s, just looked at (at), which the last step
+// passes by, names something that it did not when the look ahead was at it, and that
+// nobody told of (NamesTold), whether that has died or not. That a name was written
+// with no word shows by itself only where what it names dies in the same mark; here
+// each such write shows that a program makes between the look and the last step. A
+// layout that the mark had reached by the look is let pass: it cannot die in the mark,
+// and a site that notes the one that all arrays start with tells of none (arrayRoom).
+func (l *recordLook) checkNames(s *recordSlot, rec recordRef) {
+	was, ok := l.h.noted.of[nameOf(rec.table, rec.id)]
+	if !ok {
+		return
+	}
+	var told []weakName
+	asked := false
+	for _, n := range l.names {
+		if slices.Contains(was, n) || l.h.noted.known(n) {
+			continue
+		}
+		if !asked && l.h.NamesTold != nil {
+			asked = true
+			l.h.NamesTold(s.rec, func(ref Ref) bool {
+				told = append(told, weakName(ref))
+				return true
+			}, func(table RecordTable, id uint32) bool {
+				told = append(told, nameOf(table, id))
+				return true
+			})
+		}
+		if slices.Contains(told, n) {
+			continue
+		}
+		l.ref, l.rec = n.parts()
+		panic(fmt.Sprintf("heap: the record %d of table %d (%T) names %s, which it did not when a look ahead was at it, and nobody told of", rec.id, rec.table, s.rec, l.what()))
+	}
 }
 
 // Looking reports whether the sweep of a record under way is a look ahead, which
@@ -456,6 +568,7 @@ func (h *Heap) lookAhead(most time.Duration) bool {
 func (h *Heap) lookRecords(start, most time.Duration) bool {
 	m := &h.steps
 	l := h.newLook()
+	l.notes = h.cfg.Poison
 	test := h.cfg.Steps.Objects
 	for n := 1; m.lookTable < len(lookedTables); {
 		t := &h.records[lookedTables[m.lookTable]]
@@ -467,7 +580,9 @@ func (h *Heap) lookRecords(start, most time.Duration) bool {
 		if !s.inUse || s.rec == nil || s.mark != h.recordMarkGen || s.touched {
 			continue
 		}
-		s.clean = l.at(s)
+		if s.clean = l.at(s); s.clean && l.notes {
+			l.noteNames(nameOf(lookedTables[m.lookTable], uint32(m.lookAt)))
+		}
 		m.stats.Looked++
 		if !s.looked {
 			s.looked = true
@@ -477,6 +592,7 @@ func (h *Heap) lookRecords(start, most time.Duration) bool {
 			return false
 		}
 	}
+	l.noteReached()
 	return true
 }
 
@@ -559,6 +675,7 @@ func (h *Heap) sweepRecordsMajor() {
 	}
 	look := h.newLook()
 	checked := h.lists()
+	look.notes = h.noted != nil
 	// First sweep weak entries on all surviving records.
 	dead := h.deadRecords[:0]
 	for tbl := RecordTable(0); tbl < numRecordTables; tbl++ {
@@ -583,11 +700,20 @@ func (h *Heap) sweepRecordsMajor() {
 			if !clean {
 				s.rec.SweepRecordWeak(true, isLive, isRecLive)
 				h.steps.stats.Swept++
-			} else if h.steps.stats.Passed++; checked && !look.at(s) {
-				panic(fmt.Sprintf("heap: the record %d of table %d (%T) names what has died, %s, which was written into it with no word to anyone since a look ahead", i, tbl, s.rec, look.what()))
+			} else if h.steps.stats.Passed++; checked {
+				if !look.at(s) {
+					panic(fmt.Sprintf("heap: the record %d of table %d (%T) names what has died, %s, which was written into it with no word to anyone since a look ahead", i, tbl, s.rec, look.what()))
+				}
+				if look.notes {
+					look.checkNames(s, recordRef{table: tbl, id: uint32(i)})
+				}
 			}
 		}
 	}
+	if h.noted != nil && h.NamesTold != nil {
+		h.NamesTold(nil, nil, nil)
+	}
+	h.noted = nil
 	// Then kill and free all unreachable records.
 	for _, rr := range dead {
 		t := &h.records[rr.table]

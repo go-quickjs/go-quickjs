@@ -799,7 +799,14 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   the section's end asks again.
 - The JIT also has pools: a call of Go makes many objects of one site at once
   (`AllocObjectBatch` and its like), and native code takes them one by one. A
-  collection lets go of what is left in most pools.
+  collection, minor or major, empties the pools, whoever names one: code, what a
+  function learned, or a compile under way, which has a pool traced as a pool and
+  never what waits in it by itself. So an object just taken is new, and its first
+  stores need no barrier (mir's `isTold`). Two kinds keep what they have, and
+  native code takes neither's for new: a regular expression literal's, which is
+  given its objects back (`poolKeeps`), and that of a call's cells. No collection
+  begins while a pool is filled. A checked heap asks this of every pool at the end
+  of each collection (`jitYoung.checkPools`).
 
 **Filling the gaps.** No object is moved, and a line stays while one object
 on it lives. A script that keeps one small object of the many it makes has
@@ -2492,6 +2499,17 @@ A heap that knows its objects asks the clean ones once more in the last step, an
 panics, with the record's name, where one names what is dead: a write of a kind
 above that told of nothing. What the JIT has it asks all of once the last step has
 swept (`checkJITSwept`).
+
+That shows such a write only where what it names dies in the same mark, which is
+seldom. So a heap that poisons also notes, at the look, what each clean record names,
+and asks in the last step for what is new (`checkNames`). A name that is new is to be
+one that a list of the last step's has (`namesTold`), whether it is dead or alive. Two
+are let pass: what `NamesLayout` said is no news, and a layout that the mark had
+reached by the end of the look. Neither can die in that mark.
+`TestLookAheadToldOfStores` makes stores of each kind between the look and the last
+step, by Go's handlers, the native ones and the code of either tier, and has each found
+where the lists are taken away. What the JIT learned apart from the caches is not asked
+for in this way: of it only `checkJITSwept` tells, once the name is dead.
 
 **Pace** ([steppace.go](../internal/heap/steppace.go)). What a mark in steps
 costs is not its steps but what dies behind it: the longer it is open, the more

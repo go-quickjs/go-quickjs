@@ -572,6 +572,9 @@ func (s *jitState) jitSetEncoding() {
 		s.enc.EdgeClock = t.edgeClock
 	}
 	s.enc.CheckRefs = s.rt.heap.Checked()
+	if s.enc.CheckRefs {
+		s.young.knowPools()
+	}
 	s.enc.PlainStores = t.plainStores
 	s.enc.CageBase = uint64(s.rt.heap.Base())
 	s.opts = mir.Settings()

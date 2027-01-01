@@ -258,6 +258,13 @@ type Heap struct {
 	stats MemoryStats
 
 	// Last, for no other field to move.
+
+	// NamesTold, in a heap that poisons, asks both of all that rec names by what was
+	// on a list of the runtime's for the last step of a mark in steps (checkNames);
+	// with a nil rec the check is over.
+	NamesTold func(rec Record, isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)
+	noted     *notedNames // what a look ahead found, in a heap that poisons (checkNames)
+
 	ahead    ahead    // how a large heap is marked (drainSome)
 	aheadFor *Visitor // drainAhead's
 

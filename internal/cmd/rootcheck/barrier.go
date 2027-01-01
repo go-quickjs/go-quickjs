@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -48,7 +49,10 @@ type barrierRules struct {
 	// it finds the record dead (SweepRecordWeak), as it ends: no barrier is
 	// owed them, whatever else the type has.
 	swept map[string]bool
-	// except are the functions that need no barrier, each with the reason.
+	// except are the writes that need no barrier, each with the reason: by the
+	// function and the field that is written, and, of more to one field, the second
+	// and so on with its number; told, where it is one that is told of, but not on every
+	// way, or late (excused).
 	except map[string]string
 	// blanks are the functions and variables whose values have no reference.
 	blanks map[string]bool
@@ -63,7 +67,8 @@ type barrierRules struct {
 	// lists are the functions that list a holder until who called them says it is
 	// written, so that all their caller writes after them is told of; keeps those
 	// whose result is a part of their first argument, for functions of package
-	// slices too; and certain the conditions that say there is something to tell of.
+	// slices too; and certain the conditions that say there is something to tell of,
+	// in every function or, after its name and a colon, in one.
 	lists, keeps, certain map[string]bool
 }
 
@@ -85,6 +90,7 @@ type barrierChecker struct {
 	// without is where a call lies that is taken for none that tells, for what the
 	// rule then finds.
 	without [2]token.Pos
+	in      string // the function being checked
 }
 
 // holds reports whether a value of type t has a reference that a barrier is
@@ -525,6 +531,7 @@ func fresh(e ast.Expr) bool {
 
 // checkFn lists f's writes with no barrier.
 func (c *barrierChecker) checkFn(f *fn) []unbarred {
+	c.in = f.name
 	type write struct {
 		pos   token.Pos
 		field *types.Var
@@ -789,7 +796,7 @@ func (c *barrierChecker) asks(e ast.Expr, body ast.Node, not bool) []asked {
 func (c *barrierChecker) sure(t string) bool {
 	return strings.HasSuffix(t, "recordID != 0") || strings.HasSuffix(t, ".heap != nil") || strings.HasSuffix(t, "heapClosed") ||
 		strings.HasSuffix(t, ".owner != 0") || strings.HasSuffix(t, ".owner != heap.RefNull") || strings.HasSuffix(t, ".IsHeapRef()") ||
-		c.certain[t] || strings.HasPrefix(t, "!") && c.certain["!"+t[strings.LastIndex(t, ".")+1:]]
+		c.certain[t] || c.certain[c.in+": "+t] || strings.HasPrefix(t, "!") && c.certain["!"+t[strings.LastIndex(t, ".")+1:]]
 }
 
 // askedOf is what the barrier at b asks for that the write at w before it does
@@ -809,6 +816,30 @@ func askedOf(asks []asked, returns []token.Pos, w, b token.Pos) string {
 	return ""
 }
 
+// excused is what checkFn finds in f but the writes excepted, which it notes in used:
+// each by itself, so that another in the same function, or to the same field, is
+// found, and so that one excepted for how it is told is found where it no longer is.
+// A function excepted whole, for the layout one store of it gave a cache, hid
+// that it told of none.
+func (c *barrierChecker) excused(f *fn, used map[string]bool) (l []unbarred) {
+	n := map[string]int{}
+	for _, u := range c.checkFn(f) {
+		key := f.name + ", " + u.field
+		if u.call != "" || u.cond != "" {
+			key += ", told"
+		}
+		if n[key]++; n[key] > 1 {
+			key = fmt.Sprintf("%s (%d)", key, n[key])
+		}
+		if c.except[key] == "" {
+			l = append(l, u)
+		} else {
+			used[key] = true
+		}
+	}
+	return l
+}
+
 // checkBarriers lists the writes of references into payloads and records of
 // which no barrier is told, but those in the functions excepted, and which
 // of these exceptions something needs.
@@ -822,12 +853,7 @@ func checkBarriers(p *pkgInfo, r barrierRules) (l []unbarred, used map[string]bo
 		if f.body() == nil || c.inCollection(f) || c.writers[f.name] {
 			continue
 		}
-		found := c.checkFn(f)
-		if c.except[f.name] == "" {
-			l = append(l, found...)
-		} else if len(found) != 0 {
-			used[f.name] = true
-		}
+		l = append(l, c.excused(f, used)...)
 	}
 	sort.Slice(l, func(i, j int) bool { return l[i].pos < l[j].pos })
 	return l, used
@@ -877,37 +903,56 @@ func vmBarrierRules() barrierRules {
 		blanks:  set("AllocTracedRef", "Undefined", "Null", "elemHole", "noShape", "Int", "Float", "Bool", "undefinedList"),
 		current: "Realm",
 		except: map[string]string{
-			"Runtime.startForIn":           "the state is no object's until its cursor is made, and its keys are pinned",
-			"Runtime.readArrayLike":        "the view is its caller's own, attached to an object after",
-			"disposeAsyncState.step":       held,
-			"disposeAsyncState.onRejected": held,
-			"Runtime.openAsyncSource":      held,
-			"Runtime.failFromAsync":        held,
-			"funcData.classPart":           kept,
-			"funcData.begin":               built,
-			"Runtime.finishClosure":        built,
-			"Runtime.newOwnFunction":       built,
-			"init$32":                      "the trace is one being taken, no object's yet",
-			"Runtime.makeMainRealm":        "the runtime's first realm",
-			"Runtime.jitRegMakeLazy":       "it makes frames, and writes nothing of the realms it goes through",
-			"Runtime.jitCmpFill":           weak,
-			"Runtime.polyReread":           weak,
-			"propCache.refill":             weak,
-			"propCache.refillKeyed":        weak,
-			"Runtime.fillSetterCache":      weak,
-			"Runtime.cacheGlobal":          weak,
-			"cacheSweep.prop":              weak,
-			"Runtime.jitRegSuperMade":      binding,
-			"jitSuperBound":                binding,
-			"Runtime.jitBindThisSlow":      binding,
-			"Runtime.regRunFD":             binding,
-			"Runtime.regThisBinding":       binding,
-			"Runtime.superBind":            binding,
-			"Runtime.allocOrdElemsBox":     "the owner is the record's own box, just made",
-			"Runtime.throw":                "the value an error keeps is the error itself",
-			"setMathFns":                   "the realm is being built, and is the current one",
-			"Runtime.regThrow":             "the exception is its caller's, no object's payload",
-			"Runtime.templateObject":       "the sites are the current realm's",
+			"Runtime.startForIn, iterObject.TracePayload: keys":                        "the state is no object's until its cursor is made, and its keys are pinned",
+			"Runtime.startForIn, iterObject.TracePayload: keys (2)":                    "the state is no object's until its cursor is made, and its keys are pinned",
+			"Runtime.startForIn, iterObject.TracePayload: atoms":                       "the state is no object's until its cursor is made, and its keys are pinned",
+			"Runtime.readArrayLike, arrayIterData.TracePayload: o":                     "the view is its caller's own, attached to an object after",
+			"disposeAsyncState.step, disposeAsyncState.TracePayload: completion":       held,
+			"disposeAsyncState.onRejected, disposeAsyncState.TracePayload: completion": held,
+			"Runtime.openAsyncSource, fromAsyncState.TracePayload: target":             held,
+			"Runtime.openAsyncSource, fromAsyncState.TracePayload: a":                  held,
+			"Runtime.openAsyncSource, fromAsyncState.TracePayload: iter":               held,
+			"Runtime.openAsyncSource, fromAsyncState.TracePayload: next":               held,
+			"Runtime.openAsyncSource, fromAsyncState.TracePayload: target (2)":         held,
+			"Runtime.failFromAsync, fromAsyncState.TracePayload: pendingReason":        held,
+			"funcData.classPart, funcData.TracePayload: cls":                           kept,
+			"funcData.begin, funcData.TracePayload: closure":                           built,
+			"funcData.begin, funcData.TracePayload: name":                              built,
+			"funcData.begin, funcData.TracePayload: extra":                             built,
+			"Runtime.finishClosure, by the call":                                       built,
+			"Runtime.newOwnFunction, funcData.TracePayload: extra":                     built,
+			"Runtime.newOwnFunction, funcData.TracePayload: rare":                      built,
+			"Runtime.newOwnFunction, funcData.TracePayload: lexThisRef":                built,
+			"Runtime.newOwnFunction, funcData.TracePayload: extra (2)":                 built,
+			"Runtime.newOwnFunction, funcData.TracePayload: cls":                       built,
+			"Runtime.newOwnFunction, generator.TracePayload: upvalues":                 built,
+			"init$32, moduleRecord.TraceRecord: frames":                                "the trace is one being taken, no object's yet",
+			"Runtime.makeMainRealm, the current realm":                                 "the runtime's first realm",
+			"Runtime.jitRegMakeLazy, the current realm":                                "it makes frames, and writes nothing of the realms it goes through",
+			"Runtime.jitRegMakeLazy, the current realm (2)":                            "it makes frames, and writes nothing of the realms it goes through",
+			"Runtime.jitCmpFill, templateRecord.TraceRecord: p1":                       weak,
+			"Runtime.polyReread, templateRecord.TraceRecord: p1":                       weak,
+			"propCache.refill, by the call":                                            weak,
+			"propCache.refill, templateRecord.TraceRecord: p1":                         weak,
+			"propCache.refillKeyed, templateRecord.TraceRecord: p1":                    weak,
+			"Runtime.fillSetterCache, templateRecord.TraceRecord: p1":                  weak,
+			"Runtime.cacheGlobal, templateRecord.TraceRecord: p1":                      weak,
+			"cacheSweep.prop, templateRecord.TraceRecord: p1":                          weak,
+			"cacheSweep.prop, templateRecord.TraceRecord: p1 (2)":                      weak,
+			"Runtime.jitRegSuperMade, generator.TracePayload: value":                   binding,
+			"jitSuperBound, generator.TracePayload: value":                             binding,
+			"Runtime.jitBindThisSlow, generator.TracePayload: value":                   binding,
+			"Runtime.regRunFD, generator.TracePayload: value":                          binding,
+			"Runtime.regThisBinding, generator.TracePayload: value":                    binding,
+			"Runtime.superBind, generator.TracePayload: value":                         binding,
+			"Runtime.allocOrdElemsBox, iterObject.TracePayload: owner":                 "the owner is the record's own box, just made",
+			"Runtime.throw, moduleRecord.TraceRecord: Value":                           "the value an error keeps is the error itself",
+			"Runtime.throw, moduleRecord.TraceRecord: Value (2)":                       "the value an error keeps is the error itself",
+			"setMathFns, realmRecord.TraceRecord: powFn":                               "the realm is being built, and is the current one",
+			"setMathFns, realmRecord.TraceRecord: atan2Fn":                             "the realm is being built, and is the current one",
+			"setMathFns, realmRecord.TraceRecord: hypotFn":                             "the realm is being built, and is the current one",
+			"Runtime.regThrow, moduleRecord.TraceRecord: Value":                        "the exception is its caller's, no object's payload",
+			"Runtime.templateObject, realmRecord.TraceRecord: objects":                 "the sites are the current realm's",
 		},
 	}
 }

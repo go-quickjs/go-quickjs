@@ -1837,7 +1837,9 @@ too, as V8's OSR compiles are concurrent: the job (`osrAt`) is the
 function's (`jitEntry`'s `osrJob`), whose state the cache lets go of only
 once the job is installed or dropped (`regLifeSpare`), the frame goes on in
 the interpreter meanwhile, and the install keeps the code as the function's
-(`regKeepOSR`) -- or throws it away where the function deoptimized, its
+(`regKeepOSR`), or its refusal, so that the loop asks for none again until
+the function's code is compiled anew or let go of, as on the spot -- or
+throws it away where the function deoptimized, its
 code was let go of, or its code was compiled since from more than the job
 learned (`jitRegEntry`'s `learned`), its loops then that code's to learn
 of. Top-level code is compiled on the spot.
@@ -2119,7 +2121,12 @@ feedback through the function's state. A frame comes to it
   interpreter in a loop (`jitRegLeaveTo`): compiled at once if it is not
   there, the frame gone on in it -- the code it left for a frame there
   before, and the code a run of it leaves, which has an entry at its own
-  header, gone on in at once;
+  header, gone on in at once. As every check, it first installs the
+  compiles in the background that are done: a frame whose code leaves it at
+  each turn of a loop comes to no other check, each of these giving it a
+  whole budget of back edges again, and the code compiled for it, the outer
+  loop's or its function's for what the exits taught, had waited, done, for
+  the call's end;
 - where the code left the frame at a loop's header it has no entry at --
   a poll that counted the loop's work toward a compile, a call Go
   finished there (`jitRegGoOnAt`) -- compiled at once if it is not there,
@@ -6776,8 +6783,9 @@ of either -- of what is no function, or of a bound function on the Go
 table, whose misses note nothing -- is a call of Go at the next compile,
 not a deoptimization at each. A site whose function a turn's end kept
 weakly and the collector took since ran all the same (`jitFeedRan`, from
-the site's tag `regSeenDied`): what the code is compiled with does not
-depend on when the collector ran. An inlined callee's copy of such a call
+the site's tag `regSeenDied`), and so did one whose cache a collection of the
+engine's heap emptied, its function dead (`regCallDied`): what the code is
+compiled with does not depend on when either collector ran. An inlined callee's copy of such a call
 makes the call of Go still. A construction is such a call too: the
 interpreter fills `new_w`'s cache only for a base constructor of its own
 register code and a derived one, and notes any other construction it

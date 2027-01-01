@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit"
 )
 
 // jitUnfedScript is TestJITUnfedCallDeoptimizes': a loop whose method
@@ -205,6 +206,85 @@ func TestJITConstructionRanNotedMidTurn(t *testing.T) {
 	}
 	if !probed {
 		t.Fatal("probe did not run")
+	}
+}
+
+// TestJITDeadCalleesSitesRan: a call whose site's cache a collection of the
+// engine's heap empties, the function it called last dead, is one that ran to
+// the JIT (regCallDied): a call of a closure, a method and a class each made
+// anew, whose function dies young in the turn that made it, before a turn's end
+// has noted it. A compile that took such a site for one that no run had
+// reached would leave its code there (ssa.CallSite's Unfed).
+func TestJITDeadCalleesSitesRan(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, c := range []struct {
+		name    string
+		collect func(*Runtime)
+	}{
+		{"minor", func(r *Runtime) { r.heap.CollectMinor() }},
+		{"major", func(r *Runtime) { r.heap.CollectMajor() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: true})
+			jitDefaultsForTest(r)
+			names := []string{"call", "method", "construct"}
+			emptied := map[string]int{}
+			r.objSetOwnRaw(r.global, r.atoms.intern("collected"), Obj(r.newNativeFunc("collected", 0, func(*Runtime, Value, []Value) (Value, error) {
+				c.collect(r)
+				for _, name := range names {
+					cl := jitClassForTest(t, r, name)
+					for i, rc := range cl.regCalls {
+						if seen := cl.callsSeen(); rc.callee != 0 || i < len(seen) && seen[i].callee != 0 {
+							continue // filled, or kept to be made again (releaseRegCallsAtCycle)
+						}
+						emptied[name]++
+						if jitCallFeedOf(cl, i).flags&jitFeedRan == 0 {
+							t.Errorf("%s: site %d, emptied, does not say it ran", name, i)
+						}
+					}
+				}
+				return Undefined, nil
+			})), propDefault)
+			if _, err := r.Run(compileForTest(t, `
+				function add(k) { return function (x) { return x + k } }
+				class Base { constructor(x) { this.v = x } }
+				function cls(k) { return class extends Base { constructor(x) { super(x + k) } } }
+				function call(n) { let s = 0; for (let i = 0; i < n; i++) s += add(i)(1); return s }
+				function method(n) { let s = 0; for (let i = 0; i < n; i++) s += {g: add(i)}.g(1); return s }
+				function construct(n) { let s = 0; for (let i = 0; i < n; i++) s += new (cls(i))(1).v; return s }
+				if (call(4) !== 10 || method(4) !== 10 || construct(4) !== 10) throw new Error('not the sum')
+				// Its frames' slots, which hold the last function called.
+				function over(n, a, b, c, d) { return n ? over(n - 1, 0, 0, 0, 0) + 1 : 0 }
+				over(16, 0, 0, 0, 0)
+				// Constructions elsewhere, as deep in Go's stack, so that no word there is
+				// one of a class above, nor the last constructor met.
+				function again(n) { let s = 0; for (let i = 0; i < n; i++) s += new (cls(i))(1).v; return s }
+				again(4)
+				collected()`)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range names {
+				if emptied[name] == 0 {
+					countErrorf(t, "%s: the collection emptied none of its sites", name)
+				}
+				j := jitRegJobForTest(t, r, jitClassForTest(t, r, name))
+				for pc, op := range j.snap.s.ops {
+					if jitSnapAsks[op]&(1<<snapNativeCalls) == 0 {
+						continue
+					}
+					for _, site := range j.snap.NativeCalls(pc) {
+						if site.Unfed {
+							t.Errorf("%s: its call at pc %d is compiled as one no run reached", name, pc)
+						}
+					}
+				}
+				jit.PutWorkspace(j.w)
+			}
+		})
 	}
 }
 

@@ -9982,11 +9982,14 @@ func (c *core) isTold(x *ssa.Value) bool {
 // noteTold keeps told as it is past v, a value just emitted in its block. An
 // object taken from a pool has the bit the barrier asks for, which only a
 // collection takes away, as the barrier gives it to any other; one begins where
-// script or a poll runs, and so in no value named here.
+// script or a poll runs, and so in no value named here, nor while Go fills a pool.
+// No object has waited in its pool through a collection, which empties it
+// (the VM's jitYoung), but for a regular expression literal's (CallSite's
+// Reused), which may be old.
 func (c *core) noteTold(v *ssa.Value) {
 	switch v.Op {
 	case ssa.OpCall:
-		if calls := v.Calls(); len(calls) == 1 && calls[0].Go == 0 && (calls[0].Literal || calls[0].Receiver) {
+		if calls := v.Calls(); len(calls) == 1 && calls[0].Go == 0 && (calls[0].Literal && !calls[0].Reused || calls[0].Receiver) {
 			// A new object. Go, asked for more of them, runs no script.
 			c.told = append(c.told, v)
 			return

@@ -462,7 +462,8 @@ func jitCallsDied(cl *closure) bool {
 // jitCallDied reports whether site of cl's call caches is empty but ran a
 // function a turn's end kept weakly (regSeen), which the collector has
 // taken since -- tagged so (regSeenDied) where the caches were made again
-// (regCallsRestored): the site ran (jitFeedRan).
+// (regCallsRestored), or where a collection of the engine's heap emptied the
+// cache (regCallDied): the site ran (jitFeedRan).
 func jitCallDied(cl *closure, site int) bool {
 	seen := cl.callsSeen()
 	if site < 0 || site >= len(seen) || site >= len(cl.regCalls) || cl.regCalls[site].callee != 0 {

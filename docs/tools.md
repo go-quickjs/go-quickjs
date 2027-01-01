@@ -595,8 +595,11 @@ there is something to tell of (`sure`: the value is a reference, the payload
 has an owner, the record a number). The fields
 are those the tracers read, `TracePayload` and `TraceRecord` with what they
 call. A finding is mended by the barrier. `vmBarrierRules` in barrier.go names
-the barriers, the functions whose callers tell of what they write, and those
-that need none, each with its reason; `testdata/barriers` is its sample.
+the barriers, the functions whose callers tell of what they write, and the writes
+that need none, each with its reason; `testdata/barriers` is its sample. An exception
+names one write, by the function and the field, with `, told` where a barrier is told
+but not on every way, or late, and a number from the second to one field on: another
+write in the same function is found.
 
 ```sh
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit

@@ -1763,6 +1763,9 @@ type LiteralSite struct {
 	// elements constants they share (the VM's objSharedElems): the take
 	// writes no element, and the literal's operands are not the code's.
 	Shared bool
+	// Reused says the pool keeps its objects through a collection, and is
+	// given them back, a regular expression literal's: one taken may be old.
+	Reused bool
 }
 
 // StringFeedback is Feedback that knows the property reads whose receivers
@@ -2531,6 +2534,8 @@ type CallSite struct {
 	// Shared's, whose array the pool holds whole (LiteralSite's Shared):
 	// never left unmade (escape.go), which would make it empty.
 	Literal, Shared bool
+	// Reused, with Literal, is LiteralSite's: the object may be old.
+	Reused bool
 	// Fill, with Step, marks a destructuring's step (ir.IterStep's When),
 	// whose result is undefined once the iterator is done, not the
 	// uninitialized value a loop's step branches on.
@@ -5457,6 +5462,7 @@ func (b *builder) thisCheckKind(pc, slot int) ir.ExitKind {
 // literalKeep is a literal's site and the keep cell its object is kept in,
 // or -1 for a literal Go makes.
 type literalKeep struct {
+	_    [0]func() // nothing compares two: no equality function
 	site LiteralSite
 	keep int
 }
@@ -14159,7 +14165,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		call := gd.guard(OpCall, Tagged, ir.HostExit, elems...)
 		ic := b.f.cache(call)
 		ic.Calls = f.oneSite(CallSite{Pool: site.Pool, Alloc: true, Literal: true, Array: in.Op == ir.ArrayLiteral, Argc: len(elems), ThisSlot: -1,
-			Shared: in.Op == ir.ArrayLiteral && site.Shared})
+			Shared: in.Op == ir.ArrayLiteral && site.Shared, Reused: site.Reused})
 		if shared != nil {
 			f.SetSharedElems(call, shared)
 		}

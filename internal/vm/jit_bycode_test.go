@@ -200,6 +200,7 @@ func TestJITByCodeRealm(t *testing.T) {
 const collectedSetup = `
 function adder(k) { var t = 0; return function (x) { t += x + k; return t; }; }
 function each(items, fn) { for (var i = 0; i < items.length; i++) fn(items[i]); }
+function over(n, a, b, c, d) { return n ? over(n - 1, 0, 0, 0, 0) : 0; }
 function round(n) {
 	var items = [], s = 0;
 	for (var i = 0; i < 32; i++) items.push(i);
@@ -208,15 +209,19 @@ function round(n) {
 		each(items, f);
 		items.forEach(adder(j & 3));
 		s += f(0);
+		f = null;
+		used(over(16, 0, 0, 0, 0));
 	}
 	return s;
 }
 `
 
-// TestJITLearningIgnoresCollections runs collectedSetup's round in two
-// runtimes, the collector made to run before each round in one of them,
-// which finds the closures the rounds before made dead: what the JIT
-// learns must not depend on when the collector runs. The two learn each
+// TestJITLearningIgnoresCollections runs collectedSetup's round in three
+// runtimes: one collects nothing of its own accord, in one Go's collector is
+// made to run before each round, which finds the closures the rounds before
+// made dead, and in one the engine's heap collects in the round, at each
+// closure's last use, which empties the caches of the sites that called it. What
+// the JIT learns must not depend on when either collector runs. All learn each
 // call the same way -- by its code, the closures it met dead or not
 // (jitInline's retirable) -- and answer the same.
 func TestJITLearningIgnoresCollections(t *testing.T) {
@@ -244,18 +249,28 @@ func TestJITLearningIgnoresCollections(t *testing.T) {
 		}
 		return strings.Join(out, " | ")
 	}
-	var got [2][]string
-	var answers [2]string
-	for i, collect := range []bool{false, true} {
+	kinds := []string{"none", "Go's", "the heap's"}
+	got, answers := make([][]string, len(kinds)), make([]string, len(kinds))
+	for i, kind := range kinds {
 		r := newTestRuntime(t, Config{JIT: true}.withNative(true))
 		defer r.Close()
 		jitDefaultsForTest(r)
 		if _, err := r.Run(compileForTest(t, collectedSetup)); err != nil {
 			t.Fatal(err)
 		}
+		emptied := 0
+		r.objSetOwnRaw(r.global, r.atoms.intern("used"), Obj(r.newNativeFunc("used", 0, func(*Runtime, Value, []Value) (Value, error) {
+			if kind == "the heap's" {
+				r.heap.CollectMinor()
+				if calls := jitClassForTest(t, r, "each").regCalls; len(calls) != 0 && calls[0].callee == 0 {
+					emptied++
+				}
+			}
+			return Undefined, nil
+		})), propDefault)
 		round := compileForTest(t, "round(40)")
 		for range 30 {
-			if collect {
+			if kind == "Go's" {
 				runtime.GC()
 				runtime.GC()
 			}
@@ -265,15 +280,20 @@ func TestJITLearningIgnoresCollections(t *testing.T) {
 			}
 			answers[i] += fmt.Sprint(v.Number()) + ";"
 		}
+		if kind == "the heap's" && emptied == 0 {
+			countErrorf(t, "no collection of the heap's emptied each's call of its function")
+		}
 		for _, name := range []string{"each", "round"} {
 			got[i] = append(got[i], name+": "+learned(r, name))
 		}
 	}
-	if answers[0] != answers[1] {
-		t.Errorf("the answers differ with collections: %s, without %s", answers[1], answers[0])
-	}
-	if !slices.Equal(got[0], got[1]) {
-		t.Errorf("learned with collections\n%s\nwithout\n%s", strings.Join(got[1], "\n"), strings.Join(got[0], "\n"))
+	for i, kind := range kinds[1:] {
+		if answers[0] != answers[1+i] {
+			t.Errorf("the answers differ with %s collections: %s, without %s", kind, answers[1+i], answers[0])
+		}
+		if !slices.Equal(got[0], got[1+i]) {
+			t.Errorf("learned with %s collections\n%s\nwithout\n%s", kind, strings.Join(got[1+i], "\n"), strings.Join(got[0], "\n"))
+		}
 	}
 	for _, s := range got[0] {
 		if !strings.Contains(s, "byCode=true") {

@@ -12,11 +12,14 @@ func TestJITLookAheadToldOfStores(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, c := range []struct {
-		name string
-		jit  jitTestConfig
+		name      string
+		jit       jitTestConfig
+		elsewhere []string
 	}{
-		{"baseline", jitTestConfig{baselineTier: true, baselineOnly: true, baselineFirst: true}},
-		{"optimizing", jitTestConfig{noBaseline: true}},
+		{"baseline", jitTestConfig{baselineTier: true, baselineOnly: true, baselineFirst: true}, nil},
+		// What a construction there meets is what the JIT has learned, whose lists and
+		// checks are its own (checkJITListed, checkJITSwept).
+		{"optimizing", jitTestConfig{noBaseline: true}, []string{"a construction"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -25,7 +28,7 @@ func TestJITLookAheadToldOfStores(t *testing.T) {
 				r.jitCallThreshold, r.jitICThreshold = 1, 1
 				r.jitStress = jitStressConfig{}
 				return r
-			})
+			}, c.elsewhere...)
 		})
 	}
 }

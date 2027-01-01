@@ -266,7 +266,7 @@ func TestSilentCompiler(t *testing.T) {
 // into a payload or a record of Go's, in the packages that have some, of
 // which no barrier is told before a collection may run
 // (docs/engine-heap-design.md, "Writes into Go payloads"). A finding is
-// mended by the barrier; a function that needs none stands among the rules'
+// mended by the barrier; a write that needs none stands among the rules'
 // exceptions with its reason (vmBarrierRules), a list that only shrinks: an
 // exception nothing needs fails too.
 func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
@@ -274,10 +274,10 @@ func TestEveryPayloadWriteTellsABarrier(t *testing.T) {
 		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
 	}
 	t.Parallel()
-	const most = 31 // exceptions
+	const most = 50 // exceptions
 	r := vmBarrierRules()
 	if n := len(r.except); n > most {
-		t.Errorf("%d functions are excepted, want at most %d: tell the barrier instead", n, most)
+		t.Errorf("%d writes are excepted, want at most %d: tell the barrier instead", n, most)
 	}
 	used := map[string]bool{}
 	var mu sync.Mutex
@@ -321,10 +321,10 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
-	const most = 20 // exceptions
+	const most = 37 // exceptions
 	r := vmNameRules()
 	if n := len(r.except); n > most {
-		t.Errorf("%d functions are excepted, want at most %d: tell of the name instead", n, most)
+		t.Errorf("%d writes are excepted, want at most %d: tell of the name instead", n, most)
 	}
 	used, blind := map[string]bool{}, map[string]string{}
 	var mu sync.Mutex
@@ -404,7 +404,7 @@ func TestNamesSample(t *testing.T) {
 		keeps:    set("slices.Clone", "slices.Delete", "live"),
 		certain:  set("r.jit != nil"),
 		barriers: map[string]bool{}, roots: set("Runtime", "jitState"), makers: map[string]bool{}, blanks: map[string]bool{},
-		writers: set("addShape"), except: map[string]string{"Runtime.swept": "a sample's"},
+		writers: set("addShape"), except: map[string]string{"Runtime.swept, call: o": "a sample's"},
 	}
 	var wants, got []string
 	for i, l := range strings.Split(string(src), "\n") {
@@ -426,7 +426,7 @@ func TestNamesSample(t *testing.T) {
 			t.Log(nameLine(p, u))
 		}
 	}
-	if !used["Runtime.swept"] {
+	if !used["Runtime.swept, call: o"] {
 		t.Error("the exception is not needed")
 	}
 	unknown, unread := k.types(p, r)
@@ -558,7 +558,7 @@ func TestBarrierSample(t *testing.T) {
 		rules:   rules{refs: set("Value", "Object"), sinks: set("Runtime.collect")},
 		tracers: set("TracePayload", "TraceRecord"), barriers: set("barrier", "touch", "attach"), records: set("Realm"),
 		swept: set("site"), roots: set("Runtime"), makers: set("made"), writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
-		except: map[string]string{"Runtime.known": "a sample's"},
+		except: map[string]string{"Runtime.known, payload.TracePayload: one": "a sample's"},
 	}
 	var wants, got []string
 	for i, l := range strings.Split(string(src), "\n") {
@@ -576,7 +576,7 @@ func TestBarrierSample(t *testing.T) {
 			t.Log(u.String(p))
 		}
 	}
-	if !used["Runtime.known"] {
+	if !used["Runtime.known, payload.TracePayload: one"] {
 		t.Error("the exception is not needed")
 	}
 }

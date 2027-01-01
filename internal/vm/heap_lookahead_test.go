@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -491,32 +492,34 @@ func TestLookAheadAtConstants(t *testing.T) {
 // lets go of call caches.
 type toldCase struct {
 	name, fn, warm, first, store string
+	dies                         bool // what the site is given dies in the same mark: another check may find it first
 }
 
 var toldCases = []toldCase{
 	{"a property site", "read",
 		`function read(o) { return o.x } const kept = [{x: 1}, {x: 1, y: 2}]; for (let i = 0; i < 60; i++) read(kept[0])`,
-		``, `kept.push({w: 1, x: 3}); read(kept[2]) + read(kept[2]) + read(kept[1])`},
+		``, `kept.push({w: 1, x: 3}); read(kept[2]) + read(kept[2]) + read(kept[1])`, false},
 	{"a call of one template's functions", "call",
 		`function make(k) { return function (x) { let s = k; for (let i = 0; i < 2; i++) s += x; return s } }
 		const kept = [make(1), make(2), make(3)]; function call(f) { return f(3) } for (let i = 0; i < 60; i++) call(kept[0])`,
-		`call(kept[1])`, `call(kept[2])`},
+		`call(kept[1])`, `call(kept[2])`, false},
 	{"a construction", "build",
 		`function F(v) { this.v = v } function G(v) { this.w = v } function build(C) { return new C(1) } for (let i = 0; i < 60; i++) { build(F); new G(2) }`,
-		``, `build(G); build(G).w`},
+		``, `build(G); build(G).w`, false},
 	{"a construction whose function got another layout", "build",
 		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()
 		const P = {}; function other(v) {} Object.setPrototypeOf(other, P)`,
-		``, `Object.setPrototypeOf(F, P); build(); build().v`},
+		``, `Object.setPrototypeOf(F, P); build(); build().v`, false},
 	{"a construction whose function got a layout that dies", "build",
 		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()`,
-		``, `Object.setPrototypeOf(F, {}); build(); Object.setPrototypeOf(F, {})`},
+		``, `Object.setPrototypeOf(F, {}); build(); Object.setPrototypeOf(F, {})`, true},
 }
 
 // run runs c in r: past() goes on to where the look ahead of a mark in steps is done
-// and has found fn's template clean, and end() ends the mark. It returns the panic of
-// the end of the mark, or "".
-func (c *toldCase) run(t *testing.T, r *Runtime) (found string) {
+// and has found fn's template clean, and end() ends the mark. Where told is false the
+// lists of the last step are dropped before the store and after it, as where the
+// store tells nobody. It returns the panic of the end of the mark, or "".
+func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 	t.Helper()
 	noGoCycles(t, r)
 	define := func(name string, f func() error) {
@@ -535,6 +538,12 @@ func (c *toldCase) run(t *testing.T, r *Runtime) (found string) {
 		}
 		return nil
 	})
+	define("drop", func() error {
+		if !told {
+			r.young.props, r.young.calls, r.filled = nil, nil, filledCaches{}
+		}
+		return nil
+	})
 	define("end", func() error {
 		defer func() {
 			if p := recover(); p != nil {
@@ -547,26 +556,35 @@ func (c *toldCase) run(t *testing.T, r *Runtime) (found string) {
 		}
 		return nil
 	})
-	stressRun(t, r, c.warm+"\n; past(); "+c.first+"; "+c.store+"; end()")
+	stressRun(t, r, c.warm+"\n; past(); "+c.first+"; drop(); "+c.store+"; drop(); end()")
 	return found
 }
 
 // testToldStores makes each case's store in the runtimes of new after the look ahead,
-// and ends the mark, whose checks find fault with no name that a site was given.
-func testToldStores(t *testing.T, new func(t *testing.T) *Runtime) {
+// and ends the mark: nobody finds fault with it. Made again and told to nobody, it is
+// found, though what it names has not died (heap's checkNames), but where elsewhere has
+// the case: its store is not into the site.
+func testToldStores(t *testing.T, new func(t *testing.T) *Runtime, elsewhere ...string) {
 	for _, c := range toldCases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			if found := c.run(t, new(t)); found != "" {
-				t.Error(found)
-			}
-		})
+		for _, told := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/told %v", c.name, told), func(t *testing.T) {
+				t.Parallel()
+				switch found := c.run(t, new(t), told); {
+				case told && found != "":
+					t.Errorf("a store that tells is found fault with: %s", found)
+				case !told && slices.Contains(elsewhere, c.name):
+				case !told && !strings.Contains(found, "nobody told of") && (!c.dies || found == ""):
+					t.Errorf("a store that tells nobody is not found: %q", found)
+				}
+			})
+		}
 	}
 }
 
 // Each way that Go's handlers and the native ones fill a function's caches is told of,
-// so that the last step looks at them. A construction whose function had been given
-// another layout wrote that into its site and told nobody.
+// so that the last step looks at them, and one that is not is found, whatever becomes
+// of what it names. A construction whose function had been given another layout wrote
+// that into its site and told nobody.
 func TestLookAheadToldOfStores(t *testing.T) {
 	t.Parallel()
 	for name, native := range map[string]testSwitch{"the Go table": switchOff, "native handlers": switchOn} {

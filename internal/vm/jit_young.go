@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"weak"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -51,6 +52,9 @@ type jitYoung struct {
 	// probe is told each pool of the walk under way, checkJITListed's, in
 	// place of visiting it.
 	probe func(*abi.ObjectPool)
+	// all is every pool there is that was given objects, of a heap that is checked
+	// (checkPools).
+	all map[weak.Pointer[abi.ObjectPool]]struct{}
 }
 
 // took lists l for the next minor collection, as it takes a reference to an
@@ -93,6 +97,9 @@ func (y *jitYoung) pool(pool *abi.ObjectPool) {
 	if !pool.Listed {
 		pool.Listed = true
 		y.pools = append(y.pools, pool)
+		if y.all != nil {
+			y.all[weak.Make(pool)] = struct{}{}
+		}
 	}
 }
 
@@ -169,8 +176,12 @@ func (y *jitYoung) handOn() {
 	f.pools = append(f.pools, y.pools...)
 }
 
-// forget empties the lists, once a collection has looked at what they name.
-func (y *jitYoung) forget() {
+// forget empties the lists, once a collection has looked at what they name, and
+// the pools, but for filling, under way: a major collection comes only to those
+// of what is alive, and code kept all the same, or a compile, may still have
+// one. Native code takes what is in a pool for new (mir's isTold), and what has
+// been through a collection is old, or dead.
+func (y *jitYoung) forget(filling *abi.ObjectPool) {
 	for _, e := range y.entries {
 		if e != nil {
 			e.young = 0
@@ -184,9 +195,33 @@ func (y *jitYoung) forget() {
 	clear(y.entries)
 	clear(y.learned)
 	for i, pool := range y.pools {
+		if pool.Count != 0 && pool != filling && !poolKeeps(pool) {
+			drainPool(pool)
+		}
 		pool.Listed, y.pools[i] = false, nil
 	}
 	y.entries, y.learned, y.pools = y.entries[:0], y.learned[:0], y.pools[:0]
+}
+
+// knowPools has y know every pool from now on, for checkPools.
+func (y *jitYoung) knowPools() { y.all = map[weak.Pointer[abi.ObjectPool]]struct{}{} }
+
+// checkPools panics where a collection leaves a pool with objects in it: given
+// them with no word to the lists (pool), or in the middle of a filling, where no
+// collection begins. One that keeps its objects (poolKeeps) is left with them, and
+// one of blocks of cells, which a call gives back with no word to the lists: native
+// code takes neither's for new.
+func (y *jitYoung) checkPools(isMajor bool) {
+	for w := range y.all {
+		pool := w.Value()
+		if pool == nil {
+			delete(y.all, w)
+			continue
+		}
+		if pool.Count != 0 && pool.Cells == 0 && !poolKeeps(pool) {
+			panic(fmt.Sprintf("vm: a collection (major %v) leaves %d objects in a pool, which native code takes for new ones", isMajor, pool.Count))
+		}
+	}
 }
 
 // checkJITListed panics where the JIT's state names a young object and is not

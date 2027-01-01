@@ -633,6 +633,8 @@ type runtimeTail struct {
 	cursorTurn uint8
 	// looked is a look ahead at the runtime's own tables.
 	looked tablesLook
+	// told are the caches that the last step was told of, for a check (namesTold).
+	told *toldCaches
 	// conversions are how the objects converted last were, or nil.
 	conversions *conversions
 	// evalTrees are the templates of evaluated code that keep their syntax trees
