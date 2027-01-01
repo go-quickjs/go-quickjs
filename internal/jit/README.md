@@ -8540,10 +8540,12 @@ A keyed read native code makes by its cell (`ssa.OpElemCell`) that finds
 no element there asks Go (`GoElemCell`) before it leaves. An index past
 the array's length, or a hole, is undefined where nothing up the chain can
 answer (`jitElemAbsent`): each object on it ordinary or an array, with no
-element and no index in its table. A number that is no array index --
-negative, as `s[s.length - 1]` of an empty stack reads, fractional, NaN,
-infinite or past the last index; -0 is index 0 -- names a property by its
-string, which `jitNegAbsent` answers undefined for an Array with no sparse
+element and no index in its table -- an index below 2^31, which an atom
+carries (`atomIndexTag`): a larger one is a name in a table, which neither
+that look nor the protector's watch counts as an index. A number no atom
+carries as an index -- negative, as `s[s.length - 1]` of an empty stack
+reads, fractional, NaN, infinite or from 2^31 up; -0 is index 0 -- names a
+property by its string, which `jitNegAbsent` answers undefined for an Array with no sparse
 elements whose chain is the realm's Array.prototype and Object.prototype,
 when none of the three has a key such a number can be the name of: one
 starting with a digit or a minus sign, NaN or Infinity. It looks at the
@@ -8559,6 +8561,8 @@ else leaves, Go reading it as the interpreter does. Tests:
 not; `TestJITNegativeIndexSeesItsKey` puts the key where each check looks
 -- on either prototype, on the array, on a prototype it was given, added
 to a shared or a unique layout -- after the code has answered undefined.
+`TestIndicesPastAnAtoms` reads, asks for and stores indices on either side
+of 2^31, the property on the object, on a prototype or on none.
 
 ## The execution boundary
 

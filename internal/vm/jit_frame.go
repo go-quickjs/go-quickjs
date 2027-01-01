@@ -3,7 +3,6 @@
 package vm
 
 import (
-	"math"
 	"math/bits"
 	"unsafe"
 
@@ -777,7 +776,7 @@ func (r *Runtime) jitArgumentOf(ctx *abi.Context, args []Value, fn *bytecode.Fun
 			return jitGoArg(ctx, 2+int(i)), true
 		}
 		return args[i], true
-	} else if float64(i) == kn && i != math.MaxUint32 && r.jitElemAbsent(r.proto.object, kn) {
+	} else if float64(i) == kn && r.jitElemAbsent(r.proto.object, kn) {
 		// Past the arguments: the object, made, would have no element
 		// there, and nothing up its chain -- the realm's Object.prototype,
 		// the object's until one is made and given another -- has one,

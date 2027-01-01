@@ -3981,10 +3981,13 @@ var jitUndefinedCell = Undefined
 // hole -- and neither o nor anything up its chain, each an ordinary object
 // or array, has an element or an index of its own, which could hold a
 // value or a getter. A lookup table read past what it holds,
-// BI_RC[s.charCodeAt(i)], had left native code at each such read.
+// BI_RC[s.charCodeAt(i)], had left native code at each such read. An index
+// past those an atom carries (atomIndexTag) it says nothing of: one is a
+// name among an object's keys, which neither their look for an index nor
+// the watch over the realm's prototypes counts.
 func (r *Runtime) jitElemAbsent(o Object, n float64) bool {
 	i := uint32(n)
-	if float64(i) != n || i == math.MaxUint32 {
+	if float64(i) != n || i >= atomIndexTag {
 		return false
 	}
 	for p := o; p != 0; {
@@ -4013,15 +4016,15 @@ func (r *Runtime) jitElemAbsent(o Object, n float64) bool {
 }
 
 // jitNegAbsent reports whether o[n] is undefined with nothing to ask
-// (ssa.GoElemCell) for a number n that is no array index -- negative,
-// fractional, NaN, infinite or past the last index, -0 being index 0 --
-// read of a plain array: one with no sparse elements, whose prototype is
-// the realm's Array.prototype, whose prototype is the realm's
-// Object.prototype, the last of the chain, none of the three with a key a
-// number that is no index can be the name of. A stack's top read as
+// (ssa.GoElemCell) for a number n that no atom carries as an index --
+// negative, fractional, NaN, infinite or past the last of those
+// (atomIndexTag), -0 being index 0 -- read of a plain array: one with no
+// sparse elements, whose prototype is the realm's Array.prototype, whose
+// prototype is the realm's Object.prototype, the last of the chain, none of
+// the three with a key a number that is no index can be the name of. A stack's top read as
 // s[s.length-1] once it is empty had left native code at each such read.
 func (r *Runtime) jitNegAbsent(o Object, n float64) bool {
-	if i := uint32(n); float64(i) == n && i != math.MaxUint32 {
+	if i := uint32(n); float64(i) == n && i < atomIndexTag {
 		return false
 	}
 	ap, op := r.proto.array, r.proto.object
@@ -4092,8 +4095,8 @@ func (r *Runtime) jitNegHolders(ap, op Object) bool {
 }
 
 // noNumberNames reports whether no key of keys is a string a number that
-// is no array index could be the name of: none starting with a digit or a
-// minus sign, nor NaN or Infinity.
+// no atom carries as an index could be the name of: none starting with a
+// digit or a minus sign, nor NaN or Infinity.
 func (r *Runtime) noNumberNames(keys []propKey) bool {
 	for _, k := range keys {
 		if k.key.IsIndex() {
@@ -4134,7 +4137,7 @@ func (r *Runtime) jitCharCode(ctx *abi.Context) {
 // PDF.js's Type1 header's, had left native code at each.
 func (r *Runtime) jitStringAbsent(s String, n float64) bool {
 	i := uint32(n)
-	if float64(i) != n || i == math.MaxUint32 || int64(i) < int64(r.strLen(s)) {
+	if float64(i) != n || i >= atomIndexTag || int64(i) < int64(r.strLen(s)) {
 		return false
 	}
 	p := r.proto.str
