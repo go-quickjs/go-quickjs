@@ -8,6 +8,9 @@ package baselineroutines
 // offset in it (baseline's routine numbers).
 const size = 11584
 
+// Sum is the sum of the layout they were laid from.
+const Sum = 0xd06f8643a554f62a
+
 var off = [...]uint32{
 	11168, 11196, 11316, 0, 280, 408, 776, 1164, 1064, 1520,
 	1576, 2420, 3332, 3548, 3736, 4032, 5620, 6508, 8244, 10600,

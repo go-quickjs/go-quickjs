@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/layoutcheck"
 )
 
 // File is a file the generator writes in internal/vm.
@@ -272,7 +273,7 @@ func holds(expr, goarch, goos string, tags []string) bool {
 // for every architecture without requiring the quickjs_jit build tag.
 func GeneratePlainAndTyped() ([]File, error) {
 	layouts := map[string]*Layout{}
-	read := newReadSet()
+	read := layoutcheck.NewReads()
 	defer func() { reading = nil }()
 	var files []File
 	for _, ar := range arches {
@@ -324,7 +325,7 @@ func GenerateReadable() (files []File, unread []string, err error) {
 	// What the handlers of a build without the JIT and of one with it
 	// read of vm's layout, which each build's layout check compares with
 	// its own (layoutCheck).
-	read := map[bool]*readSet{false: newReadSet(), true: newReadSet()}
+	read := map[bool]*layoutcheck.Reads{false: layoutcheck.NewReads(), true: layoutcheck.NewReads()}
 	jitUnread := false
 	defer func() { reading = nil }()
 	for _, ar := range arches {
@@ -385,7 +386,7 @@ func GenerateReadable() (files []File, unread []string, err error) {
 	if jitUnread {
 		unread = append(unread, layoutCheckJITFile)
 	} else {
-		read[true].noteWords()
+		noteWords(read[true])
 		if f, err = layoutCheck(layoutCheckJITFile, jitBuild+" && !"+layoutTag, read[true]); err != nil {
 			return nil, nil, err
 		}

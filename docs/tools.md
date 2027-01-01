@@ -787,7 +787,10 @@ stringgen (`native_run.go`'s next three), then layoutpad
   are, so that the tag, not the file name, picks them).
   `TestBaselineRoutinesLinked` fails where the binary's routines are not
   what its layout lays, and `TestBaselineRoutinesGenerated` (skipped under
-  `-short`) while either architecture's files are out of date.
+  `-short`) while either architecture's files are out of date. The files
+  hold a sum of the layout too (`baseline.Layout`'s `Sum`), addresses left
+  out: a binary whose own is another panics at its start, as with handlers of
+  an older layout.
 - **regexpgen and stringgen** (`internal/vm/internal/regexpgen`,
   `stringgen`) write the JIT's routines of RegExp's built-ins -- exec and
   test, and String.prototype's replace, replaceAll, match, split and
@@ -804,7 +807,12 @@ stringgen (`native_run.go`'s next three), then layoutpad
   `TestRegExpRoutinesLinked` and `TestStringRoutinesLinked` fail where the
   binary's routines are not what its own layout lays, and
   `TestRegExpRoutinesGenerated` and `TestStringRoutinesGenerated` (skipped
-  under `-short`) while a file is out of date.
+  under `-short`) while a file is out of date. With them they write
+  `native_layoutcheck_regexp.go`, `native_layoutcheck_string.go` and, for the
+  one type whose fields are private to it, `internal/regexp`'s
+  `native_layoutcheck.go`: checks at a binary's start, as nativegen's, made
+  with it by `internal/vm/internal/layoutcheck`. A constant the routines were
+  made with is not checked so, by any of them: the tests alone find that.
 - **layoutpad** (`internal/cmd/layoutpad`) writes the layout lock's pads
   and the constants that size them for each configuration -- plain, with
   the JIT, with the WebAssembly engine and with both, on Windows and Linux

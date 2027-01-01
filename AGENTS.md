@@ -233,8 +233,8 @@ first, so that a failed run cannot truncate the tracked file.
     `native_layoutcheck{,_jit}.go`, after changing the emitter or a layout it
     reads. A field or constant the emitter newly reads goes in `NativeLayout`
     (`native_layout.go`, built only with the tag `quickjs_nativelayout`)
-    first. `TestRegNativeGenerated`; a binary built
-    after a layout change but before regeneration panics at start.
+    first. `TestRegNativeGenerated`. A binary built after a layout change but
+    before regeneration, of these or of the routines below, panics at start.
   - baselinegen (`go run ./internal/baselinegen/cmd`):
     `baselineroutines/baseline_routines_*`, after changing the baseline
     routines or a layout they read (`TestBaselineRoutinesLinked`,
@@ -243,7 +243,9 @@ first, so that a failed run cannot truncate the tracked file.
   - regexpgen and stringgen (`go run ./internal/regexpgen/cmd`, `go run
     ./internal/stringgen/cmd`): `regexproutines/regexp_routines_*` and
     `stringroutines/string_routines_*`, after changing an emitter or a
-    layout they read (`Test{RegExp,String}Routines{Linked,Generated}`).
+    layout they read (`Test{RegExp,String}Routines{Linked,Generated}`), with
+    `native_layoutcheck_{regexp,string}.go` and
+    `internal/regexp/native_layoutcheck.go`.
   - layoutpad, last, since it measures what the others write: the lock's
     pads and sizing constants per configuration -- `*_layoutpad.go`,
     `layoutpad_*.go` and `*_layoutpad_*.s` in `internal/vm`, and

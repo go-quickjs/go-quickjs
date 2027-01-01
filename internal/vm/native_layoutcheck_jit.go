@@ -14,9 +14,9 @@ import (
 
 // The offsets and sizes of package vm's types that this build's native
 // handlers were made for, each compared with the build's own: constants,
-// which the compiler folds, so that a build whose layout is the handlers'
-// checks nothing at its start, and one whose layout changed since panics
-// there, before a handler reads a field where it no longer is.
+// which the compiler folds, so that a build whose layout is theirs checks
+// nothing at its start, and one whose layout changed since panics there,
+// before any of them reads a field where it no longer is.
 func init() {
 	if unsafe.Offsetof((*heap.ArrayHeader)(nil).ArrayLen) != 24 ||
 		unsafe.Offsetof((*heap.ArrayHeader)(nil).Elems) != 16 ||

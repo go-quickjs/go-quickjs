@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/layoutcheck"
 )
 
 // Layout is what stringgen/cmd/layout prints from vm.StringLayout().
@@ -16,6 +18,10 @@ type Layout struct {
 	Offsets map[string]uintptr
 	Sizes   map[string]uintptr
 	Consts  map[string]uint64
+
+	// read is what the emitters read of it, for the check of a build's layout,
+	// or nil.
+	read *layoutcheck.Reads
 }
 
 const layoutHelper = "github.com/go-quickjs/go-quickjs/internal/vm/internal/stringgen/cmd/layout"
@@ -66,6 +72,7 @@ func (r *reader) off(name string) int32 {
 		r.miss("offset", name)
 		return 0
 	}
+	r.l.read.Note(name, int64(v), false)
 	return int32(v)
 }
 
@@ -75,6 +82,7 @@ func (r *reader) size(name string) int32 {
 		r.miss("size", name)
 		return 0
 	}
+	r.l.read.Note(name, int64(v), true)
 	return int32(v)
 }
 

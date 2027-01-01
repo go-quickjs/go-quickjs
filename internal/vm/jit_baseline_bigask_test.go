@@ -2,7 +2,12 @@
 
 package vm
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+)
 
 // TestBaselineBigIntAsksAtNextEdge: what an operator of BigInts in baseline code
 // (nativeBLBig) allocates may have the heap ask for a collection, by the back edges'
@@ -42,6 +47,43 @@ func TestBaselineBigIntAsksAtNextEdge(t *testing.T) {
 			}
 			if fell := clock - r.edgeClock(); fell < n-1 || fell > n {
 				t.Errorf("the clock fell by %d in %d turns", fell, n)
+			}
+		})
+	}
+}
+
+// TestBudgetSetWhileCodeHasIt: in the build with quickjs_verify, a function that
+// baseline code calls and that sets the budget of back edges before it has taken it
+// from the code (budgetTaken), or after it has given it back, panics.
+func TestBudgetSetWhileCodeHasIt(t *testing.T) {
+	t.Parallel()
+	if !verifyWindows {
+		t.Skip("only the build with quickjs_verify notes who has the budget")
+	}
+	for _, c := range []struct {
+		name  string
+		f     func(r *Runtime, ctx *nativeCtx)
+		wrong bool
+	}{
+		{"taken", func(r *Runtime, ctx *nativeCtx) { r.budgetTaken(ctx); r.collectSoon(1); r.budgetGiven(ctx) }, false},
+		{"not taken", func(r *Runtime, ctx *nativeCtx) { r.collectSoon(1) }, true},
+		{"given back", func(r *Runtime, ctx *nativeCtx) { r.budgetTaken(ctx); r.budgetGiven(ctx); r.collectSoon(1) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{JIT: true})
+			t.Cleanup(r.Close)
+			ctx := &nativeCtx{st: &regState{r: r}, budget: 700}
+			defer func() {
+				r.codeBudget = false
+				msg, _ := recover().(string)
+				if c.wrong != strings.Contains(msg, "while baseline code has it") {
+					t.Errorf("panicked with %q, want a panic: %v", msg, c.wrong)
+				}
+			}()
+			blCalled(func(_ *[1 << 16]Value, _ bytecode.RInstr, _ int, ctx *nativeCtx) int { c.f(ctx.st.r, ctx); return 1 })(nil, 0, 0, ctx)
+			if ctx.budget != 1 {
+				t.Errorf("the code goes on with a budget of %d, want 1", ctx.budget)
 			}
 		})
 	}

@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"reflect"
 	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/layoutcheck"
 )
 
 // File is a generated file, its Name relative to internal/vm.
@@ -37,6 +40,7 @@ func Generate() ([]File, error) {
 		if err != nil {
 			return nil, err
 		}
+		l.read = layoutcheck.NewReads()
 		layouts = append(layouts, l)
 	}
 	var out []File
@@ -70,6 +74,42 @@ func Generate() ([]File, error) {
 			}
 			out = append(out, files(arch, "_"+strings.Join(variants[i][1:], "_"), cons, b)...)
 		}
+	}
+	checks, err := layoutChecks(layouts)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, checks...), nil
+}
+
+// The files by which a build checks that its layout is the one its routines
+// were laid from: package vm's and, as nativeCtx's fields are package regexp's
+// own, that package's.
+const (
+	checkFile       = "native_layoutcheck_regexp.go"
+	checkFileRegexp = "../regexp/native_layoutcheck.go"
+)
+
+// layoutChecks are checkFile and checkFileRegexp. The variants' builds have one
+// of each, as what the routines read is at the same place in each: where it is
+// not, their code differs too, and each needs files of its own.
+func layoutChecks(layouts []*Layout) ([]File, error) {
+	read := layouts[0].read
+	for i, l := range layouts {
+		if !reflect.DeepEqual(l.read, read) {
+			return nil, fmt.Errorf("regexpgen: the layout differs in what the routines read of it with tags %q", variants[i])
+		}
+	}
+	var out []File
+	for _, f := range []struct {
+		name, pkg string
+		read      *layoutcheck.Reads
+	}{{checkFileRegexp, "regexp", read.Take("nativeCtx")}, {checkFile, "vm", read}} {
+		data, err := layoutcheck.File(f.name, f.pkg, layoutcheck.JITBuild+" && !quickjs_nativelayout", "regexpgen", "RegExp routines", f.read)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, File{f.name, data})
 	}
 	return out, nil
 }

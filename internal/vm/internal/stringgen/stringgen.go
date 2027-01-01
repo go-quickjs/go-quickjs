@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"reflect"
 	"strings"
+
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/layoutcheck"
 )
 
 // File is a generated file, its Name relative to internal/vm.
@@ -38,6 +41,7 @@ func Generate() ([]File, error) {
 		if err != nil {
 			return nil, err
 		}
+		l.read = layoutcheck.NewReads()
 		layouts = append(layouts, l)
 	}
 	var out []File
@@ -72,7 +76,28 @@ func Generate() ([]File, error) {
 			out = append(out, files(arch, "_"+strings.Join(variants[i][1:], "_"), cons, b)...)
 		}
 	}
-	return out, nil
+	check, err := layoutCheck(layouts)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, check), nil
+}
+
+// checkFile is the file by which a build checks that its layout is the one its
+// routines were laid from.
+const checkFile = "native_layoutcheck_string.go"
+
+// layoutCheck is checkFile. The variants' builds have one, as what the routines
+// read is at the same place in each: where it is not, their code differs too,
+// and each needs a file of its own.
+func layoutCheck(layouts []*Layout) (File, error) {
+	for i, l := range layouts {
+		if !reflect.DeepEqual(l.read, layouts[0].read) {
+			return File{}, fmt.Errorf("stringgen: the layout differs in what the routines read of it with tags %q", variants[i])
+		}
+	}
+	data, err := layoutcheck.File(checkFile, "vm", layoutcheck.JITBuild+" && !quickjs_nativelayout", "stringgen", "string routines", layouts[0].read)
+	return File{checkFile, data}, err
 }
 
 // Emit lays the string routines for arch, amd64 or arm64, from l: their

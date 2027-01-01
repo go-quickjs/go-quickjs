@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/vm/internal/layoutcheck"
 )
 
 // variant is a native dispatcher of an architecture: a table over the
@@ -60,7 +61,7 @@ type variant struct {
 }
 
 // jitBuild is the JIT's build constraint (internal/vm's jit.go and jit_*.go).
-const jitBuild = "quickjs_jit && !android && !ios && ((linux && amd64) || (windows && amd64) || ((darwin || linux) && arm64))"
+const jitBuild = layoutcheck.JITBuild
 
 // variants are the dispatchers, plain first.
 //

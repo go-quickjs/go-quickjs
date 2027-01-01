@@ -175,6 +175,47 @@ func TestBaselineRoutinesLinked(t *testing.T) {
 	}
 }
 
+// TestBaselineSumIsOfWhatRoutinesRead checks what the layout's sum, by which a
+// build finds its routines made for an older one, leaves out and takes in: no
+// routine is laid from an address, and a field that moved gives another sum.
+func TestBaselineSumIsOfWhatRoutinesRead(t *testing.T) {
+	t.Parallel()
+	if !blArch() {
+		t.Skip("no baseline code on this architecture")
+	}
+	code := func(l *baseline.Layout) []byte {
+		r, err := baseline.BuildRoutines(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Code
+	}
+	l := *blLayout
+	want, sum := code(&l), l.Sum()
+	l.PlainTable++
+	l.BLBigFn++
+	l.BLCompareFn++
+	l.BLPropFn++
+	l.BLTable++
+	l.OwnedCont++
+	l.IterType++
+	for _, a := range [][]uint64{l.Plain[:], l.MegaEntry[:], l.Owned[:], l.Routines[:]} {
+		for i := range a {
+			a[i]++
+		}
+	}
+	if l.Sum() != sum {
+		t.Error("the sum is of an address")
+	}
+	if !bytes.Equal(code(&l), want) {
+		t.Error("a routine is laid from an address that the sum leaves out")
+	}
+	l.RtRealm += 8
+	if l.Sum() == sum {
+		t.Error("a field moved, and the sum is the same")
+	}
+}
+
 // TestBaselineRoutinesGenerated fails while internal/vm/baselineroutines'
 // files for the host's architecture are not what baselinegen makes from
 // package vm's layout in each of the JIT's tag sets (go generate

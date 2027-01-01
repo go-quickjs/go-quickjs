@@ -635,6 +635,10 @@ type runtimeTail struct {
 	looked tablesLook
 	// conversions are how the objects converted last were, or nil.
 	conversions *conversions
+	// codeBudget says, in the build with quickjs_verify, that baseline code has
+	// the budget of back edges while a function of Go's that it called runs: what
+	// sets the runtime's then is lost (budgetTaken), and panics (setBackEdges).
+	codeBudget bool
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.
@@ -1878,6 +1882,9 @@ func (r *Runtime) Halt(err error) {
 // is a back edge's or puts back what the native code that had the budget
 // in a register left of it (TestBackEdgesKeepClock).
 func (r *Runtime) setBackEdges(n int) {
+	if verifyWindows && r.codeBudget {
+		panic("vm: the budget of back edges is set while baseline code has it (budgetTaken)")
+	}
 	r.edgeCredit += n - r.backEdges
 	r.backEdges, r.edgesHeld, r.edgeStamp = n, 0, 0
 }

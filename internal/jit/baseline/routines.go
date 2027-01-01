@@ -4,6 +4,8 @@ package baseline
 
 import (
 	"fmt"
+	"unsafe"
+
 	"github.com/go-quickjs/go-quickjs/internal/jit/crash"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 )
@@ -71,6 +73,23 @@ type Routines struct {
 // once and gives every compile by their addresses (Layout's Routines). l's
 // Routines are not read.
 func BuildRoutines(l *Layout) (r *Routines, err error) { return buildRoutines(l, nil) }
+
+// Sum is a sum of all that l's routines may be laid from: everything in it but
+// addresses, which are each build's own and which a routine takes from the
+// context (TestSumIsOfWhatRoutinesRead). A binary whose routines were laid from a
+// layout of another sum has them read fields where they no longer are.
+func (l *Layout) Sum() uint64 {
+	c := *l
+	c.Plain, c.PlainTable, c.MegaEntry, c.Routines = [256]uint64{}, 0, [len(MegaOps)]uint64{}, [NumRoutines]uint64{}
+	c.BLBigFn, c.BLCompareFn, c.BLPropFn, c.BLTable = 0, 0, 0, 0
+	c.Owned, c.OwnedCont, c.IterType = [5]uint64{}, 0, 0
+	sum := uint64(14695981039346656037)
+	for _, w := range (*[unsafe.Sizeof(c) / 8]uint64)(unsafe.Pointer(&c)) {
+		sum = (sum ^ w) * 1099511628211
+		sum ^= sum >> 32
+	}
+	return sum
+}
 
 // RoutinesRoom is the largest piece BuildRoutines makes of l's routines --
 // a routine, a stub, a descriptor -- which must be within PieceRoom: a

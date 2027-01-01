@@ -17,8 +17,8 @@ import (
 )
 
 func main() {
-	code, off := vm.BaselineRoutines()
-	if err := json.NewEncoder(os.Stdout).Encode(baselinegen.Routines{GOARCH: baseline.Arch, Code: code, Off: off}); err != nil {
+	code, off, sum := vm.BaselineRoutines()
+	if err := json.NewEncoder(os.Stdout).Encode(baselinegen.Routines{GOARCH: baseline.Arch, Code: code, Off: off, Sum: sum}); err != nil {
 		log.Fatal(err)
 	}
 }
