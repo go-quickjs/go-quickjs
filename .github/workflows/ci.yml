@@ -293,10 +293,17 @@ jobs:
           Linux-*) procs="$procs -without own" ;;
           *) procs="$procs -without source,own" ;;
           esac
-          failed=0
-          go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm || failed=1
-          go test -tags quickjs_jit -count=1 -timeout 25m -skip TestNoFusedArithmetic . || failed=1
-          exit $failed
+          go run ./internal/cmd/testslow $procs -title "the VM's tests, compiling in the background (${{ matrix.os }})" -- go test -json -tags quickjs_jit -count=1 -timeout 45m ./internal/vm
+
+      # The root package's tests so too, two minutes or three: on amd64 Linux
+      # beside the VM's, elsewhere in the shorter of the system's two jobs.
+      - name: Run the root package's tests, compiling in the background
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (matrix.os == 'ubuntu-latest') == (matrix.part == 'background') }}
+        env:
+          CGO_ENABLED: "0"
+          QUICKJS_REQUIRE_JIT: "1"
+          QJS_JIT_STRESS: threshold,budget=3,deopt=7,background=3
+        run: go test -tags quickjs_jit -count=1 -timeout 25m -skip TestNoFusedArithmetic .
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
@@ -596,8 +603,7 @@ jobs:
   # vet and the encodings, "cross-checks" the compiler's cross-checks,
   # "checkptr" native pointer lifetimes. The VM's tests of the last two are in
   # two shards, a job each, as those under stress are; "+" joins what one job
-  # runs, one after the other: both shards on macOS and of arm64 Linux's
-  # cross-checks, and there native execution and one of checkptr's.
+  # runs, one after the other: both shards on macOS and arm64 Linux.
   native-boundary:
     name: Native boundary (${{ matrix.os }}, ${{ matrix.lanes }})
     runs-on: ${{ matrix.os }}
@@ -611,9 +617,9 @@ jobs:
           - { os: ubuntu-latest, lanes: cross-checks 2/2 }
           - { os: ubuntu-latest, lanes: checkptr 1/2 }
           - { os: ubuntu-latest, lanes: checkptr 2/2 }
-          - { os: ubuntu-24.04-arm, lanes: execution + checkptr 1/2 }
-          - { os: ubuntu-24.04-arm, lanes: checkptr 2/2 }
+          - { os: ubuntu-24.04-arm, lanes: execution }
           - { os: ubuntu-24.04-arm, lanes: cross-checks 1/2 + cross-checks 2/2 }
+          - { os: ubuntu-24.04-arm, lanes: checkptr 1/2 + checkptr 2/2 }
           - { os: windows-latest, lanes: execution }
           - { os: windows-latest, lanes: cross-checks 1/2 }
           - { os: windows-latest, lanes: cross-checks 2/2 }
