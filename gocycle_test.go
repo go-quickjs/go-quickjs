@@ -24,6 +24,10 @@ import (
 // that are asked for alone are where a limit alone has it run (TestGoIsToldWhatDied has a
 // process that allocates nothing on Go's heap). No cycle runs where the collector is off,
 // and no collection is made in a runtime that is idle.
+//
+// It is about what major collections let go of: each cycle marks with the world stopped.
+// What dies while Go marks beside it is TestDroppedWhileMarkingIsCollected's and
+// TestDueWhileGoMarks's, in internal/gopace.
 func TestGoCyclesForWhatDied(t *testing.T) {
 	t.Parallel()
 	const child = "QUICKJS_TEST_GO_CYCLES"
@@ -55,7 +59,12 @@ func TestGoCyclesForWhatDied(t *testing.T) {
 				tc.rounds *= 2 // what dies is half as large there
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestGoCyclesForWhatDied$", "-test.count=1", "-test.v")
-			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d", child, tc.busy, tc.rounds), "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
+			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d %d", child, tc.busy, tc.rounds), "GOGC=100", "GOMEMLIMIT=off")
+			// What is made during a mark of Go's counts as alive, and where others have the
+			// CPUs a mark ends late: the figure would be the machine's. With the world
+			// stopped it is what is alive. So it is with a limit, whose bound is on the
+			// same figure; with the collector off there is no mark.
+			cmd.Env = append(cmd.Env, "GODEBUG=gcstoptheworld=1")
 			// It is about when collections are due: none are made to be, and
 			// no heap lists its objects, on Go's. Each marks at a stroke: a mark in
 			// steps, which are of so much time, keeps what the script makes until its
