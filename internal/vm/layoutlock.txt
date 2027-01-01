@@ -289,6 +289,11 @@ toolchain go1.27.3
 # 1376c0a4a's offset: the callback methods' loops before it were split in
 # two, and 32 bytes more before it had made every reduce row 4.2 to 6.4%
 # slower in the interpreter at 4 of 4 placements.
+# LD and CD hold regDirect and callDirect, which a spread call runs
+# through, at fa99ed895's offsets: regNative, between regDirect and LR's
+# regLeafRun, grew by a slot of 32 bytes as callNative came to be inlined
+# in it, and callNative, 256 bytes between callObject and nativeFrame, was
+# no function any more.
 config windows/amd64 plain
 anchor A  0x00cc0 @0x140300cc0 github.com/go-quickjs/go-quickjs/internal/vm.joinSize
 anchor AN 0x00c00 @0x140305c00 github.com/go-quickjs/go-quickjs/internal/vm.(*atomTable).names
@@ -355,6 +360,8 @@ anchor AY 0x00080 @0x1403f3080 github.com/go-quickjs/go-quickjs/internal/vm.nati
 anchor CS 0x00b80 @0x140423b80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00be0 @0x1403c6be0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00d80 @0x14049fd80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x00760 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x008c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
@@ -441,6 +448,8 @@ anchor AY 0x00080 @0x140ab9080 github.com/go-quickjs/go-quickjs/internal/vm.nati
 anchor CS 0x00b80 @0x140aeab80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00be0 @0x1408f0be0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00d80 @0x140b6fd80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x00760 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x008c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
@@ -513,6 +522,8 @@ anchor AY 0x002a0 @0x7bd2a0 github.com/go-quickjs/go-quickjs/internal/vm.nativeA
 anchor CS 0x00dc0 @0x7eddc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00e20 @0x790e20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00fc0 @0x869fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x009a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x00b00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
@@ -599,6 +610,8 @@ anchor AY 0x002a0 @0xe852a0 github.com/go-quickjs/go-quickjs/internal/vm.nativeA
 anchor CS 0x00dc0 @0xeb6dc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00e20 @0xcbbe20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00fc0 @0xf3bfc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x009a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x00b00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
@@ -671,6 +684,8 @@ anchor AY 0x00080 @0x1403f7080 github.com/go-quickjs/go-quickjs/internal/vm.nati
 anchor CS 0x00b80 @0x140427b80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00be0 @0x1403cabe0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00d80 @0x1404a3d80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x00760 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x008c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
@@ -757,6 +772,8 @@ anchor AY 0x00080 @0x140ac4080 github.com/go-quickjs/go-quickjs/internal/vm.nati
 anchor CS 0x00b80 @0x140af6b80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00be0 @0x1408f7be0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00d80 @0x140b7bd80 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x00760 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x008c0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x010 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController
@@ -829,6 +846,8 @@ anchor AY 0x002a0 @0x7c22a0 github.com/go-quickjs/go-quickjs/internal/vm.nativeA
 anchor CS 0x00dc0 @0x7f2dc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00e20 @0x795e20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00fc0 @0x86efc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x009a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x00b00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x020 runtime.writeBarrier
 anchor DG 0x000 runtime.gcController
@@ -915,6 +934,8 @@ anchor AY 0x002a0 @0xe8d2a0 github.com/go-quickjs/go-quickjs/internal/vm.nativeA
 anchor CS 0x00dc0 @0xebfdc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regCallSpread
 anchor IT 0x00e20 @0xcc1e20 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).newForInObject
 anchor PC 0x00fc0 @0xf44fc0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).pureCallAt
+anchor LD 0x009a0 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).regDirect
+anchor CD 0x00b00 github.com/go-quickjs/go-quickjs/internal/vm.(*Runtime).callDirect
 anchor DH 0x000 runtime.mheap_
 anchor DW 0x030 runtime.writeBarrier
 anchor DG 0x020 runtime.gcController

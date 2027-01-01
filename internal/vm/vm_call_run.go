@@ -4,7 +4,7 @@ import (
 	"errors"
 )
 
-// runFD and the frames' helpers after it, apart from vm_call.go so that the
+// runFD and the frames' helpers after it, apart from vm_call_direct.go so that the
 // layout lock has a pad between callDirect and runFD; see
 // internal/cmd/layoutpad. Kept with the rest of the hot path.
 
