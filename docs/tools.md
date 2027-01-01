@@ -558,6 +558,23 @@ of every variable live over one whether it is rooted
 (docs/engine-heap-design.md, "What Go's memory holds"). Its test holds the list
 empty, plain and with the JIT.
 
+A run ends with 1 where its list has a finding, with 2 where it could not look --
+a package that does not build, a flag or a function it does not know, two lists at
+once, a list of the packages around without `-outside` -- and else with 0. `-list` ends
+with 0 whatever it finds, for who wants the list alone. What is beside the findings
+does not count: the calls of which it does not know what they call, which each run
+counts on its standard error, what `-unread` says is kept and why, the totals. `-lost`,
+`-fields`, `-uncovered`, `-why` and `-held` are to be read and have no findings; of
+`-made` the findings are the references made by arithmetic that no reason is known for
+and the numbers of records held over a collection.
+
+One run is one list of one build. A gate is CI's step, all the lists of every build,
+which the package's tests hold empty or to their reasons:
+
+```sh
+QUICKJS_ROOTCHECK=all go test -count=1 -timeout 20m -v ./internal/cmd/rootcheck
+```
+
 All its lists go by one graph of calls (callees.go). A call of a function's value goes to
 what is seen to come to the variable, the field or the parameter, by a named function type
 or not, and where something may come to it unseen, to every function of that signature that
