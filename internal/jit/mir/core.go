@@ -33,6 +33,8 @@ type core struct {
 	opts Options
 	// ways is what checkWays checks, in a compile that checks (checks), or nil.
 	ways *wayLog
+	// filled is how far the filling is, where the compile has one (Fill).
+	filled filling
 	// goFrames is the state of the call of Go being laid, where Go makes the
 	// frames of the inlined frames the call is made from by it, for checkWays;
 	// nil for any other.
@@ -1684,6 +1686,9 @@ type Code struct {
 	// Annotate is set, for a profiler of native code.
 	Marks   []Mark
 	Listing string
+	// Filled is how far the code's jumps go, where it has filling (Options'
+	// Fill).
+	Filled *Filled
 	// core is the compiler's state, for Locations.
 	core *core
 }
@@ -7436,6 +7441,9 @@ type Options struct {
 	// has broken (Code's Broken), and note where it has: a test's,
 	// that every activation of such code under way leaves at the return.
 	CheckBroken bool
+	// Fill, if not 0, is filling between the code's pieces, for tests of jumps
+	// farther apart than their program would have them (Code's Filled).
+	Fill Filling
 	// Timing is what the compile's phases are timed in (the package's
 	// Timing), or nil.
 	Timing *Times

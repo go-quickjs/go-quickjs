@@ -1526,6 +1526,15 @@ func (a *Asm) emit2(b0, b1 byte) { a.buf = append(a.buf, b0, b1) }
 // Ud2 is a trap: code that must never run.
 func (a *Asm) Ud2() { a.emit2(0x0F, 0x0B) }
 
+// Fill emits n bytes that trap (INT3), which no code runs into.
+func (a *Asm) Fill(n int) {
+	a.Ensure(n, 0, 0)
+	for range n {
+		a.emit(0xCC)
+	}
+	a.fuseEnd = -1
+}
+
 func (a *Asm) emit3(b0, b1, b2 byte) { a.buf = append(a.buf, b0, b1, b2) }
 
 func (a *Asm) imm32(v int32) { a.buf = binary.LittleEndian.AppendUint32(a.buf, uint32(v)) }

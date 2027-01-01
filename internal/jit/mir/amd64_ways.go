@@ -19,7 +19,7 @@ type amd64Ways struct {
 
 // startWays has the assembler note the code's ways, where they are checked.
 func (c *compiler) startWays() {
-	if !c.checks() {
+	if !c.checks() && c.opts.Fill == 0 {
 		return
 	}
 	c.ways, c.wayMarks = new(wayLog), new(amd64Ways)
@@ -118,4 +118,13 @@ func (c *compiler) loadsSlots(slot, n int) {
 	if c.ways != nil {
 		c.slotLoaded(slot, n, c.a.Len())
 	}
+}
+
+// fillBlock lays the filling after block i of n.
+func (c *compiler) fillBlock(i, n int) { c.a.Fill(c.afterBlock(i, n, c.a.Len())) }
+
+// fillCold lays the filling after the exit, cold path or catch just laid.
+func (c *compiler) fillCold() {
+	n, _ := c.afterCold(len(c.stubFor)+len(c.cold)+len(c.catches), c.a.Len())
+	c.a.Fill(n)
 }

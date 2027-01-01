@@ -619,6 +619,20 @@ func (a *Asm) emit(w uint32) {
 	}
 }
 
+// Fill emits n bytes of instructions that trap (BRK), which no code runs
+// into, and ends them early, short instructions before a pool falls due, for
+// it to come into the code after them; with short 0 it emits them all, pools
+// among them.
+func (a *Asm) Fill(n, short int) {
+	a.Ensure(n, 0, 0)
+	for range n / 4 {
+		if short > 0 && len(a.buf) >= a.limit-short {
+			return
+		}
+		a.emit(0xD4200000)
+	}
+}
+
 // relimit sets limit from due and blocked.
 func (a *Asm) relimit() {
 	a.limit = a.due

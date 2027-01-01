@@ -680,6 +680,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.expectGoStates(c.countMainGoStates())
 	}
 	emit := c.emitOrder()
+	filled := c.opts.Fill != 0
 	hasLoop := false
 	for i, b := range emit {
 		c.entered = nil
@@ -754,12 +755,21 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		if i+1 < len(emit) {
 			next = emit[i+1]
 		}
+		if filled && c.opts.Fill.fills(i) {
+			next = nil // filling follows
+		}
 		c.block(b, next)
+		if filled {
+			c.fillBlock(i, len(emit))
+		}
 	}
 	// What is laid from here on is of no place until it says of which (runCold,
 	// addColdFunc): a call of Go at none has no map, which finishCalls refuses.
 	c.safePos, c.safeAtBlock = -1, false
 	c.a.MarkPadJCCEnd(hasLoop)
+	if filled {
+		c.filled = filling{cold: c.a.Len()}
+	}
 	// The exits, each a description where they have one (TableExits):
 	// room for one each reserved at once, a size hint, which the
 	// descriptions not made leave unused.
@@ -773,6 +783,9 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(s.label)
 		c.mark("exit")
 		c.exitTo(s.key.state, s.key.kind)
+		if filled {
+			c.fillCold()
+		}
 	}
 	stubs, wraps := len(c.stubFor), len(c.c2Wraps)
 	// The cold paths, in the order they were added, with room for their
@@ -783,6 +796,9 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	for i := 0; i < len(c.cold); i++ {
 		c.markCold(i)
 		c.coldPath(i)
+		if filled {
+			c.fillCold()
+		}
 	}
 	c.tagCold()
 	// The continuations of calls of Go at handlers (catchStub), the cold
@@ -791,6 +807,9 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(k.label)
 		c.mark("catch")
 		c.catchTo(k)
+		if filled {
+			c.fillCold()
+		}
 	}
 	// Cold code's guards' exits, their descriptions' room reserved as
 	// the others' was.
@@ -804,6 +823,9 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.a.Bind(s.label)
 		c.mark("exit")
 		c.exitTo(s.key.state, s.key.kind)
+		if filled {
+			c.fillCold()
+		}
 	}
 	// The C2 loops' charges (c2Rt), which the cold code and its exits ask
 	// for.
@@ -967,6 +989,10 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	if err != nil {
 		return nil, nil, err
 	}
+	var jumps *Filled
+	if filled {
+		jumps = c.filledJumps(c.a.Moved, func(l int32) int { return c.a.Offset(amd64.Label(l)) })
+	}
 	for pc, at := range entries {
 		// Where the jumps shortened before it moved it.
 		entries[pc] = c.a.Moved(at)
@@ -1005,7 +1031,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		t.Compiles++
 	}
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: c.a.Moved(text), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || c.stubSavingUsed), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, Marks: marks, Listing: listing, C2Loops: c2Loops, RegBudgets: c.regBudgets(), Filled: jumps, core: c.core}, nil, nil
 }
 
 // movImm sets dst to the word v: a load of the context's copy where v is

@@ -33,9 +33,7 @@ TestJITCallStateLiveInSets 43 own
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
 TestEdgeClockFallsByEdgesRun 39
-TestJITLongCodeCompilesARM64 39 big own
 TestGoCodeHoldsWhatItReads 38
-TestJITLongCode 37 big own
 TestBaselineDifferential 34
 TestJITAnswerUnderADeepView 33 own
 TestJITBreakingFirstCalls 32

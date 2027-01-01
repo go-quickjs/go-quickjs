@@ -268,6 +268,10 @@ type jitTestConfig struct {
 	// rope nodes (jitStrRefillRope) make none, for the tests of a
 	// routine's call that then leaves its work to Go.
 	noRopeRefill bool
+	// fill has the optimizing tier's code spread over a length of a test's
+	// choice (mir.Options' Fill). Here it moves no field that native routines
+	// read.
+	fill mir.Filling
 	// callUnlearned, if set, is asked at each host exit (jitRegLeft),
 	// before Go runs its instruction: true has Go run it learning nothing
 	// of a call there -- not its function, not that it left again -- for
@@ -587,6 +591,7 @@ func (s *jitState) jitSetEncoding() {
 	s.opts.NoC2 = t.noC2.or(s.opts.NoC2)
 	s.opts.CheckBroken = t.checkBroken
 	s.opts.NarrowPools = max(s.opts.NarrowPools, t.narrowPools)
+	s.opts.Fill = t.fill
 	s.opts.NoBudgetRegs = t.noBudgetRegs.or(s.opts.NoBudgetRegs)
 }
 

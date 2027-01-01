@@ -359,8 +359,8 @@ go run ./internal/cmd/v8bench/schedules -dir /tmp/octane base=/tmp/base change=/
 `TestJITCompileWork` (internal/vm/jit_work_test.go) holds the compiler's
 work to a record, internal/vm/testdata/jit_work.txt. Its corpus is a
 function of each of `TestJITCompileLinear`'s shapes at 400 values (2,000
-diamonds), the heavy compile tests' functions (`TestJITLongCode`'s
-shorter, of 6,000 statements, and `TestJITManySlots`' of 1,000 locals) and
+diamonds), the heavy compile tests' functions (`TestJITLongCode`'s, of
+6,000 statements, and `TestJITManySlots`' of 1,000 locals) and
 the micro-benchmarks' asm.js kernels. Each is compiled on any host from
 the same SSA for every CPU of `jitCPUVariants` -- amd64 with SSE2 alone,
 with SSE4.1, with AVX, and with AVX and the JCC erratum's padding; arm64
@@ -1142,6 +1142,16 @@ assembler take each branch to reach N bits less far than it does
 that pools of veneers come in code of any length, at any place they may:
 with 8, about every 500 instructions, with 11 about every 60. amd64's code
 has no pools and is the same.
+
+**Filling in short code.** mir's `Options.Fill` (`jitTestConfig`'s `fill`)
+lays code that nothing leads to, and that traps, after each block, exit and
+cold path, each block then ending in a jump of its own, so that a function
+of a few hundred statements has its jumps a megabyte apart, or fifteen; the
+growing filling (`mir.FillGrowing`) puts them about a byte's displacement's
+reach apart. `Code.Filled` says how far each jump of the finished code goes,
+which a test holds to the distance it asked for (`TestJITLongCode`). What a
+long function costs to compile is `TestJITCompileLinear`'s matter and
+`TestJITCompileWork`'s.
 
 **Code broken under its calls.** `QJS_JIT_STRESS=break=N` breaks compiled
 code while levels of it wait for a call: at one in about N of the places

@@ -19,7 +19,7 @@ type arm64Ways struct {
 
 // startWays has the assembler note the code's ways, where they are checked.
 func (c *a64Compiler) startWays() {
-	if !c.checks() {
+	if !c.checks() && c.opts.Fill == 0 {
 		return
 	}
 	c.ways, c.wayMarks = new(wayLog), new(arm64Ways)
@@ -118,4 +118,28 @@ func (c *a64Compiler) loadsSlots(slot, n int) {
 	if c.ways != nil {
 		c.slotLoaded(slot, n, c.a.Len())
 	}
+}
+
+// fillShort is how many instructions before a pool falls due the filling after
+// piece i ends, so that pools come at different places of the code after it.
+func fillShort(i int) int { return 1 + i%29 }
+
+// fillBlock lays the filling after block i of n.
+func (c *a64Compiler) fillBlock(i, n int) {
+	short := fillShort(i)
+	if i+1 == n {
+		short = 0
+	}
+	c.a.Fill(c.afterBlock(i, n, c.a.Len()), short)
+}
+
+// fillCold is amd64's: lays the filling after the exit, cold path or catch
+// just laid.
+func (c *a64Compiler) fillCold() {
+	n, last := c.afterCold(len(c.stubFor)+len(c.cold)+len(c.catches), c.a.Len())
+	short := fillShort(c.filled.pieces)
+	if last {
+		short = 0
+	}
+	c.a.Fill(n, short)
 }

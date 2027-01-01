@@ -21,8 +21,8 @@ import (
 // and on a runner of 4 CPUs and 16 GB, beside the root package's tests, ran
 // out of memory. Each holds a slot (heavy), or every slot (heavyOnly); the
 // other parallel tests run beside them, as many at once as -parallel lets.
-// The serial tests of gigabytes -- the JIT's long code,
-// TestJITCompileLinear, TestJITSameWorkWhileMarking -- run alone already.
+// The serial tests of gigabytes -- TestJITCompileLinear,
+// TestJITCompileWork, TestJITSameWorkWhileMarking -- run alone already.
 var heavySlots = newHeavyGate(heavyLimit())
 
 // heavyLimit is how many heavy tests run at once: QUICKJS_VM_HEAVY's

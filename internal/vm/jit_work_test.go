@@ -268,8 +268,8 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 		{"objects", linearObjectsSource, plain, false},
 		{"builders", linearBuildersSource, linearElemListsArgs, true},
 		{"subclasses", jitWorkSubclassesSource, plain, false},
-		// The heavy compile tests' functions: TestJITLongCode's shorter,
-		// some 3 MB of code, and TestJITManySlots' of 1,000 locals.
+		// The heavy compile tests' functions: TestJITLongCode's, of more
+		// statements, some 2 MB of code, and TestJITManySlots' of 1,000 locals.
 		{"long", longCodeSource, func(r *Runtime) []Value {
 			return []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}
 		}, false},
@@ -284,7 +284,7 @@ func jitWorkCorpus(t *testing.T) []jitWorkItem {
 	// below the slots past which every object is made without escape
 	// analysis' walk (abi.MaxRecords); and the subclasses' base constructor
 	// at twelve, past the layouts a site of it is compiled for.
-	sizes := map[string]int{"diamonds": 2000, "long": longCodeSizes[0], "slots": 1000, "objects": 200, "subclasses": 12}
+	sizes := map[string]int{"diamonds": 2000, "long": longCodeWorkStatements, "slots": 1000, "objects": 200, "subclasses": 12}
 	var items []jitWorkItem
 	for _, sh := range shapes {
 		n := 400

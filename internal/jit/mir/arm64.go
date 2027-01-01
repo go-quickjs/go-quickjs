@@ -493,6 +493,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.expectGoStates(c.countMainGoStates())
 	}
 	emit := c.emitOrder()
+	filled := c.opts.Fill != 0
 	for i, b := range emit {
 		c.entered = nil
 		if f.CallEntry && b == c.entryAt(0) && b.PC < 0 {
@@ -539,10 +540,19 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		if i+1 < len(emit) {
 			next = emit[i+1]
 		}
+		if filled && c.opts.Fill.fills(i) {
+			next = nil // filling follows
+		}
 		c.block(b, next)
+		if filled {
+			c.fillBlock(i, len(emit))
+		}
 	}
 	// As amd64's: at no place.
 	c.safePos, c.safeAtBlock = -1, false
+	if filled {
+		c.filled = filling{cold: c.a.Len()}
+	}
 	// As amd64's: the exits, their descriptions' room reserved at once.
 	if c.opts.TableExits {
 		c.reserveExitDescs(len(c.stubFor))
@@ -553,6 +563,9 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.c2WrapsFor(ws, s.label)
 		c.a.Bind(s.label)
 		c.exitTo(s.key.state, s.key.kind)
+		if filled {
+			c.fillCold()
+		}
 	}
 	stubs, wraps := len(c.stubFor), len(c.c2Wraps)
 	// The cold paths, their calls' of Go states' room reserved.
@@ -561,11 +574,17 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	for i := 0; i < len(c.cold); i++ {
 		c.coldPath(i)
+		if filled {
+			c.fillCold()
+		}
 	}
 	// As amd64's: the continuations of calls of Go at handlers.
 	for _, k := range c.catches {
 		c.a.Bind(k.label)
 		c.catchTo(k)
+		if filled {
+			c.fillCold()
+		}
 	}
 	// Cold code's guards' exits.
 	if c.opts.TableExits {
@@ -577,6 +596,9 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 		c.c2WrapsFor(ws, s.label)
 		c.a.Bind(s.label)
 		c.exitTo(s.key.state, s.key.kind)
+		if filled {
+			c.fillCold()
+		}
 	}
 	// As amd64's: the C2 loops' routines.
 	c.c2Routines()
@@ -719,6 +741,10 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	if w != nil {
 		w.arm64.code = bytes
 	}
+	var jumps *Filled
+	if filled {
+		jumps = c.filledJumps(func(at int) int { return at }, func(l int32) int { return c.a.Offset(arm64.Label(l)) })
+	}
 	c.finishExits()
 	c.lap(PhaseEncode)
 	if t := c.opts.Timing; t != nil {
@@ -726,7 +752,7 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	}
 	stubSnap := c.stubSavingUsed
 	return &Code{Bytes: bytes, Entries: entries, CallEntry: callAt, Resume: resumeAt, Lazy: lazyAt, NoElements: c.noElements || c.f.NoElements, Cells: c.cells, Bindings: c.f.Bindings, Broken: c.broken, Inside: c.inside, InsideCases: c.insideCases, GenEntry: genAt, TailEntry: tailAt, Text: len(bytes), Exits: keptExits(c.exits, w != nil),
-		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), core: c.core}, nil, nil
+		Calls: c.calls, Frame: c.exitLayout(), Spills: c.spills, Snapshot: c.snapshotSlots(c.savingUsed || stubSnap), FramePast: c.pastStack(), EntryHomes: c.entryHomes(), GoCalls: c.goCalls, C2Loops: c2Loops, RegBudgets: c.regBudgets(), Filled: jumps, core: c.core}, nil, nil
 }
 
 // lvr is amd64's: the base register of the level's own words (core's lvo),

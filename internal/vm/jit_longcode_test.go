@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -20,19 +21,9 @@ import (
 // exit is past all the statements -- a string there deoptimizes at the
 // top, a string in o.w at the bottom -- branches over a statement each,
 // and the loop's back edge across all of them. Element reads and writes
-// that have met an array and a typed array, each with its
-// bounds', class's and elements' checks, its write barrier and its cold
-// stubs, make some 265 to 380 bytes of
-// code a statement on the CPUs of jitCPUVariants (arm64 with FJCVTZS the
-// fewest), and 215 to 340 in a build with the verifier: some 2 MB for 6,000
-// statements and 9 to 15 MB for 40,000.
-//
-// The source is sized by its statements, the same on every machine. It
-// had been sized by the code's length, by bytes a statement that the
-// host's CPU decided: FEAT_JSCVT's FJCVTZS, which every arm64 machine the
-// project ran had, shortened arm64's statements, so that there the test
-// compiled 4.5 times the statements for the same length, and met two
-// quadratic costs of the compile, 39 GB and 54 s, that nothing failed on.
+// that have met an array and a typed array have their
+// bounds', class's and elements' checks, a write barrier and cold
+// stubs each.
 func longCodeSource(name string, n int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "function %s(a, o, rounds) {\nvar s = 0, t = 0, buf, arr = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], ints = new Int32Array(arr);\nfor (var r = 0; r < rounds; r++) {\nbuf = a < -1 ? ints : arr;\n", name)
@@ -53,81 +44,138 @@ func longCodeSource(name string, n int) string {
 	return b.String()
 }
 
-// longCodeSizes are the statements of TestJITLongCode's functions, of
-// some 2 and 15 MB of code.
-var longCodeSizes = []int{6000, 40000}
+// longCodeStatements is how many statements the functions have whose jumps the
+// tests below put far apart: what they find depends on the jumps' distance
+// alone, which the filling gives (mir.Filling), not on the function's length.
+// What grows with the length of a program -- a compile's time and memory, one
+// after deoptimizations among them -- is TestJITCompileLinear's and
+// TestJITCompileWork's.
+const longCodeStatements = 300
 
-// longCodeLeast is the least code of longCodeSource's function of n statements
-// on any CPU of jitCPUVariants: longer than a conditional branch's reach on
-// arm64, a megabyte, and the larger longer than eight of them. Where a statement
-// comes to make less code, the function takes more of them.
-func longCodeLeast(n int) int {
-	if n < longCodeSizes[1] {
-		return 1 << 20
-	}
-	return 8 << 20
+// longCodeWorkStatements is TestJITCompileWork's long function's statements.
+const longCodeWorkStatements = 6000
+
+// longCodeFilling is a filling the long functions are compiled with, and the
+// least distance that the loop's back edge, the break at its top and that
+// place's guard's way to its exit are then to cross, as the finished code has
+// them.
+type longCodeFilling struct {
+	name  string
+	fill  mir.Filling
+	least int
 }
 
-// longCodeUnchecked has compiles not check their register allocation
-// until the test ends, for a function of 15 MB of code: the check
-// computes liveness again by block sets over every value
-// (mir.CheckAllocations), quadratic in the function's length -- 2.6 GB
-// allocated and a heap of gigabytes for one compile, where the compile
-// itself is linear, a gigabyte of garbage for 15 MB of code. The 2 MB
-// functions are checked.
-func longCodeUnchecked(t *testing.T, n int) {
-	if n < longCodeSizes[1] {
-		return
+// longCodeFillings are the distances: past a conditional branch's reach on
+// arm64, a megabyte; and past eight of them, where arm64's veneers are
+// reached through veneers. With either, every block ends in a jump of its
+// own over the filling after it, one to the next block where there was none:
+// that jump is one of the cases too, a B across the filling on arm64, and with
+// the growing filling a jump at a byte's displacement's reach, and just past
+// it, on amd64. Blocks that run on into the next are every other test's
+// matter; the growing filling has them beside filled ones.
+func longCodeFillings() []longCodeFilling {
+	return []longCodeFilling{
+		{"1MB", 5 << 18, 1 << 20},
+		{"15MB", 15 << 20, 14 << 20},
+		{"growing", mir.FillGrowing, 0},
 	}
-	jitTestSwitch(t, func(jc *jitTestConfig) { jc.checkAllocations = switchOff })
 }
 
-// longCodeObject is {v, w}, made in r.
+// longCodeSpansOf is how far the jumps of code go.
+func longCodeSpansOf(code *mir.Code) longCodeSpans {
+	var s longCodeSpans
+	if code == nil || code.Filled == nil {
+		return s
+	}
+	cold := code.Filled.Cold
+	for _, j := range code.Filled.Jumps {
+		d := j.To - j.From
+		switch {
+		case d < 0 && j.From < cold:
+			s.back = max(s.back, -d)
+		case d < 0 && j.To < cold:
+			s.again = max(s.again, -d)
+		case j.From < cold && j.To < cold:
+			s.ahead = max(s.ahead, d)
+		case j.From < cold:
+			s.exit = max(s.exit, d)
+		}
+		// A jump of two bytes reaches 127 past its end.
+		switch k := d - 2 - 127; {
+		case k > 0 && k <= 16:
+			s.past++
+		case k == 0:
+			s.reach++
+		case k < 0 && k > -32:
+			s.under++
+		}
+	}
+	return s
+}
+
+// longCodeSpans is how far the jumps of a compile's finished code go: the
+// farthest back among the blocks, which is the loop's back edge, and the
+// farthest ahead, the break's; the farthest from a block to an exit or a cold
+// path; and the farthest from one of those back to a block. Then how many go
+// as far as a byte's displacement takes a jump on amd64, how many up to
+// sixteen bytes farther, and how many less than that by up to 31.
+type longCodeSpans struct{ back, ahead, exit, again, reach, past, under int }
+
+func (s longCodeSpans) String() string {
+	return fmt.Sprintf("the back edge goes %d, the break %d, a guard's exit %d, a cold path's way back %d; %d jumps at a byte's reach, %d under it, %d past it", s.back, s.ahead, s.exit, s.again, s.reach, s.under, s.past)
+}
+
+// check fails where the filling did not put the jumps as far apart as f says.
+// enc is what the code was made for: on a CPU whose jumps are padded (PadJCC)
+// one is shortened only with sixteen bytes to spare, so that none need be at
+// the reach itself.
+func (s longCodeSpans) check(t *testing.T, f longCodeFilling, arch string, enc abi.Encoding) {
+	t.Helper()
+	if min(s.back, s.ahead, s.exit, s.again) < f.least {
+		t.Errorf("%s, %s: %v; want %d at least", f.name, arch, s, f.least)
+	}
+	if f.fill == mir.FillGrowing && arch == "amd64" && (s.past == 0 || s.under == 0 || s.reach == 0 && !enc.PadJCC) {
+		t.Errorf("%s, %s: %v; want some of each", f.name, arch, s)
+	}
+}
+
+// longCodeObject is an object of v and w, given them in that order each time:
+// its layout is then the one that the function's calls have taught it.
 func longCodeObject(r *Runtime, v, w Value) Value {
 	o := Obj(r.NewObject())
-	for k, x := range map[string]Value{"v": v, "w": w} {
-		if err := r.SetProp(o, r.Intern(k), x); err != nil {
+	for i, k := range []string{"v", "w"} {
+		if err := r.SetProp(o, r.Intern(k), []Value{v, w}[i]); err != nil {
 			panic(err)
 		}
 	}
 	return o
 }
 
-// Functions of some 2 and 15 MB of code compile, are placed and run
-// natively from their register code, with the collector idle and
+// A function whose jumps lie across a megabyte of code and across fifteen
+// (longCodeFillings), run natively with the collector resting and with it
 // marking: through the loop's back edge, the test that leaves it for the
 // function's end, a deoptimization at the top and one at the bottom of
 // the body, each branching across all of it -- on arm64 through the
 // assembler's veneers and branches made of others. Each answer is an
-// ordinary call's.
-//
-// Under checkptr (CI's native boundary) the 2 MB function alone: the
-// 15 MB one has the same statements, exits and frame, which Go reads
-// the same way after its code as after the shorter one's, so checkptr
-// checks nothing more there. What its length adds -- the compile, the
-// placement, arm64's branches across it -- the ordinary builds check,
-// and under checkptr its two compiles took a fifth of the lane. With
-// the quickjs_verify tag too, whose cross-checks of the compiler's
-// analyses meet in the 15 MB function the blocks and values of the 2 MB
-// one, more of them: there its two runs took 27 of the test's 33 s
-// on a Windows runner, and took the process to some 9 GB.
+// ordinary call's. How far the jumps go is measured in the code of each
+// compile, so that a filling that does nothing fails here.
 func TestJITLongCode(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
 	}
-	sizes := longCodeSizes
-	if !allocsOrdinary() || verifyShapes {
-		sizes = sizes[:1]
-	}
-	for _, size := range sizes {
-		name := fmt.Sprintf("long%d", size)
-		src := longCodeSource(name, size)
+	for _, fill := range longCodeFillings() {
+		const name = "long"
+		src := longCodeSource(name, longCodeStatements)
 		for _, marking := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d/marking=%v", size, marking), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/marking=%v", fill.name, marking), func(t *testing.T) {
 				if marking {
 					jitMarkingForTest(t)
 				}
-				longCodeUnchecked(t, size)
+				var spans longCodeSpans
+				jitTestSwitch(t, func(jc *jitTestConfig) {
+					jc.fill = fill.fill
+					jc.codeHook = func(_ JITFunction, _ []byte, code *mir.Code) { spans = longCodeSpansOf(code) }
+				})
 				rts := regNativeRuntimes(t, src)
 				for _, r := range rts {
 					r.jitMemoryLimit = 1 << 36
@@ -179,11 +227,8 @@ func TestJITLongCode(t *testing.T) {
 				if e == nil || e.code == nil {
 					t.Fatalf("%s: no code", name)
 				}
-				if got := e.code.Size(); got < longCodeLeast(size) {
-					t.Errorf("%s: %d bytes of code, want %d at least", name, got, longCodeLeast(size))
-				} else {
-					t.Logf("%s: %d bytes of code", name, got)
-				}
+				spans.check(t, fill, runtime.GOARCH, rts[0].jit.enc)
+				t.Logf("%s: %d bytes of code; %v", name, e.code.Size(), spans)
 				// Counted against the budget, all of it.
 				if s := rts[0].jit; e.bytes < e.code.Size() || s.regHeld < e.bytes {
 					t.Errorf("%s: %d bytes of code, the entry counts %d, the cache %d", name, e.code.Size(), e.bytes, s.regHeld)
@@ -198,36 +243,32 @@ func TestJITLongCode(t *testing.T) {
 				if rts[0].RegNativeStats().Guards == guards {
 					t.Errorf("%s: no deoptimization", name)
 				}
+				// The code made after the deoptimizations too.
+				spans.check(t, fill, runtime.GOARCH, rts[0].jit.enc)
 			})
 		}
 	}
 }
 
-// The same functions' code from arm64's backend on any host, assembled
+// The same function's code from arm64's backend on any host, assembled
 // with the veneers and branches across it that keep each in reach, and
-// from amd64's: one source each, compiled for each CPU of jitCPUVariants,
-// whatever the host is, each at least as long as longCodeLeast. What
-// such a compile does is held to a record by TestJITCompileWork, whose
-// corpus has the shorter of them.
+// from amd64's: compiled for each CPU of jitCPUVariants, whatever the host
+// is, each with its jumps as far apart as the filling says.
 func TestJITLongCodeCompilesARM64(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
 	}
-	for _, size := range longCodeSizes {
-		name := fmt.Sprintf("long%d", size)
-		if size >= longCodeSizes[1] {
-			jitTestSwitch(t, func(jc *jitTestConfig) { jc.checkAllocations = switchOff })
-		}
-		rts := regNativeRuntimes(t, longCodeSource(name, size))
-		r := rts[0]
-		r.jitMemoryLimit = 1 << 36
-		fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
-		r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}, false)
-		cl := r.objFn(fn.Object()).closure
-		e := r.jit.regCache[r.jitRegKeyOf(cl)]
-		if e == nil || e.p == nil {
-			t.Fatalf("%s: not lowered", name)
-		}
+	const name = "long"
+	r := regNativeRuntimes(t, longCodeSource(name, longCodeStatements))[0]
+	r.jitMemoryLimit = 1 << 36
+	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+	r.RegNativeCall(fn, []Value{Float(1), longCodeObject(r, Float(5), Float(1)), Float(2)}, false)
+	cl := r.objFn(fn.Object()).closure
+	e := r.jit.regCache[r.jitRegKeyOf(cl)]
+	if e == nil || e.p == nil {
+		t.Fatalf("%s: not lowered", name)
+	}
+	for _, fill := range longCodeFillings() {
 		for _, v := range jitCPUVariants {
 			f, err := ssa.BuildWith(e.p, r.jitRegFeedbackFor(cl, e.p))
 			if err != nil {
@@ -235,21 +276,15 @@ func TestJITLongCodeCompilesARM64(t *testing.T) {
 			}
 			jitRegShape(f, e.p, cl, cl.reg)
 			ssa.Optimize(f)
-			var before, after runtime.MemStats
-			// Go's alone: a compile makes nothing of the engine's.
-			runtime.ReadMemStats(&before)
-			start := time.Now()
-			mc, err := v.compile(f, jitEncoding, r.jit.opts)
+			opts := r.jit.opts
+			opts.Fill = fill.fill
+			mc, err := v.compile(f, jitEncoding, opts)
 			if err != nil {
-				t.Fatalf("%s: %v", v.name, err)
+				t.Fatalf("%s, %s: %v", fill.name, v.name, err)
 			}
-			took := time.Since(start)
-			runtime.ReadMemStats(&after)
-			t.Logf("%s, %s: %d bytes (%d a statement), %d footprint, in %v, %d MB allocated", name, v.name, len(mc.Bytes), len(mc.Bytes)/size, jit.CodeFootprint(mc), took.Round(time.Millisecond),
-				(after.TotalAlloc-before.TotalAlloc)>>20)
-			if len(mc.Bytes) < longCodeLeast(size) {
-				t.Errorf("%s, %s: %d bytes of code, want %d at least", name, v.name, len(mc.Bytes), longCodeLeast(size))
-			}
+			spans := longCodeSpansOf(mc)
+			spans.check(t, fill, v.arch, v.encoding(jitEncoding))
+			t.Logf("%s, %s: %d bytes, %d footprint; %v", fill.name, v.name, len(mc.Bytes), jit.CodeFootprint(mc), spans)
 		}
 	}
 }
@@ -262,9 +297,9 @@ func TestJITLongCodeBudget(t *testing.T) {
 	if !jitSSABackend || testing.Short() {
 		t.Skip("no SSA backend on this architecture, or short")
 	}
-	const size = 10000 // 2 MB of code at the least, on any CPU
-	name := fmt.Sprintf("long%d", size)
-	rts := regNativeRuntimes(t, longCodeSource(name, size))
+	const name = "long"
+	jitTestSwitch(t, func(jc *jitTestConfig) { jc.fill = 2 << 20 })
+	rts := regNativeRuntimes(t, longCodeSource(name, longCodeStatements))
 	r := rts[0]
 	r.jitMemoryLimit = 1 << 36
 	fn, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
@@ -283,7 +318,7 @@ func TestJITLongCodeBudget(t *testing.T) {
 	}
 	looped := jitRegShape(f, p, cl, cl.reg)
 	ssa.Optimize(f)
-	mc, err := mir.Compile(f, jitEncoding)
+	mc, err := mir.CompileWith(new(mir.Workspace), f, jitEncoding, r.jit.opts)
 	if err != nil {
 		t.Fatal(err)
 	}

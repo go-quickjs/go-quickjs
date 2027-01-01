@@ -653,13 +653,13 @@ jobs:
       # ended. The checkptr lane leaves out the vm tests whose cost is not
       # native code's pointers -- the native handlers' generation, for the
       # files and for the binary, the compile's growth with a function's size,
-      # arm64's encoding of long code, the JIT's budget over many runtimes and
-      # realms -- which the native execution lane runs. It runs, by name,
-      # TestMemoryMeterRecordApart too, whose fault (an address past an
-      # object's allocation) only checkptr sees. Every package is built with
-      # the checks but math, whose only casts are a float's to its bits and
-      # back: math.Mod makes several a step, each then an allocation and a
-      # check, which was three quarters of TestJITC2CountsExactly. Nor does it
+      # the JIT's budget over many runtimes and realms -- which the native
+      # execution lane runs. It runs, by name, TestMemoryMeterRecordApart too,
+      # whose fault (an address past an object's allocation) only checkptr sees.
+      # Every package is built with the checks but math, whose only casts are a
+      # float's to its bits and back: math.Mod makes several a step, each then
+      # an allocation and a check, which was three quarters of
+      # TestJITC2CountsExactly. Nor does it
       # run regexp's TestValidateAgreesWithParse, which its pattern would
       # pick: a parser's answers, 45 seconds of the package's 57, and in the
       # Test jobs. The cross-checks leave out the budget's two too: their
@@ -739,7 +739,7 @@ jobs:
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
             [ "$shard" != 1/2 ] || go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse || bad=1
             { layout "" ,quickjs_jit &&
-              vm 3100 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestRegNativeLinked|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
+              vm 3100 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestRegNativeLinked|TestJITCompileLinear|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
             return $bad
           }
           failed=0 pid=
