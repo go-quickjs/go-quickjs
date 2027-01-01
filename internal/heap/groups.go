@@ -53,6 +53,19 @@ type rootGroups struct {
 	armed    uint64 // how many had been as a cycle was last seen to have run (CycleSeen),
 	sawAt    uint64 // and how many had been as sawN cycles were counted
 	sawN     uint64
+	before   groupSample // what had been as the host was last given a value before the last cycle ended, or earlier,
+	fresh    bool        // since which the slots have not been looked through (looked),
+	now      groupSample // and as it was last given one since
+	weaks    uint64      // how many weak pointers were made for the values,
+	share    uint64      // what those took of each value's bytes, of some thousands (noteWeaks),
+	shareAt  uint64      // how many values had been made by then,
+	weaksAt  uint64      // and weak pointers
+}
+
+// groupSample is what had been as now of Go's cycles had ended and none marked: a cycle that
+// has ended since had its whole mark after that.
+type groupSample struct {
+	cycles, given, allocated uint64
 }
 
 // join has cell, made now for the slot idx, join a group.
@@ -76,7 +89,7 @@ func (h *Heap) join(idx uint32, cell *RootCell) {
 		first = cell
 		cell.next = cell
 		t.at(idx).first = true
-		g.list = append(g.list, groupEntry{group: weak.Make(cell), first: uint32(t.made - 1), slots: make([]uint32, g.size)})
+		g.list = append(g.list, groupEntry{group: h.weakCell(cell), first: uint32(t.made - 1), slots: make([]uint32, g.size)})
 		g.size = min(2*g.size, groupMost)
 		g.filling, g.from, g.inMark = true, made, marks
 		if marks {
@@ -90,6 +103,22 @@ func (h *Heap) join(idx uint32, cell *RootCell) {
 	e.n++
 	if int(e.n) == len(e.slots) {
 		g.filling = false
+	}
+}
+
+// weakCell is a weak pointer to cell.
+func (h *Heap) weakCell(cell *RootCell) weak.Pointer[RootCell] {
+	h.hostRoots.groups.weaks++
+	return weak.Make(cell)
+}
+
+// noteWeaks settles the share of the weak pointers' bytes that a value has, now that made
+// have been made. It is one of its own and a part of its group's at the most: those of the
+// values given before the last look may be made after it, and few be given since.
+func (g *rootGroups) noteWeaks(made uint64) {
+	if n := made - g.shareAt; n >= 4096 {
+		g.share = min(weakBytes*(g.weaks-g.weaksAt)/n, weakBytes+weakBytes/groupFirst)
+		g.shareAt, g.weaksAt = made, g.weaks
 	}
 }
 
@@ -132,6 +161,11 @@ func (t *hostRootTable) slotOf(e *groupEntry, i uint32) *hostRootSlot {
 func (h *Heap) lookAtGroups() (freed int) {
 	t := &h.hostRoots
 	g := &t.groups
+	marks := h.GoMarks != nil && h.GoMarks()
+	if n := gopace.Cycles(); !marks && n > g.now.cycles {
+		g.before, g.fresh = g.now, true
+		g.now = groupSample{n, t.made, h.madeAll()}
+	}
 	to, left := 0, 0
 	last := len(g.list) - 1
 	for i := range g.list {
@@ -207,7 +241,7 @@ func (h *Heap) breakUp(e *groupEntry) {
 	t.broke = true
 	for cell := first.next; cell != nil; { // the last one given first, and the first at the end
 		if s := t.at(cell.slot); s != nil && s.inUse && s.grouped && s.gen == cell.gen {
-			t.singles.add(singleCell{cell: weak.Make(cell), idx: cell.slot, gen: s.gen})
+			t.singles.add(singleCell{cell: h.weakCell(cell), idx: cell.slot, gen: s.gen})
 			s.grouped, s.no = false, no
 			t.groups.single++
 		}
@@ -241,4 +275,22 @@ func (g *rootGroups) noteMarked(made, passed uint64) {
 		}
 		g.sawAt, g.sawN = made, passed
 	}
+}
+
+// sample notes what there is as the host is given a value, for the next cycle of Go's to
+// have its whole mark after (groupSample).
+func (h *Heap) sample() {
+	if g := &h.hostRoots.groups; (h.GoMarks == nil || !h.GoMarks()) && gopace.Cycles() == g.now.cycles {
+		g.now.given, g.now.allocated = h.hostRoots.made, h.madeAll()
+	}
+}
+
+// told is how many values had been given before the last whole mark: of those a weak pointer
+// says whether they are kept. While Go marks it may have them for alive that the last mark
+// found dead, or that were given since.
+func (g *rootGroups) told(marks bool) uint64 {
+	if marks {
+		return g.marked
+	}
+	return max(g.marked, g.before.given)
 }

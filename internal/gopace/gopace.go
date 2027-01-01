@@ -472,8 +472,9 @@ func GoalsAsked() uint64 { return goalsAsked.Load() }
 // Goal is how much the heaps may grow by with what may be a host's dropped values before a
 // cycle of Go's is due for them: GOGC percent of what is known to be alive, own on one's
 // own heap and on Go's what its last cycle found, but for what may be dropped of that, and
-// what has died since (Dropped). It is math.MaxUint64 with GOGC=off.
-func Goal(own uint64) uint64 {
+// what has died since (Dropped), and for dropped bytes of its caller's own there. It is
+// math.MaxUint64 with GOGC=off.
+func Goal(own, dropped uint64) uint64 {
 	goalsAsked.Add(1)
 	r := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/heap/live:bytes"}}
 	metrics.Read(r)
@@ -482,7 +483,7 @@ func Goal(own uint64) uint64 {
 		return percent
 	}
 	pace.mu.Lock()
-	dead := addSat64(mayBeDropped.Load(), addSat64(pace.dropped, pace.told))
+	dead := addSat64(mayBeDropped.Load()+dropped, addSat64(pace.dropped, pace.told))
 	pace.mu.Unlock()
 	return max(mulPercent64(addSat64(own, live-min(live, dead)), percent), mulPercent64(goMinHeap, percent))
 }
@@ -934,6 +935,14 @@ func start(gc, done func()) <-chan struct{} {
 		}
 	}()
 	return began
+}
+
+// Cycles is how many cycles Go's collector has ended, its own and those asked for. One is
+// counted as its mark ends.
+func Cycles() uint64 {
+	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(r)
+	return r[0].Value.Uint64()
 }
 
 // own tells the cycles that were asked for here from those the host has Go run

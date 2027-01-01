@@ -638,8 +638,11 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 	of := func(n uint64) uint64 { return mulPercent64(n, percent[0].Value.Uint64()) }
 	alive := make([]byte, 64*mb)
 	runtime.GC()
-	if n := Goal(0); n < of(64*mb) {
+	if n := Goal(0, 0); n < of(64*mb) {
 		t.Errorf("the goal is %d with 64 MB alive on Go's heap, want %d at least", n, of(64*mb))
+	}
+	if n, all := Goal(0, 32*mb), Goal(0, 0); n > all-of(31*mb) {
+		t.Errorf("the goal is %d where its caller may have dropped 32 MB there, and %d where nothing", n, all)
 	}
 	a, b := NewHeap(), NewHeap()
 	was := a.MayBeDropped(0)
@@ -650,10 +653,10 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 	if n := a.MayBeDropped(1<<50) - was; n != 1<<50+5<<20 {
 		t.Errorf("%d may have been dropped once a has more, want %d", n, uint64(1<<50+5<<20))
 	}
-	if n := Goal(0); n != of(goMinHeap) {
+	if n := Goal(0, 0); n != of(goMinHeap) {
 		t.Errorf("the goal is %d where all on Go's heap may have been dropped, want %d", n, of(goMinHeap))
 	}
-	if n := Goal(100 << 20); n != of(100<<20) {
+	if n := Goal(100<<20, 0); n != of(100<<20) {
 		t.Errorf("the goal is %d with 100 MB known to be alive, want %d", n, of(100<<20))
 	}
 	a.Close()
@@ -662,14 +665,14 @@ func TestGoalOfWhatMayBeDropped(t *testing.T) {
 		t.Errorf("%d may have been dropped of heaps that have nothing, want %d", n, was)
 	}
 	b.Close()
-	all := Goal(0)
+	all := Goal(0, 0)
 	Dropped(16 * mb) // of 64 alive, for which no cycle is due
-	if n := Goal(0); n > all-of(15*mb) {
+	if n := Goal(0, 0); n > all-of(15*mb) {
 		t.Errorf("the goal is %d, and was %d before 16 MB of Go's heap died", n, all)
 	}
 	runtime.GC()
 	Dropped(0) // forgets that, a cycle having ended since
-	if n := Goal(0); n < of(64*mb) {
+	if n := Goal(0, 0); n < of(64*mb) {
 		t.Errorf("the goal is %d after a cycle that found 64 MB alive, want %d at least", n, of(64*mb))
 	}
 	runtime.KeepAlive(alive)

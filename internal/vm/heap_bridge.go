@@ -764,7 +764,11 @@ func (r *Runtime) NewHostRoot(v Value) *heap.RootCell {
 // the host's calls ends, or its script comes to a turn (PollGoGC). Nothing is collected
 // until the next safepoint, which for a call that is not within a script is its end.
 func (r *Runtime) newHostRoot(v heap.Value) *heap.RootCell {
-	r.heap.Giving(!r.heap.Joins() && r.toldByGo())
+	joins := r.heap.Joins()
+	if !joins {
+		r.heap.AskOften()
+	}
+	r.heap.Giving(!joins && r.toldByGo())
 	return r.heap.NewHostRoot(v)
 }
 

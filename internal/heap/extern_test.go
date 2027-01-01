@@ -204,7 +204,7 @@ func TestAllocWithExtern(t *testing.T) {
 		x, y := heaps[0], heaps[1]
 		if len(x.youngExterns) != len(y.youngExterns) || x.youngExterns[len(data)/2].pages != y.youngExterns[len(data)/2].pages ||
 			x.externs.goBytes != y.externs.goBytes || x.externAllocated != y.externAllocated ||
-			x.allocSinceMinor != y.allocSinceMinor || x.allocSinceGoGC != y.allocSinceGoGC || x.gcDue != y.gcDue {
+			x.allocSinceMinor != y.allocSinceMinor || x.gcDue != y.gcDue {
 			t.Fatalf("round %d: the heaps have counted differently", round)
 		}
 		for i, h := range heaps {

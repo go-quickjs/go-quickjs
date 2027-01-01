@@ -64,6 +64,7 @@ type MemoryStats struct {
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
 	GivenBack             uint64 // how often memory was given back after one (CollectAll, CollectIdle, Polled)
 	HostRootGoGCs         uint64
+	HostRootsGiven        uint64 // how many values the host was given, all told
 	CatchUps              uint64 // how often the host waited for a cycle of Go's (waitForGo)
 	WaitedMost            uint64 // the longest of those waits, in nanoseconds
 	MinorSurvivorBytes    uint64
@@ -143,7 +144,6 @@ type Heap struct {
 	hostRootGoGCs   atomic.Uint64
 	bgGoGCDone      atomic.Bool
 	waits           atomic.Bool // something may wait for a safepoint (Waits)
-	allocSinceGoGC  uint64
 	goPace          *gopace.Heap
 	nearLimit       bool    // the process's memory is near the limit the host set for Go's
 	externAllocated uint64  // payloads' and records' bytes, ever (externGrew)
@@ -548,7 +548,6 @@ func (h *Heap) reconcileConsumed() {
 		h.totalAllocated += delta
 		h.smallAllocSinceGC += delta
 		h.allocSinceMinor += delta
-		h.allocSinceGoGC += delta
 		if h.profiles != nil {
 			h.profileConsumed(delta)
 		}
@@ -812,7 +811,6 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 		h.totalAllocated += size
 		h.smallAllocSinceGC += size
 		h.allocSinceMinor += size
-		h.allocSinceGoGC += size
 		ref := h.cage.refOf(ptr)
 		h.initHeader(ref, kind, ColorYoung|FlagLogged)
 		if h.profiles != nil {
@@ -851,7 +849,6 @@ func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
 	h.totalAllocated += size
 	h.smallAllocSinceGC += size
 	h.allocSinceMinor += size
-	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
 	if h.profiles != nil {
@@ -883,7 +880,6 @@ func (h *Heap) allocFromOverflow(size uint64, kind Kind) (Ref, bool, error) {
 	h.totalAllocated += size
 	h.smallAllocSinceGC += size
 	h.allocSinceMinor += size
-	h.allocSinceGoGC += size
 	ref := h.cage.refOf(ptr)
 	h.initHeader(ref, kind, ColorYoung|FlagLogged)
 	if h.profiles != nil {
@@ -1056,7 +1052,6 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	h.largeObjectBytes += size
 	h.losTaken += uint64(len(mem))
 	h.allocSinceMinor += size
-	h.allocSinceGoGC += size
 	if h.profiles != nil {
 		h.profileAlloc(ref, size)
 	}
@@ -1754,7 +1749,6 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 	h.youngExterns = h.youngExterns[:young+1]
 	h.youngExterns[young] = youngExtern{ref, pages}
 	h.externAllocated += charge
-	h.allocSinceGoGC += charge
 	h.allocSinceMinor += 2 * charge // payloadGrew
 	if h.gcDue || h.allocSinceMinor >= h.payloadsAt {
 		h.payloadMade(ref, charge)
@@ -2669,7 +2663,6 @@ func (h *Heap) Left() { h.goPace.Left() }
 // 200 bytes of Go's heap to 48 here, had taken four fifths of its memory there.
 func (h *Heap) externGrew(n uint64) {
 	h.allocSinceMinor += 2 * n
-	h.allocSinceGoGC += n
 	h.externAllocated += n
 	if h.gcDue || h.allocSinceMinor >= h.minorTrigger {
 		h.externGrewDue()
@@ -2681,7 +2674,6 @@ func (h *Heap) externGrew(n uint64) {
 // which no object has to itself.
 func (h *Heap) payloadGrew(owner Ref, n uint64) {
 	h.allocSinceMinor += 2 * n
-	h.allocSinceGoGC += n
 	h.externAllocated += n
 	if h.gcDue || h.allocSinceMinor >= h.payloadsAt {
 		h.payloadMade(owner, n)
@@ -2751,7 +2743,7 @@ func (h *Heap) MemoryStats() MemoryStats {
 	s.RecordSideBytes = h.recordSide
 	s.CollectorListBytes = h.listBytes()
 	s.CollectorMetaBytes = s.CollectorListBytes + uint64(h.externs.size())
-	s.HostRootGoGCs = h.hostRootGoGCs.Load()
+	s.HostRootGoGCs, s.HostRootsGiven = h.hostRootGoGCs.Load(), h.hostRoots.given
 	return s
 }
 

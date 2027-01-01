@@ -20,7 +20,7 @@ func TestCatchUp(t *testing.T) {
 	if goMemory {
 		t.Skip("the heap lies on Go's, whose collector is paced by it")
 	}
-	if gopace.Goal(0) > 1<<40 {
+	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
 	// gate, while it is held, keeps h's own cycles from beginning.
@@ -171,7 +171,7 @@ func newDroppingHost(t *testing.T, steps StepMode) *droppingHost {
 	if goMemory {
 		t.Skip("the heap lies on Go's, whose collector is paced by it")
 	}
-	if gopace.Goal(0) > 1<<40 {
+	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
 	d := &droppingHost{t: t, text: strings.Repeat("x", droppedSize)}
@@ -544,7 +544,7 @@ func TestCatchUpAsACallEnds(t *testing.T) {
 	if goMemory {
 		t.Skip("the heap lies on Go's, whose collector is paced by it")
 	}
-	if gopace.Goal(0) > 1<<40 {
+	if gopace.Goal(0, 0) > 1<<40 {
 		t.Skip("Go's collector is off")
 	}
 	var gate sync.Mutex

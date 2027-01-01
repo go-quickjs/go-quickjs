@@ -1,0 +1,228 @@
+package heap
+
+import (
+	"math"
+	"runtime"
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
+)
+
+// asking is a groupedHost whose cycles are counted as they are asked for, and made by the
+// test alone.
+type asking struct {
+	*groupedHost
+	v Value // what it is given again and again: nothing is allocated here for that
+}
+
+func newAsking(t *testing.T) *asking {
+	t.Helper()
+	if goMemory {
+		t.Skip("the heap lies on Go's, whose collector is paced by it")
+	}
+	if gopace.Goal(0, 0) > 1<<40 {
+		t.Skip("Go's collector is off")
+	}
+	g := newGroupedHost(t)
+	v := g.give(1)
+	runtime.GC()
+	return &asking{g, g.h.hostRoots.at(v[0].slot).val}
+}
+
+// read gives the host the value, as the runtime does (Runtime.newHostRoot).
+func (a *asking) read() *RootCell {
+	if !a.h.Joins() {
+		a.h.AskOften()
+	}
+	return a.h.NewHostRoot(a.v)
+}
+
+// asked is how many cycles were asked for, once none is under way.
+func (a *asking) asked() uint64 {
+	for gopace.Collecting() {
+		runtime.Gosched()
+	}
+	return a.h.hostRootGoGCs.Load()
+}
+
+// until gives the host values until the next cycle is asked for, most at the most, and
+// returns how many that were.
+func (a *asking) until(most int, keep func(*RootCell)) int {
+	was := a.asked()
+	for n := range most {
+		if cell := a.read(); keep != nil {
+			keep(cell)
+		}
+		if n%64 == 0 && a.asked() != was {
+			return n
+		}
+	}
+	return most
+}
+
+// slack is by how many bytes a cycle may be asked for late: the distance is reckoned again
+// at each askAgain, as a value begins a group or askEvery is spent.
+const slack = askAgain + 2*askEvery + 128*256
+
+// TestValuesAskForACycle: a cycle of Go's is asked for as what the values given since the
+// last cost comes to the distance, though nothing is allocated for them in the heap.
+func TestValuesAskForACycle(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and counts cycles asked for.
+	a := newAsking(t)
+	a.cycle()
+	for round := range 3 {
+		dist := a.h.valuesDistance()
+		if dist < askLeast || dist > 2*askLeast {
+			t.Fatalf("round %d: the distance is %d with next to nothing alive, want %d or little more", round, dist, askLeast)
+		}
+		n := uint64(a.until(1<<20, nil)) * a.h.hostRoots.weight()
+		if n+slack < dist || n > dist+slack {
+			t.Errorf("round %d: a cycle was asked for after %d bytes of values, want %d", round, n, dist)
+		}
+	}
+}
+
+// TestValuesOfAMarkCountForTheNext: what was given before a cycle began to mark is done
+// with by it, and what came after counts for the next.
+func TestValuesOfAMarkCountForTheNext(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and counts cycles asked for.
+	const n = 20_000
+	a := newAsking(t)
+	for range 20 {
+		a.cycle()
+		for range n {
+			a.read()
+		}
+		before, cycles := a.h.hostRoots.made, gopace.Cycles()
+		runtime.GC()
+		for range n {
+			a.read()
+		}
+		if gopace.Cycles() != cycles+1 {
+			continue // Go had one of its own
+		}
+		a.h.SweepDroppedSinceCycle()
+		if from := a.h.hostRoots.asks.made; from > before || before-from > askEvery/cellBytes+groupMost {
+			t.Errorf("values count for the next cycle from number %d on, want %d or a few before", from, before)
+		}
+		return
+	}
+	t.Error("Go's collector had a cycle of its own in each of 20 tries")
+}
+
+// TestValuesWeighTheirWeakPointers: a value counts for the weak pointers that the host's
+// values had of late: where none is kept for a small part of one, where each is for one and
+// its part of the group's, and for no more where one was made for many given before.
+func TestValuesWeighTheirWeakPointers(t *testing.T) {
+	// Serial: forces collections (runtime.GC).
+	const n = 20_000
+	a := newAsking(t)
+	kept := cellList(5 * n)
+	weighs := func(what string, least, most uint64) {
+		t.Helper()
+		a.cycle()
+		if w := a.h.hostRoots.weight() - cellBytes; w < least || w > most {
+			t.Errorf("%s: a value counts for %d bytes of weak pointers, want %d to %d", what, w, least, most)
+		}
+	}
+	a.cycle()
+	for range n {
+		a.read()
+	}
+	weighs("none kept", weakBytes/groupMost, weakBytes/groupMost+1)
+	for range 4 {
+		for range n {
+			kept = append(kept, a.read())
+		}
+		a.cycle()
+	}
+	weighs("each kept", weakBytes-weakBytes/16, weakBytes+weakBytes/groupFirst)
+	for range 4 * n {
+		kept = append(kept, a.read())
+	}
+	a.cycle() // breaks up the groups after it has looked
+	for range n / 4 {
+		a.read()
+	}
+	weighs("many kept and few given since", weakBytes, weakBytes+weakBytes/groupFirst)
+	runtime.KeepAlive(kept)
+}
+
+// TestKeptValuesPutOffTheNext: values that are known to be kept put off the next cycle to
+// twice what they cost, and those not known to be do not, which Go's own goal has for
+// alive.
+func TestKeptValuesPutOffTheNext(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and counts cycles asked for.
+	const n = 500_000
+	a := newAsking(t)
+	kept := cellList(n)
+	for range n {
+		kept = append(kept, a.h.NewHostRoot(a.v))
+	}
+	a.h.CycleSeen()
+	runtime.GC()
+	if live, dist := gopace.Live(), a.h.valuesDistance(); live < n*48 || dist > askLeast+1<<20 {
+		t.Errorf("the distance is %d with %d values of which nothing is known, and %d bytes alive on Go's heap; want %d", dist, n, live, askLeast)
+	}
+	a.h.CycleSeen()
+	a.h.SweepDroppedSinceCycle()
+	runtime.GC()
+	a.h.breakSome(math.MaxInt) // after that has marked
+	a.h.CycleSeen()
+	a.h.SweepDroppedSinceCycle()
+	if single := a.h.hostRoots.groups.single; single < n {
+		t.Fatalf("%d values have a weak pointer of their own, want %d", single, n)
+	}
+	if sure := a.h.hostRoots.sure; sure != 0 {
+		t.Errorf("%d values are known to be kept before a cycle has told of each", sure)
+	}
+	a.cycle()
+	want := 2 * uint64(n) * (cellBytes + weakBytes)
+	if sure, dist := a.h.hostRoots.sure, a.h.valuesDistance(); sure != n || dist < want {
+		t.Errorf("%d values are known to be kept and the distance is %d, want %d and %d", sure, dist, n, want)
+	}
+	if got := uint64(a.until(1<<22, nil)) * a.h.hostRoots.weight(); got+slack < want || got > want+want/4 {
+		t.Errorf("the next cycle is asked for after %d bytes of values, want %d", got, want)
+	}
+	runtime.KeepAlive(kept)
+	kept = nil
+	a.cycle()
+	a.cycle()
+	if sure, dist := a.h.hostRoots.sure, a.h.valuesDistance(); sure > 64 || dist > askLeast+1<<20 {
+		t.Errorf("once they are dropped %d are known to be kept and the distance is %d, want 0 and %d", sure, dist, askLeast)
+	}
+}
+
+// TestEndedCyclesAreReadOnce: how many cycles have ended is not read at each safepoint, for
+// which it takes a lock of the process's and allocates: not while Go marks and there is to be
+// no look, and once where the last look came before its cycle was told of.
+func TestEndedCyclesAreReadOnce(t *testing.T) {
+	// Serial: counts allocations.
+	h := newGroupedHost(t).h
+	h.NewHostRoot(Undefined)
+	marks := false
+	h.GoMarks = func() bool { return marks }
+	r := &h.hostRoots
+	untold := func(ended uint64) { r.sawCycle, r.lookedAt, r.when.at = ended, gopace.Passed()-1, math.MaxUint64 }
+	for range 100 {
+		ended, passed := gopace.Cycles(), gopace.Passed()
+		untold(ended)
+		if !h.CycleWaits() {
+			t.Fatal("no cycle waits to be seen")
+		}
+		h.LookDropped()
+		waits := h.CycleWaits()
+		if gopace.Cycles() != ended || gopace.Passed() != passed {
+			continue // one of Go's own, or one from before was told of only now
+		}
+		if waits {
+			t.Error("a cycle that a look saw before it was told of is asked for again")
+		}
+		marks = true
+		if untold(ended - 1); testing.AllocsPerRun(100, func() { h.LookDropped() }) != 0 {
+			t.Error("a safepoint in a mark reads how many cycles have ended")
+		}
+		return
+	}
+	t.Error("cycle after cycle")
+}

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
 	"github.com/go-quickjs/go-quickjs/internal/spanclock"
@@ -275,6 +276,14 @@ func (l *singleCells) cut(n int) {
 	l.parts = l.parts[:k]
 }
 
+// valuesAsked is from where on values count for the next cycle of Go's (askForValues).
+type valuesAsked struct {
+	made      uint64 // how many had been made as the last cycle that is known of began to mark,
+	allocated uint64 // and what had been allocated (madeAll)
+	last      uint64 // the bytes there were since as the distance was last reckoned
+	lookedAt  uint64 // what had been spent as AskOften last looked (spent)
+}
+
 type hostRootTable struct {
 	chunks           []rootChunk // of which the first stays; its slot 0 is not used
 	singles          singleCells // the cells in no group, in the order their groups were broken up
@@ -284,7 +293,7 @@ type hostRootTable struct {
 	built            map[uint32]builtRoot // by slot, what the host's realms are made of (EndBuilt)
 	held             builtRoot            // of those made since the last major collection and not freed
 	dropped          uint64               // the bytes of those freed since then
-	madeSinceGoGC    int
+	asks             valuesAsked
 	made, idle       uint64 // how many were made, all told, and by the last DroppedAtRest
 	visited          uint64 // and as the last minor collection visited them (traceHostRoots)
 	given, givenThen uint64 // how many of those made were no realm's, and by the last major collection
@@ -320,7 +329,11 @@ type hostRootTable struct {
 	when             Looks
 	lookFrom         int    // the one of singles at which a look in parts goes on, 0 where none is under way,
 	lookTo           int    // where the next that is kept goes to,
-	lookBegan        uint64 // and the cycles counted as it began
+	lookSure         int    // how many of those are known to be kept,
+	lookBegan        uint64 // and the cycles counted as it began,
+	lookCycle        uint64 // and Go's then (gopace.Cycles)
+	sure             int    // how many of singles the last look knew to be kept
+	sawCycle         uint64 // Go's cycles as the slots were last looked through (gopace.Cycles)
 	groups           rootGroups
 	broke            bool // some were broken up since the last major collection
 }
@@ -356,7 +369,6 @@ func (t *hostRootTable) allocSlot(val Value) (uint32, uint32) {
 	c.used++
 	s.val, s.no, s.nextFree, s.inUse, s.grouped, s.first = val, uint32(t.made), 0, true, true, false
 	t.liveCount++
-	t.madeSinceGoGC++
 	t.made++
 	c.given = t.made
 	if !val.IsRecordNumber() {
@@ -616,7 +628,7 @@ func (h *Heap) noteGoal() {
 		n, onGo := h.grown(), h.externs.goBytes
 		dropped := min(n, onGo)
 		h.goPace.MayBeDropped(dropped)
-		t.goal = gopace.Goal(t.own - min(t.own, onGo-dropped))
+		t.goal = gopace.Goal(t.own-min(t.own, onGo-dropped), 0)
 	}
 	h.noteGrown()
 }
@@ -879,14 +891,35 @@ func (h *Heap) mayLook(passed uint64) bool {
 }
 
 // looked is that the slots have all been looked through, which was begun with passed cycles
-// counted.
-func (h *Heap) looked(passed uint64) {
+// counted, and as Go had ended cycles of them.
+func (h *Heap) looked(passed, cycles uint64) {
 	t := &h.hostRoots
-	t.lookedAt = passed
+	t.lookedAt, t.sawCycle = passed, cycles
 	t.beginLook()
 	t.when.Made()
-	t.groups.noteMarked(t.made, passed)
+	g := &t.groups
+	g.noteWeaks(t.made)
+	if g.fresh {
+		g.fresh = false
+		h.askedFrom(g.before.given, g.before.allocated)
+	} else if gopace.Begun() == gopace.Ended() {
+		h.askedFrom(t.made, h.madeAll())
+	}
+	g.noteMarked(t.made, passed)
 	t.giveChunks()
+}
+
+// sawAll reports whether no mark has ended since the last look, passed cycles being counted
+// now and cycles ended: a cycle is told of (gopace.Passed) some time after its mark's end, and
+// a look between the two has seen what it found. That is noted, so that nobody asks again
+// until the next one is told of: to read how many have ended takes a lock of the process's,
+// for which the scripts of a few runtimes would wait at each safepoint until then.
+func (t *hostRootTable) sawAll(passed, cycles uint64) bool {
+	if t.sawCycle != cycles {
+		return false
+	}
+	t.lookedAt = passed
+	return true
 }
 
 // SweepDroppedSinceCycle is SweepDroppedHostRoots for a caller that has just had
@@ -897,11 +930,14 @@ func (h *Heap) looked(passed uint64) {
 // host has dropped since that cycle's mark, for one cycle more, and the next cycle
 // a caller has run begins after that one's end.
 func (h *Heap) SweepDroppedSinceCycle() int {
-	passed := gopace.Passed()
+	passed, cycles := gopace.Passed(), gopace.Cycles()
+	if h.hostRoots.sawAll(passed, cycles) {
+		return 0
+	}
 	h.hostRoots.beginLook()
 	freed := h.lookAtGroups()
 	n, _ := h.freeDropped(math.MaxInt)
-	h.looked(passed)
+	h.looked(passed, cycles)
 	return freed + n
 }
 
@@ -910,7 +946,7 @@ func (h *Heap) SweepDroppedSinceCycle() int {
 const lookEach = 8192
 
 // beginLook has a look at the cells in no group begin with the first of them.
-func (t *hostRootTable) beginLook() { t.lookFrom, t.lookTo = 0, 0 }
+func (t *hostRootTable) beginLook() { t.lookFrom, t.lookTo, t.lookSure = 0, 0, 0 }
 
 // LookDropped looks through a part of the slots, where a cycle of Go's has ended since they
 // were last looked through, or else breaks up a few groups that are to be. It returns how
@@ -921,18 +957,18 @@ func (h *Heap) LookDropped() (freed int, more bool) {
 		return 0, false
 	}
 	passed := gopace.Passed()
-	if passed == t.lookedAt || !h.mayLook(passed) {
+	if passed == t.lookedAt || !h.mayLook(passed) || t.lookFrom == 0 && t.sawAll(passed, gopace.Cycles()) {
 		h.breakSome(4)
 		return 0, t.groups.left != 0
 	}
 	if t.lookFrom == 0 {
-		t.lookBegan = passed
+		t.lookBegan, t.lookCycle = passed, gopace.Cycles()
 		t.beginLook()
 		freed = h.lookAtGroups()
 	}
 	n, all := h.freeDropped(lookEach)
 	if freed += n; all {
-		h.looked(t.lookBegan)
+		h.looked(t.lookBegan, t.lookCycle)
 		return freed, t.groups.left != 0
 	}
 	return freed, true
@@ -965,6 +1001,7 @@ func (t *hostRootTable) single(e *singleCell) *hostRootSlot {
 // for another that begins anew, leaves none there twice.
 func (h *Heap) freeDropped(n int) (freed int, all bool) {
 	t := &h.hostRoots
+	told := t.groups.told(h.GoMarks != nil && h.GoMarks())
 	for ; t.lookFrom < t.singles.n && n > 0; n-- {
 		at := t.singles.at(t.lookFrom)
 		t.lookFrom++
@@ -974,10 +1011,14 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 		if s == nil {
 			continue
 		}
-		if e.cell.Value() == nil {
+		dead, known := e.cell.Value() == nil, int32(s.no-uint32(told)) < 0
+		if dead {
 			t.freeSlot(e.idx, e.gen)
 			freed++
 			continue
+		}
+		if known {
+			t.lookSure++
 		}
 		*t.singles.at(t.lookTo) = e
 		t.lookTo++
@@ -987,6 +1028,7 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 		return freed, false
 	}
 	t.singles.cut(t.lookTo)
+	t.sure = t.lookSure
 	return freed, true
 }
 
@@ -1019,9 +1061,15 @@ func (h *Heap) triggerBackgroundGoGC() bool {
 	if !h.goPace.Next(h.goGC, h.LookSoon) {
 		return false
 	}
-	h.hostRoots.madeSinceGoGC = 0
-	h.allocSinceGoGC = 0
+	h.askedFrom(h.hostRoots.made, h.madeAll())
 	return true
+}
+
+// askedFrom has askForValues count from where so many values had been made, and so much had
+// been allocated.
+func (h *Heap) askedFrom(made, allocated uint64) {
+	a := &h.hostRoots.asks
+	a.made, a.allocated, a.last = made, allocated, 0
 }
 
 func (h *Heap) goGC() {
@@ -1050,7 +1098,92 @@ func (h *Heap) maybeScheduleBackgroundGoGC() {
 	if hooks := h.cage.hooks; hooks != nil && hooks.NearLimit != nil {
 		h.nearLimit = hooks.NearLimit()
 	}
-	if h.allocSinceGoGC >= 16<<20 && h.hostRoots.madeSinceGoGC >= 4096 {
+	h.askForValues()
+}
+
+// What a value given to the host costs outside the heap. Go's collector alone gives it back,
+// and it sees of what it is to give back only what a cycle has found dead, while each has to
+// take most of the values for alive that were given since the last.
+const (
+	cellBytes = uint64(unsafe.Sizeof(RootCell{}) + unsafe.Sizeof(hostRootSlot{}))
+	// weakBytes is a weak pointer's: the handle, Go's record of it beside the object, and
+	// what has it here.
+	weakBytes = 64 + uint64(unsafe.Sizeof(singleCell{}))
+)
+
+const (
+	// askLeast and askValues are the least bytes and values given for a cycle to be due for
+	// them: the floor of the distance (valuesDistance).
+	askLeast, askValues = 16 << 20, 4096
+	// askEvery is how much is spent (spent) from one look whether a cycle is due to the next.
+	askEvery = groupBytes / 8
+	// askAgain is how much more there is for the distance to be reckoned again, which reads
+	// Go's figures and goes through the chunks.
+	askAgain = 1 << 20
+)
+
+// weight is what a value costs outside the heap, with its share of the weak pointers.
+func (t *hostRootTable) weight() uint64 { return cellBytes + t.groups.share }
+
+// unknownBytes is what the values have outside the heap that are not known to be kept, and
+// the room between them.
+func (t *hostRootTable) unknownBytes() uint64 {
+	g, slots := &t.groups, 0
+	for i := range t.chunks {
+		slots += len(t.chunks[i].slots)
+	}
+	n := uint64(slots)*uint64(unsafe.Sizeof(hostRootSlot{})) +
+		uint64(t.liveCount)*uint64(unsafe.Sizeof(RootCell{})) +
+		uint64(len(t.singles.parts))*uint64(unsafe.Sizeof([singlesEach]singleCell{})) +
+		uint64(cap(g.list))*uint64(unsafe.Sizeof(groupEntry{})) +
+		uint64(len(g.list)+t.singles.n)*64
+	return n - min(n, uint64(t.sure)*(cellBytes+weakBytes))
+}
+
+// valuesDistance is how many bytes of values, and of what was allocated with them, may be
+// given from the beginning of one of Go's marks until the next is due for them: as much as
+// lives on both heaps, by GOGC, as Go's own goal has it, but for what may have been dropped
+// of the values, which that goal counts as alive; twice what the values cost that are known
+// to be kept, for where one is kept for longer than the distance each group is broken up
+// that has one, which costs several times what giving a value does; and askLeast.
+//
+// With GOGC=off it is askLeast.
+func (h *Heap) valuesDistance() uint64 {
+	t := &h.hostRoots
+	goal := gopace.Goal(t.own, t.unknownBytes())
+	if goal == math.MaxUint64 {
+		return askLeast
+	}
+	return max(goal, 2*uint64(t.sure)*(cellBytes+weakBytes), askLeast)
+}
+
+// spent is what has been allocated, and the values given, by what they cost: a host that
+// only reads is given values for which nothing is allocated here.
+func (h *Heap) spent() uint64 { return h.madeAll() + cellBytes*h.hostRoots.made }
+
+// AskOften has a cycle of Go's asked for where one is due for the values the host has been
+// given, and is called before it is given one, once for each group at least.
+func (h *Heap) AskOften() {
+	n := h.spent()
+	if n-h.hostRoots.asks.lookedAt < askEvery {
+		return
+	}
+	h.hostRoots.asks.lookedAt = n
+	h.sample()
+	h.askForValues()
+}
+
+// askForValues asks for a cycle of Go's once the values given since the last began to mark
+// have come to the distance.
+func (h *Heap) askForValues() {
+	t := &h.hostRoots
+	a := &t.asks
+	made := t.made - a.made
+	n := h.madeAll() - a.allocated + made*t.weight()
+	if made < askValues || n < askLeast || n-a.last < askAgain && a.last != 0 {
+		return
+	}
+	if a.last = n; n >= h.valuesDistance() {
 		h.triggerBackgroundGoGC()
 	}
 }

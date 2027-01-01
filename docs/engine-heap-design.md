@@ -3286,12 +3286,35 @@ collection. With the objects gone from Go's heap little causes one: with cells
 alone the first comes after some 19,000. A host that evaluates in a loop and
 drops each result would keep them all. So the engine looks after it:
 
-1. **It asks Go to collect.** A collection that finds 4,096 slots or more made
-   since the last of Go's, or as much memory outside Go's heap released and not
-   given back yet, once the runtime has allocated 16 MiB since it last asked,
-   starts a Go collection on a goroutine of its own, one at a time in the
-   process, and what that found is freed at the next safepoint. A WebAssembly
-   memory is such memory: it is unmapped only when Go finds it unreachable.
+1. **It asks Go to collect.** Go's own goal is by what its last cycle found alive, and
+   that has for alive all that was dropped after the cycle began to mark, or beside a value
+   that is kept: the two added up to several times what such a host keeps. So a cycle is
+   asked for here as well, once the values given since the last began to mark, and what was
+   allocated with them, come to the **distance** (`valuesDistance`), and are 4,096 at least.
+   It is the largest of three: what lives on both heaps, by `GOGC`, as Go's goal has it, but
+   for what the values cost that are not known to be kept; twice what those cost that are;
+   and 16 MB. A value is known to be kept once a whole mark of Go's has found it alive
+   by a weak pointer of its own. Where the kept are replaced within a few cycles, most
+   are never known to be (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
+   `TestValuesOfAMarkCountForTheNext`). The cycle runs on a goroutine of its own, one at a
+   time in the process, and what it found is freed at the next safepoint.
+
+   What counts is the value: its cell, its slot and its share of the weak pointers
+   (`TestValuesWeighTheirWeakPointers`), 58 bytes where none is kept and up to 156. It
+   counts however it comes to the host, for there is one door: each `Value` that names
+   something in the heap is made by `wrapValue`, which gives it a root
+   (`Runtime.NewHostRoot`). That is what the calls give that run code (`Eval`, `RunProgram`,
+   `Call`, `New`, `Await`, modules), those that read (`Get`, `Index`, `Global`) and those
+   that make (`Encode`, `NewObject`, `NewBytes`, `NewPromise`, which has three); the `Value`s
+   that `Decode` fills in; each argument that the host's own functions are given; a thrown
+   value's error; and the reason and the promise of
+   a rejection (`TestEveryWayAValueComesIsCounted`). A number, a boolean, `null`,
+   `undefined` and what `Decode` makes of Go's own types have no root and count for nothing.
+   A host that only reads allocates nothing here, and asks by its values alone
+   (`TestReadingAsksForCycles`).
+
+   As much memory outside Go's heap released and not given back yet asks for a cycle too. A
+   WebAssembly memory is such memory: it is unmapped only when Go finds it unreachable.
    The slots are seldom looked through while Go marks: a weak pointer read then
    keeps its cell for that cycle, and a host that called `Runtime.GC` within
    each of Go's marks would keep all it dropped
