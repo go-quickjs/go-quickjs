@@ -340,7 +340,10 @@ func rhGetUpval(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) i
 }
 
 func rhSetUpval(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
-	st.r.storeUpval(st.r.upvalAt(st.f.callee, w.BC()), regs[w.A()])
+	r := st.r
+	if u := r.upvalAt(st.f.callee, w.BC()); r.setUpval(u, regs[w.A()]) {
+		r.heap.ObjectBarrier(heap.Ref(u))
+	}
 	return pc + 1
 }
 

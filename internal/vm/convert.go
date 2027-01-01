@@ -970,11 +970,13 @@ func (r *Runtime) toUint32(v Value) (uint32, error) {
 //
 // It is written to be inlined: with two returns it costs more than the
 // compiler inlines.
-func (r *Runtime) toInteger(v Value) (float64, error) {
-	if f := v.rawFloat(); float64(int64(f)) == f {
-		return f, nil
+func (r *Runtime) toInteger(v Value) (f float64, err error) {
+	// One return, and no call of rawFloat, keep it inlined (intendedInlining).
+	f = math.Float64frombits(uint64(v))
+	if float64(int64(f)) != f {
+		f, err = r.toIntegerOf(v)
 	}
-	return r.toIntegerOf(v)
+	return
 }
 
 // toIntegerOf is toInteger of anything but an integral number within an

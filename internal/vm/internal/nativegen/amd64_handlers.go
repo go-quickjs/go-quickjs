@@ -207,9 +207,17 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 			}
 			g.site(RCX)
 			base := g.ownSlot(RDX, R8, g.exit)
-			a.CmpIdx(R10, base, R8, 8, 0)
-			a.Jcc(CondBE, g.exit)
-			a.LoadSDIdxScaled(0, base, R8, 3, 0)
+			// The property's number is read once, tested in a register and
+			// moved to the sum's. Every other handler reads a number twice
+			// from memory, to test it and to have it (num): a register's
+			// value was stored just before, and a processor forwards the
+			// store to a floating-point load 3 or 4 cycles sooner than the
+			// move takes, which a loop's counter pays at each turn. A
+			// property's was mostly stored a turn before.
+			a.LoadIdx(R9, base, R8, 8, 0)
+			a.Op(Cmp, R9, R10, true)
+			a.Jcc(CondAE, g.exit)
+			a.MovQToX(0, R9)
 			a.SSEOp(AddSD, 0, 1)
 			g.canon(0)
 			a.StoreSDIdx(base, R8, 8, 0, 0)
@@ -1741,7 +1749,7 @@ func nativeEmitWith(g *nativeGen) (*block, error) {
 		a.Bind(g.blCont)
 		var after Label
 		g.contIn(&after)
-		g.callerState()
+		g.callerState(1)
 		a.Bind(after)
 		a.JmpReg(R14)
 		g.afterTail()

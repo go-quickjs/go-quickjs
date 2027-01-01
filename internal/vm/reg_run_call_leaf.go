@@ -178,22 +178,19 @@ func (r *Runtime) regLeafRun(o Object, cl *closure, c *regCode, base, argc int) 
 		case rlAdd:
 			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
-				cl.pureMiss++
-				return Undefined, false
+				return r.regLeafBig(o, cl, c, regs, i, &held, n)
 			}
 			regs[op.a] = regNum(a.Number() + b.Number())
 		case rlSub:
 			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
-				cl.pureMiss++
-				return Undefined, false
+				return r.regLeafBig(o, cl, c, regs, i, &held, n)
 			}
 			regs[op.a] = regNum(a.Number() - b.Number())
 		case rlMul:
 			a, b := regs[op.b], regs[op.c]
 			if !a.IsNumber() || !b.IsNumber() {
-				cl.pureMiss++
-				return Undefined, false
+				return r.regLeafBig(o, cl, c, regs, i, &held, n)
 			}
 			regs[op.a] = regNum(a.Number() * b.Number())
 		case rlAddK:
@@ -217,6 +214,80 @@ func (r *Runtime) regLeafRun(o Object, cl *closure, c *regCode, base, argc int) 
 			r.regLeafStore(held[:n])
 			return Undefined, true
 		}
+	}
+	return Undefined, true
+}
+
+// regLeafBig is the rest of regLeafRun from the operator at, whose operands are
+// not both numbers: with BigInts (pureBigArith), for regLeafRun to make no call it
+// comes back from, across which its loop would keep all it has in memory. Those
+// past 50 bits it leaves to a frame where the native handlers run it, without the
+// JIT.
+//
+//go:noinline
+func (r *Runtime) regLeafBig(o Object, cl *closure, c *regCode, regs *[1 << 16]Value, at int, held *[regLeafStores]regHeld, n int) (Value, bool) {
+	for i := at; i < len(c.leafOps); i++ {
+		op := &c.leafOps[i]
+		var of bytecode.Op
+		b := op.k
+		switch op.op {
+		case rlMove:
+			regs[op.a] = regs[op.b]
+			continue
+		case rlLoad:
+			regs[op.a] = op.k
+			continue
+		case rlGetUp:
+			regs[op.a] = r.getUpval(r.upvalAt(o, uint32(op.b)))
+			continue
+		case rlSetUp:
+			held[n] = regHeld{u: r.upvalAt(o, uint32(op.b)), v: regs[op.a]}
+			n++
+			continue
+		case rlRet:
+			r.regLeafStore(held[:n])
+			return regs[op.a], true
+		case rlRetUndef:
+			r.regLeafStore(held[:n])
+			return Undefined, true
+		case rlAdd:
+			of, b = bytecode.OpAdd, regs[op.c]
+		case rlSub:
+			of, b = bytecode.OpSub, regs[op.c]
+		case rlMul:
+			of, b = bytecode.OpMul, regs[op.c]
+		case rlAddK:
+			of = bytecode.OpAdd
+		case rlMulK:
+			of = bytecode.OpMul
+		}
+		a := regs[op.b]
+		if a.isShortBig() && b.isShortBig() && of != bytecode.OpMul {
+			// Of 50 bits each, as most are: no int64 overflows.
+			x, y := a.int64Big(), b.int64Big()
+			if of == bytecode.OpSub {
+				y = -y
+			}
+			if v, ok := tryShortBig(x + y); ok {
+				regs[op.a] = v
+				continue
+			}
+		}
+		if (a.isHeapBig() || b.isHeapBig()) && regNativeBuilt && r.runNative && !r.jitOn() {
+			// The native handlers' frame costs less than this does with
+			// such a one.
+			cl.pureMiss++
+			return Undefined, false
+		}
+		v, ok := pureBigArith[struct{}](r, of, a, b)
+		if !ok {
+			v, ok = pureArith(of, a, b)
+		}
+		if !ok {
+			cl.pureMiss++
+			return Undefined, false
+		}
+		regs[op.a] = v
 	}
 	return Undefined, true
 }

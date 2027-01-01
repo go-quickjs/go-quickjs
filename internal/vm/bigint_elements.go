@@ -27,17 +27,21 @@ func toBigIntOperandValue[_ any](r *Runtime, v Value) (Value, error) {
 	return r.toBigIntValue(prim)
 }
 
-// pureBigCompare is pureCompare's ordering of two BigInts an int64 holds,
-// as their integers are ordered, which pureCompare asks for what is not
-// two numbers: a comparator or a predicate over a BigInt64Array's
-// elements -- a < b ? -1 : 1, x <= last -- had missed at every call. It
-// reports false for anything else, a BigInt beside a Number included,
-// which the frame's comparison makes.
-func pureBigCompare[_ any](op bytecode.Op, a, b Value) (res, ok bool) {
-	if !a.isInt64Big() || !b.isInt64Big() {
+// pureBigCompare is pureCompare's ordering of two BigInts, which it asks for
+// what is not two numbers: a comparator or a predicate over a BigInt64Array's
+// elements -- a < b ? -1 : 1, x <= last -- had missed at every call, whose
+// frame then costs twice what the comparison does. One on the heap, past what
+// a Value holds, is ordered as well. It reports false for anything else, a
+// BigInt beside a Number included, which the frame's comparison makes.
+func pureBigCompare[_ any](r *Runtime, op bytecode.Op, a, b Value) (res, ok bool) {
+	if !a.IsBigInt() || !b.IsBigInt() {
 		return false, false
 	}
-	x, y := a.int64Big(), b.int64Big()
+	x, xok := r.bigInt64Val(a)
+	y, yok := r.bigInt64Val(b)
+	if !xok || !yok {
+		x, y = int64(r.bigValCmp(a, b)), 0
+	}
 	switch op {
 	case bytecode.OpLt:
 		return x < y, true
@@ -49,4 +53,37 @@ func pureBigCompare[_ any](op bytecode.Op, a, b Value) (res, ok bool) {
 		return x >= y, true
 	}
 	return false, false
+}
+
+// pureBigArith is an operator of two BigInts that an int64 holds, whose result
+// one holds too, for the evaluators that answer a call without a frame
+// (pureCallAt, regLeafRun): held in a Value or on the heap, where a BigInt64Array's
+// elements past 50 bits are. It reports false for anything else, which the
+// frame's operator makes: what throws and what takes more than a word.
+//
+//go:noinline
+func pureBigArith[_ any](r *Runtime, op bytecode.Op, a, b Value) (Value, bool) {
+	if !a.IsBigInt() || !b.IsBigInt() {
+		return Undefined, false
+	}
+	x, ok := r.bigInt64Val(a)
+	y, yok := r.bigInt64Val(b)
+	if !ok || !yok {
+		return Undefined, false
+	}
+	switch op {
+	case bytecode.OpAdd, bytecode.OpSub, bytecode.OpMul, bytecode.OpDiv, bytecode.OpMod:
+		if x, ok = int64Arith(op, x, y); !ok {
+			return Undefined, false
+		}
+	case bytecode.OpBitAnd:
+		x &= y
+	case bytecode.OpBitOr:
+		x |= y
+	case bytecode.OpBitXor:
+		x ^= y
+	default:
+		return Undefined, false
+	}
+	return r.shortBig(x), true
 }

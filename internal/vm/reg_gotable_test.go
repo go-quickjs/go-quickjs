@@ -27,7 +27,7 @@ func regGlobalFn(t *testing.T, r *Runtime, name string) Value {
 }
 
 // TestRegGoTableLeafCallbackKept: a callback whose body is a leaf the
-// frameless evaluator gives up on -- a sum of BigInts -- is the built-in's
+// frameless evaluator gives up on -- a sum of BigInts past a word -- is the built-in's
 // kept callback in the Go table's loop once the evaluator has given up on
 // it (pureMiss), rather than callDirect's at each call, which tried the
 // evaluator and then entered a frame. Its answers are the same.
@@ -35,14 +35,14 @@ func TestRegGoTableLeafCallbackKept(t *testing.T) {
 	t.Parallel()
 	src := `
 		var f = (acc, x) => acc + x
-		var a = new BigInt64Array(10)
-		for (var i = 0; i < 10; i++) a[i] = BigInt(i) * 3n
+		var a = []
+		for (var i = 0; i < 10; i++) a[i] = 2n ** 64n + BigInt(i) * 3n
 		var s = 0n
 		for (var j = 0; j < 100; j++) s += a.reduce(f, 0n) + [1n, 2n].reduce(f, 5n)
 		String(s)`
 	r, got := regGoTableRuntime(t, src, false)
-	if got != "14300" {
-		t.Fatalf("got %s, want 14300", got)
+	if want := "18446744073709551630300"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
 	}
 	fv := regGlobalFn(t, r, "f")
 	if m := r.objFn(fv.Object()).closure.pureMiss; m < pureMissLimit {

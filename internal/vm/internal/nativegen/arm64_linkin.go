@@ -414,7 +414,7 @@ func (g *armGen) linkBack() {
 	a.Bind(g.linkBackL)
 	var after Label
 	g.contIn(&after)
-	g.callerState()
+	g.callerState(1)
 	a.Bind(after)
 	a.Load(r9, rCtx, ncRT)
 	a.Store(r9, offRtBackEdges, rBud)

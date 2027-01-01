@@ -1752,7 +1752,7 @@ func (r *Runtime) Close() {
 // every slot past it is clear (endTurn, ReleaseClosed), which only holds
 // where what writes there raises it first.
 func (r *Runtime) stackWritten(end int) {
-	if end > r.stackHigh || r.heapStack == nil || !r.heapStack.Seen(uint32(end)) {
+	if end > r.stackHigh || uint32(end) > r.heapStack.HighSeen {
 		r.raiseStackHigh(end)
 	}
 }

@@ -361,6 +361,16 @@ construction, `apply`'s target -- are the same handler's, out of line.
 A tail call that gives its frame away writes no record: the callee's
 frame is the caller's, its record the caller's.
 
+A return takes a plain call's frame first, the other kinds out of line, and
+counts one frame down. The continuation (`callerState`) then has the caller's
+closure and window from the record, and as the caller's Go frame the one
+before the callee's, which the context still names. That holds because every
+entry takes the runtime's next slot for its frame and counts it, whether Go
+makes the frame then, later in that slot (`nativeMake`), or never. Two cases
+look the frame up by the depth instead: the callee's frame was the first of
+its block, and a generator's step, which ends with two frames. In the
+package's tests every handler Go runs checks it (`checkTopFrame`).
+
 ## Go's frames from the records
 
 A call's Go frame (`frame`, kind `regFrameCall`, keeping no arguments)

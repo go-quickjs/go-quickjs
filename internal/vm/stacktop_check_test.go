@@ -41,13 +41,14 @@ func checkHandlers(tab *[256]regHandler) {
 }
 
 // checkedHandler is h after checkStackTop, with the runtime's stack top
-// past the top frame's registers, checkTailToInvariants, checkFrameKind,
-// checkTagWord and, with the JIT, a check of the words by which the frame's template says
-// its tier (checkTierWords); each for-in's start and step check its
-// cursor's atoms (checkForInAtoms).
+// past the top frame's registers, checkTopFrame, checkTailToInvariants,
+// checkFrameKind, checkTagWord and, with the JIT, a check of the words by which
+// the frame's template says its tier (checkTierWords); each for-in's start and
+// step check its cursor's atoms (checkForInAtoms).
 func checkedHandler(h regHandler) regHandler {
 	checked := func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 		checkStackTop(st, w)
+		checkTopFrame(st, w)
 		checkTailToInvariants(st, w)
 		checkFrameKind(st)
 		checkTagWord(st)
@@ -142,6 +143,29 @@ func checkStackTop(st *regState, w bytecode.RInstr) {
 		}
 		panic(fmt.Sprintf("vm: the stack's top %d below %s's last register %d (window %d) at %s",
 			st.r.stackTop, name, top-1, st.wb, w.Op()))
+	}
+}
+
+// checkTopFrame panics where the Go frame of st, whose instruction w Go is
+// about to run, is not the runtime's top one: that of a native loop is its
+// context's (nativeCtx.nf).
+//
+// This is what lets a return take the frame before the callee's for the
+// caller's without looking it up by the depth (nativegen's callerState).
+// Whoever enters a callee takes the runtime's next slot for its frame and
+// counts it, whether Go makes the frame then, later in the same slot
+// (nativeMake) or never. A return, and the end of a bridged level that has a
+// frame, count one down and leave the context's frame to callerState, with
+// nothing between. The end of a generator's step, native or an async
+// function's, pops two and looks the caller's up; and what leaves for Go in
+// between comes back with the frame looked up.
+func checkTopFrame(st *regState, w bytecode.RInstr) {
+	if st == nil || st.r == nil || st.f == nil {
+		return
+	}
+	d := uint(st.r.frameDepth - 1)
+	if d/frameBlockSize >= uint(len(st.r.frames)) || st.f != &st.r.frames[d/frameBlockSize][d%frameBlockSize] {
+		panic(fmt.Sprintf("vm: the frame of %s is not the runtime's top one, at %d", w.Op(), int(d)))
 	}
 }
 

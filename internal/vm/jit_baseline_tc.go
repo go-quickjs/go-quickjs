@@ -538,16 +538,20 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	default:
 		return 0
 	}
-	// An operator that throws makes its error here, whose stack trace reads
-	// the top frame: as in nativeBLProp, it is made first.
-	r.nativeTop(ctx.st, ctx).at(pc)
-	var v Value
-	var err error
+	// Each allocates, and what the heap then asks for sets the budget
+	// (collectSoon), which the code has in a register.
 	r.backEdges = int(ctx.budget)
-	if bits {
-		v, err = r.bigBits(op, a, b)
-	} else {
-		v, err = r.bigOp(op, a, b)
+	v, word := pureBigArith[struct{}](r, op, a, b)
+	var err error
+	if !word {
+		// An operator that throws makes its error here, whose stack trace
+		// reads the top frame: as in nativeBLProp, it is made first.
+		r.nativeTop(ctx.st, ctx).at(pc)
+		if bits {
+			v, err = r.bigBits(op, a, b)
+		} else {
+			v, err = r.bigOp(op, a, b)
+		}
 	}
 	ctx.budget = int64(r.backEdges)
 	if err != nil {
@@ -556,7 +560,11 @@ func nativeBLBig(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 	if r.jitOn() {
 		// The feedback the slow paths make: the marks, and the operands'
 		// kinds in the lattice, as the feedback dispatcher records them.
-		r.regBigOf((*regCode)(nativePtr(&ctx.rc)), pc, a, b, v)
+		if c := (*regCode)(nativePtr(&ctx.rc)); !word {
+			r.regBigOf(c, pc, a, b, v)
+		} else if m := c.bigSeen.Load(); m == nil || m.bigs[pc>>5].Load()&(1<<(pc&31)) == 0 {
+			r.regBigOf(c, pc, a, b, v)
+		}
 		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
 		if pc < len(cc.jitRegOps) {
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))

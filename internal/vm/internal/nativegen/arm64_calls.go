@@ -553,9 +553,9 @@ func (g *armGen) enter(mode int, jitCall Label) {
 
 	// If !rc.args: if argc > rc.keep, exit only under WithNodeQuirks (regKeepWindow).
 	// If rc.args (or ctorMode): verify nf has no stale fields (when !frameless) and
-	// argStack has room when rc.args != 0.
-	argsPre, keepDone := a.NewLabel(), a.NewLabel()
-	if ctorMode && !frameless {
+	// argStack has room when rc.args != 0. What keeps no arguments, as most calls
+	// do, falls through to the commit point.
+	stale := func() {
 		a.Load(rT, rC, offFThisRef)
 		a.Cbnz(rT, bail, true)
 		a.Load(rT, rC, offFWith)
@@ -564,114 +564,31 @@ func (g *armGen) enter(mode int, jitCall Label) {
 		a.Cbnz(rT, bail, false)
 		a.Load(rT, rC, offFNative+8)
 		a.Cbnz(rT, bail, true)
+	}
+	argsPre, manyArgs, keepDone, setUp, commit := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	if ctorMode && !frameless {
+		stale()
 	}
 	a.LoadU8(rT, rD, offRCArgs)
 	a.Cbnz(rT, argsPre, false)
 	a.Load(r8, rCtx, scr(sArgc))
 	a.LoadU16(rT, rD, offRCKeep)
 	a.Cmp(r8, rT, true)
-	a.BCond(LE, keepDone)
-	a.LoadU8(rT, r9, offRtNodeQuirks)
-	a.Cbnz(rT, bail, false)
-	a.B(keepDone)
-
-	a.Bind(argsPre)
-	if !frameless && !ctorMode {
-		a.Load(rT, rC, offFThisRef)
-		a.Cbnz(rT, bail, true)
-		a.Load(rT, rC, offFWith)
-		a.Cbnz(rT, bail, true)
-		a.LoadU32(rT, rC, offFEvalVars)
-		a.Cbnz(rT, bail, false)
-		a.Load(rT, rC, offFNative+8)
-		a.Cbnz(rT, bail, true)
-	}
-	a.Load(r8, rCtx, scr(sArgc))
-	a.Cbz(r8, keepDone, true)
-	a.Load(rT, r9, offRtArgStack+8)
-	a.Op(Add, rT, rT, r8, true)
-	a.Load(r8, r9, offRtArgStack+16)
-	a.Cmp(rT, r8, true)
-	a.BCond(HI, bail)
+	a.BCond(GT, manyArgs)
 	a.Bind(keepDone)
-
-	// --- Commit point ---
-	g.incMem(r9, offRtInterrupt, -1)
-
-	// The caller's pc + 1 on its Go frame, which a stack trace reads: a
-	// level's call's from its description, as amd64's.
-	if g.jitting {
-		a.Load(rT, rCtx, off("nativeCtx.jitL"))
-		a.Load(rT, rT, abi.OffGoState)
-		a.LoadU32(rT, rT, offGoCallPC)
-	} else {
-		a.Load(rT, rCtx, ncCodeBase)
-		a.Op(Sub, rT, rIP, rT, true)
-		a.ShiftImm(Lsr, rT, rT, 3, true)
+	g.outOfLine(func() {
+		a.Bind(manyArgs)
+		a.LoadU8(rT, r9, offRtNodeQuirks)
+		a.Cbnz(rT, bail, false)
+		a.B(keepDone)
+	})
+	if ctorMode || frameless {
+		a.Store(rCtx, scr(sI), ZR)
 	}
-	a.AddImm(rT, rT, 1, true)
-	a.Load(r8, rCtx, ncNF)
-	a.Store32(r8, offFPC, rT)
 
-	// Update stackTop / stackHigh.
-	a.Load(rT, rCtx, scr(sTop))
-	a.Load(r8, r9, offRtStackTop)
-	a.Cmp(rT, r8, true)
-	topOK := a.NewLabel()
-	a.BCond(LE, topOK)
-	a.Store(r9, offRtStackTop, rT)
-	a.Load(r8, r9, offRtStackHigh)
-	a.Cmp(rT, r8, true)
-	a.BCond(LE, topOK)
-	a.Store(r9, offRtStackHigh, rT)
-	a.Bind(topOK)
-
-	// If kind == regCallThis, win[1] = e.this.
-	a.Load(r8, rCtx, scr(sKind))
-	a.CmpImm(r8, int64(regCallThis), false)
-	noThis := a.NewLabel()
-	a.BCond(NE, noThis)
-	a.Load(rT, rCtx, scr(sE))
-	a.Load(rT, rT, offEThis)
-	a.Store(rS, 8, rT)
-	a.Bind(noThis)
-
-	// If rc.args != 0: copy argc args to r.argStack BEFORE zero-initing locals,
-	// saving old len in sKa (for bridgeIn) and args ptr in sI (preserving
-	// sV0/sThisRef for enterNew). Populate nf when !frameless and either
-	// rc.args != 0 or mode == enterNew.
-	noArgsCopy := a.NewLabel()
-	a.Store(rCtx, scr(sI), ZR)
-	a.LoadU8(rT, rD, offRCArgs)
-	a.Cbz(rT, noArgsCopy, false)
-	a.Load(r8, rCtx, scr(sArgc))
-	a.Load(r9, rCtx, ncRT)
-	a.Load(rT, r9, offRtArgStack+8)
-	a.Store(rCtx, scr(sKa), rT)
-	a.Cbz(r8, noArgsCopy, true)
-	a.Load(rC, r9, offRtArgStack)
-	a.AddLsl(rC, rC, rT, 3)
-	a.Store(rCtx, scr(sI), rC)
-	a.Op(Add, rT, rT, r8, true)
-	a.Store(r9, offRtArgStack+8, rT)
-	a.MovImm(rT, 0)
-	copyLoop := a.NewLabel()
-	a.Bind(copyLoop)
-	a.AddLsl(rJ, rS, rT, 3)
-	a.Load(r9, rJ, 16)
-	a.AddLsl(rJ, rC, rT, 3)
-	a.Store(rJ, 0, r9)
-	a.AddImm(rT, rT, 1, true)
-	a.Cmp(rT, r8, true)
-	a.BCond(LO, copyLoop)
-	a.Bind(noArgsCopy)
-
-	noArgsSetup := a.NewLabel()
-	if !frameless {
-		if !ctorMode {
-			a.LoadU8(rT, rD, offRCArgs)
-			a.Cbz(rT, noArgsSetup, false)
-		}
+	// setUpFrame populates nf where rc.args != 0 or mode == enterNew, its
+	// arguments' copy in sI, and leaves rS = win, rD = rc and r9 = rt.
+	setUpFrame := func() {
 		// nf.cl = e.cl (ptrStore: slot in rW, ptr in rC).
 		a.Load(rW, rCtx, scr(sNF))
 		if offFCl != 0 {
@@ -741,31 +658,145 @@ func (g *armGen) enter(mode int, jitCall Label) {
 			a.Store(rC, offFThis, r8)
 			a.Store(rC, offFNewTgt, r8)
 		}
+		a.Load(r9, rCtx, ncRT)
 	}
-	a.Bind(noArgsSetup)
+	if ctorMode && !frameless {
+		a.Bind(setUp)
+		setUpFrame()
+	}
+
+	g.outOfLine(func() {
+		a.Bind(argsPre)
+		if !frameless && !ctorMode {
+			stale()
+		}
+		argsRoom, argsCopied := a.NewLabel(), a.NewLabel()
+		a.Load(r8, rCtx, scr(sArgc))
+		a.Cbz(r8, argsRoom, true)
+		a.Load(rT, r9, offRtArgStack+8)
+		a.Op(Add, rT, rT, r8, true)
+		a.Load(rJ, r9, offRtArgStack+16)
+		a.Cmp(rT, rJ, true)
+		a.BCond(HI, bail)
+		a.Bind(argsRoom)
+
+		// No exits past here: copy argc args to r.argStack before the locals
+		// are zeroed, saving old len in sKa (for bridgeIn) and args ptr in sI
+		// (preserving sV0/sThisRef for enterNew).
+		a.Store(rCtx, scr(sI), ZR)
+		a.Load(rT, r9, offRtArgStack+8)
+		a.Store(rCtx, scr(sKa), rT)
+		a.Cbz(r8, argsCopied, true)
+		a.Load(rC, r9, offRtArgStack)
+		a.AddLsl(rC, rC, rT, 3)
+		a.Store(rCtx, scr(sI), rC)
+		a.Op(Add, rT, rT, r8, true)
+		a.Store(r9, offRtArgStack+8, rT)
+		a.MovImm(rT, 0)
+		copyLoop := a.NewLabel()
+		a.Bind(copyLoop)
+		a.AddLsl(rJ, rS, rT, 3)
+		a.Load(r9, rJ, 16)
+		a.AddLsl(rJ, rC, rT, 3)
+		a.Store(rJ, 0, r9)
+		a.AddImm(rT, rT, 1, true)
+		a.Cmp(rT, r8, true)
+		a.BCond(LO, copyLoop)
+		a.Load(r9, rCtx, ncRT)
+		a.Bind(argsCopied)
+
+		switch {
+		case frameless:
+		case ctorMode:
+			a.B(setUp)
+			return
+		default:
+			setUpFrame()
+			framedDone := a.NewLabel()
+			a.Load(r8, rCtx, ncDepth)
+			a.Load(rT, rCtx, ncFramed)
+			a.Cmp(r8, rT, true)
+			a.BCond(NE, framedDone)
+			g.incMem(rCtx, ncFramed, 1)
+			a.Bind(framedDone)
+		}
+		a.B(commit)
+	})
+
+	// --- Commit point ---
+	a.Bind(commit)
+	g.incMem(r9, offRtInterrupt, -1)
+
+	// The caller's pc + 1 on its Go frame, which a stack trace reads: a
+	// level's call's from its description, as amd64's.
+	if g.jitting {
+		a.Load(rT, rCtx, off("nativeCtx.jitL"))
+		a.Load(rT, rT, abi.OffGoState)
+		a.LoadU32(rT, rT, offGoCallPC)
+	} else {
+		a.Load(rT, rCtx, ncCodeBase)
+		a.Op(Sub, rT, rIP, rT, true)
+		a.ShiftImm(Lsr, rT, rT, 3, true)
+	}
+	a.AddImm(rT, rT, 1, true)
+	a.Load(r8, rCtx, ncNF)
+	a.Store32(r8, offFPC, rT)
+
+	// Update stackTop / stackHigh.
+	a.Load(rT, rCtx, scr(sTop))
+	a.Load(r8, r9, offRtStackTop)
+	a.Cmp(rT, r8, true)
+	topOK, high, this, thisOK := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.BCond(LE, topOK)
+	a.Store(r9, offRtStackTop, rT)
+	a.Load(r8, r9, offRtStackHigh)
+	a.Cmp(rT, r8, true)
+	a.BCond(GT, high)
+	a.Bind(topOK)
+
+	// If kind == regCallThis, win[1] = e.this.
+	a.Load(r8, rCtx, scr(sKind))
+	a.CmpImm(r8, int64(regCallThis), false)
+	a.BCond(EQ, this)
+	a.Bind(thisOK)
+	g.outOfLine(func() {
+		a.Bind(high)
+		a.Store(r9, offRtStackHigh, rT)
+		a.B(topOK)
+		a.Bind(this)
+		a.Load(rT, rCtx, scr(sE))
+		a.Load(rT, rT, offEThis)
+		a.Store(rS, 8, rT)
+		a.B(thisOK)
+	})
 
 	// Zero-init missing params + locals to Undefined.
-	a.Load(rD, rCtx, scr(sRC))
-	a.Load(rS, rCtx, scr(sWin))
 	a.Load(r8, rCtx, scr(sArgc))
 	a.LoadS32(rT, rD, offRCParams)
+	past, minOK, initLoop, initDone := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Cmp(r8, rT, true)
-	minOK := a.NewLabel()
-	a.BCond(LE, minOK)
-	a.MovRR(r8, rT)
+	a.BCond(GT, past)
 	a.Bind(minOK)
 	a.LoadS32(r9, rD, offRCInits)
 	a.Op(Add, rT, rT, r9, true)
-	a.Load(r9, rCtx, ncUndef)
-	initLoop, initDone := a.NewLabel(), a.NewLabel()
-	a.Bind(initLoop)
 	a.Cmp(r8, rT, true)
-	a.BCond(GE, initDone)
-	a.AddLsl(rJ, rS, r8, 3)
-	a.Store(rJ, 16, r9)
-	a.AddImm(r8, r8, 1, true)
-	a.B(initLoop)
+	a.BCond(LT, initLoop)
 	a.Bind(initDone)
+	g.outOfLine(func() {
+		a.Bind(past)
+		a.MovRR(r8, rT)
+		a.B(minOK)
+		a.Bind(initLoop)
+		a.Load(r9, rCtx, ncUndef)
+		again := a.NewLabel()
+		a.Bind(again)
+		a.AddLsl(rJ, rS, r8, 3)
+		a.Store(rJ, 16, r9)
+		a.AddImm(r8, r8, 1, true)
+		a.Cmp(r8, rT, true)
+		a.BCond(LT, again)
+		a.B(initDone)
+	})
 
 	// Write 4-slot nativeRecord below winReg.
 	switch {
@@ -820,22 +851,26 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	a.Store(r9, offRtFrameDepth, rT)
 	a.Load(r8, r9, offRtFrameHigh)
 	a.Cmp(rT, r8, true)
-	fhOK := a.NewLabel()
-	a.BCond(LE, fhOK)
-	a.Store(r9, offRtFrameHigh, rT)
+	fhUp, fhOK := a.NewLabel(), a.NewLabel()
+	a.BCond(GT, fhUp)
 	a.Bind(fhOK)
+	g.outOfLine(func() {
+		a.Bind(fhUp)
+		a.Store(r9, offRtFrameHigh, rT)
+		a.B(fhOK)
+	})
 	switch {
 	case mode == enterSuper:
 		a.MovImm(rT, uint64(regFrameSuper))
 	case ctorMode:
 		a.MovImm(rT, uint64(regFrameConstruct))
 	default:
-		a.MovImm(rT, uint64(regFrameCall))
-		a.LoadU8(r8, rD, offRCArgs)
-		kindSet := a.NewLabel()
-		a.Cbz(r8, kindSet, false)
-		a.MovImm(rT, uint64(regFrameEnter))
-		a.Bind(kindSet)
+		// regFrameEnter where rc.args, a bool, says so.
+		if regFrameEnter != regFrameCall+1 {
+			panic("nativegen: regFrameEnter is not regFrameCall's next")
+		}
+		a.LoadU8(rT, rD, offRCArgs)
+		a.AddImm(rT, rT, int64(regFrameCall), false)
 	}
 	a.Store8(rC, offFRegKind, rT)
 	a.Store32(rC, offFPC, ZR)
@@ -844,16 +879,6 @@ func (g *armGen) enter(mode int, jitCall Label) {
 	// Switch context & pinned registers to callee.
 	if ctorMode {
 		framedDone := a.NewLabel()
-		a.Load(r8, rCtx, ncDepth)
-		a.Load(rT, rCtx, ncFramed)
-		a.Cmp(r8, rT, true)
-		a.BCond(NE, framedDone)
-		g.incMem(rCtx, ncFramed, 1)
-		a.Bind(framedDone)
-	} else {
-		framedDone := a.NewLabel()
-		a.LoadU8(r8, rD, offRCArgs)
-		a.Cbz(r8, framedDone, false)
 		a.Load(r8, rCtx, ncDepth)
 		a.Load(rT, rCtx, ncFramed)
 		a.Cmp(r8, rT, true)
@@ -929,19 +954,25 @@ func (g *armGen) ret(undef bool) {
 	a.LoadU8(rC, rS, offFRegKind)
 	checkOpen, closeUps, popEnter, popFrame, ctorCheck, superCheck :=
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// A plain call's frame falls through to popFrame.
+	notCall := a.NewLabel()
 	a.CmpImm(rC, int64(regFrameCall), false)
-	a.BCond(EQ, checkOpen)
-	a.CmpImm(rC, int64(regFrameEnter), false)
-	a.BCond(EQ, checkOpen)
-	a.CmpImm(rC, int64(regFrameConstruct), false)
-	a.BCond(EQ, ctorCheck)
-	a.CmpImm(rC, int64(regFrameSuper), false)
-	a.BCond(EQ, superCheck)
-	a.CmpImm(rC, int64(regFrameGenStep), false)
-	a.BCond(EQ, g.genRet)
-	a.B(g.exit)
+	a.BCond(NE, notCall)
+	a.Load(rT, rS, offFOpenUp+8)
+	a.Cbnz(rT, closeUps, true)
 
 	g.late = append(g.late, func() {
+		a.Bind(notCall)
+		a.CmpImm(rC, int64(regFrameEnter), false)
+		a.BCond(EQ, checkOpen)
+		a.CmpImm(rC, int64(regFrameConstruct), false)
+		a.BCond(EQ, ctorCheck)
+		a.CmpImm(rC, int64(regFrameSuper), false)
+		a.BCond(EQ, superCheck)
+		a.CmpImm(rC, int64(regFrameGenStep), false)
+		a.BCond(EQ, g.genRet)
+		a.B(g.exit)
+
 		a.Bind(superCheck)
 		g.superRet(undef)
 		a.Bind(ctorCheck)
@@ -987,28 +1018,28 @@ func (g *armGen) ret(undef bool) {
 		a.Bind(haveObj)
 		a.MovImm(rC, uint64(regFrameEnter))
 		a.Store8(rS, offFRegKind, rC)
-		a.B(checkOpen)
+
+		a.Bind(checkOpen)
+		a.Load(rT, rS, offFOpenUp+8)
+		a.Cbnz(rT, closeUps, true)
+
+		a.Bind(popEnter)
+		a.LoadU8(rC, rS, offFRegKind)
+		a.CmpImm(rC, int64(regFrameEnter), false)
+		a.BCond(NE, popFrame)
+
+		// regFrameEnter: pop r.argStack.len -= len(nf.args) and clear nf.args len/cap
+		// without ptrStore (r.argStack holds non-pointer 8-byte Values; nativeMakeCall
+		// clears f.args when materializing regFrameCall).
+		a.Load(r8, rS, offFArgs+8)
+		a.Load(rD, rCtx, ncRT)
+		a.Load(rC, rD, offRtArgStack+8)
+		a.Op(Sub, rC, rC, r8, true)
+		a.Store(rD, offRtArgStack+8, rC)
+		a.Store(rS, offFArgs+8, ZR)
+		a.Store(rS, offFArgs+16, ZR)
+		a.B(popFrame)
 	})
-
-	a.Bind(checkOpen)
-	a.Load(rT, rS, offFOpenUp+8)
-	a.Cbnz(rT, closeUps, true)
-
-	a.Bind(popEnter)
-	a.LoadU8(rC, rS, offFRegKind)
-	a.CmpImm(rC, int64(regFrameEnter), false)
-	a.BCond(NE, popFrame)
-
-	// regFrameEnter: pop r.argStack.len -= len(nf.args) and clear nf.args len/cap
-	// without ptrStore (r.argStack holds non-pointer 8-byte Values; nativeMakeCall
-	// clears f.args when materializing regFrameCall).
-	a.Load(r8, rS, offFArgs+8)
-	a.Load(rD, rCtx, ncRT)
-	a.Load(rC, rD, offRtArgStack+8)
-	a.Op(Sub, rC, rC, r8, true)
-	a.Store(rD, offRtArgStack+8, rC)
-	a.Store(rS, offFArgs+8, ZR)
-	a.Store(rS, offFArgs+16, ZR)
 
 	a.Bind(popFrame)
 	a.Store8(rS, offFRegKind, ZR)
@@ -1123,8 +1154,9 @@ func (g *armGen) contIn(after *Label) {
 }
 
 // callerState restores the caller frame whose window is rRegs (with the ended
-// window in r8) as the top frame in rCtx. Reloads rIC. Preserves X8.
-func (g *armGen) callerState() {
+// window in r8) as the top frame in rCtx. Reloads rIC. Preserves X8. step is
+// how many Go frames the top frame's end popped (amd64's).
+func (g *armGen) callerState(step int) {
 	a := g.a
 	toBase, have, rcOK := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Store(rCtx, ncRegs, rRegs)
@@ -1151,22 +1183,27 @@ func (g *armGen) callerState() {
 	g.storeStackTop(r9, rW, rT)
 	// nf = frameAt(frameDepth - 1).
 	a.Load(rS, r9, offRtFrameDepth)
-	a.AddImm(rS, rS, -1, true)
-	a.Store(rCtx, scr(sI), rC)
-	g.goFrame(rS)
-	a.Load(rC, rCtx, scr(sI))
-	a.B(have)
-
-	a.Bind(toBase)
-	a.Load(rW, rCtx, ncBaseTop)
-	g.storeStackTop(r9, rW, rT)
-	a.Load(rD, rCtx, ncSt)
-	a.Load(r8, rD, offStC)
-	a.Load(rS, rD, offStF)
-	a.Load(rC, rS, offFCl)
-	a.Store(rCtx, ncCl, rC)
-	a.Load(rC, rC, offClCode)
-	g.addMem(rC, rCtx, ncCCBase)
+	byDepth := func() {
+		a.AddImm(rS, rS, -1, true)
+		a.Store(rCtx, scr(sI), rC)
+		g.goFrame(rS)
+		a.Load(rC, rCtx, scr(sI))
+		a.B(have)
+	}
+	if step == 1 {
+		block := a.NewLabel()
+		a.TstImm(rS, uint64(frameBlockSize-1), false)
+		a.BCond(EQ, block)
+		a.Load(rS, rCtx, ncNF)
+		a.AddImm(rS, rS, -int64(sizeFrame), true)
+		g.outOfLine(func() {
+			a.Bind(block)
+			byDepth()
+		})
+	} else {
+		byDepth()
+	}
+	g.outOfLine(func() { g.baseState(toBase, have) })
 
 	a.Bind(have)
 	a.Store(rCtx, ncNF, rS)
@@ -1183,13 +1220,31 @@ func (g *armGen) callerState() {
 	a.Store(rCtx, ncIC, rIC)
 }
 
+// baseState is callerState's for the run's base frame, at depth 0, from its
+// state: on at have with its Go frame in rS, its regCode in r8 and its
+// closureCode in rC.
+func (g *armGen) baseState(toBase, have Label) {
+	a := g.a
+	a.Bind(toBase)
+	a.Load(rW, rCtx, ncBaseTop)
+	g.storeStackTop(r9, rW, rT)
+	a.Load(rD, rCtx, ncSt)
+	a.Load(r8, rD, offStC)
+	a.Load(rS, rD, offStF)
+	a.Load(rC, rS, offFCl)
+	a.Store(rCtx, ncCl, rC)
+	a.Load(rC, rC, offClCode)
+	g.addMem(rC, rCtx, ncCCBase)
+	a.B(have)
+}
+
 func (g *armGen) emitCont() {
 	emit := func(lbl Label, dstA bool) {
 		a := g.a
 		g.throwPrefix(lbl)
 		var after Label
 		g.contIn(&after)
-		g.callerState()
+		g.callerState(1)
 		a.Bind(after)
 		a.Load(rW, rIP, 0)
 		if dstA {
@@ -1209,7 +1264,7 @@ func (g *armGen) emitCont() {
 		g.throwPrefix(g.contSuper)
 		var after Label
 		g.contIn(&after)
-		g.callerState()
+		g.callerState(1)
 		a.Bind(after)
 		g.superPost()
 		g.next()

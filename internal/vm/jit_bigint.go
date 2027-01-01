@@ -36,6 +36,10 @@ func (r *Runtime) regBigOf(c *regCode, pc int, a, b, v Value) {
 	if !a.IsBigInt() || !b.IsBigInt() {
 		return
 	}
+	if s := c.bigSeen.Load(); s != nil && pc>>5 < len(s.heap) && s.heap[pc>>5].Load()&(1<<(pc&31)) != 0 {
+		// Marked as one of the heap's: no other mark changes the site.
+		return
+	}
 	// From 0 to 2^64-1: non-negative and fits in a uint64 (inline or 1-limb
 	// HeapBigInt).
 	unsigned := func(v Value) bool {

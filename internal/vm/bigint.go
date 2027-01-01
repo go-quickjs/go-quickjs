@@ -94,6 +94,17 @@ func (r *Runtime) bigInt64Val(v Value) (int64, bool) {
 	if !v.isHeapBig() {
 		return 0, false
 	}
+	if ref := heap.Ref(v.heapBigInt()); bits.UintSize == 64 && ref != heap.RefNull {
+		// Of one word, as nearly all are that a script has beside those a
+		// Value holds.
+		if b := r.bigObj(ref); b.Aux32 == 1 {
+			u, neg := *(*uint64)(b.Words()), b.Aux16&heap.BigNeg != 0
+			if neg {
+				return int64(-u), u <= 1<<63
+			}
+			return int64(u), u <= math.MaxInt64
+		}
+	}
 	neg, mag := r.heapParts(v)
 	if len(mag) == 0 {
 		return 0, true

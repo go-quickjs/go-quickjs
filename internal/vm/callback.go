@@ -48,6 +48,9 @@ type regCallback struct {
 	// once made (jitCallbackDeclined).
 	declines, batch uint8
 	declined        *jitEntry
+	// pure is the function's data where its calls are pureCall's while that
+	// answers them, and nil elsewhere.
+	pure *funcData
 	// next is the next of the runtime's callbacks not in use (cbFree).
 	next *regCallback
 }
@@ -58,13 +61,13 @@ type regCallback struct {
 // answered from its window or its code (regLeafArg, regLeafConst), a
 // generator's or an async function's, a sloppy one of a primitive this --
 // or one of a runtime of Node's quirks or a debugger, a stack with no room
-// for its window. The JIT keeps a regLeafCode callback too: regDirect and the kept
-// callback run the same code without a frame. Other leaves stay on
-// callDirect with the JIT, as do leaves where the Go table runs frames
-// (QJS_NONATIVE), whose loop is slower than the frameless evaluators --
-// until they have given up on its body (pureMiss), as a BigInt sum makes
-// them, from when the callback enters it with a frame. The caller ends it
-// (end).
+// for its window. The JIT keeps a regLeafCode callback too, and a regLeafPure
+// one: regDirect and the kept callback run them alike, without a frame. Other
+// leaves stay on callDirect with the JIT, as do leaves where the Go table runs
+// frames (QJS_NONATIVE), whose loop is slower than the frameless evaluators --
+// until they have given up on its body (pureMiss), as a sum of BigInts past a
+// word makes them, from when the callback enters it with a frame. The caller
+// ends it (end).
 func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	if !fn.IsObject() || r.nodeQuirks || r.debug != nil {
 		return nil
@@ -89,6 +92,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		return nil
 	}
 	regBindPlan(fd, c)
+	var pure *funcData
 	switch c.leaf {
 	case regLeafNone:
 	case regLeafArg, regLeafConst:
@@ -96,8 +100,13 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 		return nil
 	default:
 		if jitBuilt && r.jitOn() && c.leaf != regLeafCode {
-			// Only regLeafCode shares regDirect's frameless run here.
-			return nil
+			if c.leaf != regLeafPure {
+				return nil
+			}
+			// Evaluated without a frame, as regDirect's: a frame of its own
+			// would count toward the function's compiles.
+			pure = fd
+			break
 		}
 		if !(regNativeBuilt && r.runNative) && fd.closure.pureMiss < pureMissLimit {
 			// The Go table's loop, entered for each call, is slower than
@@ -130,7 +139,7 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	} else {
 		cb = new(regCallback)
 	}
-	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, ownThis: !fd.arrow}
+	*cb = regCallback{r: r, o: o, cl: fd.closure, c: c, this: this, base: base, ownThis: !fd.arrow, pure: pure}
 	cb.reads = int(c.params)
 	if c.args {
 		cb.reads = math.MaxInt
@@ -192,6 +201,11 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 			w[2+i] = a
 		}
 		if v, ok := r.regLeafRun(cb.o, cb.cl, c, cb.base, m); ok {
+			return v, nil
+		}
+	}
+	if cb.pure != nil && cb.cl.pureMiss < pureMissLimit {
+		if v, ok := r.pureCall(cb.o, cb.pure, cb.this, args); ok {
 			return v, nil
 		}
 	}

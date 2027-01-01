@@ -142,3 +142,66 @@ func TestNativeExitsChecked(t *testing.T) {
 		})
 	}
 }
+
+// A return's caller gets the Go frame before the callee's, or, where the
+// callee's was the first of its block, the one the depth names, whatever kind
+// the two frames are: at each level an instruction Go runs follows the call,
+// and the checks compare the context's frame with the runtime's top one there.
+// Frames past three blocks are used, so that every kind crosses a block's end.
+func TestNativeReturnsFrame(t *testing.T) {
+	t.Parallel()
+	const deep = 3*frameBlockSize + 7
+	for _, c := range []struct{ name, src, want string }{
+		{"call", `function f(n) { var o = { a: n }; var x = n ? f(n - 1) : 0; delete o.a; return x + 1 }`, "@"},
+		{"method", `var m = { f(n) { var o = { a: n }; var x = n ? this.f(n - 1) : 0; delete o.a; return x + 1 } }; function f(n) { return m.f(n) }`, "@"},
+		{"arguments", `function f(n) { var o = { a: n }; var x = n ? f(arguments[0] - 1, 1, 2) : 0; delete o.a; return x + arguments.length - (arguments.length > 1 ? 2 : 0) }`, "@"},
+		{"captures", `var keep = []; function f(n) { var o = { a: n }; if (!(n % 50)) keep.push(() => n); var x = n ? f(n - 1) : 0; delete o.a; return x + 1 }`, "@"},
+		{"construct", `function C(n) { var o = { a: n }; this.x = n ? new C(n - 1).x + 1 : 1; delete o.a } function f(n) { return new C(n).x }`, "@"},
+		{"super", `class A { constructor(n) { var o = { a: n }; this.x = n ? new B(n - 1).x + 1 : 1; delete o.a } } class B extends A { constructor(n) { var o = { a: n }; super(n); delete o.a } } function f(n) { return new B(n).x }`, "@"},
+		{"apply", `function f(n) { var o = { a: n }; var x = n ? f.apply(null, [n - 1]) : 0; delete o.a; return x + 1 }`, "@"},
+		{"generator", `function* g(n) { var o = { a: n }; yield 1; delete o.a; yield 2 } function f(n) { var o = { a: n }, x = 0; for (var v of g(n)) x += v; delete o.a; return (n ? f(n - 1) : 0) + x - 2 }`, "@"},
+		{"throw", `function f(n) { var o = { a: n }; var x; try { x = n ? f(n - 1) : 0; if (n % 3 == 0) throw x; } catch (e) { x = e } delete o.a; return x + 1 }`, "@"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newTestRuntime(t, Config{}.withNative(true))
+			v, err := r.Run(compileForTest(t, fmt.Sprintf("%s\nfor (var i = 0; i < 4; i++) f(%d + i); String(f(%d))", c.src, deep, deep)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := r.strGo(v.String()), fmt.Sprint(deep+1); got != want {
+				t.Errorf("f(%d) is %s, want %s", deep, got, want)
+			}
+		})
+	}
+	// The check fails where the frame is another.
+	t.Run("another", func(t *testing.T) {
+		t.Parallel()
+		exits, deletes := nativeExitTable, 0
+		h := exits[bytecode.RDelete]
+		exits[bytecode.RDelete] = func(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
+			pc = h(regs, w, pc, st)
+			if deletes++; deletes == 2 {
+				st.r.frameDepth++
+			}
+			return pc
+		}
+		setTestSwitch(t, func(c *testConfig) { c.exits = &exits })
+		r := newTestRuntime(t, Config{}.withNative(true))
+		msg := ""
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					msg = fmt.Sprint(e)
+					r.frameDepth--
+				}
+			}()
+			if _, err := r.Run(compileForTest(t, `function g(o, k) { delete o[k]; delete o[k]; delete o[k]; return 1 } function f(o) { return g(o, "a") } f({ a: 1 })`)); err != nil {
+				t.Error(err)
+			}
+		}()
+		if !strings.HasPrefix(msg, "vm: the frame of delete ") {
+			t.Errorf("the check said %q of another frame, after %d deletes", msg, deletes)
+		}
+	})
+}

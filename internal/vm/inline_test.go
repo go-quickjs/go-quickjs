@@ -51,6 +51,12 @@ var intendedInlining = []string{
 	"(*Runtime).headTyped",
 	"(*shape).growRoom",
 	"(*Runtime).objIsExtensible",
+	// An array method's read of an element, a handler's store into a captured
+	// variable, an index's conversion, and a window's raise of the high water.
+	"(*arrayLike).dense",
+	"(*Runtime).setUpval",
+	"(*Runtime).toInteger",
+	"(*Runtime).stackWritten",
 	"isHole",
 	"remember",
 	"ownOf",

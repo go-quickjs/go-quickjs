@@ -16,10 +16,17 @@ func (r *Runtime) storeElem(o Object, i uint32, v Value) {
 }
 
 func (r *Runtime) storeUpval(u upvalue, v Value) {
-	*r.refs.CellValue(heap.Ref(u)) = v.HeapValue()
-	if v.IsHeapRef() {
+	if r.setUpval(u, v) {
 		r.heap.ObjectBarrier(heap.Ref(u))
 	}
+}
+
+// setUpval is storeUpval's store, and reports whether its barrier is owed. The
+// interpreter's handlers inline it (intendedInlining), which storeUpval, a call
+// in it, is too large for, and make the call only for a reference.
+func (r *Runtime) setUpval(u upvalue, v Value) (owed bool) {
+	*r.refs.CellValue(heap.Ref(u)) = v.HeapValue()
+	return v.IsHeapRef()
 }
 
 func (r *Runtime) closeUpval(u upvalue) {

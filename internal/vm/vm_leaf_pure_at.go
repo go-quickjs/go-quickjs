@@ -1,6 +1,9 @@
 package vm
 
-import "github.com/go-quickjs/go-quickjs/internal/bytecode"
+import (
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // vm_leaf_pure.go's, from the evaluation of a pure body on, in a file of
 // its own after the layout lock's pad PC (vm_leaf_pure_a_layoutpad.go), so
@@ -220,13 +223,17 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 			bytecode.RShl, bytecode.RShr, bytecode.RUShr:
 			v, ok := pureArith(regStackOp[op], regs[w.B()], regs[w.C()])
 			if !ok {
-				return miss()
+				if v, ok = pureBigArith[struct{}](r, regStackOp[op], regs[w.B()], regs[w.C()]); !ok {
+					return miss()
+				}
 			}
 			regs[w.A()] = v
 		case bytecode.RBin:
 			v, ok := pureArith(bytecode.Op(w.X()), regs[w.B()], regs[w.C()])
 			if !ok {
-				return miss()
+				if v, ok = pureBigArith[struct{}](r, bytecode.Op(w.X()), regs[w.B()], regs[w.C()]); !ok {
+					return miss()
+				}
 			}
 			regs[w.A()] = v
 		case bytecode.RAddI, bytecode.RSubI, bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI,
@@ -299,7 +306,9 @@ func (r *Runtime) pureCallAt(callee Object, fd *funcData, this Value, args []Val
 				r.pureRefused = true
 				return Undefined, false
 			}
-			r.storeUpval(r.upvalAt(callee, uint32(w.BC())), regs[w.A()])
+			if u := r.upvalAt(callee, uint32(w.BC())); r.setUpval(u, regs[w.A()]) {
+				r.heap.ObjectBarrier(heap.Ref(u))
+			}
 		case bytecode.RStrFreeze:
 			r.strFreeze(regs[w.A()])
 		case bytecode.RJmp:
@@ -710,7 +719,7 @@ func (r *Runtime) pureCompare(op bytecode.Op, a, b Value) (res, ok bool) {
 		return eq == (op == bytecode.OpEq), true
 	}
 	if !a.IsNumber() || !b.IsNumber() {
-		return pureBigCompare[struct{}](op, a, b)
+		return pureBigCompare[struct{}](r, op, a, b)
 	}
 	return compareFloats(op, a.Number(), b.Number()), true
 }

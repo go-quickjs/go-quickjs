@@ -2,6 +2,7 @@ package vm
 
 import (
 	"math"
+	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
@@ -285,12 +286,16 @@ func (a *arrayLike) setLength(r *Runtime, n int64) error {
 // prototype chain, and an index that was redefined with attributes or as an
 // accessor has already been moved out of dense storage, so anything still here
 // is a plain data property that shadows whatever the prototype holds.
-func (a *arrayLike) dense(i int64) (Value, bool) {
-	h := a.r.head(a.o)
-	if headClass(h) != ClassArray || uint64(i) >= uint64(a.r.refs.ElemsLen(h)) {
-		return Undefined, false
+//
+// The array methods read each element by it, so it is written to be inlined
+// (intendedInlining): the header's fields are read here, not by their
+// readers, which would take it past Go's bound.
+func (a *arrayLike) dense(i int64) (v Value, ok bool) {
+	h := (*heap.ArrayHeader)(a.r.refs.Ptr(heap.Ref(a.o)))
+	v = elemHole
+	if Class(h.Kind) == ClassArray && uint64(i) < uint64(h.Length) {
+		v = *(*Value)(unsafe.Add(a.r.refs.Ptr(h.Elems), uintptr(i)*heap.ValueSize))
 	}
-	v := Value(a.r.refs.Elem(h, uint32(i)))
 	return v, !isHole(v)
 }
 

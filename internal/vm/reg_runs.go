@@ -124,9 +124,10 @@ func (r *Runtime) regCompare(op bytecode.Op, a, b Value) (bool, error) {
 	if a.IsNumber() && b.IsNumber() {
 		return compareFloats(op, a.Number(), b.Number()), nil
 	}
-	if res, ok := pureBigCompare[struct{}](op, a, b); ok {
-		// Two BigInts an int64 holds.
-		return res, nil
+	if a.IsBigInt() && b.IsBigInt() {
+		if res, ok := pureBigCompare[struct{}](r, op, a, b); ok {
+			return res, nil
+		}
 	}
 	c, err := r.compare(a, b)
 	if err != nil {

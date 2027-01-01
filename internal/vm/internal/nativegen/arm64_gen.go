@@ -570,7 +570,7 @@ func (g *armGen) genPop() {
 	a.MovRR(r8, rRegs)
 	a.Load(rIP, r8, recPC)
 	a.Load(rRegs, r8, recBase)
-	g.callerState()
+	g.callerState(2)
 }
 
 // genValue stores the 8-byte Value of a step in scr(sV0) in its caller's

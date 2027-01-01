@@ -1268,9 +1268,13 @@ the frameless evaluators answer (`pureCallAt`) is cheaper entered so with a
 frame (`array_some` 50.9 to 42.5 ns); a short straight body of numbers and
 upvalues still runs frameless in the window (`regLeafRun`), and one that
 returns a parameter or a constant is answered from the arguments
-(`callDirect`). A runtime that runs the JIT keeps its other leaves on
-`callDirect`, which counts them for tier-up; a short straight body is run
-by `regLeafRun` either way, so it is kept ready there too. The Go table,
+(`callDirect`). In a runtime that runs the JIT a kept callback has such a
+body answered by `pureCallAt` as `callDirect` has, since a frame would count
+toward its compile, and only the leaves that read or write their this stay
+on `callDirect`. Both evaluators take BigInts too that an int64 holds, in
+their Values or on the heap (`pureBigArith`, `pureBigCompare`); but one on the
+heap `regLeafRun` leaves to a frame where the native handlers run it without
+the JIT, since theirs costs less. The Go table,
 whose loop entered for each call is slower than the frameless evaluators,
 keeps every leaf on `callDirect`.
 A function with calls in tail position is entered so too, directly

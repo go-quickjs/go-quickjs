@@ -567,9 +567,9 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 
 	// If !rc.args: if argc > rc.keep, exit only under WithNodeQuirks (regKeepWindow).
 	// If rc.args (or ctorMode): verify nf has no stale fields (when !frameless) and
-	// argStack has room when rc.args != 0.
-	argsPre, keepDone := a.NewLabel(), a.NewLabel()
-	if ctorMode && !frameless {
+	// argStack has room when rc.args != 0. What keeps no arguments, as most calls
+	// do, falls through to the commit point.
+	stale := func() {
 		a.Load(RAX, RCX, offFThisRef)
 		a.Op(Test, RAX, RAX, true)
 		a.Jcc(CondNE, bail)
@@ -582,128 +582,32 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 		a.Load(RAX, RCX, offFNative+8)
 		a.Op(Test, RAX, RAX, true)
 		a.Jcc(CondNE, bail)
+	}
+	argsPre, manyArgs, keepDone, setUp, commit := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	if ctorMode && !frameless {
+		stale()
 	}
 	a.TestMem8(RDX, offRCArgs, 0xFF)
 	a.Jcc(CondNE, argsPre)
 	a.Load(R8, RDI, scr(sArgc))
 	a.LoadU16(RAX, RDX, offRCKeep)
 	a.Op(Cmp, R8, RAX, true)
-	a.Jcc(CondLE, keepDone)
-	a.LoadU8(RAX, R9, offRtNodeQuirks)
-	a.Op(Test, RAX, RAX, false)
-	a.Jcc(CondNE, bail)
-	a.Jmp(keepDone)
-
-	a.Bind(argsPre)
-	if !frameless && !ctorMode {
-		a.Load(RAX, RCX, offFThisRef)
-		a.Op(Test, RAX, RAX, true)
-		a.Jcc(CondNE, bail)
-		a.Load(RAX, RCX, offFWith)
-		a.Op(Test, RAX, RAX, true)
-		a.Jcc(CondNE, bail)
-		a.LoadU32(RAX, RCX, offFEvalVars)
+	a.Jcc(CondG, manyArgs)
+	a.Bind(keepDone)
+	g.outOfLine(func() {
+		a.Bind(manyArgs)
+		a.LoadU8(RAX, R9, offRtNodeQuirks)
 		a.Op(Test, RAX, RAX, false)
 		a.Jcc(CondNE, bail)
-		a.Load(RAX, RCX, offFNative+8)
-		a.Op(Test, RAX, RAX, true)
-		a.Jcc(CondNE, bail)
+		a.Jmp(keepDone)
+	})
+	if ctorMode || frameless {
+		a.StoreImm(RDI, scr(sI), 0)
 	}
-	a.Load(R8, RDI, scr(sArgc))
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, keepDone)
-	a.Load(RAX, R9, offRtArgStack+8)
-	a.Op(Add, RAX, R8, true)
-	a.CmpMem(RAX, R9, offRtArgStack+16, true)
-	a.Jcc(CondA, bail)
-	a.Bind(keepDone)
 
-	// --- Commit point: no exits past here ---
-
-	// Decrement interruptCounter.
-	a.DecMem(R9, offRtInterrupt)
-
-	// The caller's pc + 1 on its Go frame, which a stack trace reads. For a
-	// call a level of optimized code makes (jitting) the pc is the call's
-	// description's, and RBX, which the callee's record keeps, the start of
-	// the frame's code (jitSetUp): an address in it, but no call's. No number
-	// is taken from it: the frame's return goes on in the level's code
-	// (jitBack, linkBack), and Go ends it by the level's context (vm's
-	// jitInEnd, before nativePop's pc is read).
-	if g.jitting {
-		// The run's own level's, whose frame this is; a native callee's
-		// level's is of the callee's code, and Go gives the run's frame
-		// its own call's before it reads it (vm's jitInMakeFrames).
-		a.Load(RAX, RDI, off("nativeCtx.jitL"))
-		a.Load(RAX, RAX, abi.OffGoState)
-		a.LoadU32(RAX, RAX, offGoCallPC)
-	} else {
-		a.MovRR(RAX, RBX)
-		a.Load(R8, RDI, ncCodeBase)
-		a.Op(Sub, RAX, R8, true)
-		a.ShiftImm(Shr, RAX, 3, true)
-	}
-	a.OpImm(Add, RAX, 1, true)
-	a.Load(R8, RDI, ncNF)
-	a.Store32(R8, offFPC, RAX)
-
-	// Update stackTop / stackHigh.
-	a.Load(RAX, RDI, scr(sTop))
-	a.Load(R8, R9, offRtStackTop)
-	a.Op(Cmp, RAX, R8, true)
-	topOK := a.NewLabel()
-	a.Jcc(CondLE, topOK)
-	a.Store(R9, offRtStackTop, RAX)
-	a.CmpMem(RAX, R9, offRtStackHigh, true)
-	a.Jcc(CondLE, topOK)
-	a.Store(R9, offRtStackHigh, RAX)
-	a.Bind(topOK)
-
-	// If kind == regCallThis, write win[1] = e.this.
-	a.Load(R8, RDI, scr(sKind))
-	a.OpImm(Cmp, R8, regCallThis, false)
-	noThis := a.NewLabel()
-	a.Jcc(CondNE, noThis)
-	a.Load(RAX, RDI, scr(sE))
-	a.Load(RAX, RAX, offEThis)
-	a.Store(RSI, 8, RAX)
-	a.Bind(noThis)
-
-	// If rc.args != 0: copy argc args to r.argStack BEFORE zero-initing locals,
-	// saving old len in sKa (for bridgeIn) and args ptr in sI (preserving
-	// sV0/sThisRef for enterNew). Populate nf when !frameless and either
-	// rc.args != 0 or mode == enterNew.
-	noArgsCopy := a.NewLabel()
-	a.StoreImm(RDI, scr(sI), 0)
-	a.TestMem8(RDX, offRCArgs, 0xFF)
-	a.Jcc(CondE, noArgsCopy)
-	a.Load(R8, RDI, scr(sArgc))
-	a.Load(R9, RDI, ncRT)
-	a.Load(RAX, R9, offRtArgStack+8)
-	a.Store(RDI, scr(sKa), RAX)
-	a.Op(Test, R8, R8, true)
-	a.Jcc(CondE, noArgsCopy)
-	a.Load(RCX, R9, offRtArgStack)
-	a.LeaIdx(RCX, RCX, RAX, 8, 0)
-	a.Store(RDI, scr(sI), RCX)
-	a.Op(Add, RAX, R8, true)
-	a.Store(R9, offRtArgStack+8, RAX)
-	a.Op(Xor, RAX, RAX, false)
-	copyLoop := a.NewLabel()
-	a.Bind(copyLoop)
-	a.LoadIdx(R9, RSI, RAX, 8, 16)
-	a.StoreIdx(RCX, RAX, 8, 0, R9)
-	a.OpImm(Add, RAX, 1, true)
-	a.Op(Cmp, RAX, R8, true)
-	a.Jcc(CondB, copyLoop)
-	a.Bind(noArgsCopy)
-
-	noArgsSetup := a.NewLabel()
-	if !frameless {
-		if !ctorMode {
-			a.TestMem8(RDX, offRCArgs, 0xFF)
-			a.Jcc(CondE, noArgsSetup)
-		}
+	// setUpFrame populates nf where rc.args != 0 or mode == enterNew, its
+	// arguments' copy in sI, and leaves RSI = win, RDX = rc and R9 = rt.
+	setUpFrame := func() {
 		// nf.cl = e.cl (ptrStore).
 		a.Load(RAX, RDI, scr(sNF))
 		if offFCl != 0 {
@@ -773,31 +677,153 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 			a.Store(RCX, offFThis, R8)
 			a.Store(RCX, offFNewTgt, R8)
 		}
+		a.Load(R9, RDI, ncRT)
 	}
-	a.Bind(noArgsSetup)
+	if ctorMode && !frameless {
+		a.Bind(setUp)
+		setUpFrame()
+	}
+
+	g.outOfLine(func() {
+		a.Bind(argsPre)
+		if !frameless && !ctorMode {
+			stale()
+		}
+		argsRoom, argsCopied := a.NewLabel(), a.NewLabel()
+		a.Load(R8, RDI, scr(sArgc))
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondE, argsRoom)
+		a.Load(RAX, R9, offRtArgStack+8)
+		a.Op(Add, RAX, R8, true)
+		a.CmpMem(RAX, R9, offRtArgStack+16, true)
+		a.Jcc(CondA, bail)
+		a.Bind(argsRoom)
+
+		// No exits past here: copy argc args to r.argStack before the locals
+		// are zeroed, saving old len in sKa (for bridgeIn) and args ptr in sI
+		// (preserving sV0/sThisRef for enterNew).
+		a.StoreImm(RDI, scr(sI), 0)
+		a.Load(RAX, R9, offRtArgStack+8)
+		a.Store(RDI, scr(sKa), RAX)
+		a.Op(Test, R8, R8, true)
+		a.Jcc(CondE, argsCopied)
+		a.Load(RCX, R9, offRtArgStack)
+		a.LeaIdx(RCX, RCX, RAX, 8, 0)
+		a.Store(RDI, scr(sI), RCX)
+		a.Op(Add, RAX, R8, true)
+		a.Store(R9, offRtArgStack+8, RAX)
+		a.Op(Xor, RAX, RAX, false)
+		copyLoop := a.NewLabel()
+		a.Bind(copyLoop)
+		a.LoadIdx(R9, RSI, RAX, 8, 16)
+		a.StoreIdx(RCX, RAX, 8, 0, R9)
+		a.OpImm(Add, RAX, 1, true)
+		a.Op(Cmp, RAX, R8, true)
+		a.Jcc(CondB, copyLoop)
+		a.Load(R9, RDI, ncRT)
+		a.Bind(argsCopied)
+
+		switch {
+		case frameless:
+		case ctorMode:
+			a.Jmp(setUp)
+			return
+		default:
+			setUpFrame()
+			framedDone := a.NewLabel()
+			a.Load(R8, RDI, ncDepth)
+			a.CmpMem(R8, RDI, ncFramed, true)
+			a.Jcc(CondNE, framedDone)
+			a.IncMem(RDI, ncFramed)
+			a.Bind(framedDone)
+		}
+		a.Jmp(commit)
+	})
+
+	// --- Commit point: no exits past here ---
+	a.Bind(commit)
+
+	// Decrement interruptCounter.
+	a.DecMem(R9, offRtInterrupt)
+
+	// The caller's pc + 1 on its Go frame, which a stack trace reads. For a
+	// call a level of optimized code makes (jitting) the pc is the call's
+	// description's, and RBX, which the callee's record keeps, the start of
+	// the frame's code (jitSetUp): an address in it, but no call's. No number
+	// is taken from it: the frame's return goes on in the level's code
+	// (jitBack, linkBack), and Go ends it by the level's context (vm's
+	// jitInEnd, before nativePop's pc is read).
+	if g.jitting {
+		// The run's own level's, whose frame this is; a native callee's
+		// level's is of the callee's code, and Go gives the run's frame
+		// its own call's before it reads it (vm's jitInMakeFrames).
+		a.Load(RAX, RDI, off("nativeCtx.jitL"))
+		a.Load(RAX, RAX, abi.OffGoState)
+		a.LoadU32(RAX, RAX, offGoCallPC)
+	} else {
+		a.MovRR(RAX, RBX)
+		a.Load(R8, RDI, ncCodeBase)
+		a.Op(Sub, RAX, R8, true)
+		a.ShiftImm(Shr, RAX, 3, true)
+	}
+	a.OpImm(Add, RAX, 1, true)
+	a.Load(R8, RDI, ncNF)
+	a.Store32(R8, offFPC, RAX)
+
+	// Update stackTop / stackHigh.
+	a.Load(RAX, RDI, scr(sTop))
+	a.Load(R8, R9, offRtStackTop)
+	a.Op(Cmp, RAX, R8, true)
+	topOK, high, this, thisOK := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	a.Jcc(CondLE, topOK)
+	a.Store(R9, offRtStackTop, RAX)
+	a.CmpMem(RAX, R9, offRtStackHigh, true)
+	a.Jcc(CondG, high)
+	a.Bind(topOK)
+
+	// If kind == regCallThis, write win[1] = e.this.
+	a.Load(R8, RDI, scr(sKind))
+	a.OpImm(Cmp, R8, regCallThis, false)
+	a.Jcc(CondE, this)
+	a.Bind(thisOK)
+	g.outOfLine(func() {
+		a.Bind(high)
+		a.Store(R9, offRtStackHigh, RAX)
+		a.Jmp(topOK)
+		a.Bind(this)
+		a.Load(RAX, RDI, scr(sE))
+		a.Load(RAX, RAX, offEThis)
+		a.Store(RSI, 8, RAX)
+		a.Jmp(thisOK)
+	})
 
 	// Zero-init missing params + locals to Undefined:
 	// i = min(argc, params); end = params + inits; win[2+i .. 2+end) = Undefined.
-	a.Load(RDX, RDI, scr(sRC))
-	a.Load(RSI, RDI, scr(sWin))
 	a.Load(R8, RDI, scr(sArgc))
 	a.LoadS32(RAX, RDX, offRCParams)
+	past, minOK, initLoop, initDone := a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Op(Cmp, R8, RAX, true)
-	minOK := a.NewLabel()
-	a.Jcc(CondLE, minOK)
-	a.MovRR(R8, RAX)
+	a.Jcc(CondG, past)
 	a.Bind(minOK)
 	a.LoadS32(R9, RDX, offRCInits)
 	a.Op(Add, RAX, R9, true)
-	a.Load(R9, RDI, ncUndef)
-	initLoop, initDone := a.NewLabel(), a.NewLabel()
-	a.Bind(initLoop)
 	a.Op(Cmp, R8, RAX, true)
-	a.Jcc(CondGE, initDone)
-	a.StoreIdx(RSI, R8, 8, 16, R9)
-	a.OpImm(Add, R8, 1, true)
-	a.Jmp(initLoop)
+	a.Jcc(CondL, initLoop)
 	a.Bind(initDone)
+	g.outOfLine(func() {
+		a.Bind(past)
+		a.MovRR(R8, RAX)
+		a.Jmp(minOK)
+		a.Bind(initLoop)
+		a.Load(R9, RDI, ncUndef)
+		again := a.NewLabel()
+		a.Bind(again)
+		a.StoreIdx(RSI, R8, 8, 16, R9)
+		a.OpImm(Add, R8, 1, true)
+		a.Op(Cmp, R8, RAX, true)
+		a.Jcc(CondL, again)
+		a.Jmp(initDone)
+	})
 
 	// Write 4-slot nativeRecord below win (offsets -32, -24, -16, -8).
 	switch {
@@ -851,22 +877,26 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	a.OpImm(Add, RAX, 1, true)
 	a.Store(R9, offRtFrameDepth, RAX)
 	a.CmpMem(RAX, R9, offRtFrameHigh, true)
-	fhOK := a.NewLabel()
-	a.Jcc(CondLE, fhOK)
-	a.Store(R9, offRtFrameHigh, RAX)
+	fhUp, fhOK := a.NewLabel(), a.NewLabel()
+	a.Jcc(CondG, fhUp)
 	a.Bind(fhOK)
+	g.outOfLine(func() {
+		a.Bind(fhUp)
+		a.Store(R9, offRtFrameHigh, RAX)
+		a.Jmp(fhOK)
+	})
 	switch {
 	case mode == enterSuper:
 		a.MovImm(RAX, uint64(regFrameSuper))
 	case ctorMode:
 		a.MovImm(RAX, uint64(regFrameConstruct))
 	default:
-		a.MovImm(RAX, uint64(regFrameCall))
-		a.TestMem8(RDX, offRCArgs, 0xFF)
-		kindSet := a.NewLabel()
-		a.Jcc(CondE, kindSet)
-		a.MovImm(RAX, uint64(regFrameEnter))
-		a.Bind(kindSet)
+		// regFrameEnter where rc.args, a bool, says so.
+		if regFrameEnter != regFrameCall+1 {
+			panic("nativegen: regFrameEnter is not regFrameCall's next")
+		}
+		a.LoadU8(RAX, RDX, offRCArgs)
+		a.OpImm(Add, RAX, regFrameCall, false)
 	}
 	a.Store8(RCX, offFRegKind, RAX)
 	a.Op(Xor, RAX, RAX, false)
@@ -876,15 +906,6 @@ func (g *nativeGen) enter(mode int, jitCall Label) {
 	// Switch context & pinned registers to callee.
 	if ctorMode {
 		framedDone := a.NewLabel()
-		a.Load(R8, RDI, ncDepth)
-		a.CmpMem(R8, RDI, ncFramed, true)
-		a.Jcc(CondNE, framedDone)
-		a.IncMem(RDI, ncFramed)
-		a.Bind(framedDone)
-	} else {
-		framedDone := a.NewLabel()
-		a.TestMem8(RDX, offRCArgs, 0xFF)
-		a.Jcc(CondE, framedDone)
 		a.Load(R8, RDI, ncDepth)
 		a.CmpMem(R8, RDI, ncFramed, true)
 		a.Jcc(CondNE, framedDone)
@@ -970,19 +991,26 @@ func (g *nativeGen) ret(undef bool) {
 	a.LoadU8(RCX, RSI, offFRegKind)
 	checkOpen, closeUps, popEnter, popFrame, ctorCheck, superCheck :=
 		a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel(), a.NewLabel()
+	// A plain call's frame falls through to popFrame.
+	notCall := a.NewLabel()
 	a.OpImm(Cmp, RCX, regFrameCall, false)
-	a.Jcc(CondE, checkOpen)
-	a.OpImm(Cmp, RCX, regFrameEnter, false)
-	a.Jcc(CondE, checkOpen)
-	a.OpImm(Cmp, RCX, regFrameConstruct, false)
-	a.Jcc(CondE, ctorCheck)
-	a.OpImm(Cmp, RCX, regFrameSuper, false)
-	a.Jcc(CondE, superCheck)
-	a.OpImm(Cmp, RCX, regFrameGenStep, false)
-	a.Jcc(CondE, g.genRet)
-	a.Jmp(g.exit)
+	a.Jcc(CondNE, notCall)
+	a.Load(RDX, RSI, offFOpenUp+8)
+	a.Op(Test, RDX, RDX, true)
+	a.Jcc(CondNE, closeUps)
 
 	g.late = append(g.late, func() {
+		a.Bind(notCall)
+		a.OpImm(Cmp, RCX, regFrameEnter, false)
+		a.Jcc(CondE, checkOpen)
+		a.OpImm(Cmp, RCX, regFrameConstruct, false)
+		a.Jcc(CondE, ctorCheck)
+		a.OpImm(Cmp, RCX, regFrameSuper, false)
+		a.Jcc(CondE, superCheck)
+		a.OpImm(Cmp, RCX, regFrameGenStep, false)
+		a.Jcc(CondE, g.genRet)
+		a.Jmp(g.exit)
+
 		a.Bind(superCheck)
 		g.superRet(undef)
 		a.Bind(ctorCheck)
@@ -1024,30 +1052,30 @@ func (g *nativeGen) ret(undef bool) {
 		a.Bind(haveObj)
 		a.MovImm(RCX, uint64(regFrameEnter))
 		a.Store8(RSI, offFRegKind, RCX)
-		a.Jmp(checkOpen)
+
+		a.Bind(checkOpen)
+		a.Load(RDX, RSI, offFOpenUp+8)
+		a.Op(Test, RDX, RDX, true)
+		a.Jcc(CondNE, closeUps)
+
+		a.Bind(popEnter)
+		a.LoadU8(RCX, RSI, offFRegKind)
+		a.OpImm(Cmp, RCX, regFrameEnter, false)
+		a.Jcc(CondNE, popFrame)
+
+		// regFrameEnter: pop r.argStack.len -= len(nf.args) and clear nf.args len/cap
+		// without ptrStore (r.argStack holds non-pointer 8-byte Values; nativeMakeCall
+		// clears f.args when materializing regFrameCall).
+		a.Load(R8, RSI, offFArgs+8)
+		a.Load(RDX, RDI, ncRT)
+		a.Load(RCX, RDX, offRtArgStack+8)
+		a.Op(Sub, RCX, R8, true)
+		a.Store(RDX, offRtArgStack+8, RCX)
+		a.Op(Xor, RCX, RCX, false)
+		a.Store(RSI, offFArgs+8, RCX)
+		a.Store(RSI, offFArgs+16, RCX)
+		a.Jmp(popFrame)
 	})
-
-	a.Bind(checkOpen)
-	a.Load(RDX, RSI, offFOpenUp+8)
-	a.Op(Test, RDX, RDX, true)
-	a.Jcc(CondNE, closeUps)
-
-	a.Bind(popEnter)
-	a.LoadU8(RCX, RSI, offFRegKind)
-	a.OpImm(Cmp, RCX, regFrameEnter, false)
-	a.Jcc(CondNE, popFrame)
-
-	// regFrameEnter: pop r.argStack.len -= len(nf.args) and clear nf.args len/cap
-	// without ptrStore (r.argStack holds non-pointer 8-byte Values; nativeMakeCall
-	// clears f.args when materializing regFrameCall).
-	a.Load(R8, RSI, offFArgs+8)
-	a.Load(RDX, RDI, ncRT)
-	a.Load(RCX, RDX, offRtArgStack+8)
-	a.Op(Sub, RCX, R8, true)
-	a.Store(RDX, offRtArgStack+8, RCX)
-	a.Op(Xor, RCX, RCX, false)
-	a.Store(RSI, offFArgs+8, RCX)
-	a.Store(RSI, offFArgs+16, RCX)
 
 	// Clear regKind and pop Go frameDepth.
 	a.Bind(popFrame)
@@ -1187,7 +1215,11 @@ func (g *nativeGen) contIn(after *Label) {
 
 // callerState restores the caller frame whose window is R12 (with the ended
 // window in R8) as the top frame in RDI. Reloads R15 (ic). Preserves R14.
-func (g *nativeGen) callerState() {
+// step is how many Go frames the top frame's end popped, a return's one and
+// a generator's step's two: after one, the caller's is the frame before the
+// context's, which is still the callee's, but where the callee's was the
+// first of its block.
+func (g *nativeGen) callerState(step int) {
 	a := g.a
 	toBase, have, rcOK := a.NewLabel(), a.NewLabel(), a.NewLabel()
 	a.Store(RDI, ncRegs, R12)
@@ -1217,22 +1249,27 @@ func (g *nativeGen) callerState() {
 	g.storeStackTop(R9, RAX)
 	// nf = frameAt(frameDepth - 1).
 	a.Load(RSI, R9, offRtFrameDepth)
-	a.OpImm(Sub, RSI, 1, true)
-	a.Store(RDI, scr(sI), RCX)
-	g.goFrame(RSI, R9, RAX, RDX)
-	a.Load(RCX, RDI, scr(sI))
-	a.Jmp(have)
-
-	a.Bind(toBase)
-	a.Load(RAX, RDI, ncBaseTop)
-	g.storeStackTop(R9, RAX)
-	a.Load(RDX, RDI, ncSt)
-	a.Load(R8, RDX, offStC)
-	a.Load(RSI, RDX, offStF)
-	a.Load(RCX, RSI, offFCl)
-	a.Store(RDI, ncCl, RCX)
-	a.Load(RCX, RCX, offClCode)
-	a.AddMem(RCX, RDI, ncCCBase)
+	byDepth := func() {
+		a.OpImm(Sub, RSI, 1, true)
+		a.Store(RDI, scr(sI), RCX)
+		g.goFrame(RSI, R9, RAX, RDX)
+		a.Load(RCX, RDI, scr(sI))
+		a.Jmp(have)
+	}
+	if step == 1 {
+		block := a.NewLabel()
+		a.TestImm(RSI, frameBlockSize-1, false)
+		a.Jcc(CondE, block)
+		a.Load(RSI, RDI, ncNF)
+		a.OpImm(Sub, RSI, sizeFrame, true)
+		g.outOfLine(func() {
+			a.Bind(block)
+			byDepth()
+		})
+	} else {
+		byDepth()
+	}
+	g.outOfLine(func() { g.baseState(toBase, have) })
 
 	a.Bind(have)
 	a.Store(RDI, ncNF, RSI)
@@ -1250,6 +1287,25 @@ func (g *nativeGen) callerState() {
 	a.Store(RDI, ncIC, R15)
 }
 
+// baseState is callerState's for the run's base frame, at depth 0, from its
+// state: on at have with its Go frame in RSI, its regCode in R8 and its
+// closureCode in RCX.
+func (g *nativeGen) baseState(toBase, have Label) {
+	a := g.a
+	a.Bind(toBase)
+	a.Load(RAX, RDI, ncBaseTop)
+	g.storeStackTop(R9, RAX)
+	a.Load(RDX, RDI, ncSt)
+	a.Load(R8, RDX, offStC)
+	a.Load(RSI, RDX, offStF)
+	a.Load(RCX, RSI, offFCl)
+	a.Store(RDI, ncCl, RCX)
+	a.Load(RCX, RCX, offClCode)
+	a.AddMem(RCX, RDI, ncCCBase)
+
+	a.Jmp(have)
+}
+
 // emitCont emits caller continuations contB (store to R[B]) and contA (store
 // to R[A]), each preceded by its throwPrefix.
 func (g *nativeGen) emitCont() {
@@ -1259,7 +1315,7 @@ func (g *nativeGen) emitCont() {
 		g.throwPrefix(lbl)
 		var after Label
 		g.contIn(&after)
-		g.callerState()
+		g.callerState(1)
 		a.Bind(after)
 		a.Load(RAX, RBX, 0)
 		if dstA {
@@ -1280,7 +1336,7 @@ func (g *nativeGen) emitCont() {
 		g.throwPrefix(g.contSuper)
 		var after Label
 		g.contIn(&after)
-		g.callerState()
+		g.callerState(1)
 		a.Bind(after)
 		g.superPost()
 		g.next()
