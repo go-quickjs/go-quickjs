@@ -35,22 +35,22 @@ concurrency:
 # "Set up Go" has ended with (steps.go). Such a step's commands, too, run one
 # after the other whatever they say, and the step fails if any did.
 #
-# The account runs 20 jobs at once, 5 of them on macOS, and queues the rest:
-# a run of more jobs than that has its last ones start minutes late, the
-# long ones among them. So a check short enough is a step of a job of the
-# same Go and runner, not a job of its own -- vet, the loop hoists and the
-# fuzzing one job, the race detector with the portability builds, the 386
-# spec scripts with the newest Go's tests, the WebAssembly spec with the
-# JIT's test262 -- and the run is 53 jobs, those past 20 starting when the
-# first end, after 5 to 18 minutes, in no order of the file's: one of 34
-# minutes once began after 12. So the shorter jobs, of less than 18 minutes
-# but on macOS, ask for their machines after the long ones, by needing the
-# formatting, which has ended within half a minute; they run whatever it
-# finds. The long ones then start at once, and the run is as long as the
-# longest of them: 32 minutes, but for macOS. The native boundary, which
-# took longest, is five jobs a runner, its lanes (below) each a job of
-# its own and two of the three two jobs, but three in all on arm64 Linux and
-# on macOS, which has all five of its jobs then.
+# On the main repository every job of a run starts within half a minute, and
+# the run is as long as the longest of them. On a fork 20 jobs run at once, 5
+# of them on macOS, and the rest wait: a run of more jobs than that has its
+# last ones start minutes late, the long ones among them. So a check short
+# enough is a step of a job of the same Go and runner, not a job of its own --
+# vet, the loop hoists and the fuzzing one job, the race detector with the
+# portability builds, the 386 spec scripts with the newest Go's tests, the
+# WebAssembly spec with the JIT's test262 -- and the run is 55 jobs, those
+# past 20 starting when the first end, after 5 to 18 minutes, in no order of
+# the file's: one of 34 minutes once began after 12. So the shorter jobs, of
+# less than 18 minutes but on macOS, ask for their machines after the long
+# ones, by needing the formatting, which has ended within half a minute; they
+# run whatever it finds. The long ones then start at once. The native
+# boundary, which took longest, is five jobs a runner, its lanes (below) each
+# a job of its own and two of the three two jobs, but three in all on arm64
+# Linux and on macOS, which has six jobs then: the sixth waits on a fork.
 # The VM's tests under the JIT's stress are two jobs a runner, but on
 # macOS, and two of the three CPU variants two jobs each.
 jobs:
@@ -172,16 +172,20 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # On amd64 Linux the VM's tests that compile in the background, half an
-      # hour's, are one job more: after the packages' tests, a quarter of an
-      # hour's, they ended the run 7 minutes after every other job. Not on
-      # macOS, whose runners are the fewest.
+      # But on arm64 Linux the VM's tests that compile in the background, some
+      # 20 minutes', are one job more: after the packages' tests, a quarter of
+      # an hour's, they ended the run, 30 to 42 minutes after it began on
+      # Windows and on macOS. On a fork macOS's sixth job waits for the first of
+      # the others to end, and the run is longer for it: the last to ask is
+      # the JIT's test262, of 28 minutes.
       matrix:
         include:
           - { os: ubuntu-latest, part: packages }
           - { os: ubuntu-latest, part: background }
-          - { os: macos-latest }
-          - { os: windows-latest }
+          - { os: macos-latest, part: packages }
+          - { os: macos-latest, part: background }
+          - { os: windows-latest, part: packages }
+          - { os: windows-latest, part: background }
           # arm64 on Linux: the interpreter's arm64 build, on runners
           # that are easier to get than macOS's.
           - { os: ubuntu-24.04-arm }
