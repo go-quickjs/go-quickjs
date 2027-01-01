@@ -54,6 +54,15 @@ public value (its field `v`) keeps it until then (`Value.keep`). A package outsi
 asks for it by `hostaccess.Pinned`, which panics where nobody has the runtime and
 keeps what it gives until the scope that is open is closed (section 2).
 
+The tests of the packages around the engine -- `quickjs`, `stdlib`, `wasmjs`, `qjs`,
+`inspector`, `conformance`, and those of package vm that are outside the package --
+fail on an allocation in a runtime that nobody has (`vm.HeapsShut`, which each sets in
+an init): the heap has no room for the bump then, and the allocation that asks for
+some panics. They say nothing of a read, which `QJS_GC_IDLE=eager` with poison or
+fences may find. **Package vm's own tests are not covered**: they run code and allocate
+in their runtimes (`newTestRuntime`) without a call of the host's, which no idle
+collection comes to unless an entry has ended.
+
 What a collection finds of Go's side
 ([Go code and the collector](engine-heap-design.md#go-code-and-the-collector)):
 

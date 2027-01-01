@@ -264,3 +264,39 @@ func TestNestedRuntimesKeepVariables(t *testing.T) {
 		runtime.KeepAlive(root)
 	}
 }
+
+// TestConstructionArgumentsHeldForPrototype reads the prototype of a new.target
+// by a getter and by a proxy's trap, each of which collects, while the
+// arguments of the construction are in a list of Go's alone (prototypeFor).
+func TestConstructionArgumentsHeldForPrototype(t *testing.T) {
+	t.Parallel()
+	for _, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: stress, Every: 1, Poison: true}}})
+		r.defMethod(r.global, "construct", 2, func(rt *Runtime, _ Value, args []Value) (Value, error) {
+			// Made on a goroutine of its own, whose stack no collection reads.
+			made := make(chan []Value)
+			go func() {
+				made <- []Value{Str(rt.newString("argument")), Obj(rt.newArrayFrom([]Value{Str(rt.newString("element"))}))}
+			}()
+			return rt.constructWithTarget(args[0], <-made, args[1])
+		})
+		v, err := r.Run(compileForTest(t, `
+			let reads = 0;
+			function churn() { let a; for (let i = 0; i < 5; i++) a = ['x' + i, { i }]; reads++; return a }
+			function F(a, b) { churn(); this.got = a + ':' + b[0] }
+			const bound = function () {}.bind();
+			Object.defineProperty(bound, 'prototype', { get() { churn(); return { from: 'getter' } } });
+			const trapped = new Proxy(function () {}, { get(t, k) { churn(); return { from: 'trap' } } });
+			const none = new Proxy(function () {}, { get() { churn() } });
+			let all = '';
+			for (let i = 0; i < 3; i++) for (const t of [bound, trapped, none]) { const o = construct(F, t); all += o.got + ',' + o.from + ';' }
+			all + reads`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Repeat("argument:element,getter;argument:element,trap;argument:element,undefined;", 3) + "18"
+		if got := r.strGo(v.String()); got != want {
+			t.Errorf("stress %v: %s, want %s", stress, got, want)
+		}
+	}
+}

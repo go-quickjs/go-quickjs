@@ -7,7 +7,11 @@ import (
 	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/lanetest"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
+
+// An allocation in a runtime that nobody has panics.
+func init() { vm.HeapsShut = true }
 
 // TestMain prints what the program is built of and how often each check of
 // the heap ran, where the environment asks for it (lanetest.Report), and fails

@@ -245,6 +245,8 @@ func New(cfg Config) *Runtime {
 		r.idle.after, r.idle.eager = idleSoon, true
 		r.heap.WantIdle()
 	}
+	// Package vm's own tests are in the runtime without a call.
+	r.idle.shuts = HeapsShut && cfg.test == nil
 	return r
 }
 

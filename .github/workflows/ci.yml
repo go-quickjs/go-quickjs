@@ -154,19 +154,24 @@ jobs:
         run: go run ./internal/cmd/hoistcheck
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # On amd64 Linux the VM's tests that compile in the background, half an
+      # hour's, are one job more: after the packages' tests, a quarter of an
+      # hour's, they ended the run 7 minutes after every other job. Not on
+      # macOS, whose runners are the fewest.
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - { os: ubuntu-latest, part: packages }
+          - { os: ubuntu-latest, part: background }
+          - { os: macos-latest }
+          - { os: windows-latest }
           # arm64 on Linux: the interpreter's arm64 build, on runners
           # that are easier to get than macOS's.
-          - ubuntu-24.04-arm
+          - { os: ubuntu-24.04-arm }
     steps:
       # The machine, as the native boundary's jobs print it: a Windows
       # runner's wrong answers in the VM's tests, which no other machine
@@ -199,6 +204,7 @@ jobs:
       # which arm64 Linux does with go.mod's Go, the shortest of these jobs,
       # and the next job with the newest.
       - name: Run tests
+        if: matrix.part != 'background'
         shell: bash
         run: go run ./internal/cmd/testslow -title "every package's tests (${{ matrix.os }})" -- go test -json -count=1 ${{ matrix.os != 'ubuntu-24.04-arm' && '-skip TestNoFusedArithmetic' || '' }} ./...
 
@@ -208,13 +214,15 @@ jobs:
       # stackscan tests, one of them over random values). The jobs below run
       # them with the other versions and on 386.
       - name: The stack's scan, without optimizations
+        if: matrix.part != 'background'
         run: go test -count=1 -gcflags='-N -l' -run 'StackScan' ./internal/heap
 
       # The VM's tests with the JIT made to compile on the first call and
       # in the background, each compile installed at the third check after
       # it was handed over (QJS_JIT_STRESS's background). It runs here
       # rather than beside the JIT's test262, whose job it made the
-      # longest of the run: the jobs are as many as before, each shorter.
+      # longest of the run.
+      #
       # This and every other command of the VM's tests under the JIT runs
       # through internal/cmd/testslow, which prints their output as go test
       # does and puts in the step's summary the ten slowest tests, the CPUs
@@ -239,6 +247,7 @@ jobs:
       # with it. Those of the source and the toolchain run on Linux, amd64 and
       # arm64, here with go.mod's Go and under the stress with the newest.
       - name: Run the VM's tests, compiling in the background
+        if: matrix.part != 'packages'
         shell: bash
         env:
           CGO_ENABLED: "0"
@@ -256,13 +265,14 @@ jobs:
 
       # The WebAssembly namespace is built only with the quickjs_wasm tag.
       - name: Run the WebAssembly namespace's tests
+        if: matrix.part != 'background'
         run: go test -count=1 -tags quickjs_wasm ./wasm/wasmjs ./cmd/qjs
 
       - name: Upload the tests' events
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-events-test-${{ matrix.os }}
+          name: test-events-test-${{ matrix.os }}${{ matrix.part && format('-{0}', matrix.part) }}
           path: ${{ runner.temp }}/test-events
           retention-days: 7
 

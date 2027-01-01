@@ -4,7 +4,7 @@ package jit
 
 import "testing"
 
-// faultRoom is none of the goroutine's stack: a signal has one of its own.
-func faultRoom(*testing.T) uint64 { return 0 }
+// amxEnabled is of no matter: a signal's state goes on a stack of its own.
+func amxEnabled(*testing.T) bool { return false }
 
 func faultShort() []byte { return nil }

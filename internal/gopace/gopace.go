@@ -134,6 +134,8 @@ type figures struct {
 // Heap is what an engine heap tells the pace of itself. Its methods, but
 // Close and HoldsLess, are for the goroutine that uses the heap.
 type Heap struct {
+	_ [0]func() // nothing compares two: no equality function
+
 	allocated, inUse uint64
 	entered          bool   // a host's call is in the heap's runtime
 	told             bool   // busy is set

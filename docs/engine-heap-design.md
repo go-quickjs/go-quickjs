@@ -1728,7 +1728,10 @@ collection writes, an object's kind, the bytes of a flat string, the words of a
 BigInt, is read without it. A new method that does neither is a data race that shows
 once in many hours; the tests call every exported one, and use the library, while
 the runtime is collected on other goroutines without a pause, for the race detector
-to see (`TestEveryMethodBesideACollection`, `TestLibraryBesideACollection`).
+to see (`TestEveryMethodBesideACollection`, `TestLibraryBesideACollection`). An
+allocation without the word is found at once in the packages around the engine, whose
+tests have the heap shut while nobody has the runtime (`vm.HeapsShut`,
+`TestAllocationWithoutTheRuntime`); package vm's own are not covered.
 
 When such a collection is made, and what it leaves, is under [What a heap keeps when
 nobody calls it](#what-a-heap-keeps-when-nobody-calls-it).

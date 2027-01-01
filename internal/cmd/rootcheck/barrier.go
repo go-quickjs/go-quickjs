@@ -351,6 +351,87 @@ func (c *barrierChecker) inCollection(f *fn) bool {
 	return f.outer != nil && c.inCollection(f.outer)
 }
 
+// ObjectBarrier's test stands in place in some functions: RememberOwner(o),
+// asked for only where Header(o).Flags has no FlagLogged. untold is the o the
+// condition's term e asks that of, or nil.
+func (c *barrierChecker) untold(e ast.Expr) ast.Expr {
+	b, ok := unparen(e).(*ast.BinaryExpr)
+	if !ok || b.Op != token.EQL || c.info.Types[b.Y].Value == nil || c.info.Types[b.Y].Value.ExactString() != "0" {
+		return nil
+	}
+	if b, ok = unparen(b.X).(*ast.BinaryExpr); !ok || b.Op != token.AND || !strings.HasSuffix(types.ExprString(b.Y), "FlagLogged") {
+		return nil
+	}
+	flags, ok := unparen(b.X).(*ast.SelectorExpr)
+	if !ok || flags.Sel.Name != "Flags" {
+		return nil
+	}
+	return c.givenTo(flags.X, "Header")
+}
+
+// givenTo is the operand of the call e of the method name, of one, or nil.
+func (c *barrierChecker) givenTo(e ast.Expr, name string) ast.Expr {
+	x, ok := unparen(e).(*ast.CallExpr)
+	if !ok || len(x.Args) != 1 {
+		return nil
+	}
+	if o, ok := c.object(x.Fun).(*types.Func); !ok || o.Name() != name {
+		return nil
+	}
+	return x.Args[0]
+}
+
+// same reports whether a and b name one variable that is not set in the
+// statement in, or are nil.
+func (c *barrierChecker) same(a, b ast.Expr, in ast.Node) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	x, ok := unparen(a).(*ast.Ident)
+	y, ok2 := unparen(b).(*ast.Ident)
+	if !ok || !ok2 || c.object(x) == nil || c.object(x) != c.object(y) {
+		return false
+	}
+	set := false
+	ast.Inspect(in, func(n ast.Node) bool {
+		if s, ok := n.(*ast.AssignStmt); ok {
+			for _, l := range s.Lhs {
+				id, ok := unparen(l).(*ast.Ident)
+				set = set || ok && c.object(id) == c.object(x)
+			}
+		}
+		return true
+	})
+	return !set
+}
+
+// remembers lists the calls of RememberOwner that stand first of all in s's
+// body, each of the object s asks to be untold: each is a barrier.
+func (c *barrierChecker) remembers(s *ast.IfStmt) (l []*ast.CallExpr) {
+	for _, st := range s.Body.List {
+		e, ok := st.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		if o := c.givenTo(e.X, "RememberOwner"); o != nil {
+			for _, t := range terms(s.Cond) {
+				if c.same(c.untold(t), o, s.Body) {
+					l = append(l, unparen(e.X).(*ast.CallExpr))
+				}
+			}
+		}
+	}
+	return l
+}
+
+// terms are e's terms, which && joins.
+func terms(e ast.Expr) []ast.Expr {
+	if b, ok := unparen(e).(*ast.BinaryExpr); ok && b.Op == token.LAND {
+		return append(terms(b.X), terms(b.Y)...)
+	}
+	return []ast.Expr{e}
+}
+
 func (c *barrierChecker) isBarrier(x *ast.CallExpr) bool {
 	if c.leftOut(x) {
 		return false
@@ -461,6 +542,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 		returns            []token.Pos
 		leaves             [][2]token.Pos // the statements that return, whose calls nothing follows
 		listed             []token.Pos    // where a holder is listed until it is written
+		inPlace            []*ast.CallExpr
 	)
 	own := func(visit func(ast.Node)) {
 		ast.Inspect(f.body(), func(n ast.Node) bool {
@@ -533,7 +615,13 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 	own(func(n ast.Node) {
 		switch x := n.(type) {
 		case *ast.IfStmt:
-			asks = append(asks, c.asks(x.Cond, x.Body, false)...)
+			told := c.remembers(x)
+			inPlace = append(inPlace, told...)
+			for _, t := range terms(x.Cond) {
+				if len(told) == 0 || !c.same(c.untold(t), told[0].Args[0], x.Body) {
+					asks = append(asks, c.asks(t, x.Body, false)...)
+				}
+			}
 			if x.Else != nil {
 				asks = append(asks, c.asks(x.Cond, x.Else, true)...)
 			}
@@ -599,7 +687,7 @@ func (c *barrierChecker) checkFn(f *fn) []unbarred {
 			}
 			if !c.leftOut(x) && c.among(x, c.lists) {
 				listed = append(listed, x.Pos())
-			} else if c.isBarrier(x) {
+			} else if c.isBarrier(x) || slices.Contains(inPlace, x) && !c.leftOut(x) {
 				barriers = append(barriers, x.Pos())
 			} else if s := c.byCall[x]; s != nil && s.collects() {
 				collects = append(collects, x.End())

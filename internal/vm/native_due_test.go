@@ -150,12 +150,19 @@ function loop(n) { var s = 0; due(); for (var i = 0; i < n; i++) s = (s + ` + c.
 					// Several, for the native handlers' own calls to count.
 					for _, due := range []int{1, 2, 3} {
 						var calls, polls, c1, p1 int64
+						// The heap collects after a cycle of Go's that has ended,
+						// wherever in the runs that shows, which costs a call and a
+						// poll that go to Go.
+						var collected [2]uint64
 						nativeStill(t, "the runs with a check due and not", func() {
+							was := heapCollections(t)
 							at = dueFar
 							calls, polls = dueLeft(t, r, `loop(1000)`)
+							mid := heapCollections(t)
 							at = due
 							c1, p1 = dueLeft(t, r, `loop(1000)`)
-						})
+							collected = [2]uint64{mid - was, heapCollections(t) - mid}
+						}, func() bool { return collected[0] == collected[1] })
 						if c1 > calls+1 || p1 > polls {
 							t.Errorf("the counter at %d, %d calls and %d polls go to Go, with the counter high %d and %d", at, c1, p1, calls, polls)
 						}

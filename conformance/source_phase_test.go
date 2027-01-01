@@ -19,6 +19,8 @@ func (testModuleSource) ModuleSourceClassName() string { return "Test262.ModuleS
 // particular module format. Every referrer resolves it to the same module.
 func installModuleSource(rt *quickjs.Runtime) error {
 	r := hostaccess.VM(rt)
+	r.BeginUse()
+	defer r.EndUse()
 	proto, err := rt.AbstractModuleSource().Get("prototype")
 	if err != nil {
 		return err

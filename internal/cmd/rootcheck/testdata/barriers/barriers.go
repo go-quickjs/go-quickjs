@@ -204,3 +204,54 @@ func (r *Runtime) numbers(o Object, re *Realm) {
 	p.kept = re.recordID
 	r.barrier(o)
 }
+
+type header struct{ Flags uint32 }
+
+const FlagLogged = 1
+
+func (r *Runtime) Header(Object) *header { return nil }
+func (r *Runtime) RememberOwner(Object)  {}
+
+// The barrier's test in place.
+func (r *Runtime) inPlace(o, other Object, v Value) {
+	p := r.data(o)
+	p.one = v
+	if r.Header(o).Flags&FlagLogged == 0 {
+		r.RememberOwner(o)
+	}
+	r.collect()
+	p.one = v
+	if h := o; p.owner != 0 && r.Header(h).Flags&FlagLogged == 0 {
+		p.count++
+		r.RememberOwner(h)
+	}
+	r.collect()
+	p.one = v // want
+	if r.Header(other).Flags&FlagLogged == 0 {
+		r.RememberOwner(o)
+	}
+	r.collect()
+	p.one = v // want
+	if r.Header(o).Flags&FlagLogged != 0 {
+		r.RememberOwner(o)
+	}
+	r.collect()
+	p.one = v // want
+	r.RememberOwner(o)
+	r.collect()
+	p.one = v // want
+	if p.count > 0 && r.Header(o).Flags&FlagLogged == 0 {
+		r.RememberOwner(o)
+	}
+	r.collect()
+	p.one = v // want
+	if r.Header(o).Flags&FlagLogged == 0 {
+		o = other
+		r.RememberOwner(o)
+	}
+	r.collect()
+	p.one = v // want
+	if r.Header(o).Flags&FlagLogged == 0 {
+		p.count++
+	}
+}

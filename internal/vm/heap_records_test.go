@@ -222,8 +222,15 @@ func TestHeapTemplateAndCodeRecordLifecycle(t *testing.T) {
 
 // TestHeapVisitsKeysOnce has a collection visit the keys of a chain of layouts
 // as often as there are layouts, not as often as they have keys.
+// Its heaps are checked ones: a minor collection of any other is told of no name
+// (heap.Visitor.SkipsAtoms).
 func TestHeapVisitsKeysOnce(t *testing.T) {
 	t.Parallel()
+	setTestSwitch(t, func(c *testConfig) {
+		checks := heapChecksDefault
+		checks.Poison, checks.Leaves = true, false
+		c.heapChecks = &checks
+	})
 	visits := func(layouts int, collect func(*heap.Heap)) int {
 		src := strings.Builder{}
 		src.WriteString("var kept = []; for (var i = 0; i < 200; i++) { var o = {}; kept.push(o); do { ")

@@ -17,9 +17,13 @@ import (
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
+
+// An allocation in a runtime that nobody has panics.
+func init() { vm.HeapsShut = true }
 
 // client speaks the protocol to a target as DevTools does.
 type client struct {

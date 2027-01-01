@@ -8,7 +8,8 @@ import (
 )
 
 // turnGarbage is a runtime whose collections are each found to take what the test
-// says, whatever the machine does besides.
+// says, whatever the machine does besides, and that is not near the process's memory
+// limit, whatever other tests have in use: where it is, no mark is made in steps.
 type turnGarbage struct {
 	*Runtime
 	t     *testing.T
@@ -18,8 +19,11 @@ type turnGarbage struct {
 func newTurnGarbage(t *testing.T, takes time.Duration, steps bool) *turnGarbage {
 	now, g := time.Duration(0), &turnGarbage{t: t, takes: takes}
 	g.Runtime = newTestRuntime(t, Config{
-		HeapHooks: &heap.ReserveHooks{Clock: func() time.Duration { now += g.takes; return now }},
-		test:      &testConfig{heapSteps: &heap.StepMode{On: steps}},
+		HeapHooks: &heap.ReserveHooks{
+			Clock:     func() time.Duration { now += g.takes; return now },
+			NearLimit: func() bool { return false },
+		},
+		test: &testConfig{heapSteps: &heap.StepMode{On: steps}},
 	})
 	return g
 }
@@ -94,6 +98,10 @@ func TestTurnRefusesALongCollection(t *testing.T) {
 	t.Parallel()
 	eachTurnGarbage(t, func(t *testing.T, steps bool) {
 		r := newTurnGarbage(t, 15*time.Millisecond, steps)
+		// A cycle of Go's that finds twice as much alive as the last, which other
+		// tests' data may be, has the end of a turn collect, or open a mark, that
+		// RequestMark below would then end.
+		noGoCycles(t, r.Runtime)
 		c := newIdleTestClock(r.Runtime)
 		// So much lives that no collection is due for the garbage.
 		r.call(`var live = [0, 1, 2, 3, 4, 5, 6, 7].map(i => new Array(1000000).fill(i)), last; 0`)

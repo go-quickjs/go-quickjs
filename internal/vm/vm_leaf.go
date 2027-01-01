@@ -128,18 +128,15 @@ func (r *Runtime) leafStores(cl *closure, o Object, args []Value) bool {
 	return true
 }
 
-// leafForward constructs o with a constructor LeafForward marks, whose body
-// is this.k.apply(this, arguments), by calling the method itself. The
-// constructor's frame is pushed as it would stand at its apply, though the
-// body is not run in it, and apply's as regApplyArgs pushes it, so that a
-// stack trace, f.caller and f.arguments find what they would have. It does
-// so where this.k and its apply are plain data properties the sites' caches
-// answer, apply the built-in one, and k a function; it reports false for
-// anything else, having done nothing, and the body is run as usual.
-func (r *Runtime) leafForward(cl *closure, callee, o Object, args []Value, newTarget Value) (bool, error) {
+// leafForwardTo is the method that a constructor LeafForward marks, whose
+// body is this.k.apply(this, arguments), would call of o, for leafForward to
+// call it: where this.k and its apply are plain data properties the sites'
+// caches answer, apply the built-in one, and k a function. It is undefined
+// for anything else, nothing having been done, and the body is run as usual.
+func (r *Runtime) leafForwardTo(cl *closure, o Object) Value {
 	c := cl.reg
 	if c == nil || c.rc.Leaf != bytecode.LeafForward {
-		return false, nil
+		return Undefined
 	}
 	code := c.rc.Code
 	site := code[0].C()
@@ -154,19 +151,28 @@ func (r *Runtime) leafForward(cl *closure, callee, o Object, args []Value, newTa
 		m, ok = r.cachedData(r.fwdCache(cl, int(site), o, key), o, key)
 	}
 	if !ok || !r.isCallable(m) {
-		return false, nil
+		return Undefined
 	}
 	site = code[1].C()
 	if ap, ok := r.cachedData(&cl.ic[site], m.Object(), cl.names[c.siteName[site]]); !ok || !ap.IsObject() || ap.Object() != r.applyFn {
-		return false, nil
+		return Undefined
 	}
 	if jitBuilt {
 		cl.jitRanFrameless()
 	}
 	if r.frameDepth >= r.maxFrames {
 		// run throws the RangeError.
-		return false, nil
+		return Undefined
 	}
+	return m
+}
+
+// leafForward constructs o with cl, whose body calls m so (leafForwardTo), by
+// calling m itself. The constructor's frame is pushed as it would stand at its
+// apply, though the body is not run in it, and apply's as regApplyArgs pushes
+// it, so that a stack trace, f.caller and f.arguments find what they would
+// have.
+func (r *Runtime) leafForward(cl *closure, m Value, callee, o Object, args []Value, newTarget Value) error {
 	f := r.pushFrame()
 	f.cl = cl
 	f.locals = nil
@@ -190,5 +196,5 @@ func (r *Runtime) leafForward(cl *closure, callee, o Object, args []Value, newTa
 	// What the method returns, the body drops.
 	_, err := r.applyCall(m, Obj(o), args)
 	r.frameDepth--
-	return true, err
+	return err
 }

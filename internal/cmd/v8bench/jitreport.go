@@ -22,6 +22,7 @@ import (
 	"unsafe"
 	"weak"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
@@ -427,7 +428,8 @@ func goCallViews(calls []*abi.GoCallState) []goCallView {
 // puts them apart -- left in, they had every compile that exits differ
 // between two builds there; a description's own numbers, its PCs, depths,
 // offsets and counts, are far smaller, and its words of values (NaN-boxed,
-// a double's bits) are past 1<<47.
+// a double's bits) are past 1<<47. Of a value on the engine's heap the kind
+// alone is said: the rest is where it lies there.
 func codeStates(c *mir.Code) string {
 	b, err := json.Marshal(struct {
 		Entries                     map[int]int
@@ -442,6 +444,8 @@ func codeStates(c *mir.Code) string {
 	s := addressLike.ReplaceAllFunc(b, func(n []byte) []byte {
 		if v, err := strconv.ParseUint(string(n), 10, 64); err == nil && v >= 1<<22 && v < 1<<47 {
 			return []byte("0")
+		} else if err == nil && v>>48 == heap.HeapRefPrefix {
+			return strconv.AppendUint(nil, v>>32, 10)
 		}
 		return n
 	})
@@ -450,7 +454,7 @@ func codeStates(c *mir.Code) string {
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 
-var addressLike = regexp.MustCompile(`[0-9]{7,15}`)
+var addressLike = regexp.MustCompile(`[0-9]{7,20}`)
 
 // startCodeDump has the JIT write every function's code to path as it is
 // compiled, a JSON line each, until the process exits.

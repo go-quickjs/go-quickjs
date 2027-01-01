@@ -223,8 +223,11 @@ func TestUnwoundUnderEveryCall(t *testing.T) {
 					rtCtx := rt.Context()
 					rt.Set("panic", panicsHere)
 					rt.Set("exit", func() { runtime.Goexit() })
-					rt.Global().Set("engine", hostaccess.Wrap(rt, hostaccess.VM(rt).NewFunction("engine", 0,
+					r := hostaccess.VM(rt)
+					r.BeginUse()
+					rt.Global().Set("engine", hostaccess.Wrap(rt, r.NewFunction("engine", 0,
 						func(*vm.Runtime, vm.Value, []vm.Value) (vm.Value, error) { panicsHere(); return vm.Undefined, nil })))
+					r.EndUse()
 					o, err := rt.Eval(`function hit() { ` + kind + `() }
 						({ get x() { hit() }, set x(v) { hit() }, toString() { hit() }, valueOf() { hit() },
 							proxy: new Proxy({}, { get() { hit() } }), thenable: { get then() { hit() } } })`)

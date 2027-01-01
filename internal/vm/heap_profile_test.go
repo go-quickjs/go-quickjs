@@ -165,6 +165,13 @@ function work(n){ for (let i = 0; i < n; i++) {
 // entered it by.
 func TestHeapSamplerStacks(t *testing.T) {
 	t.Parallel()
+	// The generators' cursors are counted as a heap that poisons makes them, where a
+	// loop does not always take the last one again (Runtime.cursorTurn).
+	setTestSwitch(t, func(c *testConfig) {
+		checks := heapChecksDefault
+		checks.Poison, checks.Leaves = true, false
+		c.heapChecks = &checks
+	})
 	const n = 1000
 	for _, native := range []bool{true, false} {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {

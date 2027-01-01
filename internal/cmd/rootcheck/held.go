@@ -880,7 +880,7 @@ func (c *checker) refills(s *ast.AssignStmt) *types.Var {
 func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 	fails := types.Identical(x.v.Type(), errorType)
 	for _, s := range f.calls {
-		if !s.collects() || s.deferred || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) {
+		if !s.collects() || s.deferred || !param && x.decl > s.expr.End() || fails && !c.whereSet(s.expr, x.v) || c.rootedIn(s, x.v) {
 			continue
 		}
 		set := param
@@ -914,6 +914,53 @@ func (c *checker) over(f *fn, x *variable, param bool) *callSite {
 		}
 	}
 	return nil
+}
+
+// rootedIn reports whether the call s is given v whole, and each of its callees
+// roots what it is given there first of all, before a call of its own that may
+// collect: a collection in s finds it.
+func (c *checker) rootedIn(s *callSite, v *types.Var) bool {
+	for i, a := range s.expr.Args {
+		if id, ok := unparen(a).(*ast.Ident); !ok || c.object(id) != types.Object(v) || len(s.to) == 0 {
+			continue
+		}
+		return !slices.ContainsFunc(s.to, func(f *fn) bool {
+			for j, p := range f.all() {
+				if j == i {
+					return f.body() == nil || !c.pinsFirst(f, p)
+				}
+			}
+			return true
+		})
+	}
+	return false
+}
+
+// pinsFirst reports whether f gives v to a function that roots it (pins) in a
+// statement of its body's own, with no call before it that may collect.
+func (c *checker) pinsFirst(f *fn, v *types.Var) bool {
+	for _, st := range f.body().List {
+		e, ok := st.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		x, ok := unparen(e.X).(*ast.CallExpr)
+		if !ok || !c.pins[c.callee(x)] {
+			continue
+		}
+		named := false
+		for _, a := range x.Args {
+			ast.Inspect(a, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				named = named || ok && c.info.Uses[id] == types.Object(v)
+				return true
+			})
+		}
+		if named {
+			return !slices.ContainsFunc(f.calls, func(s *callSite) bool { return s.collects() && s.expr.Pos() < x.Pos() })
+		}
+	}
+	return false
 }
 
 // inLiteral reports whether n stands in a function literal that call is

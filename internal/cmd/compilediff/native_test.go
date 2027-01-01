@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -251,5 +252,44 @@ func TestNativeARM64MarkersMoved(t *testing.T) {
 	}
 	if why := differs(rec(0x7f12_3456_0000, false, false), rec(0x00c0_0000_1000, true, false)); why == "" {
 		t.Error("a marker past an instruction more compares the same")
+	}
+}
+
+// TestNativeHeapValues: a value of the engine's heap that the code loads differs
+// between two runs by where it lies there, and is compared as an address is, by
+// its kind alone; a value that is none is compared.
+func TestNativeHeapValues(t *testing.T) {
+	t.Parallel()
+	amd64 := func(v uint64) []byte {
+		b := []byte{0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xC3}
+		binary.LittleEndian.PutUint64(b[2:], v)
+		return b
+	}
+	arm64 := func(v uint64) []byte {
+		b := make([]byte, 16)
+		for i := range uint32(4) {
+			op := uint32(0xD2800000) // movz x0
+			if i != 0 {
+				op = 0xF2800000 // movk x0, lsl 16*i
+			}
+			binary.LittleEndian.PutUint32(b[i*4:], op|i<<21|uint32(v>>(16*i)&0xFFFF)<<5)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		u, v uint64
+		same bool
+	}{
+		{heap.TagObject | 0x086e5065, heap.TagObject | 0x086e4b98, true},
+		{heap.TagObject | 0x086e5065, heap.TagString | 0x086e4b98, false},
+		{heap.TagObject | 0x086e5065, 0x3ff0000000000001, false},
+		{0x3ff0000000000001, 0x3ff0000000000002, false},
+	} {
+		if why := differsAMD64(amd64(tc.u), amd64(tc.v), 11, noIDs); why == "" != tc.same {
+			t.Errorf("amd64: %#x and %#x: %q, want them the same: %v", tc.u, tc.v, why, tc.same)
+		}
+		if why := differsARM64(arm64(tc.u), arm64(tc.v), 16, 16, noIDs); why == "" != tc.same {
+			t.Errorf("arm64: %#x and %#x: %q, want them the same: %v", tc.u, tc.v, why, tc.same)
+		}
 	}
 }

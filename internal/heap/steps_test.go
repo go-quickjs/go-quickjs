@@ -1018,72 +1018,82 @@ func TestLastStepLeavesTheStacksTreeToSteps(t *testing.T) {
 		// A goroutine each, whose stack has nothing of the other's heap.
 		t.Run(fmt.Sprint(trees), func(t *testing.T) {
 			t.Parallel()
-			now := time.Duration(0)
-			h, err := New(Config{Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer h.Close()
-			if !h.ScansStack() {
-				t.Skip("the heap does not read the stack")
-			}
-			h.InFrame = func() bool { return true }
-			h.OpenHandleScope()
-			hidden := make([]uint64, trees)
-			for i := range hidden {
-				hidden[i] = scanOldTree(t, h, objects)
-			}
 			scanWipe()
-			if n := h.stats.MajorGCs; n != 0 {
-				t.Fatalf("%d major collections have let go of the trees", n)
-			}
-			h.markOpened()
-			for i := 0; !h.steps.ready; i++ {
-				if i == 1000 {
-					t.Fatal("the mark is not ready for its last step")
-				}
-				h.minorOnly()
-				h.stepOn(time.Hour)
-			}
-			for i, tree := range hidden {
-				if h.reachedYet(Ref(^tree)) {
-					t.Fatalf("tree %d of %d is reached before the stack has it", i, trees)
-				}
-			}
-			word := [1]uintptr{1}
-			pauses, steps := 0, h.steps.stats.Steps
-			for i := 0; ; i++ {
-				word[0] = uintptr(^hidden[min(i, trees-1)])
-				scanUse(&word)
-				h.minorOnly()
-				before := h.steps.liveCount
-				if h.stepOn(2 * time.Millisecond) {
-					break
-				}
-				if n := h.steps.liveCount - before; n > 21*stepObjects {
-					t.Errorf("a step of 2 ms, by a clock of 0.1 ms a look, marked %d objects", n)
-				}
-				if pauses++; pauses > 100*trees {
-					t.Fatalf("the last step has not come after %d pauses", pauses)
-				}
-			}
-			if h.steps.marksLeft() {
-				t.Error("the last step comes with marks left to it")
-			}
-			if n := h.steps.stats.Steps - steps; n < uint64(objects/(21*stepObjects))+1 {
-				t.Errorf("%d steps marked from the stack", n)
-			}
-			if h.steps.late > stepRounds || trees > 1 && h.steps.late != stepRounds {
-				t.Errorf("the stack was read %d times, want %d at most, and as often as that where it leads to more each time", h.steps.late, stepRounds)
-			}
-			first := Ref(word[0])
-			h.lastStep()
-			if n := scanChain(h, first); n != objects {
-				t.Errorf("%d objects are left of the one that the stack leads to, want %d", n, objects)
-			}
-			scanUse(&word)
+			lastStepAfterTrees(t, trees, objects)
 		})
 	}
+}
+
+// lastStepAfterTrees is that with so many trees, each of so many objects. It is called on a
+// stack that is wiped: a word of its frame that it has not written yet may be what a
+// goroutine before had there, a reference into its own heap, which names a tree here.
+//
+//go:noinline
+func lastStepAfterTrees(t *testing.T, trees, objects int) {
+	now := time.Duration(0)
+	h, err := New(Config{Checks: Checks{Poison: true}, Steps: StepMode{On: true, Small: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if !h.ScansStack() {
+		t.Skip("the heap does not read the stack")
+	}
+	h.InFrame = func() bool { return true }
+	h.OpenHandleScope()
+	hidden := make([]uint64, trees)
+	for i := range hidden {
+		hidden[i] = scanOldTree(t, h, objects)
+	}
+	scanWipe()
+	if n := h.stats.MajorGCs; n != 0 {
+		t.Fatalf("%d major collections have let go of the trees", n)
+	}
+	h.markOpened()
+	for i := 0; !h.steps.ready; i++ {
+		if i == 1000 {
+			t.Fatal("the mark is not ready for its last step")
+		}
+		h.minorOnly()
+		h.stepOn(time.Hour)
+	}
+	for i, tree := range hidden {
+		if h.reachedYet(Ref(^tree)) {
+			t.Fatalf("tree %d of %d is reached before the stack has it", i, trees)
+		}
+	}
+	word := [1]uintptr{1}
+	pauses, steps := 0, h.steps.stats.Steps
+	for i := 0; ; i++ {
+		word[0] = uintptr(^hidden[min(i, trees-1)])
+		scanUse(&word)
+		h.minorOnly()
+		before := h.steps.liveCount
+		if h.stepOn(2 * time.Millisecond) {
+			break
+		}
+		if n := h.steps.liveCount - before; n > 21*stepObjects {
+			t.Errorf("a step of 2 ms, by a clock of 0.1 ms a look, marked %d objects", n)
+		}
+		if pauses++; pauses > 100*trees {
+			t.Fatalf("the last step has not come after %d pauses", pauses)
+		}
+	}
+	if h.steps.marksLeft() {
+		t.Error("the last step comes with marks left to it")
+	}
+	if n := h.steps.stats.Steps - steps; n < uint64(objects/(21*stepObjects))+1 {
+		t.Errorf("%d steps marked from the stack", n)
+	}
+	if h.steps.late > stepRounds || trees > 1 && h.steps.late != stepRounds {
+		t.Errorf("the stack was read %d times, want %d at most, and as often as that where it leads to more each time", h.steps.late, stepRounds)
+	}
+	first := Ref(word[0])
+	h.lastStep()
+	if n := scanChain(h, first); n != objects {
+		t.Errorf("%d objects are left of the one that the stack leads to, want %d", n, objects)
+	}
+	scanUse(&word)
 }
 
 // scanOldTree makes n old objects of which each refers to the next, and nothing to

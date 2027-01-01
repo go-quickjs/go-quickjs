@@ -93,6 +93,53 @@ func aStructHeld(r *Runtime) {
 	use(l.vals...)
 }
 
+// A list each function it is given to holds first of all, and one that is held
+// only after a collection, or on one way.
+func aSliceTheCalleeHolds(r *Runtime) {
+	vs := r.all()
+	r.reads(vs)
+	use(vs...)
+}
+
+func aSliceTheCalleeHoldsLate(r *Runtime) {
+	vs := r.all() // want
+	r.readsLate(vs)
+	use(vs...)
+}
+
+func aSliceTheCalleeMayHold(r *Runtime) {
+	vs := r.all() // want
+	r.readsPerhaps(vs)
+	use(vs...)
+}
+
+func aSliceHeldAndUsedOn(r *Runtime) {
+	vs := r.all() // want
+	r.reads(vs)
+	r.collect()
+	use(vs...)
+}
+
+//go:noinline
+func (r *Runtime) reads(vs []Value) {
+	r.hold(&list{vs})
+	r.collect()
+}
+
+//go:noinline
+func (r *Runtime) readsLate(vs []Value) {
+	r.collect()
+	r.hold(&list{vs})
+}
+
+//go:noinline
+func (r *Runtime) readsPerhaps(vs []Value) {
+	if len(vs) > 1 {
+		r.hold(&list{vs})
+	}
+	r.collect()
+}
+
 func aMap(r *Runtime) {
 	m := map[Object]int{} // want
 	m[Object(r.make())] = 1

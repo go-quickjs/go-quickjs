@@ -52,6 +52,9 @@ func TestProcessLeavesTheDead(t *testing.T) {
 	if !heapChecksDefault.Leaves {
 		t.Skip("this process overwrites what dies")
 	}
+	if heapChecksDefault.Fences && heapChecksDefault.Stress == 0 {
+		t.Skip("a process with fences overwrites nothing either, and needs no stress (TestFencesStopADeadReference)")
+	}
 	r := newTestRuntime(t, Config{})
 	if r.heap.Poisons() {
 		t.Fatal("the runtime overwrites what dies")

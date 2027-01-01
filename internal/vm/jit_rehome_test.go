@@ -135,18 +135,22 @@ func rehomeRuntime(t *testing.T, jit, noRehome bool, every int, made *[]*heapWea
 			}
 			// The pool's arrays still alive are those of the turns to come
 			// and the turn's own; one alive before one collected is kept.
-			gone := false
+			gone, named := false, false
 			for i := len(*made) - 1; i >= *pool; i-- {
 				if !(*made)[i].alive() {
 					gone = true
 				} else if gone {
 					if not := (*made)[i].not; !inSlot(not) && r.heap.OnStack(not) {
-						left++
-					} else {
-						*kept++
+						// One of an earlier turn's may be a register's.
+						named = true
+						continue
 					}
-					break
+					*kept++
+					return
 				}
+			}
+			if named {
+				left++
 			}
 		}
 	}

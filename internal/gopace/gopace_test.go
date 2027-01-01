@@ -98,11 +98,18 @@ func TestDroppedIsCollected(t *testing.T) {
 	if figure("/gc/gogc:percent") == math.MaxUint64 {
 		t.Skip("Go's collector is off")
 	}
-	tree := new([64 * mb]byte)
-	dead := weak.Make(tree)
-	runtime.GC()
-	runtime.KeepAlive(tree)
-	tree = nil
+	wipe()
+	var dead weak.Pointer[[64 * mb]byte]
+	apart(func() {
+		tree := new([64 * mb]byte)
+		dead = weak.Make(tree)
+		runtime.GC()
+		runtime.KeepAlive(tree)
+	})
+	alive := func() (is bool) {
+		apart(func() { is = dead.Value() != nil })
+		return is
+	}
 
 	told := 0
 	OnCycle(func() { told++ })
@@ -118,7 +125,7 @@ func TestDroppedIsCollected(t *testing.T) {
 	if n := figure("/gc/cycles/total:gc-cycles") - before; n != 0 {
 		t.Errorf("%d cycles of Go's were asked for with nothing known dead", n)
 	}
-	if dead.Value() == nil {
+	if !alive() {
 		t.Error("the tree was collected before it was told of")
 	}
 
@@ -131,9 +138,35 @@ func TestDroppedIsCollected(t *testing.T) {
 	if n := figure("/gc/cycles/total:gc-cycles") - before; n != 1 {
 		t.Errorf("%d cycles of Go's for one tree, want 1", n)
 	}
-	if dead.Value() != nil {
+	if alive() {
 		t.Error("the tree lies where it was, 60 MB of 64 known dead")
 	}
+}
+
+// apart has f, which holds what Go's collector is to find dead, run on a goroutine
+// of its own. The collector scans the frame of a goroutine that it stops amid a
+// function, and what its registers held, for whatever may be an address: a test that
+// ran on as its cycle began had kept its tree by a word that it no longer used, one
+// run in five where the CPUs were crowded.
+func apart(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	<-done
+}
+
+// wipe clears the stack that the calls after it use, of what goroutines before this
+// one left there.
+//
+//go:noinline
+func wipe() {
+	var words [1 << 10]uintptr
+	for i := range words {
+		words[i] = uintptr(i & 1)
+	}
+	runtime.KeepAlive(&words)
 }
 
 // TestDroppedWhileMarkingIsCollected: what dies while a cycle that was asked for runs,
@@ -192,14 +225,16 @@ func TestGivenBackIsReleased(t *testing.T) {
 	if s[0].Value.Uint64() == math.MaxUint64 {
 		t.Skip("Go's collector is off")
 	}
-	kept := make([][]byte, 1000)
-	for i := range kept {
-		kept[i] = make([]byte, 64<<10)
-		kept[i][0] = 1
-	}
-	runtime.GC()
-	runtime.KeepAlive(kept)
-	kept = nil
+	wipe()
+	apart(func() {
+		kept := make([][]byte, 1000)
+		for i := range kept {
+			kept[i] = make([]byte, 64<<10)
+			kept[i][0] = 1
+		}
+		runtime.GC()
+		runtime.KeepAlive(kept)
+	})
 	GivenBack(1000 * 64 << 10)
 	for Collecting() {
 		time.Sleep(time.Millisecond)

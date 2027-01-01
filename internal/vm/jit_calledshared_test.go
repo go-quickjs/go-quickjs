@@ -47,7 +47,13 @@ function deep(d, n, m) { return d > 0 ? 1 + deep(d - 1, n, m) : 0 + run(n, m) }`
 		if n := len(r.jit.calleeWords); n != 0 {
 			t.Errorf("%d callers' words are noted past the collection", n)
 		}
-		if r.heap.Fenced(watched) || !r.heap.IsLive(watched) {
+		if gone := r.heap.Fenced(watched); gone || !r.heap.IsLive(watched) {
+			if dead == 0 && !gone {
+				// A dead object on a line that something keeps stays as it was, and its
+				// colour is that of the live ones again a major collection later. From
+				// here on only a mark gives it one.
+				r.heap.Header(watched).Flags &^= heap.ColorMask
+			}
 			dead++
 		} else if dead != 0 {
 			back++

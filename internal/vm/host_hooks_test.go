@@ -14,12 +14,58 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
-// hostRuntime makes a runtime and returns it with its VM runtime.
+// An allocation in a runtime that nobody has panics, in the runtimes of this file's
+// tests and the others outside the package.
+func init() { vm.HeapsShut = true }
+
+// TestAllocationWithoutTheRuntime checks that vm.HeapsShut finds the first allocation
+// in a runtime that nobody has, a small one and one with memory of its own, and none
+// where a call has it, or has had it and the heap is open again.
+func TestAllocationWithoutTheRuntime(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	r := hostaccess.VM(rt)
+	makes := map[string]func(){
+		"an object":     func() { r.NewPlainObject() },
+		"a long string": func() { r.NewString(strings.Repeat("a", 1<<20)) },
+	}
+	for name, f := range makes {
+		tell := func() (p any) {
+			defer func() { p = recover() }()
+			f()
+			return nil
+		}
+		for range 2 {
+			if _, err := rt.Eval("var kept = []; for (let i = 0; i < 100; i++) kept.push({ i })"); err != nil {
+				t.Fatal(err)
+			}
+			if s, _ := tell().(string); !strings.Contains(s, "a runtime that nobody has") {
+				t.Errorf("%s in a runtime that nobody has gives %q, want a panic that says so", name, s)
+			}
+			r.BeginUse()
+			p := tell()
+			r.EndUse()
+			if p != nil {
+				t.Errorf("%s between BeginUse and EndUse panics: %v", name, p)
+			}
+		}
+	}
+}
+
+// hostRuntime makes a runtime and returns it with its VM runtime, which the test
+// has until its end (BeginUse): it calls the hooks outside any call of the host's,
+// and has values in variables, where a collection of an idle runtime might come.
 func hostRuntime(t *testing.T, opts ...quickjs.Option) (*quickjs.Runtime, *vm.Runtime) {
 	t.Helper()
 	rt := quickjs.New(opts...)
-	t.Cleanup(func() { rt.Close() })
-	return rt, hostaccess.VM(rt)
+	r := hostaccess.VM(rt)
+	r.BeginUse()
+	t.Cleanup(func() {
+		r.EndUse()
+		rt.Close()
+	})
+	return rt, r
 }
 
 // hostEval evaluates src and returns its result as a string.
@@ -574,6 +620,8 @@ func TestHostKeysInManyRuntimes(t *testing.T) {
 			rt := quickjs.New()
 			defer rt.Close()
 			r := hostaccess.VM(rt)
+			r.BeginUse() // as in hostRuntime
+			defer r.EndUse()
 			_, err := rt.Eval(fmt.Sprintf(`for (let i = 0; i < %d; i++) globalThis["own" + i] = i`, 5*k))
 			oVal := rt.NewObject()
 			o := hostaccess.Unwrap(oVal).Object()

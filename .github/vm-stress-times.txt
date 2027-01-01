@@ -73,6 +73,7 @@ TestJITRegExpFillsCaptures 17 own
 TestJITRehomeAtPolls 16 own
 TestTypedArrayFromEndlessIterable 16 big
 TestJITSpreadCallRandom 16
+TestBaselineStress 16
 TestJITCallStatesPastRecords 15 own
 TestJITCompareNumbersAfterOtherKinds 15 own
 TestJITFinallyScope 15 own
@@ -100,6 +101,7 @@ TestJITDifferentialRandom 12 alone
 TestJITLoopCallbackShown 12
 TestJITOperatorSweep 12
 TestNoReferenceInFuncValues 12
+TestJITHeapSamplerStacks 12
 TestJITLongCodeCompilesARM64 11 big own
 TestJITSpreadCallWaysOut 11
 TestBaselineTieredStress 10

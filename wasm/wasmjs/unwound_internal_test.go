@@ -29,6 +29,15 @@ func init() {
 	}
 }
 
+// hostAPIOf is the namespace that rt has. The first call for it makes it, so the runtime
+// is taken for the call, as it is where a script asks.
+func hostAPIOf(rt *quickjs.Runtime) *api {
+	r := hostaccess.VM(rt)
+	r.BeginUse()
+	defer r.EndUse()
+	return apiOf(r)
+}
+
 // TestLostStackPanicIsTold checks that a panic on the goroutine of a stack
 // its runtime's closing gave up, which there is nobody to hand to, does not
 // end the process and is told to the module's tests (hostaccess.Lost).
@@ -39,7 +48,7 @@ func TestLostStackPanicIsTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	told := make(lostOnPurpose, 1)
-	apiOf(hostaccess.VM(rt)).stackPanic = func(over bool) {
+	hostAPIOf(rt).stackPanic = func(over bool) {
 		if over {
 			panic(told)
 		}
@@ -83,7 +92,7 @@ func TestPromisingStackPanicClosesTheRuntime(t *testing.T) {
 	if err := Install(rt); err != nil {
 		t.Fatal(err)
 	}
-	apiOf(hostaccess.VM(rt)).stackPanic = func(bool) { panic("a panic on the stack's goroutine") }
+	hostAPIOf(rt).stackPanic = func(bool) { panic("a panic on the stack's goroutine") }
 	b, err := wat.Compile([]byte(`(module (func (export "run")))`))
 	if err != nil {
 		t.Fatal(err)

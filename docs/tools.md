@@ -691,7 +691,8 @@ arm64 with `-jitcode` and for the machine's own architecture without,
 and throws the second away: a `-jitheld` run's time, instructions and
 allocations are not an ordinary run's.
 
-Each compile's code is compared but for addresses and the code's ids --
+Each compile's code is compared but for addresses -- the machine's, and
+where a value lies on the engine's heap -- and the code's ids --
 the runtime's numbers for its codes, in its call markers and where it
 names itself to Go (`-jitcode`'s `Self`), which two runs that compiled
 in other orders give apart -- with its marks, SSA listing, spills and
@@ -1161,8 +1162,8 @@ internal/gopace's `TestIdleProcessGivesBack`, and `QUICKJS_TEST_MAJORS_FOR_GO` t
 `QUICKJS_TEST_EVALUATED_TREES=1` makes the child of
 `TestEvaluatedTreesAreCounted`, in which Go's collector does not run.
 `QJS_TEST_NATIVEFAULT` makes those of internal/jit's `TestFaultInNativeCode`, and says
-at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_STATE=N`
-has them take the processor's state for N bytes, as a CPU with AMX has it.
+at which address, or how, each has native code fault; `QJS_TEST_NATIVEFAULT_AMX=1` has the test
+find AMX on any CPU, and skip.
 `QUICKJS_FRESH_PAGES=1` makes the child of its `TestFreshPages`, a process in which no
 other test has placed code; that test sets it.
 `QUICKJS_TEST_LOST_STORE=1` makes the child of

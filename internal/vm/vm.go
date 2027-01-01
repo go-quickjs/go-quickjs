@@ -828,25 +828,14 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	}
 
 	// A function's own data property is what the read would find, and is
-	// read from its table. A proxy, an accessor, or a prototype still to be
-	// made is read the general way.
-	var protoVal Value
-	var err error
-	if p := r.objGetOwnVisible(target, atomPrototype); p.ok() && r.objClass(target) == ClassFunction && p.flags()&propAccessor == 0 {
-		protoVal = p.value()
-	} else if protoVal, err = r.prototypeRead(target, args); err != nil {
-		return Undefined, err
-	}
+	// read from its table. A proxy, an accessor, a prototype still to be
+	// made, or none, is read the general way.
 	var proto Object
-	if protoVal.IsObject() {
-		proto = protoVal.Object()
-	} else {
-		// A constructor that named no prototype falls back to the one of the
-		// realm it came from -- and a revoked proxy no longer has a realm to
-		// be asked about.
-		if proto, err = r.protoForNewTarget(target, r.proto.object); err != nil {
-			return Undefined, err
-		}
+	var err error
+	if p := r.objGetOwnVisible(target, atomPrototype); p.ok() && r.objClass(target) == ClassFunction && p.flags()&propAccessor == 0 && p.value().IsObject() {
+		proto = p.value().Object()
+	} else if proto, err = r.prototypeFor(target, args); err != nil {
+		return Undefined, err
 	}
 	// The object is made with room for what the constructor is about to put in
 	// it, which the compiler counted.
@@ -882,15 +871,17 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 		if err = r.tick(); err == nil {
 			// So is a constructor that only stores its parameters in this,
 			// and one that only hands them on to a method of it.
-			done := false
+			done, method := false, Undefined
 			switch leafKind(fd.closure) {
 			case bytecode.LeafNone, bytecode.LeafPure:
 			case bytecode.LeafForward:
-				done, err = r.leafForward(fd.closure, o, obj, args, newTarget)
+				method = r.leafForwardTo(fd.closure, obj)
 			default:
 				res, done = r.leafCall(fd.closure, obj, args)
 			}
-			if !done {
+			if method.IsObject() {
+				err = r.leafForward(fd.closure, method, o, obj, args, newTarget)
+			} else if !done {
 				res, err = constructRun(r, this, args, newTarget, o, fd)
 				if err == errNoSuper {
 					err = r.throwError(errReference, "%s", errNoSuper.Error())
@@ -925,14 +916,23 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	return this, nil
 }
 
-// prototypeRead reads the prototype property of target, the new.target of a
-// construction with args, which no frame has yet: the read may run a getter.
-func (r *Runtime) prototypeRead(target Object, args []Value) (Value, error) {
+// prototypeFor reads the prototype that target, the new.target of a
+// construction with args, gives the object. No frame has args yet, and the read
+// may run a getter. A constructor that names no prototype falls back to the one
+// of the realm it came from -- and a revoked proxy no longer has a realm to be
+// asked about.
+func (r *Runtime) prototypeFor(target Object, args []Value) (Object, error) {
 	sc := r.openHeld()
 	r.holdValues(args)
 	v, err := r.getProp(target, atomPrototype, Obj(target))
+	proto := Object(0)
+	if v.IsObject() {
+		proto = v.Object()
+	} else if err == nil {
+		proto, err = r.protoForNewTarget(target, r.proto.object)
+	}
 	r.closeHeld(sc)
-	return v, err
+	return proto, err
 }
 
 // errDerivedReturn is the TypeError a derived constructor's construction

@@ -64,6 +64,7 @@ const (
 	useHost
 	useIdle
 	useBroken // nobody, and a collection has panicked: idleState.broke
+	useShut   // nobody, and the heap is shut (HeapsShut)
 )
 
 // idleState is what a runtime is collected by where its host leaves it alone.
@@ -79,6 +80,8 @@ type idleState struct {
 	// and is to begin once more. They are of who has use.
 	made         uint64
 	going, again bool
+	// shuts has the heap shut while nobody has the runtime (HeapsShut).
+	shuts bool
 	// alone is how many looks in a row have found that nobody had called.
 	alone int
 	// rest is set while the runtime has no timer, or a slow one (idleLook): it has the
@@ -118,6 +121,13 @@ func idleSoon(d time.Duration, f func()) {
 // idleSlots bounds how many runtimes of the process are collected at once.
 var idleSlots = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/4))
 
+// HeapsShut, which the module's test packages around the engine set in an init, has
+// an allocation panic in a runtime that nobody has. Without it one that comes as the
+// runtime is collected breaks the heap, and one that does not passes unseen. A read is
+// not seen. Nor is anything of package vm's own tests (newTestRuntime), which run code
+// and allocate outside any call of the host's: the check says nothing of them.
+var HeapsShut bool
+
 // take has the host have the runtime.
 func (r *Runtime) take() {
 	if !r.idle.use.CompareAndSwap(useNone, useHost) {
@@ -135,8 +145,8 @@ func (r *Runtime) takeToClose() {
 
 // awaitUse is take where another has the runtime. That is a collection, which gives
 // way; or it is a host that calls from two goroutines at once, which it may not:
-// that one goes on as ever. Or a collection has panicked, which the call panics with
-// if tell is set.
+// that one goes on as ever. Or nobody has it, and the heap is shut, which is opened; or a
+// collection has panicked, which the call panics with if tell is set.
 //
 //go:noinline
 func (r *Runtime) awaitUse(tell bool) {
@@ -144,6 +154,10 @@ func (r *Runtime) awaitUse(tell bool) {
 	d.wanted.Store(true)
 	defer d.wanted.Store(false)
 	for !d.use.CompareAndSwap(useNone, useHost) && d.use.Load() != useHost {
+		if d.use.CompareAndSwap(useShut, useHost) {
+			r.heap.Open()
+			return
+		}
 		if d.use.CompareAndSwap(useBroken, useHost) {
 			r.idleBroke(tell)
 			return
@@ -180,7 +194,23 @@ func (r *Runtime) idleBroke(tell bool) {
 }
 
 // giveUp is the end of what take began.
-func (r *Runtime) giveUp() { r.idle.use.Store(useNone) }
+func (r *Runtime) giveUp() {
+	if r.idle.shuts {
+		r.shut()
+		return
+	}
+	r.idle.use.Store(useNone)
+}
+
+// shut is giveUp where the heap is shut while nobody has the runtime. The word it leaves
+// is one that take does not take, which so needs to ask for nothing: awaitUse opens the
+// heap.
+//
+//go:noinline
+func (r *Runtime) shut() {
+	r.heap.Shut()
+	r.idle.use.Store(useShut)
+}
 
 // BeginUse is for a call of the host's that only reads the runtime, or writes what
 // a collection reads, and runs no script of its own: less than EnterEntry, which it
@@ -303,13 +333,15 @@ func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (nex
 	d := &r.idle
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.use.CompareAndSwap(useNone, useIdle) {
+	if d.use.CompareAndSwap(useShut, useIdle) {
+		r.heap.Open()
+	} else if !d.use.CompareAndSwap(useNone, useIdle) {
 		return idleAfter, clock // the host is in it: it is not idle
 	}
 	defer func() {
 		p := recover()
 		if p == nil {
-			d.use.Store(useNone)
+			r.giveUp()
 			return
 		}
 		u, ok := p.(*Unwound)

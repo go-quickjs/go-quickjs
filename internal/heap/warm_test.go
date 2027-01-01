@@ -389,7 +389,13 @@ func TestGrowingArrayTakesWhatDied(t *testing.T) {
 		t.Skip("on 32 bits each large object is a mapping of its own")
 	}
 	given, asked := 0, 0
-	h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Decommit: func(mem []byte) error { given += len(mem); return osDecommit(mem) }}})
+	// A clock of its own: a mark open for longer, on a machine that is slow or shared,
+	// finds less dead, and more goes back at the next.
+	now := time.Duration(0)
+	h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{
+		Clock:    func() time.Duration { now += 100 * time.Microsecond; return now },
+		Decommit: func(mem []byte) error { given += len(mem); return osDecommit(mem) },
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

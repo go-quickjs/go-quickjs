@@ -208,6 +208,7 @@ type Heap struct {
 	ended              bool // EndCollections: no collection runs
 	busy               bool // true during allocator/GC mutations (panic safety)
 	closed             bool
+	shut               bool // nobody has the runtime, and no one may allocate (Shut)
 
 	// OnTracedSweep, in a heap that poisons what dies (Checks), is called
 	// before a major collection frees the TracedRefs its walk did not come
@@ -637,10 +638,24 @@ func (h *Heap) initHeader(ref Ref, kind Kind, flags uint8) {
 	hdr.Aux32 = 0
 }
 
+// Shut has every allocation until Open fail, where the runtime's heaps are checked for
+// it: the host has left the runtime, and from here on a collection on another goroutine
+// may change what an allocation changes. No room is left to the bump, so that the first
+// allocation comes to askIfDue, and the check costs the others nothing.
+func (h *Heap) Shut() { h.shut, h.limit = true, h.cursor }
+
+// Open is Shut's end. The next allocation finds the bump's room again.
+func (h *Heap) Open() { h.shut = false }
+
+const errShut = "heap: an allocation in a runtime that nobody has: between two calls of the host's it may be collected on another goroutine (vm.Runtime's EnterEntry and BeginUse take it)"
+
 // askIfDue asks for a collection if one is due with need bytes more. An
 // allocation never collects: what Go holds in locals while it allocates is no
 // root, and need not be. The collection comes at the next Safepoint.
 func (h *Heap) askIfDue(need uint64) {
+	if h.shut {
+		panic(errShut)
+	}
 	h.reconcileConsumed()
 
 	if h.gcDue || (h.minorTrigger > 0 && h.allocSinceMinor+need >= h.trigger()) {

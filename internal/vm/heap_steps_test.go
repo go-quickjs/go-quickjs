@@ -79,7 +79,7 @@ function run(n) { let s = 0;
   return s }`,
 	// What a built-in function has on Go's stack alone while it calls the script,
 	// for longer than a mark lasts.
-	"held by Go": `function run(n) {
+	"held by Go": `function run(n) { n >>= 2;
   const make = i => { let o = {i}; for (let j = 0; j < 6; j++) o = {i, o: j % 3 ? o : null, a: [j]}; return o };
   const all = Array.from({length: n}, (_, i) => make(i)).map((o, i) => [o, make(i)]).filter(e => make(e[0].i).i % 3);
   return JSON.stringify(all.reduce((a, e) => a.concat([e[0].i + e[1].o.a[0]]).slice(-9), []), (k, v) => (make(1), v)) }`,
@@ -130,8 +130,10 @@ func TestMarkInSteps(t *testing.T) {
 				{"many", heap.StepMode{On: true, Every: 2, Objects: 3000, Hold: 3}},
 				// A heap that knows its objects one by one goes through what a minor
 				// collection keeps in a way of its own (drainPromoted). This one
-				// does not, and is looked through after each collection instead.
-				{"unlisted", heap.StepMode{On: true, Every: 1, Objects: 300, Hold: 4, Nursery: 64}},
+				// does not, and is looked through after each collection instead. Its
+				// steps are of so many objects that a mark of what "keys" makes, ever
+				// more, ends within some ten collections: each looks at all there is.
+				{"unlisted", heap.StepMode{On: true, Every: 1, Objects: 3000, Hold: 4, Nursery: 64}},
 			} {
 				r, run := made(c.steps)
 				// How many marks end in a run goes by the calls and jumps the

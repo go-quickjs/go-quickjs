@@ -41,11 +41,9 @@ func faultOf(h *Heap, ref Ref) (said string) {
 		}
 	}()
 	defer h.explainFaults()()
-	fenceRead = h.Header(ref).Kind
+	runtime.KeepAlive(h.Header(ref).Kind)
 	return ""
 }
-
-var fenceRead Kind
 
 const noAddress = "a fault with no address"
 

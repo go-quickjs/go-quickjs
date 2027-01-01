@@ -745,6 +745,9 @@ func (h *Heap) maybeScheduleBackgroundGoGC() {
 		h.lookedOnGo = onGo
 	}
 	h.nearLimit = h.goPace.Look(h.totalAllocated, inUse, ask)
+	if hooks := h.cage.hooks; hooks != nil && hooks.NearLimit != nil {
+		h.nearLimit = hooks.NearLimit()
+	}
 	if h.allocSinceGoGC >= 16<<20 && h.hostRoots.madeSinceGoGC >= 4096 {
 		h.triggerBackgroundGoGC()
 	}

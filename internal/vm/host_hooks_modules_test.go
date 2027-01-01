@@ -22,9 +22,7 @@ func (fakeSource) ModuleSourceClassName() string { return "Fake.Source" }
 // source phase is the host's module source, whose class the abstract module
 // source's tag names; and source the compiler does not take is JavaScript.
 func TestHostModules(t *testing.T) {
-	rt := quickjs.New()
-	defer rt.Close()
-	r := hostaccess.VM(rt)
+	rt, r := hostRuntime(t)
 	files := map[string]string{
 		"/dep.mjs": `import { sum } from "./kind.fake";
 			globalThis.order = "dep ";
@@ -144,9 +142,7 @@ func TestHostOpaqueJSON(t *testing.T) {
 // re-exporting a JavaScript module's source fails to link with a
 // SyntaxError, which a JavaScript module has no source to give.
 func TestHostSourceReexport(t *testing.T) {
-	rt := quickjs.New()
-	defer rt.Close()
-	r := hostaccess.VM(rt)
+	rt, r := hostRuntime(t)
 	files := map[string]string{
 		"/kind.fake": "FAKE",
 		"/left.mjs":  `import source s from "./kind.fake"; export { s };`,

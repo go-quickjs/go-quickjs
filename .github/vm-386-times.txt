@@ -16,12 +16,12 @@ TestArgumentsOutRandom 15
 TestApartLayoutsMarked 11
 TestGoCycleIsSeenBesideCalls 11
 TestCallbacksCollect 10
+TestMarkInSteps 10
 TestNoSiteLeft 10
 TestGCYieldAutoBacksOff 9
 TestViewsUnderCollection 9
 TestHeapSpentEndsTheScript 7
 TestRuntimeNearTheGoLimit 7
-TestMarkInSteps 6
 TestNoDeadNames 5
 TestOperandOrder 5
 TestRegJumpsAtTheLimit 5

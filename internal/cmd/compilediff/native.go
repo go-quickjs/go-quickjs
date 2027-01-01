@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -289,6 +290,14 @@ func maskMarkers(a, b []byte, dataA, dataB []int, arch string) ([]byte, []byte, 
 
 func isAddress(v uint64) bool { return v >= 1<<32 && v < 1<<47 }
 
+// addresses reports whether u and v, which differ, may be the addresses of one
+// thing in two runs: two of the machine's, or two values of one kind on the
+// engine's heap (package heap's TagObject and the like), which are where the
+// thing lies there and which a collection sooner or later puts elsewhere.
+func addresses(u, v uint64) bool {
+	return isAddress(u) && isAddress(v) || u>>48 == heap.HeapRefPrefix && u>>32 == v>>32
+}
+
 // statics reports whether u and v, which differ, may be one of the binary's
 // statics' addresses in two builds: linux/amd64 loads a binary from
 // 0x400000, below 1<<32, its statics -- an encoding's cells, the write
@@ -332,7 +341,7 @@ func differsAMD64(a, b []byte, text int, id func(u, v uint64) bool) string {
 		return statics(uint64(binary.LittleEndian.Uint32(a[o:])), uint64(binary.LittleEndian.Uint32(b[o:])))
 	}
 	word := func(o int) bool {
-		if o+8 > len(a) || !isAddress(binary.LittleEndian.Uint64(a[o:])) || !isAddress(binary.LittleEndian.Uint64(b[o:])) {
+		if o+8 > len(a) || !addresses(binary.LittleEndian.Uint64(a[o:]), binary.LittleEndian.Uint64(b[o:])) {
 			return false
 		}
 		if o >= text {
@@ -568,7 +577,7 @@ func differsARM64(a, b []byte, text int, textB int, id func(u, v uint64) bool) s
 		if p.refer && (p.to > 0) == (q.to > 0) && p.to > 0 && p.to != q.to {
 			return fmt.Sprintf("item %d: a branch to item %d, against %d", i, p.to, q.to)
 		}
-		if p.load && p.imm != q.imm && !(isAddress(p.imm) && isAddress(q.imm)) && !statics(p.imm, q.imm) && !id(p.imm, q.imm) {
+		if p.load && p.imm != q.imm && !addresses(p.imm, q.imm) && !statics(p.imm, q.imm) && !id(p.imm, q.imm) {
 			return fmt.Sprintf("item %d: loads %#x, against %#x", i, p.imm, q.imm)
 		}
 	}
@@ -578,7 +587,7 @@ func differsARM64(a, b []byte, text int, textB int, id func(u, v uint64) bool) s
 	}
 	for i := 0; i+8 <= len(c); i += 8 {
 		u, v := binary.LittleEndian.Uint64(c[i:]), binary.LittleEndian.Uint64(d[i:])
-		if u != v && !(isAddress(u) && isAddress(v)) {
+		if u != v && !addresses(u, v) {
 			return fmt.Sprintf("constant %d: %#x, against %#x", i, u, v)
 		}
 	}

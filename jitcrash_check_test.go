@@ -7,12 +7,18 @@ import (
 	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // A crash of a compiler of the JIT's fails the test that closes the
 // runtime it was noted in, naming it: outside a test of package vm it is
 // a refusal, which a test that passed had passed by.
-func init() { hostaccess.Closing = hostaccess.JITCrashesFail }
+//
+// And an allocation in a runtime that nobody has panics (vm.HeapsShut).
+func init() {
+	hostaccess.Closing = hostaccess.JITCrashesFail
+	vm.HeapsShut = true
+}
 
 // A runtime whose compile crashed panics at its Close in this package's
 // tests, its crash named.

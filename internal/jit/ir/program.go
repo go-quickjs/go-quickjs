@@ -448,6 +448,8 @@ func (s Form) Pair() (Operator, float64) {
 // the callee from Left, the string receiver from Right and the index from Third.
 // Failed string permissions take an uncommitted Host exit.
 type Instruction struct {
+	_ [0]func() // nothing compares two: no equality function
+
 	Op       Op
 	Operator Operator
 	// Fourth is a whole Host's fourth register read, where Extra is 4

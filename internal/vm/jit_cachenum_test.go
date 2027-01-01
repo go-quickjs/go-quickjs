@@ -15,10 +15,12 @@ import (
 // cacheNumChild says the process is TestCachesHashShapesByNumber's child,
 // and how many objects of a shape's size it keeps before it runs, so that
 // its shapes lie elsewhere than another child's; cacheNumNative whether its
-// runtimes run the native handlers.
+// runtimes run the native handlers. cacheNumCycle is what a child prints that a cycle
+// of Go's collector came to.
 const (
 	cacheNumChild  = "QJS_TEST_CACHE_NUM_CHILD"
 	cacheNumNative = "QJS_TEST_CACHE_NUM_NATIVE"
+	cacheNumCycle  = "CACHEPLACES-CYCLE"
 )
 
 // cacheNumSrc's sites meet more layouts than a set of each cache holds --
@@ -109,8 +111,10 @@ func cacheNumPlaces(r *Runtime) string {
 // fill and evict them alike, entry for entry, with the native handlers and
 // with the Go table. Hashed by address, the places differ from one child
 // to the next (checked by hashing so). The children run with the
-// collector off: what a collection drops of the layouts held weakly is
-// made again, numbered anew, at points that move with the heap.
+// collector off: what a cycle drops of the layouts held weakly is made
+// again, numbered anew, at points that move with the heap, and its notice
+// (gcEpoch) empties the caches in the middle of the run (turnCachesEmpty).
+// A child that a cycle came to all the same says so and is run again.
 func TestCachesHashShapesByNumber(t *testing.T) {
 	t.Parallel()
 	if k := os.Getenv(cacheNumChild); k != "" {
@@ -119,6 +123,7 @@ func TestCachesHashShapesByNumber(t *testing.T) {
 		for range 61 * n {
 			keep = append(keep, new([128]byte))
 		}
+		cycles, notice := jitGCCycles(), gcEpoch.Load()
 		r := newTestRuntime(t, Config{JIT: true, RandomSeeded: true, RandomSeed: 7}.withNative(os.Getenv(cacheNumNative) != ""))
 		defer r.Close()
 		jitDefaultsForTest(r)
@@ -126,6 +131,10 @@ func TestCachesHashShapesByNumber(t *testing.T) {
 			t.Fatal(err)
 		}
 		places := cacheNumPlaces(r)
+		if jitGCCycles() != cycles || gcEpoch.Load() != notice {
+			fmt.Println(cacheNumCycle)
+			return
+		}
 		if !strings.Contains(places, "mega ") || !strings.Contains(places, "shared ") || !strings.Contains(places, "copy ") {
 			t.Fatalf("caches not filled:\n%s", places)
 		}
@@ -140,7 +149,7 @@ func TestCachesHashShapesByNumber(t *testing.T) {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			t.Parallel()
 			var first string
-			for k := 1; k <= 3; k++ {
+			for k, again := 1, 0; k <= 3; k++ {
 				cmd := exec.Command(os.Args[0], "-test.run=^TestCachesHashShapesByNumber$", "-test.count=1", "-test.v")
 				cmd.Env = append(os.Environ(), cacheNumChild+"="+strconv.Itoa(k), "GOGC=off")
 				if native {
@@ -148,6 +157,13 @@ func TestCachesHashShapesByNumber(t *testing.T) {
 				}
 				out, err := cmd.CombinedOutput()
 				s := string(out)
+				if err == nil && strings.Contains(s, cacheNumCycle) {
+					if again++; again == 20 {
+						t.Fatalf("a cycle of Go's collector came to %d children, which have it off", again)
+					}
+					k--
+					continue
+				}
 				i, j := strings.Index(s, "CACHEPLACES-BEGIN\n"), strings.Index(s, "CACHEPLACES-END")
 				if err != nil || i < 0 || j < i {
 					t.Fatalf("child %d: %v\n%s", k, err, out)

@@ -58,7 +58,10 @@ type ReserveHooks struct {
 	KeepsWarm func() bool // in place of Heap.keepsWarm's answer
 	// Clock is in place of spanclock.Now: what a collection is found to take, and
 	// how long its steps are, are then not the machine's, whatever else it does.
-	Clock            func() time.Duration
+	Clock func() time.Duration
+	// NearLimit is in place of what Go's memory and its limit say: whether the
+	// process is near it (Heap's nearLimit), whatever else there is in it.
+	NearLimit        func() bool
 	ProtectReadOnly  func(mem []byte) error
 	Release          func(mem []byte) error
 	LiveRuntimeCount func() int64

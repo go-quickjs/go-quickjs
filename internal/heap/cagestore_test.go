@@ -57,6 +57,36 @@ func keptCount() int {
 	return len(keptCages.cages)
 }
 
+// heapsAlive are the heaps of a test that are to count as alive in the process
+// (liveRuntimes). The process's count alone does not say it: a heap that a test before let
+// go of with no Close counts until Go's collector has found it, which may be in this test.
+type heapsAlive struct {
+	before int64 // the process's as the test began
+	sets   []*mappingSet
+}
+
+func (a *heapsAlive) add(h *Heap) *Heap {
+	a.sets = append(a.sets, h.cage.owner.set)
+	return h
+}
+
+// want has n of them count, once each, and the process's count be no more than that.
+func (a *heapsAlive) want(t *testing.T, n int) {
+	t.Helper()
+	got, seen := 0, map[*mappingSet]bool{}
+	for _, s := range a.sets {
+		s.mu.Lock()
+		if s.counted && !seen[s] {
+			got++
+		}
+		s.mu.Unlock()
+		seen[s] = true
+	}
+	if all := liveRuntimes.Load(); got != n || all > a.before+int64(n) || all < int64(n) {
+		t.Errorf("%d of the test's heaps count as alive, want %d; %d in the process, %d before", got, n, all, a.before)
+	}
+}
+
 // TestSmallCageIsKept has a small heap's cage serve the next heap, which
 // finds nothing in it, and the closed heap nothing of the next one's.
 func TestSmallCageIsKept(t *testing.T) {
@@ -65,8 +95,9 @@ func TestSmallCageIsKept(t *testing.T) {
 	if is64Bit == 0 {
 		t.Skip("cages are kept on 64 bits")
 	}
-	live := liveRuntimes.Load()
-	h := smallHeap(t, Config{}, 5)
+	live := heapsAlive{before: liveRuntimes.Load()}
+	h := live.add(smallHeap(t, Config{}, 5))
+	live.want(t, 1)
 	base, first := h.Base(), h.cage.firstRef
 	if !h.cage.validateRange(first, 8) {
 		t.Error("the heap's first block is not the heap's")
@@ -75,24 +106,21 @@ func TestSmallCageIsKept(t *testing.T) {
 	if h.Base() != 0 || h.cage.validateRange(first, 8) {
 		t.Error("the closed heap has the cage still")
 	}
-	if n := liveRuntimes.Load(); n != live {
-		t.Errorf("%d runtimes count as alive, want %d", n, live)
-	}
+	live.want(t, 0)
 	for round := range 5 {
-		h = smallHeap(t, Config{}, 3+round)
+		h = live.add(smallHeap(t, Config{}, 3+round))
 		if h.Base() != base {
 			t.Errorf("round %d: the heap has a new cage", round)
 		}
 		if h.cage.firstRef != first {
 			t.Errorf("round %d: the objects begin at %#x, want %#x", round, h.cage.firstRef, first)
 		}
-		if n := liveRuntimes.Load(); n != live+1 {
-			t.Errorf("%d runtimes count as alive, want %d", n, live+1)
-		}
+		live.want(t, 1)
 		h.CollectMajor()
 		h.Close()
 	}
 	h.Close() // twice, which gives up nothing of another's
+	live.want(t, 0)
 	if n := keptCount(); n < 1 {
 		t.Error("no cage is kept")
 	}
@@ -106,7 +134,7 @@ func TestKeptCagesAreBounded(t *testing.T) {
 	if is64Bit == 0 {
 		t.Skip("cages are kept on 64 bits")
 	}
-	live := liveRuntimes.Load()
+	live := heapsAlive{before: liveRuntimes.Load()}
 	empty := func() bool {
 		for deadline := time.Now().Add(20 * time.Second); keptCount() != 0; time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
@@ -126,6 +154,7 @@ func TestKeptCagesAreBounded(t *testing.T) {
 		"a heap cut short":   smallHeap(t, Config{}, 1),
 		"a heap of a string": smallHeap(t, Config{}, 1),
 	} {
+		live.add(h)
 		switch name {
 		case "a heap cut short":
 			h.busy = true
@@ -140,8 +169,9 @@ func TestKeptCagesAreBounded(t *testing.T) {
 	}
 	var heaps []*Heap
 	for range maxKeptCages + 5 {
-		heaps = append(heaps, smallHeap(t, Config{}, 2))
+		heaps = append(heaps, live.add(smallHeap(t, Config{}, 2)))
 	}
+	live.want(t, len(heaps))
 	for _, h := range heaps {
 		h.Close()
 	}
@@ -151,9 +181,7 @@ func TestKeptCagesAreBounded(t *testing.T) {
 	if !empty() {
 		t.Errorf("%d cages are kept by an idle process", keptCount())
 	}
-	if n := liveRuntimes.Load(); n != live {
-		t.Errorf("%d runtimes count as alive, want %d", n, live)
-	}
+	live.want(t, 0)
 }
 
 // TestKeptCagesConcurrently makes and closes small heaps on goroutines of

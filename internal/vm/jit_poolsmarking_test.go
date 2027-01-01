@@ -56,6 +56,19 @@ func TestJITPoolsWhileMarking(t *testing.T) {
 	}
 	r := jitAgreesForTest(t, poolsSetup, rounds...)
 	jitNativeForTest(t, r, "pools")
+	// One round more, with no collection of the engine's in it nor before the pools
+	// are looked at: one takes from a pool what no code has taken (drainPool), as it
+	// does here from bump's, which only the round's own calls fill again then.
+	bump := jitCodeEntryNamedForTest(r, "bump")
+	if bump == nil || bump.cellsPool == nil {
+		t.Fatalf("bump has no pool of cells: %+v", bump)
+	}
+	r.heap.EnterNoGC()
+	defer r.heap.LeaveNoGC()
+	drainPool(bump.cellsPool)
+	if _, err := r.Run(compileForTest(t, `pools(200)`)); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"mk", "bump", "hold"} {
 		var e *jitEntry
 		// Its register code's state that outlives its compiles, which
@@ -66,7 +79,7 @@ func TestJITPoolsWhileMarking(t *testing.T) {
 			// their pool as each call returns, the collector marking too
 			// (mir's cellsBackMarking): the pool as full as it was.
 			called, _, _, _ := jitCalledForTest(r, name)
-			if e == nil || called == 0 || e.cellsPool == nil || e.cellsPool.Count != e.cellsPool.Size {
+			if e == nil || called == 0 || e.cellsPool == nil || e.cellsPool.Count == 0 || e.cellsPool.Count != e.cellsPool.Size {
 				t.Errorf("%s's cells did not go back to their pool while the collector marked: %+v", name, e)
 			}
 			continue
