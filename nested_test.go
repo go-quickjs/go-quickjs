@@ -298,6 +298,12 @@ func TestHostFunctionUnderBuiltins(t *testing.T) {
 // for the mark. None need be due in the call: one is once the heap is three times what the
 // last major collection left, and where that one fell, early among the objects made before
 // the call or after them all, decides whether the call comes to so much.
+//
+// How many objects it takes goes by the machine: a step ends by time, and marks what it can.
+// So the function makes objects until the mark has ended, and the heap is held to what it
+// may come to by then. Once it has grown by half, or by 32 MB where that is more, the minor
+// collection that finds it so ends the mark at once. To that comes what is made between two
+// minor collections, a nursery's worth at the most.
 func TestMarkEndsWithinOneCall(t *testing.T) {
 	// Serial: Go's heap: where it grows by half, a mark's rest is done at once.
 	rt := quickjs.New()
@@ -307,20 +313,40 @@ func TestMarkEndsWithinOneCall(t *testing.T) {
 	h.SetSteps(heap.StepMode{On: true, Small: true}) // however fast a stroke is
 	evalIn(t, rt, `globalThis.live = Array.from({ length: 300000 }, (_, i) => ({ i, o: { i } })); 1`)
 	h.CollectMajor() // after which no mark is open
+	inUse := func() uint64 {
+		s := h.MemoryStats()
+		return s.OccupiedLineBytes + s.LargeObjectBytes + s.GoExternalBytes + s.RecordBytes
+	}
+	const nursery = 4 << 20
 	var began, ended heap.StepStats
+	var from, most, bound uint64
+	made := 0
 	rt.Set("make", func() {
-		began = h.Steps()
+		began, from = h.Steps(), inUse()
+		bound = from + max(from/2, 32<<20) + nursery
 		h.RequestMark()
 		kept := make([]quickjs.Value, 20_000)
-		for i := range 1_500_000 {
-			kept[i%len(kept)] = rt.NewObject()
+		// Where no mark is open the heap need not grow so far: the count ends it then.
+		for ended = began; ended.Finished == began.Finished && most <= bound && made < 6_000_000; made++ {
+			kept[made%len(kept)] = rt.NewObject()
+			if made%1000 == 0 {
+				ended, most = h.Steps(), max(most, inUse())
+			}
 		}
-		ended = h.Steps()
 	})
 	evalIn(t, rt, `make(); if (live[299999].o.i !== 299999) throw 1; 1`)
 	opened, finished, steps := ended.Opened-began.Opened, ended.Finished-began.Finished, ended.Steps-began.Steps
-	t.Logf("%d marks opened, %d ended, %d of them at once, in %d steps", opened, finished, ended.Hurried-began.Hurried, steps)
-	if finished == 0 || opened > finished+1 || steps < 4*finished {
+	hurried := ended.Hurried - began.Hurried
+	t.Logf("%d marks opened, %d ended, %d of them at once, in %d steps, over %d objects; %d bytes in use, and %d at the most", opened, finished, hurried, steps, made, from, most)
+	if most > bound {
+		t.Errorf("the heap has come from %d bytes to %d, past the %d by which the mark was to be ended", from, most, bound)
+	}
+	if opened != 1 || finished != 1 || steps < 4 {
 		t.Errorf("%d marks were opened within the call, %d ended, in %d steps", opened, finished, steps)
+	}
+	// Where every pointer is checked a step marks a small part of what it does else, and the
+	// heap may come to where the mark is ended at once.
+	if hurried != 0 && !checksPointers() {
+		t.Errorf("the mark was ended at once, after %d steps", steps)
 	}
 }

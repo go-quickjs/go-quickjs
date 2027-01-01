@@ -445,14 +445,21 @@ func hostOps(tb testing.TB, rt *quickjs.Runtime) []hostOp {
 
 var hostSink uint64
 
+// checksPointers reports whether the tests are built with -d=checkptr, which has a variable
+// that an unsafe.Pointer refers to on Go's heap. It counts the process's allocations.
+func checksPointers() bool {
+	// Go's alone: it asks where the compiler puts a variable, and no runtime is made.
+	return testing.AllocsPerRun(10, func() {
+		var x [2]uint64
+		hostSink = *(*uint64)(unsafe.Pointer(&x))
+	}) != 0
+}
+
 // TestHostCallsAllocateNothing: the host's calls that hand out no object make nothing on
 // Go's heap, nor on the engine's.
 func TestHostCallsAllocateNothing(t *testing.T) {
 	// Serial: counts the process's allocations (testing.AllocsPerRun).
-	if testing.AllocsPerRun(10, func() {
-		var x [2]uint64
-		hostSink = *(*uint64)(unsafe.Pointer(&x))
-	}) != 0 {
+	if checksPointers() {
 		t.Skip("checkptr's instrumentation has variables on the heap")
 	}
 	rt := quickjs.New()
