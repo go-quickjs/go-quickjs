@@ -167,20 +167,23 @@ func TestDroppedBesideKeptGoAtTheLimit(t *testing.T) {
 
 // TestHeapCommitRefused has the system give no more memory at some point of
 // a script: the host's call returns the error of the memory limit, and the
-// process goes on.
+// process goes on, another runtime in it too. The last asks for its memory at
+// once, by a built-in with no safepoint after.
 func TestHeapCommitRefused(t *testing.T) {
 	t.Parallel()
 	if chunkedHeap {
 		t.Skip("a 32-bit heap commits nothing: it maps each chunk")
 	}
-	for _, src := range []string{
+	other := newTestRuntime(t, Config{})
+	for i, src := range []string{
 		`(function () { let a = []; for (;;) a.push({x: [1]}) })()`,
 		`(function () { let m = new Map; for (let i = 0; ; i++) m.set("k" + i, i) })()`,
 		`(function () { let a = []; [1].map(() => { for (let i = 0; ; i++) a[i] = i }) })()`,
+		`"y".repeat((1 << 29) - 30)`,
 	} {
 		left := 24 << 20
 		r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{
-			MaxCageBytes: 256 << 20,
+			MaxCageBytes: 1 << 30, // past what is committed: the system refuses, not the heap
 			Commit: func(mem []byte) error {
 				if left -= len(mem); left < 0 {
 					return errors.New("no memory")
@@ -193,6 +196,12 @@ func TestHeapCommitRefused(t *testing.T) {
 		}
 		if !r.AbnormalClosed() {
 			t.Errorf("%s: the runtime was not closed", src)
+		}
+		if r.heap.Refusal() == nil {
+			t.Errorf("%s: the heap was full", src)
+		}
+		if v, err := entryRun(t, other, `globalThis.n = (globalThis.n || 0) + 1`); err != nil || v != Int(i+1) {
+			t.Errorf("%s: another runtime after it: %v, %v, want %d", src, v, err, i+1)
 		}
 	}
 }
