@@ -29,7 +29,7 @@ blocks400 amd64-sse2 saves bytes 0
 blocks400 amd64-sse2 records steps 0
 blocks400 amd64-sse2 records bytes 0
 blocks400 amd64-sse2 emit steps 450
-blocks400 amd64-sse2 emit bytes 461832
+blocks400 amd64-sse2 emit bytes 462088
 blocks400 amd64-sse2 encode steps 0
 blocks400 amd64-sse2 encode bytes 21904
 blocks400 amd64-sse41 prepare steps 4412
@@ -49,7 +49,7 @@ blocks400 amd64-sse41 saves bytes 0
 blocks400 amd64-sse41 records steps 0
 blocks400 amd64-sse41 records bytes 0
 blocks400 amd64-sse41 emit steps 450
-blocks400 amd64-sse41 emit bytes 461832
+blocks400 amd64-sse41 emit bytes 462088
 blocks400 amd64-sse41 encode steps 0
 blocks400 amd64-sse41 encode bytes 21904
 blocks400 amd64-avx prepare steps 4412
@@ -69,7 +69,7 @@ blocks400 amd64-avx saves bytes 0
 blocks400 amd64-avx records steps 0
 blocks400 amd64-avx records bytes 0
 blocks400 amd64-avx emit steps 450
-blocks400 amd64-avx emit bytes 461832
+blocks400 amd64-avx emit bytes 462088
 blocks400 amd64-avx encode steps 0
 blocks400 amd64-avx encode bytes 21904
 blocks400 amd64-avx-padjcc prepare steps 4412
@@ -89,7 +89,7 @@ blocks400 amd64-avx-padjcc saves bytes 0
 blocks400 amd64-avx-padjcc records steps 0
 blocks400 amd64-avx-padjcc records bytes 0
 blocks400 amd64-avx-padjcc emit steps 450
-blocks400 amd64-avx-padjcc emit bytes 461832
+blocks400 amd64-avx-padjcc emit bytes 462088
 blocks400 amd64-avx-padjcc encode steps 2451
 blocks400 amd64-avx-padjcc encode bytes 91776
 blocks400 arm64 prepare steps 4412
@@ -109,7 +109,7 @@ blocks400 arm64 saves bytes 0
 blocks400 arm64 records steps 0
 blocks400 arm64 records bytes 0
 blocks400 arm64 emit steps 946
-blocks400 arm64 emit bytes 342384
+blocks400 arm64 emit bytes 342512
 blocks400 arm64 encode steps 0
 blocks400 arm64 encode bytes 41616
 blocks400 arm64-jscvt prepare steps 4412
@@ -129,7 +129,7 @@ blocks400 arm64-jscvt saves bytes 0
 blocks400 arm64-jscvt records steps 0
 blocks400 arm64-jscvt records bytes 0
 blocks400 arm64-jscvt emit steps 946
-blocks400 arm64-jscvt emit bytes 342384
+blocks400 arm64-jscvt emit bytes 342512
 blocks400 arm64-jscvt encode steps 0
 blocks400 arm64-jscvt encode bytes 41616
 blocks400 warm ssa build bytes 263376
@@ -183,9 +183,9 @@ guards400 amd64-sse2 saves bytes 0
 guards400 amd64-sse2 records steps 0
 guards400 amd64-sse2 records bytes 0
 guards400 amd64-sse2 emit steps 16
-guards400 amd64-sse2 emit bytes 3700696
-guards400 amd64-sse2 encode steps 5619
-guards400 amd64-sse2 encode bytes 330880
+guards400 amd64-sse2 emit bytes 2673880
+guards400 amd64-sse2 encode steps 0
+guards400 amd64-sse2 encode bytes 176144
 guards400 amd64-sse41 prepare steps 6405
 guards400 amd64-sse41 prepare bytes 79280
 guards400 amd64-sse41 uses steps 1528
@@ -203,9 +203,9 @@ guards400 amd64-sse41 saves bytes 0
 guards400 amd64-sse41 records steps 0
 guards400 amd64-sse41 records bytes 0
 guards400 amd64-sse41 emit steps 16
-guards400 amd64-sse41 emit bytes 3700696
-guards400 amd64-sse41 encode steps 5619
-guards400 amd64-sse41 encode bytes 330880
+guards400 amd64-sse41 emit bytes 2673880
+guards400 amd64-sse41 encode steps 0
+guards400 amd64-sse41 encode bytes 176144
 guards400 amd64-avx prepare steps 6405
 guards400 amd64-avx prepare bytes 79280
 guards400 amd64-avx uses steps 1528
@@ -223,9 +223,9 @@ guards400 amd64-avx saves bytes 0
 guards400 amd64-avx records steps 0
 guards400 amd64-avx records bytes 0
 guards400 amd64-avx emit steps 16
-guards400 amd64-avx emit bytes 4091864
-guards400 amd64-avx encode steps 5619
-guards400 amd64-avx encode bytes 330880
+guards400 amd64-avx emit bytes 2704600
+guards400 amd64-avx encode steps 0
+guards400 amd64-avx encode bytes 176144
 guards400 amd64-avx-padjcc prepare steps 6405
 guards400 amd64-avx-padjcc prepare bytes 79280
 guards400 amd64-avx-padjcc uses steps 1528
@@ -243,9 +243,9 @@ guards400 amd64-avx-padjcc saves bytes 0
 guards400 amd64-avx-padjcc records steps 0
 guards400 amd64-avx-padjcc records bytes 0
 guards400 amd64-avx-padjcc emit steps 16
-guards400 amd64-avx-padjcc emit bytes 4091864
-guards400 amd64-avx-padjcc encode steps 37706
-guards400 amd64-avx-padjcc encode bytes 627840
+guards400 amd64-avx-padjcc emit bytes 2704600
+guards400 amd64-avx-padjcc encode steps 16907
+guards400 amd64-avx-padjcc encode bytes 354496
 guards400 arm64 prepare steps 6405
 guards400 arm64 prepare bytes 79280
 guards400 arm64 uses steps 1528
@@ -263,9 +263,9 @@ guards400 arm64 saves bytes 0
 guards400 arm64 records steps 0
 guards400 arm64 records bytes 0
 guards400 arm64 emit steps 16
-guards400 arm64 emit bytes 3107240
+guards400 arm64 emit bytes 2110504
 guards400 arm64 encode steps 0
-guards400 arm64 encode bytes 337168
+guards400 arm64 encode bytes 230672
 guards400 arm64-jscvt prepare steps 6405
 guards400 arm64-jscvt prepare bytes 79280
 guards400 arm64-jscvt uses steps 1528
@@ -283,9 +283,9 @@ guards400 arm64-jscvt saves bytes 0
 guards400 arm64-jscvt records steps 0
 guards400 arm64-jscvt records bytes 0
 guards400 arm64-jscvt emit steps 16
-guards400 arm64-jscvt emit bytes 3107240
+guards400 arm64-jscvt emit bytes 2110504
 guards400 arm64-jscvt encode steps 0
-guards400 arm64-jscvt encode bytes 337168
+guards400 arm64-jscvt encode bytes 230672
 guards400 warm ssa build bytes 10576
 guards400 warm ssa optimize bytes 0
 guards400 warm amd64-avx-padjcc prepare bytes 2120
@@ -296,8 +296,8 @@ guards400 warm amd64-avx-padjcc hints bytes 0
 guards400 warm amd64-avx-padjcc scan bytes 0
 guards400 warm amd64-avx-padjcc saves bytes 0
 guards400 warm amd64-avx-padjcc records bytes 0
-guards400 warm amd64-avx-padjcc emit bytes 222368
-guards400 warm amd64-avx-padjcc encode bytes 124432
+guards400 warm amd64-avx-padjcc emit bytes 157856
+guards400 warm amd64-avx-padjcc encode bytes 121232
 guards400 warm arm64-jscvt prepare bytes 2120
 guards400 warm arm64-jscvt uses bytes 0
 guards400 warm arm64-jscvt liveness bytes 0
@@ -306,8 +306,8 @@ guards400 warm arm64-jscvt hints bytes 0
 guards400 warm arm64-jscvt scan bytes 0
 guards400 warm arm64-jscvt saves bytes 0
 guards400 warm arm64-jscvt records bytes 0
-guards400 warm arm64-jscvt emit bytes 225640
-guards400 warm arm64-jscvt encode bytes 125712
+guards400 warm arm64-jscvt emit bytes 161128
+guards400 warm arm64-jscvt encode bytes 122512
 spill400 lowering hint steps 0
 spill400 recording hint steps 0
 spill400 ssa build bytes 3287648
@@ -337,7 +337,7 @@ spill400 amd64-sse2 saves bytes 103888
 spill400 amd64-sse2 records steps 0
 spill400 amd64-sse2 records bytes 74680
 spill400 amd64-sse2 emit steps 2523
-spill400 amd64-sse2 emit bytes 739376
+spill400 amd64-sse2 emit bytes 739632
 spill400 amd64-sse2 encode steps 0
 spill400 amd64-sse2 encode bytes 37584
 spill400 amd64-sse41 prepare steps 3115
@@ -357,7 +357,7 @@ spill400 amd64-sse41 saves bytes 103888
 spill400 amd64-sse41 records steps 0
 spill400 amd64-sse41 records bytes 74680
 spill400 amd64-sse41 emit steps 2523
-spill400 amd64-sse41 emit bytes 739376
+spill400 amd64-sse41 emit bytes 739632
 spill400 amd64-sse41 encode steps 0
 spill400 amd64-sse41 encode bytes 37584
 spill400 amd64-avx prepare steps 3115
@@ -377,7 +377,7 @@ spill400 amd64-avx saves bytes 103888
 spill400 amd64-avx records steps 0
 spill400 amd64-avx records bytes 74680
 spill400 amd64-avx emit steps 2523
-spill400 amd64-avx emit bytes 739376
+spill400 amd64-avx emit bytes 739632
 spill400 amd64-avx encode steps 0
 spill400 amd64-avx encode bytes 37584
 spill400 amd64-avx-padjcc prepare steps 3115
@@ -397,7 +397,7 @@ spill400 amd64-avx-padjcc saves bytes 103888
 spill400 amd64-avx-padjcc records steps 0
 spill400 amd64-avx-padjcc records bytes 74680
 spill400 amd64-avx-padjcc emit steps 2523
-spill400 amd64-avx-padjcc emit bytes 739376
+spill400 amd64-avx-padjcc emit bytes 739632
 spill400 amd64-avx-padjcc encode steps 4840
 spill400 amd64-avx-padjcc encode bytes 127056
 spill400 arm64 prepare steps 3115
@@ -417,7 +417,7 @@ spill400 arm64 saves bytes 105424
 spill400 arm64 records steps 0
 spill400 arm64 records bytes 74680
 spill400 arm64 emit steps 2515
-spill400 arm64 emit bytes 658672
+spill400 arm64 emit bytes 658800
 spill400 arm64 encode steps 0
 spill400 arm64 encode bytes 69456
 spill400 arm64-jscvt prepare steps 3115
@@ -437,7 +437,7 @@ spill400 arm64-jscvt saves bytes 105424
 spill400 arm64-jscvt records steps 0
 spill400 arm64-jscvt records bytes 74680
 spill400 arm64-jscvt emit steps 2515
-spill400 arm64-jscvt emit bytes 490224
+spill400 arm64-jscvt emit bytes 490352
 spill400 arm64-jscvt encode steps 0
 spill400 arm64-jscvt encode bytes 61264
 spill400 warm ssa build bytes 84816
@@ -491,7 +491,7 @@ loops400 amd64-sse2 saves bytes 0
 loops400 amd64-sse2 records steps 0
 loops400 amd64-sse2 records bytes 0
 loops400 amd64-sse2 emit steps 119
-loops400 amd64-sse2 emit bytes 3583912
+loops400 amd64-sse2 emit bytes 3584168
 loops400 amd64-sse2 encode steps 5431
 loops400 amd64-sse2 encode bytes 244992
 loops400 amd64-sse41 prepare steps 4012
@@ -511,7 +511,7 @@ loops400 amd64-sse41 saves bytes 0
 loops400 amd64-sse41 records steps 0
 loops400 amd64-sse41 records bytes 0
 loops400 amd64-sse41 emit steps 119
-loops400 amd64-sse41 emit bytes 3583912
+loops400 amd64-sse41 emit bytes 3584168
 loops400 amd64-sse41 encode steps 5431
 loops400 amd64-sse41 encode bytes 244992
 loops400 amd64-avx prepare steps 4012
@@ -531,7 +531,7 @@ loops400 amd64-avx saves bytes 0
 loops400 amd64-avx records steps 0
 loops400 amd64-avx records bytes 0
 loops400 amd64-avx emit steps 119
-loops400 amd64-avx emit bytes 3385768
+loops400 amd64-avx emit bytes 3386024
 loops400 amd64-avx encode steps 5431
 loops400 amd64-avx encode bytes 244992
 loops400 amd64-avx-padjcc prepare steps 4012
@@ -551,7 +551,7 @@ loops400 amd64-avx-padjcc saves bytes 0
 loops400 amd64-avx-padjcc records steps 0
 loops400 amd64-avx-padjcc records bytes 0
 loops400 amd64-avx-padjcc emit steps 119
-loops400 amd64-avx-padjcc emit bytes 3385768
+loops400 amd64-avx-padjcc emit bytes 3386024
 loops400 amd64-avx-padjcc encode steps 29805
 loops400 amd64-avx-padjcc encode bytes 514560
 loops400 arm64 prepare steps 4012
@@ -571,7 +571,7 @@ loops400 arm64 saves bytes 0
 loops400 arm64 records steps 0
 loops400 arm64 records bytes 0
 loops400 arm64 emit steps 120
-loops400 arm64 emit bytes 3042848
+loops400 arm64 emit bytes 3042976
 loops400 arm64 encode steps 0
 loops400 arm64 encode bytes 237584
 loops400 arm64-jscvt prepare steps 4012
@@ -591,7 +591,7 @@ loops400 arm64-jscvt saves bytes 0
 loops400 arm64-jscvt records steps 0
 loops400 arm64-jscvt records bytes 0
 loops400 arm64-jscvt emit steps 120
-loops400 arm64-jscvt emit bytes 3042848
+loops400 arm64-jscvt emit bytes 3042976
 loops400 arm64-jscvt encode steps 0
 loops400 arm64-jscvt encode bytes 237584
 loops400 warm ssa build bytes 1232
@@ -645,7 +645,7 @@ groups400 amd64-sse2 saves bytes 0
 groups400 amd64-sse2 records steps 0
 groups400 amd64-sse2 records bytes 0
 groups400 amd64-sse2 emit steps 153
-groups400 amd64-sse2 emit bytes 371592
+groups400 amd64-sse2 emit bytes 371848
 groups400 amd64-sse2 encode steps 0
 groups400 amd64-sse2 encode bytes 17680
 groups400 amd64-sse41 prepare steps 2013
@@ -665,7 +665,7 @@ groups400 amd64-sse41 saves bytes 0
 groups400 amd64-sse41 records steps 0
 groups400 amd64-sse41 records bytes 0
 groups400 amd64-sse41 emit steps 153
-groups400 amd64-sse41 emit bytes 371592
+groups400 amd64-sse41 emit bytes 371848
 groups400 amd64-sse41 encode steps 0
 groups400 amd64-sse41 encode bytes 17680
 groups400 amd64-avx prepare steps 2013
@@ -685,7 +685,7 @@ groups400 amd64-avx saves bytes 0
 groups400 amd64-avx records steps 0
 groups400 amd64-avx records bytes 0
 groups400 amd64-avx emit steps 153
-groups400 amd64-avx emit bytes 333512
+groups400 amd64-avx emit bytes 333768
 groups400 amd64-avx encode steps 0
 groups400 amd64-avx encode bytes 17680
 groups400 amd64-avx-padjcc prepare steps 2013
@@ -705,7 +705,7 @@ groups400 amd64-avx-padjcc saves bytes 0
 groups400 amd64-avx-padjcc records steps 0
 groups400 amd64-avx-padjcc records bytes 0
 groups400 amd64-avx-padjcc emit steps 153
-groups400 amd64-avx-padjcc emit bytes 333512
+groups400 amd64-avx-padjcc emit bytes 333768
 groups400 amd64-avx-padjcc encode steps 903
 groups400 amd64-avx-padjcc encode bytes 76416
 groups400 arm64 prepare steps 2013
@@ -725,7 +725,7 @@ groups400 arm64 saves bytes 0
 groups400 arm64 records steps 0
 groups400 arm64 records bytes 0
 groups400 arm64 emit steps 807
-groups400 arm64 emit bytes 285872
+groups400 arm64 emit bytes 286000
 groups400 arm64 encode steps 0
 groups400 arm64 encode bytes 40208
 groups400 arm64-jscvt prepare steps 2013
@@ -745,7 +745,7 @@ groups400 arm64-jscvt saves bytes 0
 groups400 arm64-jscvt records steps 0
 groups400 arm64-jscvt records bytes 0
 groups400 arm64-jscvt emit steps 807
-groups400 arm64-jscvt emit bytes 285872
+groups400 arm64-jscvt emit bytes 286000
 groups400 arm64-jscvt encode steps 0
 groups400 arm64-jscvt encode bytes 40208
 groups400 warm ssa build bytes 1232
@@ -799,7 +799,7 @@ peel400 amd64-sse2 saves bytes 5520
 peel400 amd64-sse2 records steps 0
 peel400 amd64-sse2 records bytes 0
 peel400 amd64-sse2 emit steps 184
-peel400 amd64-sse2 emit bytes 84192
+peel400 amd64-sse2 emit bytes 84448
 peel400 amd64-sse2 encode steps 0
 peel400 amd64-sse2 encode bytes 4288
 peel400 amd64-sse41 prepare steps 116
@@ -819,7 +819,7 @@ peel400 amd64-sse41 saves bytes 5520
 peel400 amd64-sse41 records steps 0
 peel400 amd64-sse41 records bytes 0
 peel400 amd64-sse41 emit steps 184
-peel400 amd64-sse41 emit bytes 84192
+peel400 amd64-sse41 emit bytes 84448
 peel400 amd64-sse41 encode steps 0
 peel400 amd64-sse41 encode bytes 4288
 peel400 amd64-avx prepare steps 116
@@ -839,7 +839,7 @@ peel400 amd64-avx saves bytes 5520
 peel400 amd64-avx records steps 0
 peel400 amd64-avx records bytes 0
 peel400 amd64-avx emit steps 184
-peel400 amd64-avx emit bytes 84192
+peel400 amd64-avx emit bytes 84448
 peel400 amd64-avx encode steps 0
 peel400 amd64-avx encode bytes 4288
 peel400 amd64-avx-padjcc prepare steps 116
@@ -859,7 +859,7 @@ peel400 amd64-avx-padjcc saves bytes 5520
 peel400 amd64-avx-padjcc records steps 0
 peel400 amd64-avx-padjcc records bytes 0
 peel400 amd64-avx-padjcc emit steps 184
-peel400 amd64-avx-padjcc emit bytes 84192
+peel400 amd64-avx-padjcc emit bytes 84448
 peel400 amd64-avx-padjcc encode steps 567
 peel400 amd64-avx-padjcc encode bytes 13584
 peel400 arm64 prepare steps 116
@@ -879,7 +879,7 @@ peel400 arm64 saves bytes 6288
 peel400 arm64 records steps 0
 peel400 arm64 records bytes 0
 peel400 arm64 emit steps 186
-peel400 arm64 emit bytes 71376
+peel400 arm64 emit bytes 71504
 peel400 arm64 encode steps 0
 peel400 arm64 encode bytes 7232
 peel400 arm64-jscvt prepare steps 116
@@ -899,7 +899,7 @@ peel400 arm64-jscvt saves bytes 6288
 peel400 arm64-jscvt records steps 0
 peel400 arm64-jscvt records bytes 0
 peel400 arm64-jscvt emit steps 186
-peel400 arm64-jscvt emit bytes 71376
+peel400 arm64-jscvt emit bytes 71504
 peel400 arm64-jscvt encode steps 0
 peel400 arm64-jscvt encode bytes 7232
 peel400 warm ssa build bytes 14200
@@ -953,7 +953,7 @@ called400 amd64-sse2 saves bytes 9800
 called400 amd64-sse2 records steps 0
 called400 amd64-sse2 records bytes 0
 called400 amd64-sse2 emit steps 16
-called400 amd64-sse2 emit bytes 57240
+called400 amd64-sse2 emit bytes 57496
 called400 amd64-sse2 encode steps 0
 called400 amd64-sse2 encode bytes 912
 called400 amd64-sse41 prepare steps 669
@@ -973,7 +973,7 @@ called400 amd64-sse41 saves bytes 9800
 called400 amd64-sse41 records steps 0
 called400 amd64-sse41 records bytes 0
 called400 amd64-sse41 emit steps 16
-called400 amd64-sse41 emit bytes 57240
+called400 amd64-sse41 emit bytes 57496
 called400 amd64-sse41 encode steps 0
 called400 amd64-sse41 encode bytes 912
 called400 amd64-avx prepare steps 669
@@ -993,7 +993,7 @@ called400 amd64-avx saves bytes 9800
 called400 amd64-avx records steps 0
 called400 amd64-avx records bytes 0
 called400 amd64-avx emit steps 16
-called400 amd64-avx emit bytes 57240
+called400 amd64-avx emit bytes 57496
 called400 amd64-avx encode steps 0
 called400 amd64-avx encode bytes 912
 called400 amd64-avx-padjcc prepare steps 669
@@ -1013,7 +1013,7 @@ called400 amd64-avx-padjcc saves bytes 9800
 called400 amd64-avx-padjcc records steps 0
 called400 amd64-avx-padjcc records bytes 0
 called400 amd64-avx-padjcc emit steps 16
-called400 amd64-avx-padjcc emit bytes 57240
+called400 amd64-avx-padjcc emit bytes 57496
 called400 amd64-avx-padjcc encode steps 176
 called400 amd64-avx-padjcc encode bytes 7184
 called400 arm64 prepare steps 669
@@ -1033,7 +1033,7 @@ called400 arm64 saves bytes 9800
 called400 arm64 records steps 0
 called400 arm64 records bytes 0
 called400 arm64 emit steps 16
-called400 arm64 emit bytes 50288
+called400 arm64 emit bytes 50416
 called400 arm64 encode steps 0
 called400 arm64 encode bytes 4288
 called400 arm64-jscvt prepare steps 669
@@ -1053,7 +1053,7 @@ called400 arm64-jscvt saves bytes 9800
 called400 arm64-jscvt records steps 0
 called400 arm64-jscvt records bytes 0
 called400 arm64-jscvt emit steps 16
-called400 arm64-jscvt emit bytes 50288
+called400 arm64-jscvt emit bytes 50416
 called400 arm64-jscvt encode steps 0
 called400 arm64-jscvt encode bytes 4288
 called400 warm ssa build bytes 100000
@@ -1107,7 +1107,7 @@ held400 amd64-sse2 saves bytes 10896
 held400 amd64-sse2 records steps 0
 held400 amd64-sse2 records bytes 0
 held400 amd64-sse2 emit steps 16
-held400 amd64-sse2 emit bytes 69800
+held400 amd64-sse2 emit bytes 70056
 held400 amd64-sse2 encode steps 42
 held400 amd64-sse2 encode bytes 2824
 held400 amd64-sse41 prepare steps 0
@@ -1127,7 +1127,7 @@ held400 amd64-sse41 saves bytes 10896
 held400 amd64-sse41 records steps 0
 held400 amd64-sse41 records bytes 0
 held400 amd64-sse41 emit steps 16
-held400 amd64-sse41 emit bytes 69800
+held400 amd64-sse41 emit bytes 70056
 held400 amd64-sse41 encode steps 42
 held400 amd64-sse41 encode bytes 2824
 held400 amd64-avx prepare steps 0
@@ -1147,7 +1147,7 @@ held400 amd64-avx saves bytes 10896
 held400 amd64-avx records steps 0
 held400 amd64-avx records bytes 0
 held400 amd64-avx emit steps 16
-held400 amd64-avx emit bytes 69800
+held400 amd64-avx emit bytes 70056
 held400 amd64-avx encode steps 42
 held400 amd64-avx encode bytes 2824
 held400 amd64-avx-padjcc prepare steps 0
@@ -1167,7 +1167,7 @@ held400 amd64-avx-padjcc saves bytes 10896
 held400 amd64-avx-padjcc records steps 0
 held400 amd64-avx-padjcc records bytes 0
 held400 amd64-avx-padjcc emit steps 16
-held400 amd64-avx-padjcc emit bytes 69800
+held400 amd64-avx-padjcc emit bytes 70056
 held400 amd64-avx-padjcc encode steps 472
 held400 amd64-avx-padjcc encode bytes 12664
 held400 arm64 prepare steps 0
@@ -1187,7 +1187,7 @@ held400 arm64 saves bytes 10896
 held400 arm64 records steps 0
 held400 arm64 records bytes 0
 held400 arm64 emit steps 16
-held400 arm64 emit bytes 43264
+held400 arm64 emit bytes 43392
 held400 arm64 encode steps 0
 held400 arm64 encode bytes 5552
 held400 arm64-jscvt prepare steps 0
@@ -1207,7 +1207,7 @@ held400 arm64-jscvt saves bytes 10896
 held400 arm64-jscvt records steps 0
 held400 arm64-jscvt records bytes 0
 held400 arm64-jscvt emit steps 16
-held400 arm64-jscvt emit bytes 43264
+held400 arm64-jscvt emit bytes 43392
 held400 arm64-jscvt encode steps 0
 held400 arm64-jscvt encode bytes 5552
 held400 warm ssa build bytes 7232
@@ -1261,7 +1261,7 @@ holders400 amd64-sse2 saves bytes 72376
 holders400 amd64-sse2 records steps 0
 holders400 amd64-sse2 records bytes 0
 holders400 amd64-sse2 emit steps 1865
-holders400 amd64-sse2 emit bytes 1019448
+holders400 amd64-sse2 emit bytes 1019704
 holders400 amd64-sse2 encode steps 745
 holders400 amd64-sse2 encode bytes 50624
 holders400 amd64-sse41 prepare steps 1431
@@ -1281,7 +1281,7 @@ holders400 amd64-sse41 saves bytes 72376
 holders400 amd64-sse41 records steps 0
 holders400 amd64-sse41 records bytes 0
 holders400 amd64-sse41 emit steps 1865
-holders400 amd64-sse41 emit bytes 1019448
+holders400 amd64-sse41 emit bytes 1019704
 holders400 amd64-sse41 encode steps 745
 holders400 amd64-sse41 encode bytes 50624
 holders400 amd64-avx prepare steps 1431
@@ -1301,7 +1301,7 @@ holders400 amd64-avx saves bytes 72376
 holders400 amd64-avx records steps 0
 holders400 amd64-avx records bytes 0
 holders400 amd64-avx emit steps 1865
-holders400 amd64-avx emit bytes 1019448
+holders400 amd64-avx emit bytes 1019704
 holders400 amd64-avx encode steps 745
 holders400 amd64-avx encode bytes 50624
 holders400 amd64-avx-padjcc prepare steps 1431
@@ -1321,7 +1321,7 @@ holders400 amd64-avx-padjcc saves bytes 72376
 holders400 amd64-avx-padjcc records steps 0
 holders400 amd64-avx-padjcc records bytes 0
 holders400 amd64-avx-padjcc emit steps 1865
-holders400 amd64-avx-padjcc emit bytes 1019448
+holders400 amd64-avx-padjcc emit bytes 1019704
 holders400 amd64-avx-padjcc encode steps 7140
 holders400 amd64-avx-padjcc encode bytes 150336
 holders400 arm64 prepare steps 1431
@@ -1341,7 +1341,7 @@ holders400 arm64 saves bytes 72376
 holders400 arm64 records steps 0
 holders400 arm64 records bytes 0
 holders400 arm64 emit steps 1865
-holders400 arm64 emit bytes 857856
+holders400 arm64 emit bytes 857984
 holders400 arm64 encode steps 0
 holders400 arm64 encode bytes 85776
 holders400 arm64-jscvt prepare steps 1431
@@ -1361,7 +1361,7 @@ holders400 arm64-jscvt saves bytes 72376
 holders400 arm64-jscvt records steps 0
 holders400 arm64-jscvt records bytes 0
 holders400 arm64-jscvt emit steps 1865
-holders400 arm64-jscvt emit bytes 857856
+holders400 arm64-jscvt emit bytes 857984
 holders400 arm64-jscvt encode steps 0
 holders400 arm64-jscvt encode bytes 85776
 holders400 warm ssa build bytes 64976
@@ -1415,7 +1415,7 @@ branches400 amd64-sse2 saves bytes 0
 branches400 amd64-sse2 records steps 0
 branches400 amd64-sse2 records bytes 0
 branches400 amd64-sse2 emit steps 9
-branches400 amd64-sse2 emit bytes 85280
+branches400 amd64-sse2 emit bytes 85536
 branches400 amd64-sse2 encode steps 0
 branches400 amd64-sse2 encode bytes 2688
 branches400 amd64-sse41 prepare steps 1381
@@ -1435,7 +1435,7 @@ branches400 amd64-sse41 saves bytes 0
 branches400 amd64-sse41 records steps 0
 branches400 amd64-sse41 records bytes 0
 branches400 amd64-sse41 emit steps 9
-branches400 amd64-sse41 emit bytes 85280
+branches400 amd64-sse41 emit bytes 85536
 branches400 amd64-sse41 encode steps 0
 branches400 amd64-sse41 encode bytes 2688
 branches400 amd64-avx prepare steps 1381
@@ -1455,7 +1455,7 @@ branches400 amd64-avx saves bytes 0
 branches400 amd64-avx records steps 0
 branches400 amd64-avx records bytes 0
 branches400 amd64-avx emit steps 9
-branches400 amd64-avx emit bytes 85280
+branches400 amd64-avx emit bytes 85536
 branches400 amd64-avx encode steps 0
 branches400 amd64-avx encode bytes 2688
 branches400 amd64-avx-padjcc prepare steps 1381
@@ -1475,7 +1475,7 @@ branches400 amd64-avx-padjcc saves bytes 0
 branches400 amd64-avx-padjcc records steps 0
 branches400 amd64-avx-padjcc records bytes 0
 branches400 amd64-avx-padjcc emit steps 9
-branches400 amd64-avx-padjcc emit bytes 85280
+branches400 amd64-avx-padjcc emit bytes 85536
 branches400 amd64-avx-padjcc encode steps 640
 branches400 amd64-avx-padjcc encode bytes 11984
 branches400 arm64 prepare steps 1381
@@ -1495,7 +1495,7 @@ branches400 arm64 saves bytes 0
 branches400 arm64 records steps 0
 branches400 arm64 records bytes 0
 branches400 arm64 emit steps 9
-branches400 arm64 emit bytes 68552
+branches400 arm64 emit bytes 68680
 branches400 arm64 encode steps 0
 branches400 arm64 encode bytes 4992
 branches400 arm64-jscvt prepare steps 1381
@@ -1515,7 +1515,7 @@ branches400 arm64-jscvt saves bytes 0
 branches400 arm64-jscvt records steps 0
 branches400 arm64-jscvt records bytes 0
 branches400 arm64-jscvt emit steps 9
-branches400 arm64-jscvt emit bytes 68552
+branches400 arm64-jscvt emit bytes 68680
 branches400 arm64-jscvt encode steps 0
 branches400 arm64-jscvt encode bytes 4992
 branches400 warm ssa build bytes 1232
@@ -1569,7 +1569,7 @@ natives400 amd64-sse2 saves bytes 63048
 natives400 amd64-sse2 records steps 0
 natives400 amd64-sse2 records bytes 140976
 natives400 amd64-sse2 emit steps 1976
-natives400 amd64-sse2 emit bytes 907616
+natives400 amd64-sse2 emit bytes 907872
 natives400 amd64-sse2 encode steps 689
 natives400 amd64-sse2 encode bytes 89200
 natives400 amd64-sse41 prepare steps 1639
@@ -1589,7 +1589,7 @@ natives400 amd64-sse41 saves bytes 63048
 natives400 amd64-sse41 records steps 0
 natives400 amd64-sse41 records bytes 140976
 natives400 amd64-sse41 emit steps 1976
-natives400 amd64-sse41 emit bytes 849632
+natives400 amd64-sse41 emit bytes 849888
 natives400 amd64-sse41 encode steps 661
 natives400 amd64-sse41 encode bytes 88944
 natives400 amd64-avx prepare steps 1639
@@ -1609,7 +1609,7 @@ natives400 amd64-avx saves bytes 63048
 natives400 amd64-avx records steps 0
 natives400 amd64-avx records bytes 140976
 natives400 amd64-avx emit steps 1976
-natives400 amd64-avx emit bytes 849632
+natives400 amd64-avx emit bytes 849888
 natives400 amd64-avx encode steps 661
 natives400 amd64-avx encode bytes 88944
 natives400 amd64-avx-padjcc prepare steps 1639
@@ -1629,7 +1629,7 @@ natives400 amd64-avx-padjcc saves bytes 63048
 natives400 amd64-avx-padjcc records steps 0
 natives400 amd64-avx-padjcc records bytes 140976
 natives400 amd64-avx-padjcc emit steps 1976
-natives400 amd64-avx-padjcc emit bytes 849632
+natives400 amd64-avx-padjcc emit bytes 849888
 natives400 amd64-avx-padjcc encode steps 5811
 natives400 amd64-avx-padjcc encode bytes 168512
 natives400 arm64 prepare steps 1639
@@ -1649,7 +1649,7 @@ natives400 arm64 saves bytes 63048
 natives400 arm64 records steps 0
 natives400 arm64 records bytes 140976
 natives400 arm64 emit steps 1976
-natives400 arm64 emit bytes 759496
+natives400 arm64 emit bytes 759624
 natives400 arm64 encode steps 0
 natives400 arm64 encode bytes 106736
 natives400 arm64-jscvt prepare steps 1639
@@ -1669,7 +1669,7 @@ natives400 arm64-jscvt saves bytes 63048
 natives400 arm64-jscvt records steps 0
 natives400 arm64-jscvt records bytes 140976
 natives400 arm64-jscvt emit steps 1976
-natives400 arm64-jscvt emit bytes 759496
+natives400 arm64-jscvt emit bytes 759624
 natives400 arm64-jscvt encode steps 0
 natives400 arm64-jscvt encode bytes 106736
 natives400 warm ssa build bytes 112360
@@ -1723,7 +1723,7 @@ diamonds2000 amd64-sse2 saves bytes 680144
 diamonds2000 amd64-sse2 records steps 0
 diamonds2000 amd64-sse2 records bytes 0
 diamonds2000 amd64-sse2 emit steps 7
-diamonds2000 amd64-sse2 emit bytes 8619584
+diamonds2000 amd64-sse2 emit bytes 8619840
 diamonds2000 amd64-sse2 encode steps 0
 diamonds2000 amd64-sse2 encode bytes 205088
 diamonds2000 amd64-sse41 prepare steps 56012
@@ -1743,7 +1743,7 @@ diamonds2000 amd64-sse41 saves bytes 680144
 diamonds2000 amd64-sse41 records steps 0
 diamonds2000 amd64-sse41 records bytes 0
 diamonds2000 amd64-sse41 emit steps 7
-diamonds2000 amd64-sse41 emit bytes 8619584
+diamonds2000 amd64-sse41 emit bytes 8619840
 diamonds2000 amd64-sse41 encode steps 0
 diamonds2000 amd64-sse41 encode bytes 205088
 diamonds2000 amd64-avx prepare steps 56012
@@ -1763,7 +1763,7 @@ diamonds2000 amd64-avx saves bytes 680144
 diamonds2000 amd64-avx records steps 0
 diamonds2000 amd64-avx records bytes 0
 diamonds2000 amd64-avx emit steps 7
-diamonds2000 amd64-avx emit bytes 8619584
+diamonds2000 amd64-avx emit bytes 8619840
 diamonds2000 amd64-avx encode steps 0
 diamonds2000 amd64-avx encode bytes 205088
 diamonds2000 amd64-avx-padjcc prepare steps 56012
@@ -1783,7 +1783,7 @@ diamonds2000 amd64-avx-padjcc saves bytes 680144
 diamonds2000 amd64-avx-padjcc records steps 0
 diamonds2000 amd64-avx-padjcc records bytes 0
 diamonds2000 amd64-avx-padjcc emit steps 7
-diamonds2000 amd64-avx-padjcc emit bytes 8619584
+diamonds2000 amd64-avx-padjcc emit bytes 8619840
 diamonds2000 amd64-avx-padjcc encode steps 56130
 diamonds2000 amd64-avx-padjcc encode bytes 967584
 diamonds2000 arm64 prepare steps 56012
@@ -1803,7 +1803,7 @@ diamonds2000 arm64 saves bytes 680144
 diamonds2000 arm64 records steps 0
 diamonds2000 arm64 records bytes 0
 diamonds2000 arm64 emit steps 7
-diamonds2000 arm64 emit bytes 8809384
+diamonds2000 arm64 emit bytes 8809512
 diamonds2000 arm64 encode steps 0
 diamonds2000 arm64 encode bytes 590112
 diamonds2000 arm64-jscvt prepare steps 56012
@@ -1823,7 +1823,7 @@ diamonds2000 arm64-jscvt saves bytes 680144
 diamonds2000 arm64-jscvt records steps 0
 diamonds2000 arm64-jscvt records bytes 0
 diamonds2000 arm64-jscvt emit steps 7
-diamonds2000 arm64-jscvt emit bytes 1916520
+diamonds2000 arm64-jscvt emit bytes 1916648
 diamonds2000 arm64-jscvt encode steps 0
 diamonds2000 arm64-jscvt encode bytes 155936
 diamonds2000 warm ssa build bytes 1384
@@ -1877,7 +1877,7 @@ hints400 amd64-sse2 saves bytes 492520
 hints400 amd64-sse2 records steps 0
 hints400 amd64-sse2 records bytes 0
 hints400 amd64-sse2 emit steps 13229
-hints400 amd64-sse2 emit bytes 11842680
+hints400 amd64-sse2 emit bytes 11842936
 hints400 amd64-sse2 encode steps 12853
 hints400 amd64-sse2 encode bytes 624224
 hints400 amd64-sse41 prepare steps 6807
@@ -1897,7 +1897,7 @@ hints400 amd64-sse41 saves bytes 492520
 hints400 amd64-sse41 records steps 0
 hints400 amd64-sse41 records bytes 0
 hints400 amd64-sse41 emit steps 13229
-hints400 amd64-sse41 emit bytes 11842680
+hints400 amd64-sse41 emit bytes 11842936
 hints400 amd64-sse41 encode steps 12853
 hints400 amd64-sse41 encode bytes 624224
 hints400 amd64-avx prepare steps 6807
@@ -1917,7 +1917,7 @@ hints400 amd64-avx saves bytes 492520
 hints400 amd64-avx records steps 0
 hints400 amd64-avx records bytes 0
 hints400 amd64-avx emit steps 13229
-hints400 amd64-avx emit bytes 11842680
+hints400 amd64-avx emit bytes 11842936
 hints400 amd64-avx encode steps 12853
 hints400 amd64-avx encode bytes 624224
 hints400 amd64-avx-padjcc prepare steps 6807
@@ -1937,7 +1937,7 @@ hints400 amd64-avx-padjcc saves bytes 492520
 hints400 amd64-avx-padjcc records steps 0
 hints400 amd64-avx-padjcc records bytes 0
 hints400 amd64-avx-padjcc emit steps 13229
-hints400 amd64-avx-padjcc emit bytes 11842680
+hints400 amd64-avx-padjcc emit bytes 11842936
 hints400 amd64-avx-padjcc encode steps 95074
 hints400 amd64-avx-padjcc encode bytes 1750368
 hints400 arm64 prepare steps 6807
@@ -1957,7 +1957,7 @@ hints400 arm64 saves bytes 492520
 hints400 arm64 records steps 0
 hints400 arm64 records bytes 0
 hints400 arm64 emit steps 13229
-hints400 arm64 emit bytes 11103744
+hints400 arm64 emit bytes 11103872
 hints400 arm64 encode steps 0
 hints400 arm64 encode bytes 844144
 hints400 arm64-jscvt prepare steps 6807
@@ -1977,7 +1977,7 @@ hints400 arm64-jscvt saves bytes 492520
 hints400 arm64-jscvt records steps 0
 hints400 arm64-jscvt records bytes 0
 hints400 arm64-jscvt emit steps 13229
-hints400 arm64-jscvt emit bytes 11103744
+hints400 arm64-jscvt emit bytes 11103872
 hints400 arm64-jscvt encode steps 0
 hints400 arm64-jscvt encode bytes 844144
 hints400 warm ssa build bytes 1504
@@ -2031,7 +2031,7 @@ elemlists400 amd64-sse2 saves bytes 0
 elemlists400 amd64-sse2 records steps 0
 elemlists400 amd64-sse2 records bytes 0
 elemlists400 amd64-sse2 emit steps 26027
-elemlists400 amd64-sse2 emit bytes 6091344
+elemlists400 amd64-sse2 emit bytes 6091600
 elemlists400 amd64-sse2 encode steps 0
 elemlists400 amd64-sse2 encode bytes 150320
 elemlists400 amd64-sse41 prepare steps 8809
@@ -2051,7 +2051,7 @@ elemlists400 amd64-sse41 saves bytes 0
 elemlists400 amd64-sse41 records steps 0
 elemlists400 amd64-sse41 records bytes 0
 elemlists400 amd64-sse41 emit steps 26027
-elemlists400 amd64-sse41 emit bytes 6091344
+elemlists400 amd64-sse41 emit bytes 6091600
 elemlists400 amd64-sse41 encode steps 0
 elemlists400 amd64-sse41 encode bytes 150320
 elemlists400 amd64-avx prepare steps 8809
@@ -2071,7 +2071,7 @@ elemlists400 amd64-avx saves bytes 0
 elemlists400 amd64-avx records steps 0
 elemlists400 amd64-avx records bytes 0
 elemlists400 amd64-avx emit steps 26027
-elemlists400 amd64-avx emit bytes 6091344
+elemlists400 amd64-avx emit bytes 6091600
 elemlists400 amd64-avx encode steps 0
 elemlists400 amd64-avx encode bytes 150320
 elemlists400 amd64-avx-padjcc prepare steps 8809
@@ -2091,7 +2091,7 @@ elemlists400 amd64-avx-padjcc saves bytes 0
 elemlists400 amd64-avx-padjcc records steps 0
 elemlists400 amd64-avx-padjcc records bytes 0
 elemlists400 amd64-avx-padjcc emit steps 26027
-elemlists400 amd64-avx-padjcc emit bytes 6091344
+elemlists400 amd64-avx-padjcc emit bytes 6091600
 elemlists400 amd64-avx-padjcc encode steps 36151
 elemlists400 amd64-avx-padjcc encode bytes 572848
 elemlists400 arm64 prepare steps 8809
@@ -2111,7 +2111,7 @@ elemlists400 arm64 saves bytes 0
 elemlists400 arm64 records steps 0
 elemlists400 arm64 records bytes 0
 elemlists400 arm64 emit steps 25627
-elemlists400 arm64 emit bytes 5198376
+elemlists400 arm64 emit bytes 5198504
 elemlists400 arm64 encode steps 0
 elemlists400 arm64 encode bytes 286928
 elemlists400 arm64-jscvt prepare steps 8809
@@ -2131,7 +2131,7 @@ elemlists400 arm64-jscvt saves bytes 0
 elemlists400 arm64-jscvt records steps 0
 elemlists400 arm64-jscvt records bytes 0
 elemlists400 arm64-jscvt emit steps 25627
-elemlists400 arm64-jscvt emit bytes 5198376
+elemlists400 arm64-jscvt emit bytes 5198504
 elemlists400 arm64-jscvt encode steps 0
 elemlists400 arm64-jscvt encode bytes 286928
 elemlists400 warm ssa build bytes 25560
@@ -2185,7 +2185,7 @@ deoptlists400 amd64-sse2 saves bytes 321736
 deoptlists400 amd64-sse2 records steps 0
 deoptlists400 amd64-sse2 records bytes 0
 deoptlists400 amd64-sse2 emit steps 12820
-deoptlists400 amd64-sse2 emit bytes 8205192
+deoptlists400 amd64-sse2 emit bytes 8205448
 deoptlists400 amd64-sse2 encode steps 0
 deoptlists400 amd64-sse2 encode bytes 218736
 deoptlists400 amd64-sse41 prepare steps 3233
@@ -2205,7 +2205,7 @@ deoptlists400 amd64-sse41 saves bytes 321736
 deoptlists400 amd64-sse41 records steps 0
 deoptlists400 amd64-sse41 records bytes 0
 deoptlists400 amd64-sse41 emit steps 12820
-deoptlists400 amd64-sse41 emit bytes 8205192
+deoptlists400 amd64-sse41 emit bytes 8205448
 deoptlists400 amd64-sse41 encode steps 0
 deoptlists400 amd64-sse41 encode bytes 218736
 deoptlists400 amd64-avx prepare steps 3233
@@ -2225,7 +2225,7 @@ deoptlists400 amd64-avx saves bytes 321736
 deoptlists400 amd64-avx records steps 0
 deoptlists400 amd64-avx records bytes 0
 deoptlists400 amd64-avx emit steps 12820
-deoptlists400 amd64-avx emit bytes 8205192
+deoptlists400 amd64-avx emit bytes 8205448
 deoptlists400 amd64-avx encode steps 0
 deoptlists400 amd64-avx encode bytes 218736
 deoptlists400 amd64-avx-padjcc prepare steps 3233
@@ -2245,7 +2245,7 @@ deoptlists400 amd64-avx-padjcc saves bytes 321736
 deoptlists400 amd64-avx-padjcc records steps 0
 deoptlists400 amd64-avx-padjcc records bytes 0
 deoptlists400 amd64-avx-padjcc emit steps 12820
-deoptlists400 amd64-avx-padjcc emit bytes 8205192
+deoptlists400 amd64-avx-padjcc emit bytes 8205448
 deoptlists400 amd64-avx-padjcc encode steps 56177
 deoptlists400 amd64-avx-padjcc encode bytes 921328
 deoptlists400 arm64 prepare steps 3233
@@ -2265,7 +2265,7 @@ deoptlists400 arm64 saves bytes 321736
 deoptlists400 arm64 records steps 0
 deoptlists400 arm64 records bytes 0
 deoptlists400 arm64 emit steps 12820
-deoptlists400 arm64 emit bytes 6768368
+deoptlists400 arm64 emit bytes 6768496
 deoptlists400 arm64 encode steps 0
 deoptlists400 arm64 encode bytes 497264
 deoptlists400 arm64-jscvt prepare steps 3233
@@ -2285,7 +2285,7 @@ deoptlists400 arm64-jscvt saves bytes 321736
 deoptlists400 arm64-jscvt records steps 0
 deoptlists400 arm64-jscvt records bytes 0
 deoptlists400 arm64-jscvt emit steps 12820
-deoptlists400 arm64-jscvt emit bytes 6768368
+deoptlists400 arm64-jscvt emit bytes 6768496
 deoptlists400 arm64-jscvt encode steps 0
 deoptlists400 arm64-jscvt encode bytes 497264
 deoptlists400 warm ssa build bytes 25560
@@ -2339,7 +2339,7 @@ objects200 amd64-sse2 saves bytes 54120
 objects200 amd64-sse2 records steps 0
 objects200 amd64-sse2 records bytes 0
 objects200 amd64-sse2 emit steps 364
-objects200 amd64-sse2 emit bytes 1113528
+objects200 amd64-sse2 emit bytes 1113784
 objects200 amd64-sse2 encode steps 32
 objects200 amd64-sse2 encode bytes 192128
 objects200 amd64-sse41 prepare steps 0
@@ -2359,7 +2359,7 @@ objects200 amd64-sse41 saves bytes 54120
 objects200 amd64-sse41 records steps 0
 objects200 amd64-sse41 records bytes 0
 objects200 amd64-sse41 emit steps 364
-objects200 amd64-sse41 emit bytes 1113528
+objects200 amd64-sse41 emit bytes 1113784
 objects200 amd64-sse41 encode steps 32
 objects200 amd64-sse41 encode bytes 192128
 objects200 amd64-avx prepare steps 0
@@ -2379,7 +2379,7 @@ objects200 amd64-avx saves bytes 54120
 objects200 amd64-avx records steps 0
 objects200 amd64-avx records bytes 0
 objects200 amd64-avx emit steps 364
-objects200 amd64-avx emit bytes 1113528
+objects200 amd64-avx emit bytes 1113784
 objects200 amd64-avx encode steps 32
 objects200 amd64-avx encode bytes 192128
 objects200 amd64-avx-padjcc prepare steps 0
@@ -2399,7 +2399,7 @@ objects200 amd64-avx-padjcc saves bytes 54120
 objects200 amd64-avx-padjcc records steps 0
 objects200 amd64-avx-padjcc records bytes 0
 objects200 amd64-avx-padjcc emit steps 364
-objects200 amd64-avx-padjcc emit bytes 1113528
+objects200 amd64-avx-padjcc emit bytes 1113784
 objects200 amd64-avx-padjcc encode steps 32
 objects200 amd64-avx-padjcc encode bytes 192128
 objects200 arm64 prepare steps 0
@@ -2419,7 +2419,7 @@ objects200 arm64 saves bytes 54120
 objects200 arm64 records steps 0
 objects200 arm64 records bytes 0
 objects200 arm64 emit steps 364
-objects200 arm64 emit bytes 1044208
+objects200 arm64 emit bytes 1044336
 objects200 arm64 encode steps 0
 objects200 arm64 encode bytes 222672
 objects200 arm64-jscvt prepare steps 0
@@ -2439,7 +2439,7 @@ objects200 arm64-jscvt saves bytes 54120
 objects200 arm64-jscvt records steps 0
 objects200 arm64-jscvt records bytes 0
 objects200 arm64-jscvt emit steps 364
-objects200 arm64-jscvt emit bytes 1044208
+objects200 arm64-jscvt emit bytes 1044336
 objects200 arm64-jscvt encode steps 0
 objects200 arm64-jscvt encode bytes 222672
 objects200 warm ssa build bytes 107296
@@ -2493,7 +2493,7 @@ builders400 amd64-sse2 saves bytes 243112
 builders400 amd64-sse2 records steps 0
 builders400 amd64-sse2 records bytes 0
 builders400 amd64-sse2 emit steps 13618
-builders400 amd64-sse2 emit bytes 5866928
+builders400 amd64-sse2 emit bytes 5867184
 builders400 amd64-sse2 encode steps 0
 builders400 amd64-sse2 encode bytes 363152
 builders400 amd64-sse41 prepare steps 2006
@@ -2513,7 +2513,7 @@ builders400 amd64-sse41 saves bytes 243112
 builders400 amd64-sse41 records steps 0
 builders400 amd64-sse41 records bytes 0
 builders400 amd64-sse41 emit steps 13618
-builders400 amd64-sse41 emit bytes 5866928
+builders400 amd64-sse41 emit bytes 5867184
 builders400 amd64-sse41 encode steps 0
 builders400 amd64-sse41 encode bytes 363152
 builders400 amd64-avx prepare steps 2006
@@ -2533,7 +2533,7 @@ builders400 amd64-avx saves bytes 243112
 builders400 amd64-avx records steps 0
 builders400 amd64-avx records bytes 0
 builders400 amd64-avx emit steps 13618
-builders400 amd64-avx emit bytes 5866928
+builders400 amd64-avx emit bytes 5867184
 builders400 amd64-avx encode steps 0
 builders400 amd64-avx encode bytes 363152
 builders400 amd64-avx-padjcc prepare steps 2006
@@ -2553,7 +2553,7 @@ builders400 amd64-avx-padjcc saves bytes 243112
 builders400 amd64-avx-padjcc records steps 0
 builders400 amd64-avx-padjcc records bytes 0
 builders400 amd64-avx-padjcc emit steps 13618
-builders400 amd64-avx-padjcc emit bytes 5866928
+builders400 amd64-avx-padjcc emit bytes 5867184
 builders400 amd64-avx-padjcc encode steps 39772
 builders400 amd64-avx-padjcc encode bytes 897296
 builders400 arm64 prepare steps 2006
@@ -2573,7 +2573,7 @@ builders400 arm64 saves bytes 243112
 builders400 arm64 records steps 0
 builders400 arm64 records bytes 0
 builders400 arm64 emit steps 13299
-builders400 arm64 emit bytes 5021728
+builders400 arm64 emit bytes 5021856
 builders400 arm64 encode steps 0
 builders400 arm64 encode bytes 559120
 builders400 arm64-jscvt prepare steps 2006
@@ -2593,7 +2593,7 @@ builders400 arm64-jscvt saves bytes 243112
 builders400 arm64-jscvt records steps 0
 builders400 arm64-jscvt records bytes 0
 builders400 arm64-jscvt emit steps 13299
-builders400 arm64-jscvt emit bytes 5021728
+builders400 arm64-jscvt emit bytes 5021856
 builders400 arm64-jscvt encode steps 0
 builders400 arm64-jscvt encode bytes 559120
 builders400 warm ssa build bytes 25160
@@ -2647,9 +2647,9 @@ subclasses12 amd64-sse2 saves bytes 10024
 subclasses12 amd64-sse2 records steps 0
 subclasses12 amd64-sse2 records bytes 8816
 subclasses12 amd64-sse2 emit steps 462
-subclasses12 amd64-sse2 emit bytes 449416
-subclasses12 amd64-sse2 encode steps 625
-subclasses12 amd64-sse2 encode bytes 29440
+subclasses12 amd64-sse2 emit bytes 445576
+subclasses12 amd64-sse2 encode steps 421
+subclasses12 amd64-sse2 encode bytes 21904
 subclasses12 amd64-sse41 prepare steps 21
 subclasses12 amd64-sse41 prepare bytes 14040
 subclasses12 amd64-sse41 uses steps 61
@@ -2667,9 +2667,9 @@ subclasses12 amd64-sse41 saves bytes 10024
 subclasses12 amd64-sse41 records steps 0
 subclasses12 amd64-sse41 records bytes 8816
 subclasses12 amd64-sse41 emit steps 462
-subclasses12 amd64-sse41 emit bytes 449416
-subclasses12 amd64-sse41 encode steps 685
-subclasses12 amd64-sse41 encode bytes 29984
+subclasses12 amd64-sse41 emit bytes 445576
+subclasses12 amd64-sse41 encode steps 421
+subclasses12 amd64-sse41 encode bytes 21904
 subclasses12 amd64-avx prepare steps 21
 subclasses12 amd64-avx prepare bytes 14040
 subclasses12 amd64-avx uses steps 61
@@ -2687,9 +2687,9 @@ subclasses12 amd64-avx saves bytes 10024
 subclasses12 amd64-avx records steps 0
 subclasses12 amd64-avx records bytes 8816
 subclasses12 amd64-avx emit steps 462
-subclasses12 amd64-avx emit bytes 449416
-subclasses12 amd64-avx encode steps 685
-subclasses12 amd64-avx encode bytes 29984
+subclasses12 amd64-avx emit bytes 445576
+subclasses12 amd64-avx encode steps 421
+subclasses12 amd64-avx encode bytes 21904
 subclasses12 amd64-avx-padjcc prepare steps 21
 subclasses12 amd64-avx-padjcc prepare bytes 14040
 subclasses12 amd64-avx-padjcc uses steps 61
@@ -2707,9 +2707,9 @@ subclasses12 amd64-avx-padjcc saves bytes 10024
 subclasses12 amd64-avx-padjcc records steps 0
 subclasses12 amd64-avx-padjcc records bytes 8816
 subclasses12 amd64-avx-padjcc emit steps 462
-subclasses12 amd64-avx-padjcc emit bytes 449416
-subclasses12 amd64-avx-padjcc encode steps 4917
-subclasses12 amd64-avx-padjcc encode bytes 88736
+subclasses12 amd64-avx-padjcc emit bytes 445576
+subclasses12 amd64-avx-padjcc encode steps 3743
+subclasses12 amd64-avx-padjcc encode bytes 72736
 subclasses12 arm64 prepare steps 21
 subclasses12 arm64 prepare bytes 14040
 subclasses12 arm64 uses steps 61
@@ -2727,7 +2727,7 @@ subclasses12 arm64 saves bytes 10024
 subclasses12 arm64 records steps 0
 subclasses12 arm64 records bytes 8816
 subclasses12 arm64 emit steps 462
-subclasses12 arm64 emit bytes 396352
+subclasses12 arm64 emit bytes 367808
 subclasses12 arm64 encode steps 0
 subclasses12 arm64 encode bytes 43888
 subclasses12 arm64-jscvt prepare steps 21
@@ -2747,7 +2747,7 @@ subclasses12 arm64-jscvt saves bytes 10024
 subclasses12 arm64-jscvt records steps 0
 subclasses12 arm64-jscvt records bytes 8816
 subclasses12 arm64-jscvt emit steps 462
-subclasses12 arm64-jscvt emit bytes 396352
+subclasses12 arm64-jscvt emit bytes 367808
 subclasses12 arm64-jscvt encode steps 0
 subclasses12 arm64-jscvt encode bytes 43888
 subclasses12 warm ssa build bytes 55896
@@ -2761,7 +2761,7 @@ subclasses12 warm amd64-avx-padjcc scan bytes 0
 subclasses12 warm amd64-avx-padjcc saves bytes 0
 subclasses12 warm amd64-avx-padjcc records bytes 3040
 subclasses12 warm amd64-avx-padjcc emit bytes 18320
-subclasses12 warm amd64-avx-padjcc encode bytes 3760
+subclasses12 warm amd64-avx-padjcc encode bytes 3696
 subclasses12 warm arm64-jscvt prepare bytes 2120
 subclasses12 warm arm64-jscvt uses bytes 0
 subclasses12 warm arm64-jscvt liveness bytes 0
@@ -2771,7 +2771,7 @@ subclasses12 warm arm64-jscvt scan bytes 0
 subclasses12 warm arm64-jscvt saves bytes 0
 subclasses12 warm arm64-jscvt records bytes 3040
 subclasses12 warm arm64-jscvt emit bytes 18416
-subclasses12 warm arm64-jscvt encode bytes 3760
+subclasses12 warm arm64-jscvt encode bytes 3696
 long6000 lowering hint steps 0
 long6000 recording hint steps 0
 long6000 ssa build bytes 39862736
@@ -2801,9 +2801,9 @@ long6000 amd64-sse2 saves bytes 1983024
 long6000 amd64-sse2 records steps 0
 long6000 amd64-sse2 records bytes 0
 long6000 amd64-sse2 emit steps 4069
-long6000 amd64-sse2 emit bytes 63687384
-long6000 amd64-sse2 encode steps 66045
-long6000 amd64-sse2 encode bytes 3271008
+long6000 amd64-sse2 emit bytes 43920088
+long6000 amd64-sse2 encode steps 38045
+long6000 amd64-sse2 encode bytes 1913024
 long6000 amd64-sse41 prepare steps 120040
 long6000 amd64-sse41 prepare bytes 1692696
 long6000 amd64-sse41 uses steps 4018
@@ -2821,9 +2821,9 @@ long6000 amd64-sse41 saves bytes 1983024
 long6000 amd64-sse41 records steps 0
 long6000 amd64-sse41 records bytes 0
 long6000 amd64-sse41 emit steps 4069
-long6000 amd64-sse41 emit bytes 63687384
-long6000 amd64-sse41 encode steps 74045
-long6000 amd64-sse41 encode bytes 3713376
+long6000 amd64-sse41 emit bytes 43920088
+long6000 amd64-sse41 encode steps 38045
+long6000 amd64-sse41 encode bytes 1913024
 long6000 amd64-avx prepare steps 120040
 long6000 amd64-avx prepare bytes 1692696
 long6000 amd64-avx uses steps 4018
@@ -2841,9 +2841,9 @@ long6000 amd64-avx saves bytes 1983024
 long6000 amd64-avx records steps 0
 long6000 amd64-avx records bytes 0
 long6000 amd64-avx emit steps 4069
-long6000 amd64-avx emit bytes 63687384
-long6000 amd64-avx encode steps 74045
-long6000 amd64-avx encode bytes 3713376
+long6000 amd64-avx emit bytes 43920088
+long6000 amd64-avx encode steps 38045
+long6000 amd64-avx encode bytes 1913024
 long6000 amd64-avx-padjcc prepare steps 120040
 long6000 amd64-avx-padjcc prepare bytes 1692696
 long6000 amd64-avx-padjcc uses steps 4018
@@ -2861,9 +2861,9 @@ long6000 amd64-avx-padjcc saves bytes 1983024
 long6000 amd64-avx-padjcc records steps 0
 long6000 amd64-avx-padjcc records bytes 0
 long6000 amd64-avx-padjcc emit steps 4069
-long6000 amd64-avx-padjcc emit bytes 63687384
-long6000 amd64-avx-padjcc encode steps 566260
-long6000 amd64-avx-padjcc encode bytes 8326096
+long6000 amd64-avx-padjcc emit bytes 43920088
+long6000 amd64-avx-padjcc encode steps 298264
+long6000 amd64-avx-padjcc encode bytes 4772032
 long6000 arm64 prepare steps 120040
 long6000 arm64 prepare bytes 1692696
 long6000 arm64 uses steps 4018
@@ -2881,9 +2881,9 @@ long6000 arm64 saves bytes 1983408
 long6000 arm64 records steps 0
 long6000 arm64 records bytes 0
 long6000 arm64 emit steps 4074
-long6000 arm64 emit bytes 63396712
+long6000 arm64 emit bytes 45398760
 long6000 arm64 encode steps 0
-long6000 arm64 encode bytes 3899920
+long6000 arm64 encode bytes 2417168
 long6000 arm64-jscvt prepare steps 120040
 long6000 arm64-jscvt prepare bytes 1692696
 long6000 arm64-jscvt uses steps 4018
@@ -2901,9 +2901,9 @@ long6000 arm64-jscvt saves bytes 1983408
 long6000 arm64-jscvt records steps 0
 long6000 arm64-jscvt records bytes 0
 long6000 arm64-jscvt emit steps 4074
-long6000 arm64-jscvt emit bytes 50609000
+long6000 arm64-jscvt emit bytes 32053992
 long6000 arm64-jscvt encode steps 0
-long6000 arm64-jscvt encode bytes 3228176
+long6000 arm64-jscvt encode bytes 1737232
 long6000 warm ssa build bytes 326144
 long6000 warm ssa optimize bytes 896
 long6000 warm amd64-avx-padjcc prepare bytes 2120
@@ -2914,8 +2914,8 @@ long6000 warm amd64-avx-padjcc hints bytes 0
 long6000 warm amd64-avx-padjcc scan bytes 0
 long6000 warm amd64-avx-padjcc saves bytes 0
 long6000 warm amd64-avx-padjcc records bytes 0
-long6000 warm amd64-avx-padjcc emit bytes 1805488
-long6000 warm amd64-avx-padjcc encode bytes 229840
+long6000 warm amd64-avx-padjcc emit bytes 1133488
+long6000 warm amd64-avx-padjcc encode bytes 197072
 long6000 warm arm64-jscvt prepare bytes 2120
 long6000 warm arm64-jscvt uses bytes 48000
 long6000 warm arm64-jscvt liveness bytes 0
@@ -2924,8 +2924,8 @@ long6000 warm arm64-jscvt hints bytes 0
 long6000 warm arm64-jscvt scan bytes 0
 long6000 warm arm64-jscvt saves bytes 0
 long6000 warm arm64-jscvt records bytes 0
-long6000 warm arm64-jscvt emit bytes 2029496
-long6000 warm arm64-jscvt encode bytes 229904
+long6000 warm arm64-jscvt emit bytes 1357496
+long6000 warm arm64-jscvt encode bytes 197136
 slots1000 lowering hint steps 0
 slots1000 recording hint steps 3
 slots1000 ssa build bytes 1133480
@@ -2955,7 +2955,7 @@ slots1000 amd64-sse2 saves bytes 81576
 slots1000 amd64-sse2 records steps 0
 slots1000 amd64-sse2 records bytes 31872
 slots1000 amd64-sse2 emit steps 989
-slots1000 amd64-sse2 emit bytes 867744
+slots1000 amd64-sse2 emit bytes 868000
 slots1000 amd64-sse2 encode steps 1083
 slots1000 amd64-sse2 encode bytes 70784
 slots1000 amd64-sse41 prepare steps 24
@@ -2975,7 +2975,7 @@ slots1000 amd64-sse41 saves bytes 81576
 slots1000 amd64-sse41 records steps 0
 slots1000 amd64-sse41 records bytes 31872
 slots1000 amd64-sse41 emit steps 989
-slots1000 amd64-sse41 emit bytes 867744
+slots1000 amd64-sse41 emit bytes 868000
 slots1000 amd64-sse41 encode steps 1083
 slots1000 amd64-sse41 encode bytes 70784
 slots1000 amd64-avx prepare steps 24
@@ -2995,7 +2995,7 @@ slots1000 amd64-avx saves bytes 81576
 slots1000 amd64-avx records steps 0
 slots1000 amd64-avx records bytes 31872
 slots1000 amd64-avx emit steps 989
-slots1000 amd64-avx emit bytes 867744
+slots1000 amd64-avx emit bytes 868000
 slots1000 amd64-avx encode steps 1083
 slots1000 amd64-avx encode bytes 70784
 slots1000 amd64-avx-padjcc prepare steps 24
@@ -3015,7 +3015,7 @@ slots1000 amd64-avx-padjcc saves bytes 81576
 slots1000 amd64-avx-padjcc records steps 0
 slots1000 amd64-avx-padjcc records bytes 31872
 slots1000 amd64-avx-padjcc emit steps 989
-slots1000 amd64-avx-padjcc emit bytes 867744
+slots1000 amd64-avx-padjcc emit bytes 868000
 slots1000 amd64-avx-padjcc encode steps 7191
 slots1000 amd64-avx-padjcc encode bytes 185040
 slots1000 arm64 prepare steps 24
@@ -3035,7 +3035,7 @@ slots1000 arm64 saves bytes 81576
 slots1000 arm64 records steps 0
 slots1000 arm64 records bytes 31872
 slots1000 arm64 emit steps 989
-slots1000 arm64 emit bytes 681432
+slots1000 arm64 emit bytes 681560
 slots1000 arm64 encode steps 0
 slots1000 arm64 encode bytes 93952
 slots1000 arm64-jscvt prepare steps 24
@@ -3055,7 +3055,7 @@ slots1000 arm64-jscvt saves bytes 81576
 slots1000 arm64-jscvt records steps 0
 slots1000 arm64-jscvt records bytes 31872
 slots1000 arm64-jscvt emit steps 989
-slots1000 arm64-jscvt emit bytes 681432
+slots1000 arm64-jscvt emit bytes 681560
 slots1000 arm64-jscvt encode steps 0
 slots1000 arm64-jscvt encode bytes 93952
 slots1000 warm ssa build bytes 168504
@@ -3109,7 +3109,7 @@ asm_adler amd64-sse2 saves bytes 0
 asm_adler amd64-sse2 records steps 0
 asm_adler amd64-sse2 records bytes 0
 asm_adler amd64-sse2 emit steps 17
-asm_adler amd64-sse2 emit bytes 30672
+asm_adler amd64-sse2 emit bytes 30928
 asm_adler amd64-sse2 encode steps 70
 asm_adler amd64-sse2 encode bytes 2384
 asm_adler amd64-sse41 prepare steps 23
@@ -3129,7 +3129,7 @@ asm_adler amd64-sse41 saves bytes 0
 asm_adler amd64-sse41 records steps 0
 asm_adler amd64-sse41 records bytes 0
 asm_adler amd64-sse41 emit steps 17
-asm_adler amd64-sse41 emit bytes 30672
+asm_adler amd64-sse41 emit bytes 30928
 asm_adler amd64-sse41 encode steps 70
 asm_adler amd64-sse41 encode bytes 2384
 asm_adler amd64-avx prepare steps 23
@@ -3149,7 +3149,7 @@ asm_adler amd64-avx saves bytes 0
 asm_adler amd64-avx records steps 0
 asm_adler amd64-avx records bytes 0
 asm_adler amd64-avx emit steps 17
-asm_adler amd64-avx emit bytes 30672
+asm_adler amd64-avx emit bytes 30928
 asm_adler amd64-avx encode steps 70
 asm_adler amd64-avx encode bytes 2384
 asm_adler amd64-avx-padjcc prepare steps 23
@@ -3169,7 +3169,7 @@ asm_adler amd64-avx-padjcc saves bytes 0
 asm_adler amd64-avx-padjcc records steps 0
 asm_adler amd64-avx-padjcc records bytes 0
 asm_adler amd64-avx-padjcc emit steps 17
-asm_adler amd64-avx-padjcc emit bytes 30672
+asm_adler amd64-avx-padjcc emit bytes 30928
 asm_adler amd64-avx-padjcc encode steps 318
 asm_adler amd64-avx-padjcc encode bytes 5744
 asm_adler arm64 prepare steps 23
@@ -3189,7 +3189,7 @@ asm_adler arm64 saves bytes 0
 asm_adler arm64 records steps 0
 asm_adler arm64 records bytes 0
 asm_adler arm64 emit steps 17
-asm_adler arm64 emit bytes 24296
+asm_adler arm64 emit bytes 24424
 asm_adler arm64 encode steps 0
 asm_adler arm64 encode bytes 2416
 asm_adler arm64-jscvt prepare steps 23
@@ -3209,7 +3209,7 @@ asm_adler arm64-jscvt saves bytes 0
 asm_adler arm64-jscvt records steps 0
 asm_adler arm64-jscvt records bytes 0
 asm_adler arm64-jscvt emit steps 17
-asm_adler arm64-jscvt emit bytes 24296
+asm_adler arm64-jscvt emit bytes 24424
 asm_adler arm64-jscvt encode steps 0
 asm_adler arm64-jscvt encode bytes 2416
 asm_adler warm ssa build bytes 1288
@@ -3263,7 +3263,7 @@ asm_crc amd64-sse2 saves bytes 0
 asm_crc amd64-sse2 records steps 0
 asm_crc amd64-sse2 records bytes 0
 asm_crc amd64-sse2 emit steps 47
-asm_crc amd64-sse2 emit bytes 33208
+asm_crc amd64-sse2 emit bytes 33464
 asm_crc amd64-sse2 encode steps 71
 asm_crc amd64-sse2 encode bytes 2448
 asm_crc amd64-sse41 prepare steps 34
@@ -3283,7 +3283,7 @@ asm_crc amd64-sse41 saves bytes 0
 asm_crc amd64-sse41 records steps 0
 asm_crc amd64-sse41 records bytes 0
 asm_crc amd64-sse41 emit steps 47
-asm_crc amd64-sse41 emit bytes 33208
+asm_crc amd64-sse41 emit bytes 33464
 asm_crc amd64-sse41 encode steps 71
 asm_crc amd64-sse41 encode bytes 2448
 asm_crc amd64-avx prepare steps 34
@@ -3303,7 +3303,7 @@ asm_crc amd64-avx saves bytes 0
 asm_crc amd64-avx records steps 0
 asm_crc amd64-avx records bytes 0
 asm_crc amd64-avx emit steps 47
-asm_crc amd64-avx emit bytes 33208
+asm_crc amd64-avx emit bytes 33464
 asm_crc amd64-avx encode steps 71
 asm_crc amd64-avx encode bytes 2448
 asm_crc amd64-avx-padjcc prepare steps 34
@@ -3323,7 +3323,7 @@ asm_crc amd64-avx-padjcc saves bytes 0
 asm_crc amd64-avx-padjcc records steps 0
 asm_crc amd64-avx-padjcc records bytes 0
 asm_crc amd64-avx-padjcc emit steps 47
-asm_crc amd64-avx-padjcc emit bytes 33208
+asm_crc amd64-avx-padjcc emit bytes 33464
 asm_crc amd64-avx-padjcc encode steps 344
 asm_crc amd64-avx-padjcc encode bytes 6216
 asm_crc arm64 prepare steps 34
@@ -3343,7 +3343,7 @@ asm_crc arm64 saves bytes 0
 asm_crc arm64 records steps 0
 asm_crc arm64 records bytes 0
 asm_crc arm64 emit steps 47
-asm_crc arm64 emit bytes 26720
+asm_crc arm64 emit bytes 26848
 asm_crc arm64 encode steps 0
 asm_crc arm64 encode bytes 2784
 asm_crc arm64-jscvt prepare steps 34
@@ -3363,7 +3363,7 @@ asm_crc arm64-jscvt saves bytes 0
 asm_crc arm64-jscvt records steps 0
 asm_crc arm64-jscvt records bytes 0
 asm_crc arm64-jscvt emit steps 47
-asm_crc arm64-jscvt emit bytes 24432
+asm_crc arm64-jscvt emit bytes 24560
 asm_crc arm64-jscvt encode steps 0
 asm_crc arm64-jscvt encode bytes 2400
 asm_crc warm ssa build bytes 1288
@@ -3417,7 +3417,7 @@ asm_copy amd64-sse2 saves bytes 0
 asm_copy amd64-sse2 records steps 0
 asm_copy amd64-sse2 records bytes 0
 asm_copy amd64-sse2 emit steps 23
-asm_copy amd64-sse2 emit bytes 32160
+asm_copy amd64-sse2 emit bytes 32416
 asm_copy amd64-sse2 encode steps 94
 asm_copy amd64-sse2 encode bytes 2752
 asm_copy amd64-sse41 prepare steps 18
@@ -3437,7 +3437,7 @@ asm_copy amd64-sse41 saves bytes 0
 asm_copy amd64-sse41 records steps 0
 asm_copy amd64-sse41 records bytes 0
 asm_copy amd64-sse41 emit steps 23
-asm_copy amd64-sse41 emit bytes 32160
+asm_copy amd64-sse41 emit bytes 32416
 asm_copy amd64-sse41 encode steps 94
 asm_copy amd64-sse41 encode bytes 2752
 asm_copy amd64-avx prepare steps 18
@@ -3457,7 +3457,7 @@ asm_copy amd64-avx saves bytes 0
 asm_copy amd64-avx records steps 0
 asm_copy amd64-avx records bytes 0
 asm_copy amd64-avx emit steps 23
-asm_copy amd64-avx emit bytes 32160
+asm_copy amd64-avx emit bytes 32416
 asm_copy amd64-avx encode steps 94
 asm_copy amd64-avx encode bytes 2752
 asm_copy amd64-avx-padjcc prepare steps 18
@@ -3477,7 +3477,7 @@ asm_copy amd64-avx-padjcc saves bytes 0
 asm_copy amd64-avx-padjcc records steps 0
 asm_copy amd64-avx-padjcc records bytes 0
 asm_copy amd64-avx-padjcc emit steps 23
-asm_copy amd64-avx-padjcc emit bytes 32160
+asm_copy amd64-avx-padjcc emit bytes 32416
 asm_copy amd64-avx-padjcc encode steps 330
 asm_copy amd64-avx-padjcc encode bytes 5664
 asm_copy arm64 prepare steps 18
@@ -3497,7 +3497,7 @@ asm_copy arm64 saves bytes 0
 asm_copy arm64 records steps 0
 asm_copy arm64 records bytes 0
 asm_copy arm64 emit steps 23
-asm_copy arm64 emit bytes 26296
+asm_copy arm64 emit bytes 26424
 asm_copy arm64 encode steps 0
 asm_copy arm64 encode bytes 3184
 asm_copy arm64-jscvt prepare steps 18
@@ -3517,7 +3517,7 @@ asm_copy arm64-jscvt saves bytes 0
 asm_copy arm64-jscvt records steps 0
 asm_copy arm64-jscvt records bytes 0
 asm_copy arm64-jscvt emit steps 23
-asm_copy arm64-jscvt emit bytes 26296
+asm_copy arm64-jscvt emit bytes 26424
 asm_copy arm64-jscvt encode steps 0
 asm_copy arm64-jscvt encode bytes 2800
 asm_copy warm ssa build bytes 1288
@@ -3571,7 +3571,7 @@ asm_fnv amd64-sse2 saves bytes 0
 asm_fnv amd64-sse2 records steps 0
 asm_fnv amd64-sse2 records bytes 0
 asm_fnv amd64-sse2 emit steps 17
-asm_fnv amd64-sse2 emit bytes 30536
+asm_fnv amd64-sse2 emit bytes 30792
 asm_fnv amd64-sse2 encode steps 70
 asm_fnv amd64-sse2 encode bytes 2368
 asm_fnv amd64-sse41 prepare steps 20
@@ -3591,7 +3591,7 @@ asm_fnv amd64-sse41 saves bytes 0
 asm_fnv amd64-sse41 records steps 0
 asm_fnv amd64-sse41 records bytes 0
 asm_fnv amd64-sse41 emit steps 17
-asm_fnv amd64-sse41 emit bytes 30536
+asm_fnv amd64-sse41 emit bytes 30792
 asm_fnv amd64-sse41 encode steps 70
 asm_fnv amd64-sse41 encode bytes 2368
 asm_fnv amd64-avx prepare steps 20
@@ -3611,7 +3611,7 @@ asm_fnv amd64-avx saves bytes 0
 asm_fnv amd64-avx records steps 0
 asm_fnv amd64-avx records bytes 0
 asm_fnv amd64-avx emit steps 17
-asm_fnv amd64-avx emit bytes 30536
+asm_fnv amd64-avx emit bytes 30792
 asm_fnv amd64-avx encode steps 70
 asm_fnv amd64-avx encode bytes 2368
 asm_fnv amd64-avx-padjcc prepare steps 20
@@ -3631,7 +3631,7 @@ asm_fnv amd64-avx-padjcc saves bytes 0
 asm_fnv amd64-avx-padjcc records steps 0
 asm_fnv amd64-avx-padjcc records bytes 0
 asm_fnv amd64-avx-padjcc emit steps 17
-asm_fnv amd64-avx-padjcc emit bytes 30536
+asm_fnv amd64-avx-padjcc emit bytes 30792
 asm_fnv amd64-avx-padjcc encode steps 318
 asm_fnv amd64-avx-padjcc encode bytes 5728
 asm_fnv arm64 prepare steps 20
@@ -3651,7 +3651,7 @@ asm_fnv arm64 saves bytes 0
 asm_fnv arm64 records steps 0
 asm_fnv arm64 records bytes 0
 asm_fnv arm64 emit steps 17
-asm_fnv arm64 emit bytes 24176
+asm_fnv arm64 emit bytes 24304
 asm_fnv arm64 encode steps 0
 asm_fnv arm64 encode bytes 2400
 asm_fnv arm64-jscvt prepare steps 20
@@ -3671,7 +3671,7 @@ asm_fnv arm64-jscvt saves bytes 0
 asm_fnv arm64-jscvt records steps 0
 asm_fnv arm64-jscvt records bytes 0
 asm_fnv arm64-jscvt emit steps 17
-asm_fnv arm64-jscvt emit bytes 20720
+asm_fnv arm64-jscvt emit bytes 20848
 asm_fnv arm64-jscvt encode steps 0
 asm_fnv arm64-jscvt encode bytes 2144
 asm_fnv warm ssa build bytes 1288
@@ -3725,7 +3725,7 @@ asm_fnv8 amd64-sse2 saves bytes 0
 asm_fnv8 amd64-sse2 records steps 0
 asm_fnv8 amd64-sse2 records bytes 0
 asm_fnv8 amd64-sse2 emit steps 27
-asm_fnv8 amd64-sse2 emit bytes 33616
+asm_fnv8 amd64-sse2 emit bytes 33872
 asm_fnv8 amd64-sse2 encode steps 0
 asm_fnv8 amd64-sse2 encode bytes 896
 asm_fnv8 amd64-sse41 prepare steps 125
@@ -3745,7 +3745,7 @@ asm_fnv8 amd64-sse41 saves bytes 0
 asm_fnv8 amd64-sse41 records steps 0
 asm_fnv8 amd64-sse41 records bytes 0
 asm_fnv8 amd64-sse41 emit steps 27
-asm_fnv8 amd64-sse41 emit bytes 33616
+asm_fnv8 amd64-sse41 emit bytes 33872
 asm_fnv8 amd64-sse41 encode steps 0
 asm_fnv8 amd64-sse41 encode bytes 896
 asm_fnv8 amd64-avx prepare steps 125
@@ -3765,7 +3765,7 @@ asm_fnv8 amd64-avx saves bytes 0
 asm_fnv8 amd64-avx records steps 0
 asm_fnv8 amd64-avx records bytes 0
 asm_fnv8 amd64-avx emit steps 27
-asm_fnv8 amd64-avx emit bytes 33616
+asm_fnv8 amd64-avx emit bytes 33872
 asm_fnv8 amd64-avx encode steps 0
 asm_fnv8 amd64-avx encode bytes 896
 asm_fnv8 amd64-avx-padjcc prepare steps 125
@@ -3785,7 +3785,7 @@ asm_fnv8 amd64-avx-padjcc saves bytes 0
 asm_fnv8 amd64-avx-padjcc records steps 0
 asm_fnv8 amd64-avx-padjcc records bytes 0
 asm_fnv8 amd64-avx-padjcc emit steps 27
-asm_fnv8 amd64-avx-padjcc emit bytes 33616
+asm_fnv8 amd64-avx-padjcc emit bytes 33872
 asm_fnv8 amd64-avx-padjcc encode steps 187
 asm_fnv8 amd64-avx-padjcc encode bytes 4288
 asm_fnv8 arm64 prepare steps 125
@@ -3805,7 +3805,7 @@ asm_fnv8 arm64 saves bytes 0
 asm_fnv8 arm64 records steps 0
 asm_fnv8 arm64 records bytes 0
 asm_fnv8 arm64 emit steps 11
-asm_fnv8 arm64 emit bytes 23688
+asm_fnv8 arm64 emit bytes 23816
 asm_fnv8 arm64 encode steps 0
 asm_fnv8 arm64 encode bytes 2944
 asm_fnv8 arm64-jscvt prepare steps 125
@@ -3825,7 +3825,7 @@ asm_fnv8 arm64-jscvt saves bytes 0
 asm_fnv8 arm64-jscvt records steps 0
 asm_fnv8 arm64-jscvt records bytes 0
 asm_fnv8 arm64-jscvt emit steps 11
-asm_fnv8 arm64-jscvt emit bytes 23688
+asm_fnv8 arm64-jscvt emit bytes 23816
 asm_fnv8 arm64-jscvt encode steps 0
 asm_fnv8 arm64-jscvt encode bytes 2560
 asm_fnv8 warm ssa build bytes 3592
@@ -3879,7 +3879,7 @@ asm_dot amd64-sse2 saves bytes 0
 asm_dot amd64-sse2 records steps 0
 asm_dot amd64-sse2 records bytes 0
 asm_dot amd64-sse2 emit steps 23
-asm_dot amd64-sse2 emit bytes 32552
+asm_dot amd64-sse2 emit bytes 32808
 asm_dot amd64-sse2 encode steps 96
 asm_dot amd64-sse2 encode bytes 2944
 asm_dot amd64-sse41 prepare steps 27
@@ -3899,7 +3899,7 @@ asm_dot amd64-sse41 saves bytes 0
 asm_dot amd64-sse41 records steps 0
 asm_dot amd64-sse41 records bytes 0
 asm_dot amd64-sse41 emit steps 23
-asm_dot amd64-sse41 emit bytes 32552
+asm_dot amd64-sse41 emit bytes 32808
 asm_dot amd64-sse41 encode steps 96
 asm_dot amd64-sse41 encode bytes 2944
 asm_dot amd64-avx prepare steps 27
@@ -3919,7 +3919,7 @@ asm_dot amd64-avx saves bytes 0
 asm_dot amd64-avx records steps 0
 asm_dot amd64-avx records bytes 0
 asm_dot amd64-avx emit steps 23
-asm_dot amd64-avx emit bytes 32552
+asm_dot amd64-avx emit bytes 32808
 asm_dot amd64-avx encode steps 96
 asm_dot amd64-avx encode bytes 2944
 asm_dot amd64-avx-padjcc prepare steps 27
@@ -3939,7 +3939,7 @@ asm_dot amd64-avx-padjcc saves bytes 0
 asm_dot amd64-avx-padjcc records steps 0
 asm_dot amd64-avx-padjcc records bytes 0
 asm_dot amd64-avx-padjcc emit steps 23
-asm_dot amd64-avx-padjcc emit bytes 32552
+asm_dot amd64-avx-padjcc emit bytes 32808
 asm_dot amd64-avx-padjcc encode steps 435
 asm_dot amd64-avx-padjcc encode bytes 7360
 asm_dot arm64 prepare steps 27
@@ -3959,7 +3959,7 @@ asm_dot arm64 saves bytes 0
 asm_dot arm64 records steps 0
 asm_dot arm64 records bytes 0
 asm_dot arm64 emit steps 23
-asm_dot arm64 emit bytes 26688
+asm_dot arm64 emit bytes 26816
 asm_dot arm64 encode steps 0
 asm_dot arm64 encode bytes 3232
 asm_dot arm64-jscvt prepare steps 27
@@ -3979,7 +3979,7 @@ asm_dot arm64-jscvt saves bytes 0
 asm_dot arm64-jscvt records steps 0
 asm_dot arm64-jscvt records bytes 0
 asm_dot arm64-jscvt emit steps 23
-asm_dot arm64-jscvt emit bytes 26688
+asm_dot arm64-jscvt emit bytes 26816
 asm_dot arm64-jscvt encode steps 0
 asm_dot arm64-jscvt encode bytes 2848
 asm_dot warm ssa build bytes 1288
@@ -4033,7 +4033,7 @@ asm_fib amd64-sse2 saves bytes 1848
 asm_fib amd64-sse2 records steps 0
 asm_fib amd64-sse2 records bytes 416
 asm_fib amd64-sse2 emit steps 36
-asm_fib amd64-sse2 emit bytes 29848
+asm_fib amd64-sse2 emit bytes 30104
 asm_fib amd64-sse2 encode steps 0
 asm_fib amd64-sse2 encode bytes 1104
 asm_fib amd64-sse41 prepare steps 0
@@ -4053,7 +4053,7 @@ asm_fib amd64-sse41 saves bytes 1848
 asm_fib amd64-sse41 records steps 0
 asm_fib amd64-sse41 records bytes 416
 asm_fib amd64-sse41 emit steps 36
-asm_fib amd64-sse41 emit bytes 29848
+asm_fib amd64-sse41 emit bytes 30104
 asm_fib amd64-sse41 encode steps 0
 asm_fib amd64-sse41 encode bytes 1104
 asm_fib amd64-avx prepare steps 0
@@ -4073,7 +4073,7 @@ asm_fib amd64-avx saves bytes 1848
 asm_fib amd64-avx records steps 0
 asm_fib amd64-avx records bytes 416
 asm_fib amd64-avx emit steps 36
-asm_fib amd64-avx emit bytes 29848
+asm_fib amd64-avx emit bytes 30104
 asm_fib amd64-avx encode steps 0
 asm_fib amd64-avx encode bytes 1104
 asm_fib amd64-avx-padjcc prepare steps 0
@@ -4093,7 +4093,7 @@ asm_fib amd64-avx-padjcc saves bytes 1848
 asm_fib amd64-avx-padjcc records steps 0
 asm_fib amd64-avx-padjcc records bytes 416
 asm_fib amd64-avx-padjcc emit steps 36
-asm_fib amd64-avx-padjcc emit bytes 29848
+asm_fib amd64-avx-padjcc emit bytes 30104
 asm_fib amd64-avx-padjcc encode steps 0
 asm_fib amd64-avx-padjcc encode bytes 1104
 asm_fib arm64 prepare steps 0
@@ -4113,7 +4113,7 @@ asm_fib arm64 saves bytes 1848
 asm_fib arm64 records steps 0
 asm_fib arm64 records bytes 416
 asm_fib arm64 emit steps 36
-asm_fib arm64 emit bytes 27120
+asm_fib arm64 emit bytes 27248
 asm_fib arm64 encode steps 0
 asm_fib arm64 encode bytes 2992
 asm_fib arm64-jscvt prepare steps 0
@@ -4133,7 +4133,7 @@ asm_fib arm64-jscvt saves bytes 1848
 asm_fib arm64-jscvt records steps 0
 asm_fib arm64-jscvt records bytes 416
 asm_fib arm64-jscvt emit steps 36
-asm_fib arm64-jscvt emit bytes 27120
+asm_fib arm64-jscvt emit bytes 27248
 asm_fib arm64-jscvt encode steps 0
 asm_fib arm64-jscvt encode bytes 2992
 asm_fib warm ssa build bytes 3856
@@ -4187,7 +4187,7 @@ asm_callLeaf amd64-sse2 saves bytes 0
 asm_callLeaf amd64-sse2 records steps 0
 asm_callLeaf amd64-sse2 records bytes 0
 asm_callLeaf amd64-sse2 emit steps 11
-asm_callLeaf amd64-sse2 emit bytes 26544
+asm_callLeaf amd64-sse2 emit bytes 26800
 asm_callLeaf amd64-sse2 encode steps 0
 asm_callLeaf amd64-sse2 encode bytes 976
 asm_callLeaf amd64-sse41 prepare steps 17
@@ -4207,7 +4207,7 @@ asm_callLeaf amd64-sse41 saves bytes 0
 asm_callLeaf amd64-sse41 records steps 0
 asm_callLeaf amd64-sse41 records bytes 0
 asm_callLeaf amd64-sse41 emit steps 11
-asm_callLeaf amd64-sse41 emit bytes 26544
+asm_callLeaf amd64-sse41 emit bytes 26800
 asm_callLeaf amd64-sse41 encode steps 0
 asm_callLeaf amd64-sse41 encode bytes 976
 asm_callLeaf amd64-avx prepare steps 17
@@ -4227,7 +4227,7 @@ asm_callLeaf amd64-avx saves bytes 0
 asm_callLeaf amd64-avx records steps 0
 asm_callLeaf amd64-avx records bytes 0
 asm_callLeaf amd64-avx emit steps 11
-asm_callLeaf amd64-avx emit bytes 26544
+asm_callLeaf amd64-avx emit bytes 26800
 asm_callLeaf amd64-avx encode steps 0
 asm_callLeaf amd64-avx encode bytes 976
 asm_callLeaf amd64-avx-padjcc prepare steps 17
@@ -4247,7 +4247,7 @@ asm_callLeaf amd64-avx-padjcc saves bytes 0
 asm_callLeaf amd64-avx-padjcc records steps 0
 asm_callLeaf amd64-avx-padjcc records bytes 0
 asm_callLeaf amd64-avx-padjcc emit steps 11
-asm_callLeaf amd64-avx-padjcc emit bytes 26544
+asm_callLeaf amd64-avx-padjcc emit bytes 26800
 asm_callLeaf amd64-avx-padjcc encode steps 240
 asm_callLeaf amd64-avx-padjcc encode bytes 4608
 asm_callLeaf arm64 prepare steps 17
@@ -4267,7 +4267,7 @@ asm_callLeaf arm64 saves bytes 0
 asm_callLeaf arm64 records steps 0
 asm_callLeaf arm64 records bytes 0
 asm_callLeaf arm64 emit steps 11
-asm_callLeaf arm64 emit bytes 21912
+asm_callLeaf arm64 emit bytes 22040
 asm_callLeaf arm64 encode steps 0
 asm_callLeaf arm64 encode bytes 2304
 asm_callLeaf arm64-jscvt prepare steps 17
@@ -4287,7 +4287,7 @@ asm_callLeaf arm64-jscvt saves bytes 0
 asm_callLeaf arm64-jscvt records steps 0
 asm_callLeaf arm64-jscvt records bytes 0
 asm_callLeaf arm64-jscvt emit steps 11
-asm_callLeaf arm64-jscvt emit bytes 18200
+asm_callLeaf arm64-jscvt emit bytes 18328
 asm_callLeaf arm64-jscvt encode steps 0
 asm_callLeaf arm64-jscvt encode bytes 2048
 asm_callLeaf warm ssa build bytes 9128
@@ -4341,7 +4341,7 @@ asm_table amd64-sse2 saves bytes 0
 asm_table amd64-sse2 records steps 0
 asm_table amd64-sse2 records bytes 0
 asm_table amd64-sse2 emit steps 23
-asm_table amd64-sse2 emit bytes 50656
+asm_table amd64-sse2 emit bytes 50912
 asm_table amd64-sse2 encode steps 0
 asm_table amd64-sse2 encode bytes 1504
 asm_table amd64-sse41 prepare steps 55
@@ -4361,7 +4361,7 @@ asm_table amd64-sse41 saves bytes 0
 asm_table amd64-sse41 records steps 0
 asm_table amd64-sse41 records bytes 0
 asm_table amd64-sse41 emit steps 23
-asm_table amd64-sse41 emit bytes 50656
+asm_table amd64-sse41 emit bytes 50912
 asm_table amd64-sse41 encode steps 0
 asm_table amd64-sse41 encode bytes 1504
 asm_table amd64-avx prepare steps 55
@@ -4381,7 +4381,7 @@ asm_table amd64-avx saves bytes 0
 asm_table amd64-avx records steps 0
 asm_table amd64-avx records bytes 0
 asm_table amd64-avx emit steps 23
-asm_table amd64-avx emit bytes 50656
+asm_table amd64-avx emit bytes 50912
 asm_table amd64-avx encode steps 0
 asm_table amd64-avx encode bytes 1504
 asm_table amd64-avx-padjcc prepare steps 55
@@ -4401,7 +4401,7 @@ asm_table amd64-avx-padjcc saves bytes 0
 asm_table amd64-avx-padjcc records steps 0
 asm_table amd64-avx-padjcc records bytes 0
 asm_table amd64-avx-padjcc emit steps 23
-asm_table amd64-avx-padjcc emit bytes 50656
+asm_table amd64-avx-padjcc emit bytes 50912
 asm_table amd64-avx-padjcc encode steps 293
 asm_table amd64-avx-padjcc encode bytes 6704
 asm_table arm64 prepare steps 55
@@ -4421,7 +4421,7 @@ asm_table arm64 saves bytes 0
 asm_table arm64 records steps 0
 asm_table arm64 records bytes 0
 asm_table arm64 emit steps 23
-asm_table arm64 emit bytes 42920
+asm_table arm64 emit bytes 43048
 asm_table arm64 encode steps 0
 asm_table arm64 encode bytes 3472
 asm_table arm64-jscvt prepare steps 55
@@ -4441,7 +4441,7 @@ asm_table arm64-jscvt saves bytes 0
 asm_table arm64-jscvt records steps 0
 asm_table arm64-jscvt records bytes 0
 asm_table arm64-jscvt emit steps 23
-asm_table arm64-jscvt emit bytes 38312
+asm_table arm64-jscvt emit bytes 38440
 asm_table arm64-jscvt encode steps 0
 asm_table arm64-jscvt encode bytes 3088
 asm_table warm ssa build bytes 21960

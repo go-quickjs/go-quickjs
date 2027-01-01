@@ -233,7 +233,7 @@ const (
 // ElemSeenSeveral that it met more than one type. Anything else the read
 // meets clears them, the byte's bits then those above: the type matters
 // only to a typed read. Where it met several, no type is recorded, and
-// native code learns each it meets (ssa.GoTypedSeen), the code compiled
+// native code learns each it meets (ssa.GoTypedRead), the code compiled
 // again for each. An update of an element in one instruction, whose read no
 // handler of the feedback dispatcher records, has a byte of this form too,
 // of the BigInt types alone, which Go writes as it makes the update.
@@ -269,7 +269,7 @@ func (k ElemSeen) TypedKind() (int, bool) {
 // says it met one, its type plus one in the low bits (ElemWroteKind);
 // ElemWroteSeveral that it met typed arrays of more than one type. The
 // JIT's first compile stores a type it says inline, which native code had
-// otherwise learned at the site's first typed array (ssa.GoTypedSeen),
+// otherwise learned at the site's first typed array (ssa.GoTypedRead),
 // and the code compiled again for it.
 //
 // ElemWroteKeyed says it stored what native code has only Go store
@@ -2997,6 +2997,13 @@ type Encoding struct {
 	// InLinkFail, where the routine goes on with every register as it was
 	// where it does not make the call. 0: every such call is the exit.
 	LinkTailRoutine uint64
+	// TypedRead and TypedWrite are where the read and the write of a typed
+	// array's element go that find no case of its type in line, the process's
+	// routines for every type native code makes (internal/jit/baseline's
+	// layElemRoutines, which states their registers), and back by the context's
+	// GoSite: the second where the site has no type to learn. 0: each such
+	// element is Go's.
+	TypedRead, TypedWrite [2]uint64
 	// GoStubs are where native code jumps for the calls of Go that have a
 	// routine of their own (GoStub), as V8's code calls a builtin at its own
 	// entry with its descriptor's registers rather than one runtime entry

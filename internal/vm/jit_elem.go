@@ -660,7 +660,7 @@ func (r *Runtime) jitElemUpdateSeen(cl *closure, rpc int, o Value) {
 // an element read whose guard took Arrays alone (jitNativeData's
 // arrayElements) and met a typed array of numbers: read as either from the
 // next compile on, its element type set in the site's cell, as a native
-// read that met one sets it (ssa.GoTypedSeen). It reports whether it
+// read that met one sets it (jitTypedLearn). It reports whether it
 // learned it, which it does once.
 func (r *Runtime) jitRegTypedReadSeen(l *jitEntry, c *regCode, wb, rpc int) bool {
 	o, k, ok := r.jitRegElemRead(c, wb, rpc)

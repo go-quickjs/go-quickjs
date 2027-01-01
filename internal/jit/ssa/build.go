@@ -2164,9 +2164,9 @@ type TypedKindFeedback interface {
 // arrays: Kinds has bit 1<<k for each element type k (abi's Elem
 // constants) it met. Cell is the address of a word, the VM's, that native
 // code reads Kinds from as it runs and that Go sets another bit of
-// (GoTypedSeen), which the code is compiled again for: a site's kinds are
-// learned as its code runs, native code being the first to see most of
-// them.
+// (GoTypedRead, GoElemWrite, GoElemStore), which the code is compiled
+// again for: a site's kinds are learned as its code runs, native code being
+// the first to see most of them.
 type TypedSite struct {
 	// Nothing compares two sites: the compiler makes no equality function
 	// of the struct, which has a hole.
@@ -2182,8 +2182,7 @@ type TypedSite struct {
 // typedSite gives v, an element read or write of a number at pc (OpElemRead,
 // OpElemWrite, OpElemStore), what its site has met of typed arrays
 // (TypedKindFeedback): its Const the site's cell, as an Opaque constant,
-// and its Key the element type plus one where that is a single type native
-// code makes (TypedKindOf).
+// and its Key the element types native code has inline for it (typedKey).
 func (b *builder) typedSite(pc int, v *Value) {
 	f := b.typedKindFB()
 	if f == nil {
@@ -2205,12 +2204,44 @@ func (b *builder) typedSite(pc int, v *Value) {
 			s.Kinds = 1 << (g - 1)
 		}
 	}
-	if k := s.Kinds; k != 0 && k&(k-1) == 0 {
-		if kind := uint32(bits.TrailingZeros16(k)); nativeTyped(kind) {
-			v.Key = kind + 1
-		}
-	}
+	v.Key = typedKey(s.Kinds)
 }
+
+// typedKey is the Key of an element read or write of a number whose site has met
+// typed arrays of kinds (TypedSite's Kinds): what TypedKindOf and
+// TypedKindsOf read.
+func typedKey(kinds uint16) uint32 {
+	k := kinds & nativeKinds
+	var half uint32
+	if kinds>>abi.ElemFloat16&1 != 0 {
+		half = typedHalf
+	}
+	switch {
+	case k == 0:
+		return half
+	case kinds&(kinds-1) == 0:
+		return uint32(bits.TrailingZeros16(k)) + 1
+	case bits.OnesCount16(k) <= maxTypedInline:
+		return uint32(k)<<typedKindsShift | half
+	}
+	return typedMany | half
+}
+
+// maxTypedInline is how many element types a site has cases of in line at the
+// most: one that has met more goes to the routine of every type
+// (abi.Encoding's TypedRead) at once.
+const maxTypedInline = 4
+
+// typedKindsShift is where in its Key an element read or write that has met
+// several element types has them (TypedKindsOf), past one's (TypedKindOf).
+const typedKindsShift = 8
+
+// typedMany is the Key's bit of one that has met more than it has cases of
+// (TypedMany), and typedHalf of one that has met Float16Arrays (TypedHalf).
+const (
+	typedMany = 1 << 31
+	typedHalf = 1 << 30
+)
 
 // typedBigWrite reports whether the element write at pc is compiled to
 // store a BigInt's low 64 bits (OpBigElemWrite): its site has met typed
@@ -2286,6 +2317,10 @@ func (b *builder) typedUpvalue(pc int, v *Value) {
 	b.typedArrays[v] = kind
 }
 
+// nativeKinds is the element types native code makes (nativeTyped), bit 1<<k for
+// type k.
+const nativeKinds = 1<<(abi.ElemFloat64+1) - 1 - 1<<abi.ElemFloat16
+
 // nativeTyped reports whether native code reads and writes elements of
 // type kind (abi's Elem constants) as numbers: every type but Float16's
 // and the BigInt ones.
@@ -2297,7 +2332,30 @@ func nativeTyped(kind uint32) bool {
 // (OpElemRead, OpElemWrite, OpElemStore) is compiled for (typedSite), or
 // -1 for any: the type its site has met alone.
 func TypedKindOf(v *Value) int32 {
+	if v.Key >= 1<<typedKindsShift {
+		return -1
+	}
 	return int32(v.Key) - 1
+}
+
+// TypedKindsOf is the element types an element read or write of a number has
+// cases of where it is compiled for no single one (TypedKindOf): bit 1<<k for
+// type k, those native code makes of the ones its site has met, 2 to
+// maxTypedInline of them or 1 beside ones it does not make, or 0.
+func TypedKindsOf(v *Value) uint16 {
+	return uint16(v.Key >> typedKindsShift)
+}
+
+// TypedMany reports whether an element read or write of a number has met more
+// element types native code makes than it would have cases of (maxTypedInline).
+func TypedMany(v *Value) bool {
+	return v.Key&typedMany != 0
+}
+
+// TypedHalf reports whether an element read or write of a number compiled for no
+// single type (TypedKindOf) has met Float16Arrays, whose elements Go makes.
+func TypedHalf(v *Value) bool {
+	return v.Key&typedHalf != 0
 }
 
 // TypedCellOf is the address of the cell an element read or write of a
@@ -3025,7 +3083,8 @@ type GoOp uint8
 // native code does not find the view in its buffer -- before Go has looked
 // at it -- or does not convert to the element's type. The operands are the
 // array, the key and the value, float64s, and, in the fourth's Ref, the
-// site's cell (TypedCellOf), or 0, in which Go sets
+// site's cell (TypedCellOf), or 0, in which Go sets the bit of a typed array's
+// element type it had none of, for the code to be compiled again for it, and
 // abi.TypedCellOver where the number went over an element that was none, for
 // the code to be compiled again to store it natively (StoreOver); Go refuses
 // a store that could run a script or throw. Not a write with checks
@@ -3035,16 +3094,18 @@ type GoOp uint8
 //
 // GoElemStore is GoElemWrite for any value (OpElemStore): its third
 // operand is the value, and its fourth's Ref the
-// site's cell (TypedCellOf), or 0, in which Go sets the bit of a BigInt
-// typed array's element type it stores in, as GoTypedSeen sets a number's,
+// site's cell (TypedCellOf), or 0, in which Go sets the bit of the
+// element type of a typed array it stores in, as GoElemWrite does, a BigInt's too,
 // for the code to be compiled again to store it natively
 // (OpBigElemWrite). Either store into an array a loop made (StoreFresh, the
 // operation's index 1) Go appends at the array's length as
 // CreateDataProperty defines it, whatever the prototypes hold.
 //
 // GoTypedRead is a typed array's element native code does not read
-// (OpElemRead): before Go has looked at the view, or of a type native code
-// does not convert. Go writes it over the first operand, the typed array,
+// (OpElemRead): before Go has looked at the view, of a type the site has not
+// met yet, whose bit Go sets in the site's cell, the third operand's Ref
+// (TypedCellOf), or 0, for the code to be compiled again for it, or of one native
+// code does not convert. Go writes it over the first operand, the typed array,
 // the key the second, a float64; it refuses an element that is not a
 // number -- a BigInt, an index the view does not have.
 //
@@ -3213,14 +3274,6 @@ type GoOp uint8
 // writes its result to the call's keep cell; what it refuses leaves for Go
 // to make the call after an exit.
 //
-// GoTypedSeen is an element read or write of a number (OpElemRead,
-// OpElemWrite, OpElemStore) that met a typed array of an element type its
-// site's cell (TypedSite's Cell), at the second operand's Ref, has
-// no bit of, the typed array the first operand: Go sets the type's bit in
-// the cell, and has the code compiled again, for that type, once it has
-// spent its budget, as V8's baseline code records a keyed access's
-// elements kind in its feedback. It never refuses.
-//
 // GoTypedView is a typed array, the first operand, whose
 // copy of where its elements are and how many (abi.Encoding's TypedElems
 // and TypedLength) is of an epoch before the context's TypedEpoch: a
@@ -3312,7 +3365,6 @@ const (
 	GoHost
 	GoStringAbsent
 	GoIterResult
-	GoTypedSeen
 	GoTypedView
 	GoIterClose
 	GoAwait
@@ -3426,7 +3478,7 @@ var goOperands = [GoTailTo + 1]operandUse{
 	GoHas: operandsFirst, GoDelete: operandsFirst, GoDeleteStrict: operandsFirst, GoNewArray: operandsFirst,
 	GoIndexOf: operandsFirst, GoArith: operandsFirst, GoKeyedWrite: operandsFirst, GoBigString: operandsFirst,
 	GoLeaf: operandsFirst, GoArgument: operandsFirst, GoHost: operandsFirst, GoStringAbsent: operandsFirst,
-	GoIterResult: operandsFirst, GoTypedSeen: operandsFirst, GoTypedView: operandsFirst, GoIterClose: operandsFirst,
+	GoIterResult: operandsFirst, GoTypedView: operandsFirst, GoIterClose: operandsFirst,
 	GoAwait: operandsFirst, GoKeyFill: operandsFirst, GoCharCode: operandsFirst, GoTailTo: operandsFirst,
 }
 

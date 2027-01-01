@@ -149,11 +149,10 @@ var goCalls = [...]goEffect{
 	GoAwait:        {WritesNothing, LayoutsKept},
 
 	// The engine's own records, which no script's value was read from: a
-	// typed array's copy of its view, a site's kinds, the table of key
+	// typed array's copy of its view, the table of key
 	// strings, a suspended generator's state, nothing captured open on its
 	// registers.
 	GoTypedView: {WritesNothing, LayoutsKept},
-	GoTypedSeen: {WritesNothing, LayoutsKept},
 	GoKeyFill:   {WritesNothing, LayoutsKept},
 	GoIterClose: {WritesNothing, LayoutsKept},
 	// A BigInt made of a 64-bit integer.
@@ -168,7 +167,7 @@ var goCalls = [...]goEffect{
 // (OpElemStore) kills elements and lengths, whoever makes it. What goCalls
 // says of one is for who reads it; asked of a call, nothing is said.
 const goWithin = 1<<GoRefill | 1<<GoPow | 1<<GoMath | 1<<GoAtan2 | 1<<GoHypot | 1<<GoMod | 1<<GoPoll |
-	1<<GoElemWrite | 1<<GoElemStore | 1<<GoElemCell | 1<<GoStringAbsent | 1<<GoTypedRead | 1<<GoTypedSeen |
+	1<<GoElemWrite | 1<<GoElemStore | 1<<GoElemCell | 1<<GoStringAbsent | 1<<GoTypedRead |
 	1<<GoTypedView | 1<<GoRandom | 1<<GoNumber | 1<<GoEqual | 1<<GoCharCode | 1<<GoKeyFill | 1<<GoIterResult |
 	1<<GoIterClose | 1<<GoTailTo | 1<<GoAddProp
 

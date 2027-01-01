@@ -104,7 +104,7 @@ func jitElemReadPCs(cl *closure, kind jitElemRead) []int32 {
 // typed arrays it stored into in the interpreter known to its site's cell
 // at the first compile: the write is compiled for that type from the
 // first, inline, and the function is compiled no second time for it, as
-// it had been once native code met the type (jitTypedSeen) -- Octane's
+// it had been once native code met the type (jitTypedLearn) -- Octane's
 // Gameboy's DMAWrite among them. A site that met two types is compiled
 // for neither, and learns them as before. Each answer is the
 // interpreter's.
@@ -143,7 +143,7 @@ function both(n) { return fill(u16, n) + fillAt(f32, n) + u16[7] + u16[63] + f32
 // in the interpreter (abi.ElemSeenKinded) known to its site's cell at the
 // first compile: the read is compiled for that type from the first, and
 // the function is compiled no second time for it, as it had been once
-// native code met the type (jitTypedSeen). A read of Arrays beside the
+// native code met the type (jitTypedLearn). A read of Arrays beside the
 // typed arrays keeps the type. Each answer is the interpreter's.
 func TestJITElemReadKindFirstCompile(t *testing.T) {
 	t.Parallel()

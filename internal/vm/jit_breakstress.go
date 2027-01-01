@@ -683,7 +683,7 @@ func jitBreakOpName(op ssa.GoOp) string {
 		"GoCompare", "GoRandom", "GoNumber", "GoEqual", "GoCells", "GoHas",
 		"GoDelete", "GoDeleteStrict", "GoNewArray", "GoIndexOf", "GoArith",
 		"GoKeyedWrite", "GoBigString", "GoLeaf", "GoArgument", "GoHost",
-		"GoStringAbsent", "GoIterResult", "GoTypedSeen", "GoTypedView",
+		"GoStringAbsent", "GoIterResult", "GoTypedView",
 		"GoIterClose", "GoAwait", "GoKeyFill", "GoCharCode", "GoTailTo",
 		"GoAddProp",
 	}

@@ -322,6 +322,16 @@ func (c *a64Compiler) c2Want(catch, kept bool) {
 	}
 }
 
+// typedRoutine is amd64's.
+func (c *a64Compiler) typedRoutine(l arm64.Label) bool {
+	for i, way := range c.typedWay {
+		if c.typedWayUsed[i] && l == way {
+			return true
+		}
+	}
+	return false
+}
+
 // c2Routine is amd64's.
 func (c *a64Compiler) c2Routine(l arm64.Label) bool {
 	return c.refStoringUsed && l == c.refStoring ||
@@ -330,6 +340,7 @@ func (c *a64Compiler) c2Routine(l arm64.Label) bool {
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
 		c.stringAddUsed && l == c.stringAddStr || c.stringFormUsed && l == c.stringForm ||
+		c.typedRoutine(l) ||
 		c.growingUsed && l == c.growing || c.c2RtOf(l)
 }
 

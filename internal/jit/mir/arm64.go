@@ -149,6 +149,11 @@ type a64Compiler struct {
 	// routines under EngineHeap (arm64_heap.go).
 	rememberObj, elemBarrier         arm64.Label
 	rememberObjUsed, elemBarrierUsed bool
+	// typedWay are the code's ways to the process's routines for a typed
+	// array's element, its read and its write, each for a site that learns
+	// and for one that does not (typedOther).
+	typedWay     [4]arm64.Label
+	typedWayUsed [4]bool
 	// appending is the routine the element writes Go makes share where a
 	// number at an array's length may be appended natively
 	// (appendingCall), as amd64's.
@@ -208,8 +213,8 @@ const (
 	a64ColdBudgetStub
 	a64ColdPropMissBool
 	a64ColdTypedStaleArray
-	a64ColdTypedReadGeneric
-	a64ColdTypedWriteGeneric
+	a64ColdTypedReadOther
+	a64ColdTypedWriteOther
 	a64ColdElemReadTyped
 	a64ColdElemReadArray
 	a64ColdElemCellSlow
@@ -673,6 +678,13 @@ func compileARM64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 	if c.elemBarrierUsed {
 		c.a.Bind(c.elemBarrier)
 		c.elemBarrierRoutine()
+	}
+	for i, to := range [4]uint64{c.enc.TypedRead[0], c.enc.TypedRead[1], c.enc.TypedWrite[0], c.enc.TypedWrite[1]} {
+		if c.typedWayUsed[i] {
+			c.a.Bind(c.typedWay[i])
+			c.movImm(a64D, to)
+			c.a.Br(a64D)
+		}
 	}
 	for _, g := range c.goFails {
 		g.st.Fail = int32(c.a.Offset(g.to) - c.a.Offset(g.back))
@@ -1759,12 +1771,12 @@ func (c *a64Compiler) runCold(i int) {
 		}
 		c.a.B(it.l1)
 		c.setCtx(saved)
-	case a64ColdTypedReadGeneric:
+	case a64ColdTypedReadOther:
 		c.a.Bind(it.l0)
-		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4, a64F0)
-	case a64ColdTypedWriteGeneric:
+		c.typedReadOther(it.v, it.l1, it.l2, it.l3, a64F0)
+	case a64ColdTypedWriteOther:
 		c.a.Bind(it.l0)
-		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
+		c.typedWriteOther(it.v, it.l1, it.l2, it.flags != 0)
 	case a64ColdElemReadTyped:
 		// As amd64's: the cases end at the join with the double in v's
 		// register; a spilled v's is stored from F0 first.
@@ -14325,6 +14337,25 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, f
 		}
 		return
 	}
+	c.typedIndex(array, key, havePtr, fail, again)
+	c.typedParts(a64C, store)
+}
+
+// typedParts puts in B and kind what typedElement leaves in B and C, of the
+// typed array whose address is in C.
+func (c *a64Compiler) typedParts(kind arm64.Reg, store bool) {
+	c.a.Load(a64B, a64C, c.enc.TypedElems)
+	if store {
+		c.a.LoadU16(kind, a64C, c.enc.TypedKind)
+	} else {
+		c.a.LoadU8(kind, a64C, c.enc.TypedKind)
+	}
+}
+
+// typedIndex is typedElement up to its view, found to have the element key
+// names, as amd64's: the index in A, the typed array's address in C. It uses B,
+// D and F1.
+func (c *a64Compiler) typedIndex(array, key *ssa.Value, havePtr bool, fail a64Guard, again *arm64.Label) {
 	stale := c.a.NewLabel()
 	var retry arm64.Label
 	if havePtr {
@@ -14367,12 +14398,6 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, f
 	c.a.Load(a64D, a64C, c.enc.TypedLength)
 	c.a.Cmp(a64A, a64D, true)
 	fail.jump(arm64.HS)
-	c.a.Load(a64B, a64C, c.enc.TypedElems)
-	if store {
-		c.a.LoadU16(a64C, a64C, c.enc.TypedKind)
-	} else {
-		c.a.LoadU8(a64C, a64C, c.enc.TypedKind)
-	}
 	// As amd64's: out of line, Go makes the view's copy anew, and the code
 	// goes back to retry; fail's label is taken as the item is added, the
 	// same as when it runs, made by the length check's jump above.
@@ -14406,27 +14431,56 @@ func (c *a64Compiler) typedAt(kind int32) {
 	c.a.AddLsl(a64A, a64B, a64A, typedShift(kind))
 }
 
-// typedSeen has v learn the element type in C where its site's cell has
-// no bit of it yet, as amd64's, starting again at again once Go has set
-// it. It keeps A, B and C, and uses D.
-func (c *a64Compiler) typedSeen(v *ssa.Value, again arm64.Label) {
-	cell := ssa.TypedCellOf(v)
-	if cell == 0 || c.enc.CallGo == 0 {
+// typedCases is amd64's: a case for each element type a site that has met several
+// has in line (ssa.TypedKindsOf), the index in A and the typed array's address in
+// C, both as they were past them. It uses B and D, a case any scratch register.
+func (c *a64Compiler) typedCases(v *ssa.Value, store bool, done arm64.Label, emit func(kind int32)) {
+	kinds := ssa.TypedKindsOf(v)
+	if kinds == 0 {
 		return
 	}
-	known := c.a.NewLabel()
-	c.movImm(a64D, uint64(cell))
-	c.a.Load(a64D, a64D, c.enc.NumOffset)
-	c.a.ShiftReg(arm64.Lsr, a64D, a64D, a64C, true)
-	c.a.ShiftImm(arm64.Lsl, a64D, a64D, 63, true)
-	c.a.Cbnz(a64D, known, true)
-	c.storeGoArgHeld(0, c.gpr(v.Args[0], a64C))
-	c.movImm(a64A, uint64(cell))
-	c.storeGoArgPtr(1, a64A)
-	stub := c.stubLabel(v.State, exitKind(v.Aux))
-	c.goSaving(uint64(ssa.GoTypedSeen), &stub)
-	c.a.B(again)
-	c.a.Bind(known)
+	c.typedParts(a64D, store)
+	for _, t := range typedKinds {
+		if kinds>>t.kind&1 == 0 {
+			continue
+		}
+		next := c.a.NewLabel()
+		c.a.CmpImm(a64D, int64(t.kind), false)
+		c.a.BCond(arm64.NE, next)
+		c.typedAt(t.kind)
+		emit(t.kind)
+		c.a.B(done)
+		c.a.Bind(next)
+	}
+}
+
+// typedOther is amd64's: the process's routine reads, or where write writes, the element
+// of v, of any type, whose index is in A and whose typed array's address in C, the
+// double in F0: on to slow where it does not. It uses B, C, D and F1.
+func (c *a64Compiler) typedOther(v *ssa.Value, write bool, slow arm64.Label) {
+	if c.enc.TypedRead[0] == 0 {
+		c.a.B(slow)
+		return
+	}
+	if ssa.TypedHalf(v) {
+		c.a.LoadU8(a64B, a64C, c.enc.TypedKind)
+		c.a.CmpImm(a64B, abi.ElemFloat16, false)
+		c.a.BCond(arm64.EQ, slow)
+	}
+	cell := typedLearns(v)
+	i := 2*b2i(write) + b2i(cell == 0)
+	if !c.typedWayUsed[i] {
+		c.typedWay[i], c.typedWayUsed[i] = c.a.NewLabel(), true
+	}
+	back := c.a.NewLabel()
+	c.a.AdrJump(a64B, back)
+	c.a.Store(a64Ctx, abi.OffGoSite, a64B)
+	if cell != 0 {
+		c.movImm(a64B, cell)
+	}
+	c.a.B(c.typedWay[i])
+	c.a.Bind(back)
+	c.a.BCond(arm64.NE, slow)
 }
 
 // elemStore stores any value in an Array's element, as amd64's, firing the
@@ -14518,25 +14572,19 @@ func (c *a64Compiler) typedReadElem(kind int32, d arm64.FReg) {
 	c.a.Scvtf(d, a64A, true)
 }
 
-// typedReadGeneric is amd64's: the type learned (typedSeen), a case of
-// each element type native code makes, the type in C, the element's
-// address into A, read, on to done; another type to slow, where Go reads
-// it (ssa.GoTypedRead), exiting to stub if it refuses.
-func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm64.Label, d arm64.FReg) {
-	c.typedSeen(v, again)
-	for _, t := range typedKinds {
-		next := c.a.NewLabel()
-		c.a.CmpImm(a64C, int64(t.kind), false)
-		c.a.BCond(arm64.NE, next)
-		if t.shift != 0 {
-			c.a.ShiftImm(arm64.Lsl, a64A, a64A, t.shift, true)
+// typedReadOther is amd64's: past the index and the view (typedIndex), a case in
+// line of each type the site has met, then the process's routine, into d and on to
+// done; then slow, where Go reads it (ssa.GoTypedRead), exiting to stub if it
+// refuses, and learns its type.
+func (c *a64Compiler) typedReadOther(v *ssa.Value, done, slow, stub arm64.Label, d arm64.FReg) {
+	c.typedCases(v, false, done, func(kind int32) { c.typedReadElem(kind, d) })
+	c.typedOther(v, false, slow)
+	if c.enc.TypedRead[0] != 0 {
+		if d != a64F0 {
+			c.a.FMov(d, a64F0)
 		}
-		c.a.Op(arm64.Add, a64A, a64A, a64B, true)
-		c.typedReadElem(t.kind, d)
 		c.a.B(done)
-		c.a.Bind(next)
 	}
-	c.a.B(slow)
 	if c.enc.CallGo == 0 {
 		return
 	}
@@ -14545,6 +14593,8 @@ func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm
 	c.storeGoArgHeld(0, c.gpr(v.Args[0], a64C))
 	c.keyBits(v.Args[1])
 	c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
+	c.movImm(a64A, uint64(ssa.TypedCellOf(v)))
+	c.storeGoArgPtr(2, a64A)
 	c.goSaving(uint64(ssa.GoTypedRead), &stub)
 	c.a.LoadF(d, a64Ctx, abi.OffGoArgs+c.enc.NumOffset)
 	c.a.B(done)
@@ -14558,29 +14608,36 @@ func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot, havePtr boo
 	if c.enc.CallGo != 0 {
 		slow = c.a.NewLabel()
 	}
-	again := c.a.NewLabel()
-	if !havePtr {
-		c.a.Bind(again)
+	if c.enc.TypedEpoch == 0 {
+		// An encoding with no typed arrays.
+		c.a.B(slow)
+		if slow != stub {
+			c.a.Bind(slow)
+			c.a.B(stub)
+		}
+		return
 	}
-	c.typedElement(v.Args[0], v.Args[1], false, havePtr, a64GuardLabel(c, slow), &again)
+	c.typedIndex(v.Args[0], v.Args[1], havePtr, a64GuardLabel(c, slow), nil)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		c.typedReadGeneric(v, done, slow, again, stub, d)
+		c.typedReadOther(v, done, slow, stub, d)
 		return
 	}
 	other := c.a.NewLabel()
-	c.a.CmpImm(a64C, int64(kind), false)
+	c.a.LoadU8(a64D, a64C, c.enc.TypedKind)
+	c.a.CmpImm(a64D, int64(kind), false)
 	c.a.BCond(arm64.NE, other)
+	c.a.Load(a64B, a64C, c.enc.TypedElems)
 	c.typedAt(kind)
 	c.typedReadElem(kind, d)
 	if hot {
 		// The out-of-line cases read into F0 (runCold).
-		c.addCold(a64Cold{kind: a64ColdTypedReadGeneric, l0: other, l1: done, l2: slow, l3: again, l4: stub, v: v})
+		c.addCold(a64Cold{kind: a64ColdTypedReadOther, l0: other, l1: done, l2: slow, l3: stub, v: v})
 		return
 	}
 	c.a.B(done)
 	c.a.Bind(other)
-	c.typedReadGeneric(v, done, slow, again, stub, d)
+	c.typedReadOther(v, done, slow, stub, d)
 }
 
 // typedWriteElem is amd64's: the double of typedWrite's value -- F2 if
@@ -14643,42 +14700,47 @@ func (c *a64Compiler) typedWriteElem(v *ssa.Value, kind int32, fail a64Guard, in
 	}
 }
 
-// typedWriteGeneric is amd64's: the type learned (typedSeen), a case of
-// each element type native code makes, stored (typedWriteElem), on to
-// done; another type to slow.
-func (c *a64Compiler) typedWriteGeneric(v *ssa.Value, done, slow, again arm64.Label, inF2 bool) {
+// typedWriteOther is amd64's: a case in line of each type the site has met
+// (typedWriteElem), then the process's routine, then slow, whose Go learns the
+// type.
+func (c *a64Compiler) typedWriteOther(v *ssa.Value, done, slow arm64.Label, inF2 bool) {
 	fail := a64GuardLabel(c, slow)
-	c.typedSeen(v, again)
-	for _, t := range typedKinds {
-		next := c.a.NewLabel()
-		c.a.CmpImm(a64C, int64(t.kind), false)
-		c.a.BCond(arm64.NE, next)
-		if t.shift != 0 {
-			c.a.ShiftImm(arm64.Lsl, a64A, a64A, t.shift, true)
-		}
-		c.a.Op(arm64.Add, a64A, a64A, a64B, true)
-		c.typedWriteElem(v, t.kind, fail, inF2)
-		c.a.B(done)
-		c.a.Bind(next)
+	c.typedCases(v, true, done, func(kind int32) { c.typedWriteElem(v, kind, fail, inF2) })
+	x := a64F2
+	if !inF2 {
+		x = c.fpr(v.Args[2], a64F0)
 	}
-	c.a.B(slow)
+	if x != a64F0 {
+		c.a.FMov(a64F0, x)
+	}
+	c.typedOther(v, true, slow)
+	if c.enc.TypedWrite[0] != 0 {
+		c.a.B(done)
+	}
 }
 
 // typedWrite stores a number in a typed array's element, as amd64's.
 // The value is in F2 if inF2, else where fpr finds v's value operand;
-// again is where the store may start again, F2 made again there by the
-// caller where inF2.
+// again is where the store starts again once Go has made the view's copy anew,
+// F2 made again there by the caller where inF2.
 func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, inF2, hot, havePtr bool) {
 	fail := a64GuardLabel(c, slow)
-	c.typedElement(v.Args[0], v.Args[1], true, havePtr, fail, &again)
+	if c.enc.TypedEpoch == 0 {
+		// An encoding with no typed arrays.
+		c.a.B(slow)
+		return
+	}
+	c.typedIndex(v.Args[0], v.Args[1], havePtr, fail, &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
-		c.typedWriteGeneric(v, done, slow, again, inF2)
+		c.typedWriteOther(v, done, slow, inF2)
 		return
 	}
 	other := c.a.NewLabel()
-	c.a.CmpImm(a64C, int64(kind), false)
+	c.a.LoadU16(a64D, a64C, c.enc.TypedKind)
+	c.a.CmpImm(a64D, int64(kind), false)
 	c.a.BCond(arm64.NE, other)
+	c.a.Load(a64B, a64C, c.enc.TypedElems)
 	c.typedAt(kind)
 	c.typedWriteElem(v, kind, fail, inF2)
 	if hot {
@@ -14686,12 +14748,12 @@ func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, in
 		if inF2 {
 			flags = 1
 		}
-		c.addCold(a64Cold{kind: a64ColdTypedWriteGeneric, l0: other, l1: done, l2: slow, l3: again, flags: flags, v: v})
+		c.addCold(a64Cold{kind: a64ColdTypedWriteOther, l0: other, l1: done, l2: slow, flags: flags, v: v})
 		return
 	}
 	c.a.B(done)
 	c.a.Bind(other)
-	c.typedWriteGeneric(v, done, slow, again, inF2)
+	c.typedWriteOther(v, done, slow, inF2)
 }
 
 // stringPropAt leaves the place of the property v, an OpStringProp, found on the

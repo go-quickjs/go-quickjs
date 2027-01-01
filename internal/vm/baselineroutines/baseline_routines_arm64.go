@@ -6,16 +6,17 @@ package baselineroutines
 
 // size is the routines' code's length in bytes, off each routine's
 // offset in it (baseline's routine numbers).
-const size = 11584
+const size = 12296
 
 // Sum is the sum of the layout they were laid from.
-const Sum = 0xa58e41e03359ce77
+const Sum = 0xe4146248e1d913eb
 
 var off = [...]uint32{
 	11168, 11196, 11316, 0, 280, 408, 776, 1164, 1064, 1520,
 	1576, 2420, 3332, 3548, 3736, 4032, 5620, 6508, 8244, 10600,
 	9516, 9500, 9228, 9212, 9780, 9772, 9492, 9784, 9852, 9920,
-	9988, 10056, 10124, 10192, 10260, 10328, 10396, 10464, 10532,
+	9988, 10056, 10124, 10192, 10260, 10328, 10396, 10464, 10532, 11576,
+	11596, 11856, 11876,
 }
 
 // code is the routines' code (baseline_routines_arm64.s), never called.

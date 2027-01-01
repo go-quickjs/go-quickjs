@@ -135,6 +135,7 @@ var blLayout = func() *baseline.Layout {
 		CtxNull:            int32(unsafe.Offsetof(ctx.null)),
 		FlagHTMLDDA:        uint16(objHTMLDDA),
 		CtxTypedEpoch:      int32(unsafe.Offsetof(ctx.typedEpoch)),
+		OptGoSite:          abi.OffGoSite,
 		ObjExtData:         int32(unsafe.Offsetof(heap.ExoticHeader{}.Extern)),
 		TData:              int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Data)),
 		TLength:            int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Length)),
@@ -808,6 +809,16 @@ type blInput struct {
 // resume stub: amd64's and arm64's.
 func blArch() bool {
 	return nativeBaselineTable != 0 && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+}
+
+// blRoutineAddr is where the binary holds the routine of number id, or 0 where it
+// holds none, or ones of another count.
+func blRoutineAddr(id int) uint64 {
+	addr, _, off := baselineroutines.Code()
+	if addr == 0 || len(off) != baseline.NumRoutines {
+		return 0
+	}
+	return uint64(addr) + uint64(off[id])
 }
 
 // blRoutinesUse gives the layout the addresses of the routines the binary

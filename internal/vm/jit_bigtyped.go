@@ -82,7 +82,7 @@ func (r *Runtime) jitStoreBigElem(o Object, i uint32, v Value) bool {
 // make (ssa.GoElemStore) into o, the element type of o where it is a
 // BigInt64Array or a BigUint64Array: its bit set in cell, the site's (nil
 // for none), and the code compiled again to store it natively
-// (ssa.OpBigElemWrite) where the cell had no bit of it, as jitTypedSeen
+// (ssa.OpBigElemWrite) where the cell had no bit of it, as jitTypedLearn
 // learns a number's. Native code's store of any value finds no case of
 // those types: it stored each such element by a call of Go.
 func (r *Runtime) jitBigStoreSeen(ctx *abi.Context, o Object, cell *Value) {
@@ -100,7 +100,7 @@ func (r *Runtime) jitBigStoreSeen(ctx *abi.Context, o Object, cell *Value) {
 // where it had none, for the code to be compiled again with it. A write
 // compiled for BigInt64Arrays alone, or BigUint64Arrays alone
 // (ssa.OpBigElemWrite), reads no cell as it runs, as one of numbers does
-// (ssa.GoTypedSeen): its store of another type's element leaves for Go,
+// (jitTypedLearn): its store of another type's element leaves for Go,
 // which learns the type here, rather than at every such store.
 func (r *Runtime) jitTypedWriteSeen(c *regCode, rpc int, o Value) bool {
 	if !o.IsObject() || r.objClass(o.Object()) != ClassTypedArray {

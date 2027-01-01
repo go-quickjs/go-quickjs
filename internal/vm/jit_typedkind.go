@@ -16,42 +16,44 @@ import (
 // interpreter keeps nothing of a site's. Each site has a cell, its
 // function's lowering's (jitLowering's typedCells), whose word has bit
 // 1<<k for each element type k it met. Code compiled with the cell
-// reads it as it reads a typed array's element the site's code was not
-// made for -- of another type, or at a site that met none, or several --
-// and calls Go (ssa.GoTypedSeen) to set the type's bit where it has none,
-// once for each type: Go marks the code to be compiled again (jitEntry's
-// reopt), for the type it met if that is the only one, inline, with no
-// other type's case (ssa.TypedKindFeedback).
+// has a typed array's element it was not made for -- of another type, or at
+// a site that met none, or many -- read or written by the process's routine
+// (abi.Encoding's TypedRead, TypedWrite), which reads the cell and leaves
+// for Go an element of a type that has no bit there. Go makes the element and
+// sets the bit (jitTypedLearn), once for each type, and marks the code to be
+// compiled again (jitEntry's reopt), for the types it met, inline
+// (ssa.TypedKindFeedback).
 
 // jitTypedCellBytes is what a site's cell costs its lowering: the cell
 // and its slot in the lowering's table.
 const jitTypedCellBytes = int(unsafe.Sizeof(Value(0))) + jitMapSlot
 
-// jitTypedSeen is ssa.GoTypedSeen: the typed array in the first operand,
-// the site's cell in the second's Ref, a pointer of Go's. It sets the bit of the
-// array's element type in the cell, and marks the code the call was made
-// from to be compiled again (jitRegReopt). It refuses only what native
-// code never asks, which exits.
-func (r *Runtime) jitTypedSeen(ctx *abi.Context) bool {
-	o := r.jitGoHeldObj(ctx, 0)
-	cell := *(**Value)(unsafe.Pointer(&ctx.GoArgs[1].Ref))
-	if o == 0 || cell == nil || r.objClass(o) != ClassTypedArray {
-		return false
+// jitTypedLearn learns, at an element read or write of a number that native code
+// had Go make (ssa.GoTypedRead, GoElemWrite, GoElemStore), the element type of
+// o where it is a typed array: its bit set in cell, the site's (nil for none),
+// and the code the call was made from marked to be compiled again (jitRegReopt)
+// where it had none. Go asks before it makes the element, which it may refuse,
+// a BigInt's or one past the end: the type is met all the same.
+func (r *Runtime) jitTypedLearn(ctx *abi.Context, o Object, cell *Value) {
+	if cell == nil || o == 0 {
+		return
 	}
-	t, ok := r.objData(o).(*typedArrayData)
-	if !ok || t.kind > abi.ElemBigUint64 {
-		return false
+	if t := r.headTyped(r.head(o)); t != nil && uint64(*cell)>>(t.kind&63)&1 == 0 {
+		r.jitTypedMet(ctx, t, cell)
 	}
-	bits := uint64(*cell)
-	if bit := uint64(1) << t.kind; bits&bit == 0 {
-		*cell = Value(bits | bit)
-		if e := r.jitRegCtxEntry(ctx); e != nil {
-			// Register code's: compiled again as what its calls of Go
-			// learn has it (jitRegReopt).
-			r.jitRegReopt(nil, e)
-		}
+}
+
+// jitTypedMet is jitTypedLearn where cell has no bit of t's type.
+func (r *Runtime) jitTypedMet(ctx *abi.Context, t *typedArrayData, cell *Value) {
+	if t.kind > abi.ElemBigUint64 {
+		return
 	}
-	return true
+	*cell |= Value(1) << t.kind
+	if e := r.jitRegCtxEntry(ctx); e != nil {
+		// Register code's: compiled again as what its calls of Go
+		// learn has it (jitRegReopt).
+		r.jitRegReopt(nil, e)
+	}
 }
 
 // An element write's cell says one thing more: that a number the site

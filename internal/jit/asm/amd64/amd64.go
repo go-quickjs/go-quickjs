@@ -2319,6 +2319,13 @@ func (a *Asm) Cvttsd2si(dst Reg, src XReg) {
 	a.rr2(0xF2, true, 0x2C, byte(dst), byte(src))
 }
 
+// Cvtsd2si rounds a double to a signed 64-bit integer as MXCSR says, to the
+// nearest, ties to even, where nothing has written it. Out of range, NaN and
+// infinities give 0x8000000000000000.
+func (a *Asm) Cvtsd2si(dst Reg, src XReg) {
+	a.rr2(0xF2, true, 0x2D, byte(dst), byte(src))
+}
+
 // Cvtsi2sd converts a signed integer, 64 bits if wide, else 32, to a double.
 func (a *Asm) Cvtsi2sd(dst XReg, src Reg, wide bool) {
 	a.rr2(0xF2, wide, 0x2A, byte(dst), byte(src))

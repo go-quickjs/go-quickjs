@@ -2537,7 +2537,7 @@ func (f *jitRegFeedback) typedKindAt(rpc int) (ssa.TypedSite, bool) {
 	if kind, ok := f.elemWrote(rpc); ok {
 		// The type an element write's lattice byte says it stored into in
 		// the interpreter, known to the cell as native code's call of Go
-		// would make it (jitTypedSeen), so that the write is compiled for
+		// would make it (jitTypedLearn), so that the write is compiled for
 		// it from the first, with no compile again for it.
 		*cell = Value(uint64(*cell) | 1<<kind)
 	} else if kind, ok := f.elemReadKind(rpc); ok {

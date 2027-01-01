@@ -20,6 +20,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	"github.com/go-quickjs/go-quickjs/internal/jit/baseline"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
@@ -102,6 +103,8 @@ var jitEncoding = abi.Encoding{
 	JITIn:             jitInAddr(),
 	JITInFast:         jitInFastAddr(),
 	LinkInRoutine:     jitLinkInAddr(),
+	TypedRead:         [2]uint64{blRoutineAddr(baseline.TypedElemRead), blRoutineAddr(baseline.TypedElemRead + 1)},
+	TypedWrite:        [2]uint64{blRoutineAddr(baseline.TypedElemWrite), blRoutineAddr(baseline.TypedElemWrite + 1)},
 	LinkTailRoutine:   jitLinkTailAddr(),
 	GoStubs:           jitGoStubs(),
 	StoreRef:          jit.StoreRef(),
@@ -2973,7 +2976,7 @@ const jitGoOperandsOnly = 1<<ssa.GoAdd | 1<<ssa.GoRefill | 1<<ssa.GoPow | 1<<ssa
 	1<<ssa.GoTypedRead | 1<<ssa.GoElemStore | 1<<ssa.GoIndex | 1<<ssa.GoAppend | 1<<ssa.GoRandom |
 	1<<ssa.GoHas | 1<<ssa.GoDelete | 1<<ssa.GoDeleteStrict | 1<<ssa.GoNewArray | 1<<ssa.GoIndexOf |
 	1<<ssa.GoArith | 1<<ssa.GoKeyedWrite | 1<<ssa.GoBigString | 1<<ssa.GoStringAbsent | 1<<ssa.GoCharCode |
-	1<<ssa.GoKeyFill | 1<<ssa.GoTypedSeen | 1<<ssa.GoTypedView | 1<<ssa.GoAddProp | 1<<ssa.GoBigBox
+	1<<ssa.GoKeyFill | 1<<ssa.GoTypedView | 1<<ssa.GoAddProp | 1<<ssa.GoBigBox
 
 // jitGoTakes reports whether a call of Go of the operation op (a
 // context's GoOp, abi.GoCallState's Op) takes over the levels the handlers'
@@ -3268,12 +3271,13 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 		if ctx.GoOp>>abi.GoOpIndexShift&ssa.StoreFresh != 0 {
 			return o != 0 && r.jitAppendFresh(o, k, v)
 		}
+		r.jitTypedLearn(ctx, o, jitGoCell(ctx, 3))
 		over := r.jitElemOver(o, k)
 		if o == 0 || !r.jitStoreElem(o, k, v) {
 			return false
 		}
 		if over {
-			r.jitOverSeen(ctx, *(**Value)(unsafe.Pointer(&ctx.GoArgs[3].Ref)))
+			r.jitOverSeen(ctx, jitGoCell(ctx, 3))
 		}
 		return true
 	case ssa.GoElemStore:
@@ -3283,11 +3287,14 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 			return o != 0 && r.jitAppendFresh(o, math.Float64frombits(ctx.GoArgs[1].Num), jitGoArg(ctx, 2))
 		}
 		v := jitGoArg(ctx, 2)
+		if v.IsNumber() {
+			r.jitTypedLearn(ctx, o, jitGoCell(ctx, 3))
+		}
 		if o == 0 || !r.jitStoreElem(o, math.Float64frombits(ctx.GoArgs[1].Num), v) {
 			return false
 		}
 		if v.IsBigInt() {
-			r.jitBigStoreSeen(ctx, o, *(**Value)(unsafe.Pointer(&ctx.GoArgs[3].Ref)))
+			r.jitBigStoreSeen(ctx, o, jitGoCell(ctx, 3))
 		}
 		return true
 	case ssa.GoEqual:
@@ -3336,13 +3343,11 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoCharCode:
 		r.jitCharCode(ctx)
 		return true
-	case ssa.GoTypedSeen:
-		return r.jitTypedSeen(ctx)
 	case ssa.GoTypedView:
 		return r.jitTypedView(ctx)
 	case ssa.GoTypedRead:
-		o := r.jitGoHeldObj(ctx, 0)
-		v, ok := r.jitTypedRead(o, math.Float64frombits(ctx.GoArgs[1].Num))
+		o, k := r.jitGoHeldObj(ctx, 0), math.Float64frombits(ctx.GoArgs[1].Num)
+		v, ok := r.jitTypedRead(ctx, o, k, jitGoCell(ctx, 2))
 		if ok {
 			ctx.GoArgs[0].Num = math.Float64bits(v)
 		}
@@ -3916,16 +3921,26 @@ func (r *Runtime) jitAppendFresh(o Object, n float64, v Value) bool {
 	return r.objAppendElem(o, v)
 }
 
+// jitGoCell is the cell of the element's site (ssa.TypedCellOf), a pointer of
+// Go's, that a call of Go has in operand i's Ref, nil for none.
+func jitGoCell(ctx *abi.Context, i int) *Value {
+	return *(**Value)(unsafe.Pointer(&ctx.GoArgs[i].Ref))
+}
+
 // jitTypedRead reads element n of the typed array o where native code did
 // not (ssa.GoTypedRead): a Float16 element, or one past what the view's
 // copy of its length has where another agent has grown its shared
 // buffer. An element that is not a number -- a BigInt, an index the view
-// does not have -- it leaves for an exit.
-func (r *Runtime) jitTypedRead(o Object, n float64) (float64, bool) {
+// does not have -- it leaves for an exit. The site whose cell is given, or nil,
+// learns the element's type as jitTypedLearn has it.
+func (r *Runtime) jitTypedRead(ctx *abi.Context, o Object, n float64, cell *Value) (float64, bool) {
 	t := r.headTyped(r.head(o))
 	i, ok := typedElemIndex(n)
 	if t == nil || !ok {
 		return 0, false
+	}
+	if cell != nil && uint64(*cell)>>(t.kind&63)&1 == 0 {
+		r.jitTypedMet(ctx, t, cell)
 	}
 	v := t.getElem(i)
 	if !v.IsNumber() {

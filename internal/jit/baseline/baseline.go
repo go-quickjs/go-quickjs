@@ -303,6 +303,9 @@ type Layout struct {
 	// TReadonly is a typed array's data's flag of a view that may not be
 	// written.
 	TReadonly int32
+	// OptGoSite is the word of the optimizing tier's context (abi.Context's
+	// GoSite) its element routines go back to its code by.
+	OptGoSite int32
 	// CtxCodeBase is the context's word of the top frame's code's first
 	// instruction.
 	CtxCodeBase int32

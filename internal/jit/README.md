@@ -1196,9 +1196,9 @@ An element write's byte (`set_index`, `set_index_imm`: bytecode's
 into, its type plus one, or that it met several (`abi.ElemWroteTyped`,
 `ElemWroteSeveral`), as V8's keyed store records the elements kind: the
 first compile's site cell (`TypedKind`) knows that type, and the write is
-inline for it, where native code had learned it at its first typed
-array (`ssa.GoTypedSeen`) and had the function compiled again --
-Octane's Gameboy's DMAWrite among them. `TestJITElemWriteKindFirstCompile`.
+inline for it, where native code had learned it at its first typed array and
+had the function compiled again -- Octane's Gameboy's DMAWrite among them.
+`TestJITElemWriteKindFirstCompile`.
 The byte also says that the write stored what native code has Go store
 (`KeyedWrite`) -- an object's property, an array's element far past its
 end -- or that its key was a string (`abi.ElemWroteKeyed`,
@@ -4167,37 +4167,52 @@ typed array met there deoptimizes a read once, the site read as either from
 then on, its element type learned with it (`jitRegTypedReadSeen`); a write
 leaves to Go once, which learns the type (`TestJITArrayElements`).
 
-A site that has met none, or several, tells them apart as it runs, a case
-for each type, out of line; so does a site compiled for one type that meets
-another, which keeps native code that only native callers run from leaving
-for Go at every access until it is compiled again. Where a read takes an
+A site that has met two to four types native code makes has a case for each of
+those, out of line (`ssa.TypedKindsOf`); past them, and at a site that has met
+none or more, or one compiled for a single type that meets another, the
+element is read or written by one of two routines of the process
+(`abi.Encoding`'s `TypedRead` and `TypedWrite`), which have a case for each of
+the nine types. They are linked in the binary, the last of the baseline tier's
+routines (baseline's `layElemRoutines`): a site lays the jump there and the
+look at what came of it, seven or eight instructions, where it had laid the
+nine cases itself. A routine takes the index, the typed array's address and
+the double in fixed scratch registers, writes no other register, and goes back
+by the context's `GoSite`, which holds since it calls nothing, jumps nowhere
+else and stores no reference (`TestElemRoutinesKeepTheirWayBack` reads that
+from the binary's code, both architectures'). What it does not make -- a
+Float16Array's element or a BigInt, a view that may not be written, a number
+CVTTSD2SI does not truncate -- it leaves to Go (`ssa.GoTypedRead`,
+`GoElemWrite`, `GoElemStore`). A site that has met Float16Arrays asks for
+theirs before it goes to the routine (`ssa.TypedHalf`). Where a read takes an
 Array's element inline, its typed array's cases out of line, and Go's read
-after them, each leave the double in the read's own register and jump to
-where the inline read goes on, with no block of their own between (a spilled
-read's is stored from the scratch register first). The interpreter keeps
-nothing of a site's types, so native code learns them, as V8's baseline code
-fills a feedback vector: each site has a cell, its function's lowering's
-(the VM's `typedCells`), with a bit for each type it met, which code reads
-when it reads or writes an element of a type it was not compiled for; where
-the cell has no bit of it, a call of Go sets it (`ssa.GoTypedSeen`) and
+after them, each leave the double in the read's own register and jump to where
+the inline read goes on, with no block of their own between (a spilled read's
+is stored from the scratch register first). The interpreter keeps nothing of a
+site's types, so native code learns them, as V8's baseline code fills a
+feedback vector: each site has a cell, its function's lowering's (the VM's
+`typedCells`), with a bit for each type it met. A routine entered by the first
+of its two entries looks there, and leaves to Go an element of a type that has
+no bit; Go makes the element, sets the bit (the VM's `jitTypedLearn`) and
 marks the code to be compiled again, as for what an exit taught it. A site
-that has learned nothing, of what a global read found holding a typed array
-(`ssa.GlobalSite`'s `TypedKind`), or the read of a captured binding holding
-one as the code is compiled (`ssa.UpvalueTypedFeedback`), is compiled for
-that array's type from the first -- Emscripten's heaps, globals or an asm.js
-module's bindings its functions capture, read at every branch, would
-otherwise teach a compile each. A store of any value native code does not
-make Go makes from native code where it runs nothing (`ssa.GoElemStore`),
-a BigInt's low 64 bits in a BigInt64Array's or a BigUint64Array's element
-among them (the VM's `jitStoreBigElem`). That call is handed the site's
-cell too, and sets the bit of the BigInt type it stored in (the VM's
-`jitBigStoreSeen`), marking the code to be compiled again: a site that has
-met BigInt64Arrays alone, or BigUint64Arrays alone, stores a BigInt's low
-64 bits natively, as V8's keyed store stores a machine word
-(`ssa.OpBigElemWrite` of `OpBigLow`, which a BigInt the code made
-unboxed folds to its word); any other array or value leaves for Go, whose
-exit sets the other type's bit in the cell (`jitTypedWriteSeen`) for the
-code compiled again to tell them apart.
+that has met more types than it would have cases of enters by the second,
+which looks at none, a further type changing nothing of its code
+(`ssa.TypedMany`). `TestJITTypedRoutines`. A site that has learned nothing, of
+what a global read found holding a typed array (`ssa.GlobalSite`'s
+`TypedKind`), or the read of a captured binding holding one as the code is
+compiled (`ssa.UpvalueTypedFeedback`), is compiled for that array's type from
+the first -- Emscripten's heaps, globals or an asm.js module's bindings its
+functions capture, read at every branch, would otherwise teach a compile each.
+A store of any value native code does not make Go makes from native code where
+it runs nothing (`ssa.GoElemStore`), a BigInt's low 64 bits in a
+BigInt64Array's or a BigUint64Array's element among them (the VM's
+`jitStoreBigElem`). That call is handed the site's cell too, and sets the bit
+of the BigInt type it stored in (the VM's `jitBigStoreSeen`), marking the code
+to be compiled again: a site that has met BigInt64Arrays alone, or
+BigUint64Arrays alone, stores a BigInt's low 64 bits natively, as V8's keyed
+store stores a machine word (`ssa.OpBigElemWrite` of `OpBigLow`, which a
+BigInt the code made unboxed folds to its word); any other array or value
+leaves for Go, whose exit sets the other type's bit in the cell
+(`jitTypedWriteSeen`) for the code compiled again to tell them apart.
 
 A write's cell also says whether a number the site stored has gone over an
 element that was none -- an object, a string, a boolean, undefined

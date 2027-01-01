@@ -58,8 +58,15 @@ const (
 	// rLearn is the first of the lattice's learnings of a number, one for
 	// each of the cache's registers.
 	rLearn
+	// TypedElemRead and TypedElemWrite are the optimizing tier's two, a typed
+	// array's element read and written whatever its type (layElemRoutines),
+	// which its sites reach by abi.Encoding's TypedRead and TypedWrite, and no
+	// baseline code does: each two entries, the second a site's with no type to
+	// learn.
+	TypedElemRead  = rLearn + len(cacheRegs)
+	TypedElemWrite = TypedElemRead + 2
 	// NumRoutines is how many routines there are.
-	NumRoutines = rLearn + len(cacheRegs)
+	NumRoutines = TypedElemWrite + 2
 )
 
 // Routines is the routines' code, as BuildRoutines lays it: Off is each
@@ -166,6 +173,11 @@ func buildRoutines(l *Layout, room *Room) (r *Routines, err error) {
 	c.layWB()
 	c.ensure()
 	c.layBarrier()
+	// Last, so that no routine before them is anywhere else for them.
+	c.ensure()
+	read, write := c.layElemRoutines()
+	copy(labels[TypedElemRead:], read[:])
+	copy(labels[TypedElemWrite:], write[:])
 	if room != nil {
 		c.measure()
 	}

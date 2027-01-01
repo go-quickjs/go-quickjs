@@ -405,11 +405,11 @@ func (c *compiler) c2Want(catch, kept bool) {
 // c2Routine reports whether l is the entry of a routine the code's paths
 // share that goes back to where it was entered from and neither calls Go
 // nor reads the counter -- the store of a reference, the megamorphic
-// probes, a number's string, a short string's addition, the asking for more
-// of the VM's stack (growingCall), whose Go reads no count --: a jump into it
-// from a C2 loop's code leaves no way out uncharged (c2Check). Their ways
-// back, through a register or memory, are bound where no count is charged
-// in.
+// probes, a typed array's element of any type, a number's string, a short
+// string's addition, the asking for more of the VM's stack (growingCall),
+// whose Go reads no count --: a jump into it from a C2 loop's code leaves no
+// way out uncharged (c2Check). Their ways back, through a register or memory,
+// are bound where no count is charged in.
 func (c *compiler) c2Routine(l amd64.Label) bool {
 	return c.refStoringUsed && l == c.refStoring ||
 		c.rememberObjUsed && l == c.rememberObj ||
@@ -417,7 +417,19 @@ func (c *compiler) c2Routine(l amd64.Label) bool {
 		c.probeUsed[0] && l == c.probe[0] || c.probeUsed[1] && l == c.probe[1] ||
 		c.numberUsed && (l == c.numberStr || l == c.numberInt32) ||
 		c.stringAddUsed && l == c.stringAddStr || c.stringFormUsed && l == c.stringForm ||
+		c.typedRoutine(l) ||
 		c.growingUsed && l == c.growing || c.c2RtOf(l)
+}
+
+// typedRoutine reports whether l is the way to a routine of a typed array's
+// element.
+func (c *compiler) typedRoutine(l amd64.Label) bool {
+	for i, way := range c.typedWay {
+		if c.typedWayUsed[i] && l == way {
+			return true
+		}
+	}
+	return false
 }
 
 // c2RtOf reports whether l is a C2 loop's routine (c2Rt), whose way on

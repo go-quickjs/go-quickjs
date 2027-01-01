@@ -9,7 +9,7 @@ import (
 
 // A listing names the typed arrays' element type an element read or
 // write is compiled for (typedSite), which a compile again for a type
-// native code learned (GoTypedSeen) changes: without it, a compile
+// native code learned (GoTypedRead) changes: without it, a compile
 // learning one had listed the same as the one before it.
 func TestListingNamesTypedKind(t *testing.T) {
 	f := &Func{}

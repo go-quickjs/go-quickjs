@@ -3709,6 +3709,55 @@ function typed_read_mixed(n)
     return len * n;
 }
 
+/* typed_read_mixed over typed arrays of six element types in turn, more than a
+   site is compiled for */
+function typed_read_six(n)
+{
+    var tabs, tab, j, k = 0, sum = 0, len = 10;
+    tabs = [extra_int32s(len), extra_u8s(len), extra_f64s(len),
+            extra_i16s(len), extra_u16s(len), extra_f32s(len)];
+    for (j = 0; j < n; j++) {
+        tab = tabs[k];
+        k = k === 5 ? 0 : k + 1;
+        sum += tab[0];
+        sum += tab[1];
+        sum += tab[2];
+        sum += tab[3];
+        sum += tab[4];
+        sum += tab[5];
+        sum += tab[6];
+        sum += tab[7];
+        sum += tab[8];
+        sum += tab[9];
+    }
+    global_res = sum;
+    return len * n;
+}
+
+/* the same of writes */
+function typed_write_six(n)
+{
+    var tabs, tab, j, k = 0, len = 10;
+    tabs = [extra_int32s(len), extra_u8s(len), extra_f64s(len),
+            extra_i16s(len), extra_u16s(len), extra_f32s(len)];
+    for (j = 0; j < n; j++) {
+        tab = tabs[k];
+        k = k === 5 ? 0 : k + 1;
+        tab[0] = j;
+        tab[1] = j;
+        tab[2] = j;
+        tab[3] = j;
+        tab[4] = j;
+        tab[5] = j;
+        tab[6] = j;
+        tab[7] = j;
+        tab[8] = j;
+        tab[9] = j;
+    }
+    global_res = tabs[1][9];
+    return len * n;
+}
+
 /* a DataView's getters over a record of 64 bytes, as a binary format's
    reader takes its fields: bytes, little-endian int32s and float64s */
 function extra_record()
