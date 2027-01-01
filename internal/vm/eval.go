@@ -265,6 +265,23 @@ func (r *Runtime) NewObject() Object {
 // NewArray returns an array holding the given values.
 func (r *Runtime) NewArray(vals []Value) Object { return r.newArrayFrom(vals) }
 
+// NewArrayWith returns an array of n elements, each of which one gives. Each is in the
+// array, which a collection reads, before one is asked for the next: it may run a script.
+func (r *Runtime) NewArrayWith(n int, one func(i int) (Value, error)) (Object, error) {
+	o := r.newArrObj(r.proto.array, n)
+	room := len(r.objElems(o)) != 0 // or the memory is spent, which ends the script
+	for i := range n {
+		v, err := one(i)
+		if err != nil {
+			return 0, err
+		}
+		if room {
+			r.storeElem(o, uint32(i), v)
+		}
+	}
+	return o, nil
+}
+
 // GetProp reads a property from a value.
 func (r *Runtime) GetProp(v Value, key Atom) (Value, error) {
 	if v.IsObject() {

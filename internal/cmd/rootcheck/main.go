@@ -6,7 +6,7 @@
 // With -outside it lists those of the packages that use package vm.
 //
 //	go run ./internal/cmd/rootcheck [-tags quickjs_jit] [-words=false] [-why name] [-outside dir,...]
-//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-layouts|-unread [-tags quickjs_jit]
+//	go run ./internal/cmd/rootcheck -args|-barriers|-names|-shares|-views|-elems|-layouts|-unread [-tags quickjs_jit]
 package main
 
 import (
@@ -27,6 +27,7 @@ func main() {
 	shares := flag.Bool("shares", false, "list the writes into what a template's functions share, and the comparisons that take them for one, instead")
 	of := flag.String("held", "", "print the calls over which the function `name` holds its parameters")
 	views := flag.Bool("views", false, "list where a view of a string's text is kept, instead")
+	elems := flag.Bool("elems", false, "list where a slice or a pointer into an object's elements or properties is used after a call that may replace them, instead")
 	numbers := flag.Bool("made", false, "list the numbers made of references, which the stack's scan may not know, instead")
 	idle := flag.Bool("uncovered", false, "list the functions outside that may have a reference with the runtime not taken, instead")
 	frameless := flag.Bool("unread", false, "list what is in a variable alone over a collection that does not read the goroutine's stack, instead")
@@ -34,6 +35,7 @@ func main() {
 	names := flag.Bool("names", false, "list the writes of names into what the JIT keeps of which nobody is told, instead")
 	layouts := flag.Bool("layouts", false, "list where a layout is kept for other objects without asking whether objects share it, instead")
 	given := flag.Bool("args", false, "list the writes of a built-in into the arguments it is given, and those into a list that grows, instead")
+	offs := flag.Bool("off", false, "list where the packages outside hold collections off while a script may run, instead")
 	flag.Parse()
 	var out []string
 	if *outside != "" {
@@ -62,6 +64,15 @@ func main() {
 				continue
 			}
 			fmt.Println(u)
+		}
+		return
+	}
+	if *offs {
+		offs, _ := heldOff(p, vmRules())
+		for f, l := range offs {
+			for _, at := range l {
+				fmt.Println(f, at)
+			}
 		}
 		return
 	}
@@ -141,6 +152,13 @@ func main() {
 		found, _ := checkViews(p, vmViewRules())
 		for _, f := range found {
 			fmt.Println(f.String(p))
+		}
+		return
+	}
+	if *elems {
+		found, _, c := checkStorage(p, vmStorageRules())
+		for _, f := range found {
+			fmt.Println(f.String(c))
 		}
 		return
 	}
@@ -228,9 +246,6 @@ func vmRules() rules {
 			// These hold what they give until the built-in returns.
 			"inspector.session.properties", "hostaccess.Pinned",
 			"Runtime.setPair", "Runtime.openKeys", "Runtime.newTypedSource", "Runtime.newHeldList", "Runtime.IterateValues", "snapshot",
-			// A view of the array's storage, in the engine's own heap, whose address
-			// in a variable keeps it.
-			"Runtime.ArrayElements",
 			// A module has the promise of its evaluation, whose payload this is.
 			"Runtime.HoldModuleResult",
 			// A leaf's arguments, which runs no script.

@@ -915,7 +915,7 @@ func (r *Runtime) callArgumentList(target, this, list Value) (Value, error) {
 		n := len(elems)
 		if n <= r.stackMax-r.stackTop &&
 			n <= interruptCheckInterval && !slices.ContainsFunc(elems, isHole) {
-			return callDenseArgs[struct{}](r, target, this, o, elems)
+			return callDenseArgs[struct{}](r, target, this, o, elems) // elems: a script's function binds them as it is entered, and another is given a copy
 		}
 	}
 	args, err := r.argumentList(list)

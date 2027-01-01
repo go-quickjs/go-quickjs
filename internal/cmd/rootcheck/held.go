@@ -896,15 +896,19 @@ func (c *checker) renews(x *variable, d, use ast.Node) bool {
 	default:
 		return false
 	}
-	kept := false
-	for _, r := range s.Rhs {
+	return !c.named(x.v, s.Rhs)
+}
+
+// named reports whether v is named in one of l.
+func (c *checker) named(v *types.Var, l []ast.Expr) (is bool) {
+	for _, r := range l {
 		ast.Inspect(r, func(n ast.Node) bool {
 			id, ok := n.(*ast.Ident)
-			kept = kept || ok && c.object(id) == types.Object(x.v)
+			is = is || ok && c.object(id) == types.Object(v)
 			return true
 		})
 	}
-	return !kept
+	return is
 }
 
 // refills is the array all of whose elements s assigns, by constant indexes, or nil.

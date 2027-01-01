@@ -287,7 +287,7 @@ func (r *Runtime) regSuperCallOf(f *frame, c *regCode, pc int, w bytecode.RInstr
 		lo := int(w.C())
 		args = regs[lo : lo+int(w.B()) : lo+int(w.B())]
 	}
-	if err := r.superCall(f, args); err != nil {
+	if err := r.superCall(f, args); err != nil { // elems: registers, or an array made for the call, which no script has
 		return err
 	}
 	regSuperBound(f, w, regs)

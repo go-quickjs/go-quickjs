@@ -508,3 +508,42 @@ func ropeOf(h *Heap, left, right Ref) (Ref, error) {
 	l, r := h.StringHdr(left), h.StringHdr(right)
 	return h.AllocConsStringFlags(left, right, l.Length+r.Length, l.ByteLen+r.ByteLen, l.Aux16&r.Aux16&StrFlagASCII)
 }
+
+// A text given to Go is one allocation of Go's, of its bytes alone, however it lies in
+// the heap, and none where Go has it already.
+func TestCopyGoAllocatesOnce(t *testing.T) {
+	// Serial: allocations are counted.
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	made := func(r Ref, err error) Ref {
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.PinRef(r)
+		return r
+	}
+	left, right := made(h.AllocFlatASCIIString("the left half, ")), made(h.AllocFlatASCIIString("and the right half"))
+	rope := made(h.AllocConsStringFlags(left, right, 33, 33, StrFlagASCII))
+	for _, c := range []struct {
+		name string
+		ref  Ref
+		text string
+		want float64
+	}{
+		{"empty", h.ImmortalRefs().EmptyString, "", 0},
+		{"flat", left, "the left half, ", 1},
+		{"not ASCII", made(h.AllocFlatUTF8String([]byte("café crème"), 10, 0)), "café crème", 1},
+		{"a slice", made(h.AllocSliceString(right, 4, 14, 4, 14, StrFlagASCII)), "the right half", 1},
+		{"a rope", rope, "the left half, and the right half", 1},
+		{"Go's own", made(h.AllocExternString("of Go's memory", 14)), "of Go's memory", 0},
+	} {
+		var got string
+		if n := testing.AllocsPerRun(20, func() { got = h.CopyGo(c.ref) }); got != c.text || n != c.want {
+			t.Errorf("%s: %q in %v allocations, want %q in %v", c.name, got, n, c.text, c.want)
+		}
+	}
+}

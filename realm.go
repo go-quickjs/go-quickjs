@@ -137,7 +137,7 @@ func (re *Realm) Set(name string, v any) (err error) {
 	defer runtime.KeepAlive(re)
 	r := re.rt
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}

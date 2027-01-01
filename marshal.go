@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -24,7 +23,7 @@ import (
 // Encode converts a Go value to a JavaScript value.
 func (r *Runtime) Encode(v any) (_ Value, err error) {
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -40,36 +39,18 @@ func (r *Runtime) Encode(v any) (_ Value, err error) {
 
 func (r *Runtime) encode(v any) (vm.Value, error) { return encodeValue(r.rt, v) }
 
-// What a conversion to script has made is in Go's memory until it is whole: the
-// elements of a list in a slice, which no collection reads. And it may run script
-// meanwhile, by a method of the host's: a map key's String. So each conversion
-// holds collections off (startMaking) for as long as it takes: encodeValue, encodeReflect
-// and encodeResults, one of which every other goes through.
+// A collection can come in the middle of a conversion, where the host's code runs, which
+// may run a script: a map key's String, an error's Error. So what a conversion to script
+// has made is never in Go's memory, which no collection reads: an element goes into its
+// array, a property into its object, before the next is made. The array or the object
+// is in a variable of the conversion's, which the collection finds on the stack: the
+// host's call into the runtime is an entry within another, or under a frame.
 //
 // The other way, decoding, holds nothing in Go's memory but a list of keys, which
 // it says it holds (vm.Runtime's HoldKeys): an array's elements it reads where
 // they are, in the engine's heap.
 
-// making is the time a conversion takes, in which no collection comes: from
-// startMaking to its end, which is to be deferred.
-type making struct{ h *heap.Heap }
-
-func startMaking(rt *vm.Runtime) making {
-	h := rt.Heap()
-	if h != nil {
-		h.EnterNoGC()
-	}
-	return making{h}
-}
-
-func (m making) end() {
-	if m.h != nil {
-		m.h.LeaveNoGC()
-	}
-}
-
-// encodeValue converts a Go value into the engine's representation. One that is made of
-// no more than itself leaves nothing for a collection to miss, and is not held.
+// encodeValue converts a Go value into the engine's representation.
 func encodeValue(rt *vm.Runtime, v any) (vm.Value, error) {
 	if enc, ok := encodeScalar(v); ok {
 		return enc, nil
@@ -124,7 +105,6 @@ func encodeScalar(v any) (vm.Value, bool) {
 
 // encodeMade is encodeValue of a value made of several.
 func encodeMade(rt *vm.Runtime, v any) (vm.Value, error) {
-	defer startMaking(rt).end()
 	switch x := v.(type) {
 	case []byte:
 		// A byte slice becomes an array of numbers, which is right for a
@@ -140,12 +120,12 @@ func encodeMade(rt *vm.Runtime, v any) (vm.Value, error) {
 		return rt.NewError("Error", x.Error()), nil
 	}
 
-	rv := reflect.ValueOf(v)
-	return encodeReflect(rt, rv)
+	return encodeReflect(rt, reflect.ValueOf(v))
 }
 
 var (
 	valueType   = reflect.TypeOf(Value{})
+	stringType  = reflect.TypeOf("")
 	promiseType = reflect.TypeOf((*Promise)(nil))
 )
 
@@ -158,11 +138,8 @@ const maxConvertDepth = 10000
 // errConvertDepth reports a value nested past maxConvertDepth.
 var errConvertDepth = fmt.Errorf("quickjs: a value nests more than %d levels deep, or refers to itself", maxConvertDepth)
 
+// encodeReflect is encodeValue of what rv has.
 func encodeReflect(rt *vm.Runtime, rv reflect.Value) (vm.Value, error) {
-	if k := rv.Kind(); k < reflect.Array || k == reflect.String {
-		return encodeAt(rt, rv, 0) // whole at once
-	}
-	defer startMaking(rt).end()
 	return encodeAt(rt, rv, 0)
 }
 
@@ -176,16 +153,16 @@ func encodeResults(rt *vm.Runtime, out []reflect.Value) (vm.Value, error) {
 	case 1:
 		return encodeReflect(rt, out[0])
 	}
-	defer startMaking(rt).end()
-	vals := make([]vm.Value, len(out))
-	for i, o := range out {
-		v, err := encodeAt(rt, o, 0)
-		if err != nil {
-			return vm.Undefined, err
-		}
-		vals[i] = v
+	return encodeList(rt, len(out), func(i int) (vm.Value, error) { return encodeAt(rt, out[i], 0) })
+}
+
+// encodeList is an array of n elements, each of which one gives.
+func encodeList(rt *vm.Runtime, n int, one func(i int) (vm.Value, error)) (vm.Value, error) {
+	a, err := rt.NewArrayWith(n, one)
+	if err != nil {
+		return vm.Undefined, err
 	}
-	return vm.Obj(rt.NewArray(vals)), nil
+	return vm.Obj(a), nil
 }
 
 // encodeAt is encodeReflect of a value depth levels down.
@@ -230,15 +207,7 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return vm.Null, nil
 		}
-		vals := make([]vm.Value, rv.Len()) // gcroot: encodeReflect's short way, which holds nothing, has no list
-		for i := 0; i < rv.Len(); i++ {
-			el, err := encodeAt(rt, rv.Index(i), depth+1)
-			if err != nil {
-				return vm.Undefined, err
-			}
-			vals[i] = el
-		}
-		return vm.Obj(rt.NewArray(vals)), nil
+		return encodeList(rt, rv.Len(), func(i int) (vm.Value, error) { return encodeAt(rt, rv.Index(i), depth+1) })
 
 	case reflect.Map:
 		if rv.IsNil() {
@@ -249,9 +218,14 @@ func encodeAt(rt *vm.Runtime, rv reflect.Value, depth int) (vm.Value, error) {
 		for iter.Next() {
 			// Keys are stringified, since a JavaScript property key is a
 			// string or a symbol.
-			frames := rt.FrameDepth()
-			key := fmt.Sprint(iter.Key().Interface())
-			hostReturned(rt, frames)
+			var key string
+			if k := iter.Key(); k.Type() == stringType {
+				key = k.String()
+			} else {
+				frames := rt.FrameDepth()
+				key = fmt.Sprint(k.Interface())
+				hostReturned(rt, frames)
+			}
 			val, err := encodeAt(rt, iter.Value(), depth+1)
 			if err != nil {
 				return vm.Undefined, err
@@ -495,6 +469,10 @@ func wrapGoFunc(rt *vm.Runtime, fv reflect.Value) (vm.Value, error) {
 // dst must be a non-nil pointer. A *any receives the natural Go form: nil for
 // null and undefined, bool, float64, string, []any or map[string]any.
 //
+// A conversion may run script, a getter or a valueOf, which may change what is being
+// decoded. A list gives as many elements as it had when its turn came, each as it is when
+// its own comes; one that is gone by then keeps the zero value, as a hole does.
+//
 // Where the script throws on the way -- a getter, a valueOf -- the error says
 // where in the value it was, and errors.As finds the *Error in it.
 func (v Value) Decode(dst any) (err error) {
@@ -509,7 +487,7 @@ func (v Value) Decode(dst any) (err error) {
 		return decodeInto(nil, v.v, rv.Elem())
 	}
 	var g vm.EntryGuard
-	_, ok := v.enterHost(false, &g)
+	_, ok := v.enterHost(true, &g)
 	if !ok {
 		return ErrClosed
 	}
@@ -524,7 +502,13 @@ func (v Value) Decode(dst any) (err error) {
 // the zero Value, which is the number zero: decoding a number needs no
 // runtime but to make its string.
 func decodeInto(rt *vm.Runtime, val vm.Value, dst reflect.Value) error {
-	return decodeAt(rt, val, dst, 0)
+	d := decoder{rt: rt}
+	return d.at(val, dst, 0)
+}
+
+// A decoder converts one value, with what it refers to.
+type decoder struct {
+	rt *vm.Runtime
 }
 
 // toNumber is rt's ToNumber, a number's its own.
@@ -535,19 +519,24 @@ func toNumber(rt *vm.Runtime, v vm.Value) (float64, error) {
 	return rt.ToNumber(v)
 }
 
-// decodeAt is decodeInto of a value depth levels down.
-func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error {
+// at is decodeInto of a value depth levels down.
+//
+// It defers nothing, which each of its many returns would ask after, and what it calls
+// for a list, a map or a structure has the variables of that alone: it is called for
+// each number of a list.
+func (d *decoder) at(val vm.Value, dst reflect.Value, depth int) error {
 	if depth > maxConvertDepth {
 		return errConvertDepth
 	}
+	rt := d.rt
 	// A destination of type Value or any takes the value as-is.
 	switch dst.Type() {
-	case reflect.TypeOf(Value{}):
+	case valueType:
 		dst.Set(reflect.ValueOf(wrapValue(rt, val)))
 		return nil
 	}
 	if dst.Kind() == reflect.Interface && dst.NumMethod() == 0 {
-		natural, err := naturalAt(rt, val, depth)
+		natural, err := d.natural(val, depth)
 		if err != nil {
 			return err
 		}
@@ -566,7 +555,7 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 			return nil
 		}
 		p := reflect.New(dst.Type().Elem())
-		if err := decodeAt(rt, val, p.Elem(), depth+1); err != nil {
+		if err := d.at(val, p.Elem(), depth+1); err != nil {
 			return err
 		}
 		dst.Set(p)
@@ -625,89 +614,108 @@ func decodeAt(rt *vm.Runtime, val vm.Value, dst reflect.Value, depth int) error 
 		return nil
 
 	case reflect.Slice:
-		if val.IsNullish() {
-			dst.Set(reflect.Zero(dst.Type()))
-			return nil
-		}
-		if !rt.IsArray(val) {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
-		}
-		elems := rt.ArrayElements(val.Object())
-		out := reflect.MakeSlice(dst.Type(), len(elems), len(elems))
-		for i, el := range elems {
-			if vm.IsHole(el) {
-				continue
-			}
-			if err := decodeAt(rt, el, out.Index(i), depth+1); err != nil {
-				return located(err, "index %d", i)
-			}
-		}
-		dst.Set(out)
-		return nil
+		return d.list(val, dst, depth)
 
 	case reflect.Map:
-		if val.IsNullish() {
-			dst.Set(reflect.Zero(dst.Type()))
-			return nil
-		}
-		if !val.IsObject() {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
-		}
-		if dst.Type().Key().Kind() != reflect.String {
-			return fmt.Errorf("quickjs: a map key must be a string, not %s", dst.Type().Key())
-		}
-		out := reflect.MakeMap(dst.Type())
-		keys := rt.OwnKeys(val.Object())
-		sc := rt.OpenHeld()
-		defer rt.CloseHeld(sc)
-		rt.HoldKeys(keys)
-		for _, k := range keys {
-			pv, err := rt.GetProp(val, k)
-			if err != nil {
-				return err
-			}
-			ev := reflect.New(dst.Type().Elem()).Elem()
-			if err := decodeAt(rt, pv, ev, depth+1); err != nil {
-				return located(err, "key %q", rt.AtomName(k))
-			}
-			out.SetMapIndex(reflect.ValueOf(rt.AtomName(k)).Convert(dst.Type().Key()), ev)
-		}
-		dst.Set(out)
-		return nil
+		return d.dict(val, dst, depth)
 
 	case reflect.Struct:
-		if val.IsNullish() {
-			return nil
-		}
-		if !val.IsObject() {
-			return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
-		}
-		t := dst.Type()
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			name, _, skip := fieldName(f)
-			if skip {
-				continue
-			}
-			pv, err := rt.GetProp(val, rt.Intern(name))
-			if err != nil {
-				return err
-			}
-			// An absent property leaves the field at its zero value, as
-			// encoding/json does.
-			if pv.IsUndefined() {
-				continue
-			}
-			if err := decodeAt(rt, pv, dst.Field(i), depth+1); err != nil {
-				return located(err, "field %s", f.Name)
-			}
-		}
-		return nil
+		return d.structure(val, dst, depth)
 	}
 	return fmt.Errorf("quickjs: cannot decode into %s", dst.Type())
+}
+
+// list is at of a slice.
+func (d *decoder) list(val vm.Value, dst reflect.Value, depth int) error {
+	if val.IsNullish() {
+		dst.Set(reflect.Zero(dst.Type()))
+		return nil
+	}
+	if !d.rt.IsArray(val) {
+		return fmt.Errorf("cannot decode %s into %s", describeKind(d.rt, val), dst.Type())
+	}
+	o := val.Object()
+	n := d.rt.ElementCount(o)
+	out := reflect.MakeSlice(dst.Type(), n, n)
+	for i := range n {
+		// The conversion of the one before may have changed the list.
+		el, ok := d.rt.ElementAt(o, i)
+		if !ok {
+			continue
+		}
+		if err := d.at(el, out.Index(i), depth+1); err != nil {
+			return located(err, "index %d", i)
+		}
+	}
+	dst.Set(out)
+	return nil
+}
+
+// dict is at of a map.
+func (d *decoder) dict(val vm.Value, dst reflect.Value, depth int) error {
+	if val.IsNullish() {
+		dst.Set(reflect.Zero(dst.Type()))
+		return nil
+	}
+	rt := d.rt
+	if !val.IsObject() {
+		return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
+	}
+	if dst.Type().Key().Kind() != reflect.String {
+		return fmt.Errorf("quickjs: a map key must be a string, not %s", dst.Type().Key())
+	}
+	out := reflect.MakeMap(dst.Type())
+	keys := rt.OwnKeys(val.Object())
+	defer rt.CloseHeld(rt.OpenHeld())
+	rt.HoldKeys(keys)
+	for _, k := range keys {
+		pv, err := rt.GetProp(val, k)
+		if err != nil {
+			return err
+		}
+		ev := reflect.New(dst.Type().Elem()).Elem()
+		if err := d.at(pv, ev, depth+1); err != nil {
+			return located(err, "key %q", rt.AtomName(k))
+		}
+		out.SetMapIndex(reflect.ValueOf(rt.AtomName(k)).Convert(dst.Type().Key()), ev)
+	}
+	dst.Set(out)
+	return nil
+}
+
+// structure is at of a struct.
+func (d *decoder) structure(val vm.Value, dst reflect.Value, depth int) error {
+	if val.IsNullish() {
+		return nil
+	}
+	rt := d.rt
+	if !val.IsObject() {
+		return fmt.Errorf("cannot decode %s into %s", describeKind(rt, val), dst.Type())
+	}
+	t := dst.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		name, _, skip := fieldName(f)
+		if skip {
+			continue
+		}
+		pv, err := rt.GetProp(val, rt.Intern(name))
+		if err != nil {
+			return err
+		}
+		// An absent property leaves the field at its zero value, as
+		// encoding/json does.
+		if pv.IsUndefined() {
+			continue
+		}
+		if err := d.at(pv, dst.Field(i), depth+1); err != nil {
+			return located(err, "field %s", f.Name)
+		}
+	}
+	return nil
 }
 
 // located is err with where in the value it arose, as "field Name: ...";
@@ -720,12 +728,13 @@ func located(err error, format string, args ...any) error {
 	return fmt.Errorf(format+": %w", append(args, err)...)
 }
 
-// naturalAt converts a value depth levels down to the Go form a *any
+// natural converts a value depth levels down to the Go form a *any
 // destination receives.
-func naturalAt(rt *vm.Runtime, val vm.Value, depth int) (any, error) {
+func (d *decoder) natural(val vm.Value, depth int) (any, error) {
 	if depth > maxConvertDepth {
 		return nil, errConvertDepth
 	}
+	rt := d.rt
 	switch val.Kind() {
 	case vm.KindUndefined, vm.KindNull:
 		return nil, nil
@@ -741,35 +750,46 @@ func naturalAt(rt *vm.Runtime, val vm.Value, depth int) (any, error) {
 		return rt.SymbolString(val.Symbol()), nil
 	}
 	if rt.IsArray(val) {
-		elems := rt.ArrayElements(val.Object())
-		out := make([]any, len(elems))
-		for i, el := range elems {
-			if vm.IsHole(el) {
-				continue
-			}
-			nv, err := naturalAt(rt, el, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = nv
-		}
-		return out, nil
+		return d.naturalList(val, depth)
 	}
 	if rt.IsCallable(val) {
 		// A function has no natural Go form, so it stays a Value.
 		return wrapValue(rt, val), nil
 	}
+	return d.naturalDict(val, depth)
+}
+
+// naturalList is natural of an array.
+func (d *decoder) naturalList(val vm.Value, depth int) (any, error) {
+	o := val.Object()
+	out := make([]any, d.rt.ElementCount(o))
+	for i := range out {
+		el, ok := d.rt.ElementAt(o, i) // as list
+		if !ok {
+			continue
+		}
+		nv, err := d.natural(el, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = nv
+	}
+	return out, nil
+}
+
+// naturalDict is natural of another object.
+func (d *decoder) naturalDict(val vm.Value, depth int) (any, error) {
+	rt := d.rt
 	out := make(map[string]any)
 	keys := rt.OwnKeys(val.Object())
-	sc := rt.OpenHeld()
-	defer rt.CloseHeld(sc)
+	defer rt.CloseHeld(rt.OpenHeld())
 	rt.HoldKeys(keys)
 	for _, k := range keys {
 		pv, err := rt.GetProp(val, k)
 		if err != nil {
 			return nil, err
 		}
-		nv, err := naturalAt(rt, pv, depth+1)
+		nv, err := d.natural(pv, depth+1)
 		if err != nil {
 			return nil, err
 		}

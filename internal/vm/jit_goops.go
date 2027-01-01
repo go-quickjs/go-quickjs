@@ -97,7 +97,7 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		if target.IsObject() {
 			t := target.Object()
 			for _, el := range els {
-				r.objAppendElem(t, el)
+				r.objAppendElem(t, el) // elems: t is a literal in the making, which no script has, and so not src
 			}
 		}
 		return target, true
@@ -173,7 +173,7 @@ func (r *Runtime) jitOpFrameless(cl *closure, in jitInstr, args []Value) (Value,
 		if r.objClass(a) != ClassArray || r.objFlags(a)&objHasSparseElements != 0 {
 			return Undefined, false
 		}
-		return r.jitLeafApply(fd, this, r.objElems(a))
+		return r.jitLeafApply(fd, this, r.objElems(a)) // elems: a leaf runs no script, and push has all of them before it lets its old storage go
 	case bytecode.OpTemplateObject:
 		return Obj(r.templateObject(cl.fn, int(in.A))), true
 	case bytecode.OpDefineIndex:

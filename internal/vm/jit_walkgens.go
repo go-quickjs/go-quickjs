@@ -13,7 +13,7 @@ import (
 // every build (jitLevelsCheck).
 func (r *Runtime) verifyGens(root, idx int, depth uint64) {
 	if err := jitGensCheck(r, root, idx, depth&abi.DepthGens != 0); err != nil {
-		panic("vm: " + err.Error())
+		panic("vm: " + err.Error()) // noscript: jitGensCheck made it
 	}
 }
 

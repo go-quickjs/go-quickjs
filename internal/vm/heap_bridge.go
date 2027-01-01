@@ -307,8 +307,8 @@ func (r *Runtime) toldByGo() bool {
 
 // GC runs an immediate major collection on the runtime's engine heap,
 // sweeping any dropped HostRoots first. If called inside a non-collecting
-// (NoGC) section (such as a Go host callback invoked from JS), it schedules
-// a major collection at the next safepoint instead. It is a no-op if the
+// (NoGC) section (such as an entry made on another goroutine than the script's), it
+// schedules a major collection at the next safepoint instead. It is a no-op if the
 // runtime is nil or closed.
 func (r *Runtime) GC() {
 	if r == nil || r.heap == nil || r.heapClosed {
@@ -680,7 +680,7 @@ func (r *Runtime) snapshotHostRoot(cell *heap.RootCell, val heap.Value, seen *ma
 		switch o := v.Object(); {
 		case r.objIsCallable(o):
 			c.Kind = heap.ClosedKindFunction
-		case r.objIsArray(o):
+		case r.standsForArray(o):
 			c.Kind = heap.ClosedKindArray
 		case r.objClass(o) == ClassError:
 			c.Text, c.HasText = r.errorText(o)

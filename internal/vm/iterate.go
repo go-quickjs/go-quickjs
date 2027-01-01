@@ -825,9 +825,9 @@ func (r *Runtime) spreadInto(arr Object, src Value) error {
 	// A plain dense array is copied directly, without the protocol's iterator
 	// and a result for each element: by far the common case.
 	if els, holes, ok := r.spreadElems(src); ok && !holes {
-		r.objAppendElems(arr, els)
+		r.objAppendElems(arr, els) // elems: arr is a literal in the making, which no script has, and so not src
 	} else if ok {
-		r.objAppendHoley(arr, els)
+		r.objAppendHoley(arr, els) // elems: arr is a literal in the making, which no script has, and so not src
 	} else if err := r.iterate(src, func(v Value) error {
 		r.objAppendElem(arr, v)
 		return nil

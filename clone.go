@@ -108,7 +108,7 @@ func (v Value) SetCloneBrand(b CloneBrand) bool {
 // transferred; an exception a getter throws is the *Error it is.
 func (r *Runtime) Serialize(v Value, opts *CloneOptions) (_ *Serialized, err error) {
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return nil, r.closedOrInitErr()
 	}
@@ -144,7 +144,7 @@ func (r *Runtime) Serialize(v Value, opts *CloneOptions) (_ *Serialized, err err
 // ErrDeserialized.
 func (r *Runtime) Deserialize(s *Serialized, codec *CloneCodec) (_ Value, err error) {
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}

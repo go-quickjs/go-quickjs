@@ -218,7 +218,8 @@ func (r *Runtime) Serialize(v Value, transfer []Value, codec *Codec) (*Serialize
 	sc := r.openHeld()
 	defer r.closeHeld(sc)
 	r.hold(s)
-	var buffers []Object
+	r.holdValues(transfer) // the codec may run code of the host's for one before the rest are met
+	var buffers []Object   // gcroot: each is met
 	for _, t := range transfer {
 		if !t.IsObject() {
 			return nil, &DataCloneError{"Found invalid value in transferList."}

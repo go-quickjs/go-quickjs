@@ -21,7 +21,7 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 		elems, dense := r.plainDenseElems(args) // gcroot: the array has them, in its register
 		switch {
 		case dense && r.meter == nil && w.C() == 0:
-			v, err = r.callSpreadArgs(callee, this, args.Object(), elems)
+			v, err = r.callSpreadArgs(callee, this, args.Object(), elems) // elems: as callArgumentList
 		case dense && r.meter == nil:
 			// The constructor may write the array while it reads its
 			// arguments: it is given a copy.
@@ -35,9 +35,9 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 			err = r.spreadInto(list, args)
 			if err == nil {
 				if w.C() == 1 {
-					v, err = r.construct(callee, r.objElems(list))
+					v, err = r.construct(callee, r.objElems(list)) // elems: no script has list
 				} else {
-					v, err = r.call(callee, this, r.objElems(list))
+					v, err = r.call(callee, this, r.objElems(list)) // elems: no script has list
 				}
 			}
 			r.heap.CloseHandleScope(sc)
@@ -48,9 +48,9 @@ func (r *Runtime) regCallSpread(f *frame, rc *regCode, pc int, w bytecode.RInstr
 			callArgs = r.objElems(args.Object())
 		}
 		if w.C() == 1 {
-			v, err = r.construct(callee, callArgs)
+			v, err = r.construct(callee, callArgs) // elems: no script has the array made for the call
 		} else {
-			v, err = r.call(callee, this, callArgs)
+			v, err = r.call(callee, this, callArgs) // elems: no script has the array made for the call
 		}
 	}
 	if err != nil {

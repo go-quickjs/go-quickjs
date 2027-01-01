@@ -303,7 +303,7 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	var p *Promise
 	pv, err := func() (pv vm.Value, err error) {
 		var g vm.EntryGuard
-		ok := host.enterHost(false, &g)
+		ok := host.enterHost(true, &g)
 		if !ok {
 			return vm.Undefined, ErrClosed
 		}

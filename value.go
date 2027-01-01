@@ -260,7 +260,7 @@ func (v Value) String() string {
 		return text
 	}
 	var g vm.EntryGuard
-	if _, ok := v.enterHost(false, &g); ok {
+	if _, ok := v.enterHost(true, &g); ok {
 		defer g.Exit()
 		s, err := v.rt.ToString(v.v)
 		g.Complete()
@@ -339,7 +339,7 @@ func (v Value) Float() float64 {
 		return v.v.Number()
 	}
 	var g vm.EntryGuard
-	if _, ok := v.enterHost(false, &g); ok {
+	if _, ok := v.enterHost(true, &g); ok {
 		defer g.Exit()
 		n, err := v.rt.ToNumber(v.v)
 		g.Complete()
@@ -493,7 +493,7 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	}
 	// Loose equality can call user code through valueOf, so it can fail.
 	host, _ := rt.Host.(*Runtime)
-	g := rt.EnterEntry(false, rt.OnUnwound)
+	g := rt.EnterEntry(true, rt.OnUnwound)
 	defer g.ExitTo(&err)
 	v.keep()
 	other.keep()
@@ -534,7 +534,7 @@ func (v Value) Get(name string) (_ Value, err error) {
 		}
 	}
 	var g vm.EntryGuard
-	host, ok := v.enterHost(false, &g)
+	host, ok := v.enterHost(true, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
@@ -563,7 +563,7 @@ func (v Value) Set(name string, val any) (err error) {
 		}
 	}
 	var g vm.EntryGuard
-	host, ok := v.enterHost(false, &g)
+	host, ok := v.enterHost(true, &g)
 	if !ok {
 		return ErrClosed
 	}
@@ -599,7 +599,7 @@ func (v Value) Index(i int) (_ Value, err error) {
 		}
 	}
 	var g vm.EntryGuard
-	host, ok := v.enterHost(false, &g)
+	host, ok := v.enterHost(true, &g)
 	if !ok {
 		return Value{}, ErrClosed
 	}
@@ -631,7 +631,7 @@ func (v Value) Len() int {
 		}
 	}
 	var g vm.EntryGuard
-	_, ok := v.enterHost(false, &g)
+	_, ok := v.enterHost(true, &g)
 	if !ok {
 		return 0
 	}
@@ -663,7 +663,7 @@ func (v Value) Keys() []string {
 		return nil
 	}
 	var g vm.EntryGuard
-	_, ok := v.enterHost(false, &g)
+	_, ok := v.enterHost(true, &g)
 	if !ok {
 		return nil
 	}
@@ -944,7 +944,7 @@ func (e *Error) ownStack() (text string) {
 	if rt == nil || e.value.gone() {
 		return ""
 	}
-	g := rt.EnterEntry(false, nil)
+	g := rt.EnterEntry(true, nil)
 	defer g.Exit()
 	e.value.keep()
 	if v, err := rt.GetProp(e.value.v, rt.Intern("stack")); err == nil && !v.IsUndefined() {

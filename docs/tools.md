@@ -576,6 +576,7 @@ go run ./internal/cmd/rootcheck -why Runtime.toPrimitive     # by which calls it
 go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call it holds its parameters
 go run ./internal/cmd/rootcheck -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 go run ./internal/cmd/rootcheck -unread -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+go run ./internal/cmd/rootcheck -off -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
 ```
 
 With `-outside`, two more lists are to be read, not held empty: `-fields` has the
@@ -592,6 +593,12 @@ collections off among them (what it has of one would need a root before the entr
 them run), by the calls that make no frame. The functions that make one are
 `internal/vm/testdata/framed.txt`, and the package's tests fail where a collection within
 one of these reads no stack. A test holds the list to what `keptUnread` has a reason for.
+
+With `-outside`, `-off` lists where a function there holds collections off, by an entry
+that is not audited or itself, around what may run a script. A test holds it empty.
+A call of an interface's method goes to every method of that name that the type may
+have, so that one of which none runs a script says why on its line (`// noscript: reason`);
+a note that nothing needs fails.
 
 A finding is mended by holding what it names (`openHeld`, `hold`,
 `holdValues`, `heap.PinValue`) or by keeping it on the value stack. Where
@@ -699,6 +706,37 @@ functions it asks the compiler ("leaking param"). A finding is mended by a
 copy (`strGo`, `internCopy`). `vmViewRules` in views.go names the functions
 that give a view, and what is in order all the same, each with its reason;
 `testdata/views` is its sample.
+
+```sh
+go run ./internal/cmd/rootcheck -elems -tags quickjs_jit
+go run ./internal/cmd/rootcheck -elems -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+```
+
+With `-elems` it lists instead where a slice or a pointer into an object's elements or
+properties, or a map's entries (`Runtime.objElems`, `objVals`), is used after a call that
+may run a script, or that may give an object other storage of that kind or fewer slots. A
+variable keeps the memory, so that what is read there is no freed memory, but it is not what
+the object has. It has a loop over such a slice too, whose body makes the call; a write into
+one of what a call gives; and a slice given to a function that uses it after a call of its
+own. A slice that goes to a field, a package variable or a literal is listed, since it is
+not followed there, and so is an exported function that gives one. With `-outside` it asks
+of the packages around, for which any function of the host's may run a script.
+
+A finding is mended by reading the storage again (`e = r.objElems(o)`), or by asking for an
+element at a time (`ElementAt`). What is in order all the same says why at the end of the
+line of the call, or of the store into a field: `// elems: reason`. The note covers that
+line alone, and one that nothing needs fails the test, which holds the list empty.
+`vmStorageRules` in elems.go names what gives storage, what replaces it and what runs a
+script; `testdata/elems` is the sample. It does not see:
+
+- that two names are one object. New storage for an object that the function has made
+  itself is in order, unless the slice is of the variable that names it;
+- a length or an index kept in a variable of its own, by which the storage read again is
+  indexed: Go's own check panics there;
+- a slice in an interface, nor when a function literal runs that has one: it is taken to
+  run where it stands;
+- what native code does with an address it is given, and views of a typed array's bytes,
+  which are Go's memory.
 
 ## compilediff
 

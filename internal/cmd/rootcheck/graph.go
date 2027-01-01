@@ -91,7 +91,11 @@ type graph struct {
 	sets   map[types.Object]*valueSet
 	busy   map[*fn]bool
 	bySig  map[string][]*fn
-	open   bool // every entry of the host's is taken for one that lets collections run
+	// quietBy are the lines whose noscript note says something: they call a method of
+	// an interface's.
+	quietBy map[string]bool
+	open    bool // every entry of the host's is taken for one that lets collections run
+	loud    bool // where collections are held off makes no difference
 }
 
 type valueSet struct {
@@ -150,7 +154,7 @@ func (g *graph) object(e ast.Expr) types.Object {
 
 func newGraph(p *pkgInfo) *graph {
 	g := &graph{pkgInfo: p, byObj: map[types.Object]*fn{}, byLit: map[*ast.FuncLit]*fn{}, byCall: map[*ast.CallExpr]*callSite{},
-		taken: map[*fn]bool{}, flows: map[types.Object][]ast.Expr{}, sets: map[types.Object]*valueSet{}, given: map[types.Object]bool{}, busy: map[*fn]bool{}, bySig: map[string][]*fn{}}
+		taken: map[*fn]bool{}, flows: map[types.Object][]ast.Expr{}, sets: map[types.Object]*valueSet{}, given: map[types.Object]bool{}, busy: map[*fn]bool{}, bySig: map[string][]*fn{}, quietBy: map[string]bool{}}
 	for _, file := range p.files {
 		pkg := p.pkgOf(file)
 		for _, d := range file.Decls {
@@ -463,7 +467,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			if !ok {
 				return true
 			}
-			c := &callSite{in: f, expr: x, quiet: quiet.has(x) && !deferred[x], deferred: deferred[x]}
+			c := &callSite{in: f, expr: x, quiet: !g.loud && quiet.has(x) && !deferred[x], deferred: deferred[x]}
 			g.byCall[x] = c
 			f.calls = append(f.calls, c)
 			sig, ok := g.info.Types[x.Fun].Type.(*types.Signature)
@@ -494,6 +498,10 @@ func (g *graph) link(sinks, cut map[string]bool) {
 						}
 					}
 				case r != nil && types.IsInterface(r.Type()):
+					if _, ok := g.noScript[g.at(x.Pos())]; ok {
+						g.quietBy[g.at(x.Pos())] = true
+						break
+					}
 					for _, m := range methods[o.Name()] {
 						if types.Identical(r.Type(), errorType) && !g.outside(f) && g.outside(m) && !hostErrors[f.name] {
 							continue
@@ -502,7 +510,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 							c.to = append(c.to, m)
 						}
 					}
-					if g.outside(f) && len(c.to) == 0 {
+					if g.outside(f) && len(c.to) == 0 && !reflects(r.Type()) {
 						c.sink = "the host's " + typeName(r.Type()) + "." + o.Name()
 					}
 				default:
@@ -560,7 +568,9 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			return true
 		})
 	}
-	g.setQuiet(callers)
+	if !g.loud {
+		g.setQuiet(callers)
+	}
 	var q []*fn
 	mark := func(f *fn, why string, via *callSite, to *fn) {
 		if f.why == "" && !cut[f.name] {
@@ -654,22 +664,9 @@ func (l stretches) has(n ast.Node) bool {
 }
 
 // stretches are those of body from the end of each call that begins one to the
-// next that ends one, or to the body's end where only a deferred call does. A
-// statement of the body's own that defers the end of what it begins,
-// defer startMaking(rt).end(), begins one that lasts to the body's end.
+// next that ends one, or to the body's end where only a deferred call does.
 func (g *graph) stretches(body *ast.BlockStmt, begins func(name string, x *ast.CallExpr) bool, ends ...string) (l stretches) {
 	from := token.NoPos
-	for _, s := range body.List {
-		if d, ok := s.(*ast.DeferStmt); ok {
-			if end, ok := unparen(d.Call.Fun).(*ast.SelectorExpr); ok {
-				if x, ok := unparen(end.X).(*ast.CallExpr); ok {
-					if o := g.object(x.Fun); o != nil && begins(o.Name(), x) {
-						l = append(l, stretch{d.End(), body.End()})
-					}
-				}
-			}
-		}
-	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncLit, *ast.DeferStmt:
@@ -698,8 +695,7 @@ func (g *graph) stretches(body *ast.BlockStmt, begins func(name string, x *ast.C
 // isNoGC reports whether x, a call of the function name, holds collections off:
 // so does the entry of a method that is not made to be collected in.
 func isNoGC(name string, x *ast.CallExpr) bool {
-	switch name {
-	case "EnterNoGC", "startMaking":
+	if name == "EnterNoGC" {
 		return true
 	}
 	if isEntry(name) {
@@ -728,9 +724,13 @@ func (g *graph) asksHost(n string, x *ast.CallExpr) bool {
 		return false
 	}
 	for _, a := range x.Args {
-		if t := g.info.Types[a].Type; t != nil && types.IsInterface(t) && !types.Identical(t, errorType) {
+		if t := g.info.Types[a].Type; t != nil && types.IsInterface(t) && !types.Identical(t, errorType) && !reflects(t) {
 			return true
 		}
 	}
 	return false
 }
+
+// reflects reports whether t is package reflect's own interface, whose methods are
+// that package's.
+func reflects(t types.Type) bool { return t.String() == "reflect.Type" }

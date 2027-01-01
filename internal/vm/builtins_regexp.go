@@ -279,7 +279,7 @@ func (r *Runtime) compileRegExp(source, flags string) (*regexp.Regexp, error) {
 	}
 	re, err := compile(source, flags)
 	if err != nil {
-		return nil, r.throwSyntaxError("%s", err.Error())
+		return nil, r.throwSyntaxError("%s", err.Error()) // noscript: the parser made it
 	}
 	if r.meter != nil {
 		_, prog, own, _ := re.Footprint()

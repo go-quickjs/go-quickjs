@@ -775,7 +775,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	}
 	if err != nil {
 		r.jitNoteCrash("optimizing", cl.fn, err)
-		e.refusal = err.Error()
+		e.refusal = err.Error() // noscript: the compile's own
 		return e
 	}
 	e.p = p
@@ -2630,7 +2630,7 @@ func (r *Runtime) jitRegInlineOwnedDead(cl *closure, wb, rpc int) {
 		if p == nil {
 			var err error
 			if p, err = r.jitRegLower(cl, c.rc, jitLowerInline); err != nil {
-				panic("vm: an inlined callee's code has no lowering: " + err.Error())
+				panic("vm: an inlined callee's code has no lowering: " + err.Error()) // noscript: the compile's own
 			}
 			ipc = p.At(uint32(rpc))
 		}
@@ -6190,7 +6190,7 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 	}
 	few := len(elems) <= abi.MaxGoArgs
 	if iterable && handed && !holey {
-		v, err = r.callSpreadArgs(target, this, args.Object(), elems)
+		v, err = r.callSpreadArgs(target, this, args.Object(), elems) // elems: as callArgumentList
 	} else {
 		sc := r.heap.OpenHandleScope()
 		r.heap.PinValue(target.HeapValue())
@@ -6200,10 +6200,10 @@ func (r *Runtime) jitRegSpreadCall(ctx *abi.Context, idx int, run jitRegRun, rpc
 			list := r.newArrayFrom(nil)
 			r.heap.PinValue(Obj(list).HeapValue())
 			if err = r.spreadInto(list, args); err == nil {
-				v, err = r.call(target, this, r.objElems(list))
+				v, err = r.call(target, this, r.objElems(list)) // elems: no script has list
 			}
 		} else {
-			v, err = r.call(target, this, elems)
+			v, err = r.call(target, this, elems) // elems: no script has the array that a call with several arguments makes of them
 		}
 		r.heap.CloseHandleScope(sc)
 	}
@@ -8275,7 +8275,7 @@ func (r *Runtime) jitPoisonInlineDead(cl *closure, wb, rpc int) {
 	if p == nil {
 		var err error
 		if p, err = jitRegLowerWith(rc, cl.fn, jitLowerInline, jitcompile.Hints{KeepParams: r.nodeQuirks && !cl.fn.Strict}); err != nil {
-			panic("vm: an inlined callee's code has no lowering: " + err.Error())
+			panic("vm: an inlined callee's code has no lowering: " + err.Error()) // noscript: the compile's own
 		}
 		if s.deadLowered == nil {
 			s.deadLowered = map[*bytecode.RegCode]*ir.Program{}

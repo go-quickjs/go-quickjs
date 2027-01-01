@@ -5335,8 +5335,8 @@ func (r *Runtime) jitLoopFinishAt(f *frame, at int, fpc uint32, loop uint64, aft
 		case typed:
 			// The typed array of the elements kept, of the species, as
 			// the method makes it after its loop.
-			kept := r.objElems(o.o) // gcroot: an array that is pinned has them
-			return r.fillTypedArrayLike(arr, t, kept[:min(int(o.n), len(kept))])
+			kept := r.objElems(o.o)                                              // gcroot: an array that is pinned has them
+			return r.fillTypedArrayLike(arr, t, kept[:min(int(o.n), len(kept))]) // elems: no script has o.o, which the loop has made
 		}
 		return o.value(), nil
 	case abi.LoopSome:

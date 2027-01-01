@@ -284,8 +284,16 @@ func TestCatchUpWithBuffers(t *testing.T) {
 		h.hostRoots.waitedAt = 0
 		h.CatchUp()
 	}
-	if n := h.MemoryStats().GoExternalBytes; n >= 8*bufferSize {
-		t.Errorf("%d MB of buffers are left of what was dropped", n>>20)
+	// A cycle that was under way as the last of them were dropped keeps those that it
+	// had marked by then. The collection made after it finds them alive, and so the
+	// host is not behind for them; the next cycle has them.
+	for n := 0; h.MemoryStats().GoExternalBytes >= 8*bufferSize; n++ {
+		if n == 1000 {
+			t.Fatalf("%d MB of buffers are left of what was dropped", h.MemoryStats().GoExternalBytes>>20)
+		}
+		runtime.GC()
+		h.SweepDroppedHostRoots()
+		h.CollectMajor()
 	}
 }
 

@@ -447,3 +447,30 @@ func defineClone(r *Runtime) {
 		return rt.Deserialize(s, nil)
 	})
 }
+
+// TestSerializeKeepsWhatItMet drops, in a getter, the objects that a clone has met:
+// they stay until it is done, for it knows them by where they lie.
+func TestSerializeKeepsWhatItMet(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	defer r.Close()
+	met, gone := 0, 0
+	r.defMethod(r.global, "look", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
+		rt.heap.CollectMajor()
+		for _, e := range rt.held {
+			if s, ok := e.refs.(*serializer); ok {
+				for o := range s.memory {
+					if met++; !rt.heap.IsLive(heap.Ref(o)) {
+						gone++
+					}
+				}
+			}
+		}
+		return Undefined, nil
+	})
+	defineClone(r)
+	stressRun(t, r, `clone({ x: Array.from({ length: 100 }, (_, n) => ({ n })), get y() { this.x.length = 0; look() } }); ""`)
+	if met < 100 || gone != 0 {
+		t.Errorf("of %d objects met %d are gone", met, gone)
+	}
+}

@@ -649,6 +649,14 @@ func (r *Runtime) objIsArray(o Object) bool {
 	return o != 0 && r.objClass(o) == ClassArray
 }
 
+// standsForArray reports whether o is an array, or a proxy of one, revoked or not.
+func (r *Runtime) standsForArray(o Object) bool {
+	for p := r.proxyOf(o); p != nil; p = r.proxyOf(o) {
+		o = p.target
+	}
+	return r.objIsArray(o)
+}
+
 func (r *Runtime) objIsExtensible(o Object) bool {
 	return o != 0 && r.objFlags(o)&objExtensible != 0
 }
@@ -684,8 +692,17 @@ func (r *Runtime) ObjClass(o Object) Class {
 	return r.objClass(o)
 }
 
-func (r *Runtime) ArrayElements(o Object) []Value {
-	return r.objElems(o)
+// ElementCount is how many elements an array's own storage has, holes with them.
+func (r *Runtime) ElementCount(o Object) int { return len(r.objElems(o)) }
+
+// ElementAt is the i-th element of an array's own storage, as it is now, and false for
+// a hole and past the end. Who reads several, and runs script or makes something of
+// the engine's between them, asks for each, and has no slice of the storage.
+func (r *Runtime) ElementAt(o Object, i int) (Value, bool) {
+	if e := r.objElems(o); uint(i) < uint(len(e)) && !IsHole(e[i]) {
+		return e[i], true
+	}
+	return Undefined, false
 }
 
 // IsCallable is for a host that may not have the runtime (BeginUse): but for a proxy's
@@ -705,8 +722,18 @@ func (r *Runtime) isCallable(v Value) bool {
 	return v.IsObject() && r.objIsCallable(v.object())
 }
 
+// IsArray reports whether v is an array, or a proxy of one, for a host that may not have
+// the runtime, as IsCallable.
 func (r *Runtime) IsArray(v Value) bool {
-	return v.IsObject() && r.objIsArray(v.object())
+	if !v.IsObject() {
+		return false
+	}
+	if r.objClass(v.object()) != ClassProxy {
+		return r.objIsArray(v.object())
+	}
+	r.BeginUse()
+	defer r.EndUse()
+	return r.standsForArray(v.object())
 }
 
 func (r *Runtime) objArrayLenRaw(o Object) uint32 {

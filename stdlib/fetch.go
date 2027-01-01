@@ -441,7 +441,7 @@ func deliver(rt *quickjs.Runtime, p *quickjs.Promise, res *fetchResult, err erro
 		p.RejectError(err)
 		return
 	}
-	fields := []error{ // gcroot: errors of the public API's, whose values have roots
+	fields := []error{ // gcroot: what an error of a setter's threw is a Value, which has its root
 		o.Set("status", res.status),
 		o.Set("statusText", res.statusText),
 		o.Set("url", res.url),

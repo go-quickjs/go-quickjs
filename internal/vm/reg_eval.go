@@ -34,7 +34,7 @@ func (r *Runtime) regDirectEval(f *frame, c *regCode, pc int, w bytecode.RInstr,
 			r.pendingTail = tailCall{callee: callee, this: recv, args: append([]Value(nil), args...)}
 			return errTailCall
 		}
-		v, err = r.call(callee, recv, args)
+		v, err = r.call(callee, recv, args) // elems: registers, or an array made for the call, which no script has
 	case !src.IsString():
 		v = src
 	default:

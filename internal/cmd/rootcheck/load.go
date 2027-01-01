@@ -37,6 +37,12 @@ type pkgInfo struct {
 	heapAt, movedAt, stackAt map[string]bool
 	// notes is each line's reason for an exception (// gcroot: reason).
 	notes map[string]string
+	// noScript is each line's reason why the method it calls of an interface is none
+	// that runs a script, though one of the type may (// noscript: reason).
+	noScript map[string]string
+	// inStorage is each line's reason why what checkStorage finds there is in order
+	// (// elems: reason).
+	inStorage map[string]string
 	// said is what the compiler's -m says of each package of the module that was
 	// built, those read and all they import.
 	said map[string][]string
@@ -136,7 +142,7 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 		dirs[i] = d
 	}
 	p := &pkgInfo{dir: dirs[0], fset: token.NewFileSet(), heapAt: map[string]bool{}, movedAt: map[string]bool{},
-		stackAt: map[string]bool{}, notes: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
+		stackAt: map[string]bool{}, notes: map[string]string{}, noScript: map[string]string{}, inStorage: map[string]string{}, pkgs: map[*types.Package]bool{}, said: map[string][]string{}}
 	p.info = &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
 		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -236,6 +242,10 @@ func loadAll(dir, tags string, outside ...string) (*pkgInfo, error) {
 				for _, c := range g.List {
 					if _, why, ok := strings.Cut(c.Text, "gcroot:"); ok {
 						p.notes[p.at(c.Pos())] = strings.TrimSpace(why)
+					} else if _, why, ok := strings.Cut(c.Text, "noscript:"); ok {
+						p.noScript[p.at(c.Pos())] = strings.TrimSpace(why)
+					} else if _, why, ok := strings.Cut(c.Text, "// elems:"); ok {
+						p.inStorage[p.at(c.Pos())] = strings.TrimSpace(why)
 					}
 				}
 			}

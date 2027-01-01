@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"runtime"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -598,7 +599,13 @@ func (h *Heap) CopyGo(ref Ref) string {
 		}
 		return ""
 	}
-	s := string(h.CopyStringBytes(ref))
+	var s string
+	if flat, ok := h.StringFlatView(ref); ok {
+		s = strings.Clone(flat)
+	} else {
+		b := h.CopyStringBytes(ref) // which nothing else has
+		s = unsafe.String(unsafe.SliceData(b), len(b))
+	}
 	runtime.KeepAlive(h.cage.owner)
 	return s
 }

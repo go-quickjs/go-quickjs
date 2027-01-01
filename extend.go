@@ -50,29 +50,39 @@ import (
 // it before running the code that imports it.
 func (r *Runtime) SetModule(name string, exports map[string]any) (err error) {
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}
 	defer g.ExitTo(&err)
+	out, err := encodeExports(r.rt, exports)
+	if err != nil {
+		g.Complete()
+		return err
+	}
+	r.rt.DefineNativeModule(name, out)
+	g.Complete()
+	return nil
+}
+
+// encodeExports converts what a module of the host's exports, in the order of the names.
+func encodeExports(rt *vm.Runtime, exports map[string]any) ([]vm.NativeExport, error) {
 	names := make([]string, 0, len(exports))
 	for k := range exports {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-
-	out := make([]vm.NativeExport, 0, len(names))
-	for _, k := range names {
-		v, err := r.encode(exports[k])
+	out := make([]vm.NativeExport, len(names))
+	defer rt.CloseHeld(rt.OpenHeld())
+	for i, k := range names {
+		v, err := encodeValue(rt, exports[k])
 		if err != nil {
-			g.Complete()
-			return err
+			return nil, err
 		}
-		out = append(out, vm.NativeExport{Name: k, Value: v})
+		rt.HoldValue(v) // while the next are made
+		out[i] = vm.NativeExport{Name: k, Value: v}
 	}
-	r.rt.DefineNativeModule(name, out)
-	g.Complete()
-	return nil
+	return out, nil
 }
 
 // SetModuleValues is SetModule for exports that are already JavaScript values,
@@ -129,13 +139,9 @@ func (r *Runtime) DefineSyntheticModule(name string, exports []string, evaluate 
 		if err != nil {
 			return nil, thrownGoError(rt, err)
 		}
-		out := make([]vm.NativeExport, 0, len(values))
-		for k, v := range values {
-			ev, err := encodeValue(rt, v)
-			if err != nil {
-				return nil, rt.ThrowError(err)
-			}
-			out = append(out, vm.NativeExport{Name: k, Value: ev})
+		out, err := encodeExports(rt, values)
+		if err != nil {
+			return nil, rt.ThrowError(err)
 		}
 		return out, nil
 	})
@@ -270,7 +276,7 @@ func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
 	fv := reflect.ValueOf(call)
 	if fv.Kind() != reflect.Func || fv.IsNil() {
 		g.Complete()
-		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %T", call)
+		return Value{}, fmt.Errorf("quickjs: NewHTMLDDA needs a Go function, not %s", reflect.TypeOf(call))
 	}
 	v, err := wrapGoFunc(r.rt, fv)
 	if err != nil {
@@ -286,21 +292,17 @@ func (r *Runtime) NewHTMLDDA(call any) (_ Value, err error) {
 // converts one.
 func (r *Runtime) NewArray(items ...any) (_ Value, err error) {
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
 	defer g.ExitTo(&err)
-	vals := make([]vm.Value, len(items))
-	for i, it := range items {
-		v, err := r.encode(it)
-		if err != nil {
-			g.Complete()
-			return Value{}, err
-		}
-		vals[i] = v
+	a, err := encodeList(r.rt, len(items), func(i int) (vm.Value, error) { return r.encode(items[i]) })
+	if err != nil {
+		g.Complete()
+		return Value{}, err
 	}
-	res := wrapValue(r.rt, vmObj(r.rt.NewArrayOf(vals)))
+	res := wrapValue(r.rt, a)
 	g.Complete()
 	return res, nil
 }
@@ -397,7 +399,7 @@ func (p *Promise) Resolve(v any) (err error) {
 		return ErrClosed
 	}
 	var g vm.EntryGuard
-	ok := p.rt.enterHost(false, &g)
+	ok := p.rt.enterHost(true, &g)
 	if !ok {
 		return p.rt.closedOrInitErr()
 	}
@@ -418,7 +420,7 @@ func (p *Promise) Reject(v any) (err error) {
 		return ErrClosed
 	}
 	var g vm.EntryGuard
-	ok := p.rt.enterHost(false, &g)
+	ok := p.rt.enterHost(true, &g)
 	if !ok {
 		return p.rt.closedOrInitErr()
 	}
@@ -445,7 +447,7 @@ func (p *Promise) RejectError(err error) {
 		return
 	}
 	var g vm.EntryGuard
-	ok := p.rt.enterHost(false, &g)
+	ok := p.rt.enterHost(true, &g)
 	if !ok {
 		return
 	}

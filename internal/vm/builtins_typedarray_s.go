@@ -1742,11 +1742,11 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 			values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped)
 			rt.holdValues(values)
 			if ok && !mapped {
-				return rt.typedArrayFromValues(this, values, checked)
+				return rt.typedArrayFromValues(this, values, checked) // elems: unmapped, they go to an intrinsic constructor and need no conversion, or are a copy
 			}
 			items := rt.newTypedSource()
 			if ok {
-				items.current = values
+				items.current = values // elems: mapped, they are a copy
 				items.n = int64(len(values))
 			} else {
 				it, err := rt.call(method, source, nil)

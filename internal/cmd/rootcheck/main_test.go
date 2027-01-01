@@ -129,6 +129,66 @@ func TestNoReferenceHeldOutside(t *testing.T) {
 	}
 }
 
+// TestNoEntryHoldsOffAScript fails for a function outside package vm that holds
+// collections off, by its entry or itself, around what may run a script: the script may
+// be a program, and leave more behind than there is memory. A call of an interface's
+// method that never runs one says so on its line, with the reason (// noscript).
+func TestNoEntryHoldsOffAScript(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the packages with -gcflags=-m and type-checks them")
+	}
+	t.Parallel()
+	for _, tags := range []string{"", "quickjs_jit,quickjs_wasm"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			t.Parallel()
+			p, err := loaded(tags, "internal/vm", around...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offs, noted := heldOff(p, vmRules())
+			for f, l := range offs {
+				t.Errorf("%s holds collections off around %q", f, l)
+			}
+			for at, why := range p.noScript {
+				if !noted[at] || len(why) < 8 {
+					t.Errorf("%s: a noscript note where none is needed, or without a reason", at)
+				}
+			}
+		})
+	}
+}
+
+// TestHeldOffSample holds heldOff to the sample's lines that say off.
+func TestHeldOffSample(t *testing.T) {
+	t.Parallel()
+	p, err := loadAll(filepath.Join("testdata", "sample"), "", filepath.Join("testdata", "outside"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join("testdata", "outside", "outside.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants, got := map[string]bool{}, map[string]bool{}
+	for i, l := range strings.Split(string(src), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(l), "// off") {
+			wants["outside/outside.go:"+strconv.Itoa(i+1)] = true
+		}
+	}
+	offs, noted := heldOff(p, rules{refs: set("Value", "Object"), rooted: set("Runtime"), pins: set("Runtime.hold"), sinks: set("Runtime.collect")})
+	for _, l := range offs {
+		for _, at := range l {
+			got[strings.Join(strings.Split(at, ":")[:2], ":")] = true
+		}
+	}
+	if len(wants) != 7 || !maps.Equal(got, wants) {
+		t.Errorf("found %v, want %v", got, wants)
+	}
+	if len(p.noScript) != 2 || len(noted) != 1 {
+		t.Errorf("of the notes %v the lines %v need one, want one of two", p.noScript, noted)
+	}
+}
+
 // TestNothingHeldWhereNoStackIsRead fails for a reference that a function has in a
 // variable alone over a collection that comes where no frame runs, whose stack is not
 // read: what is there needs a root, as what lies in Go's memory does everywhere. It asks
@@ -219,6 +279,31 @@ func TestRulesName(t *testing.T) {
 			}
 		}
 	}
+	// Those of storage are the heap's for the most part, whose names are asked for too.
+	s := vmStorageRules()
+	for _, n := range slices.Concat(slices.Collect(maps.Keys(s.sources)), slices.Collect(maps.Keys(s.replaces)), slices.Collect(maps.Keys(s.sets)),
+		slices.Collect(maps.Keys(s.same)), slices.Collect(maps.Keys(s.names)), slices.Collect(maps.Keys(s.script))) {
+		if !have[n] && !isMember(p.pkg, n) {
+			t.Errorf("no function or field %s", n)
+		}
+	}
+}
+
+// isMember reports whether name, Type.member or Type.member of package heap after its name,
+// is a method's or a field's.
+func isMember(pkg *types.Package, name string) bool {
+	l := strings.Split(name, ".")
+	for _, in := range append(pkg.Imports(), pkg) {
+		if len(l) == 3 && in.Name() != l[0] {
+			continue
+		}
+		if o := in.Scope().Lookup(l[max(len(l)-2, 0)]); o != nil && len(l) > 1 {
+			if m, _, _ := types.LookupFieldOrMethod(o.Type(), true, in, l[len(l)-1]); m != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TestSample holds the check to a package that has each kind of finding, and to
@@ -867,6 +952,86 @@ func TestViewsSample(t *testing.T) {
 		t.Errorf("findings at lines %v, want %v", got, want)
 		for _, f := range found {
 			t.Log(f.String(p))
+		}
+	}
+}
+
+// TestStorageIsReadAfresh fails where package vm, or one around it, uses a slice or a pointer
+// into an object's elements or properties, or a map's entries, after a call that may run a
+// script or give the object other storage (elems.go), and for an exported function that gives
+// such a slice. What is in order all the same says why on the line of the call
+// (// elems: reason); a note that nothing needs fails.
+func TestStorageIsReadAfresh(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the packages with -gcflags=-m and type-checks them, plain and with the JIT")
+	}
+	t.Parallel()
+	for _, c := range []struct {
+		tags    string
+		outside []string
+	}{{"", nil}, {"quickjs_jit", nil}, {"", around}, {"quickjs_jit,quickjs_wasm", around}} {
+		t.Run(fmt.Sprintf("tags=%s/outside=%v", c.tags, c.outside != nil), func(t *testing.T) {
+			t.Parallel()
+			p, err := loaded(c.tags, "internal/vm", c.outside...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, noted, sc := checkStorage(p, vmStorageRules())
+			for _, f := range found {
+				t.Error(f.String(sc))
+			}
+			for at, why := range p.inStorage {
+				if !noted[at] || len(why) < 8 {
+					t.Errorf("%s: an elems note where none is needed, or without a reason", at)
+				}
+			}
+		})
+	}
+}
+
+// TestStorageSample holds the check to a package that has each way a slice of storage is
+// used too late, and to one that uses it, and beside each what is like it and in order.
+func TestStorageSample(t *testing.T) {
+	t.Parallel()
+	r := storageRules{
+		sources:  map[string]uint64{"Runtime.elems": inElems, "Runtime.slot": inProps},
+		replaces: map[string]uint64{"Runtime.grow": inElems, "Runtime.growFields": inProps},
+		makes:    set("alloc"), script: set("Runtime.run"),
+	}
+	dir := filepath.Join("testdata", "elems")
+	host := filepath.Join(dir, "host")
+	for _, c := range []struct {
+		file    string
+		outside []string
+	}{{filepath.Join(dir, "elems.go"), nil}, {filepath.Join(host, "host.go"), []string{host}}} {
+		p, err := loadAll(dir, "", c.outside...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got []int
+		for i, l := range strings.Split(string(src), "\n") {
+			if strings.HasSuffix(strings.TrimSpace(l), "// want") {
+				want = append(want, i+1)
+			}
+		}
+		found, noted, sc := checkStorage(p, r)
+		for _, f := range found {
+			if l := p.fset.Position(f.pos).Line; !slices.Contains(got, l) {
+				got = append(got, l)
+			}
+		}
+		if len(want) == 0 || !slices.Equal(got, want) {
+			t.Errorf("%s: findings at lines %v, want %v", c.file, got, want)
+			for _, f := range found {
+				t.Log(f.String(sc))
+			}
+		}
+		if len(p.inStorage) != 2 || len(noted) != 1 {
+			t.Errorf("of the notes %v the lines %v need one, want one of two", p.inStorage, noted)
 		}
 	}
 }

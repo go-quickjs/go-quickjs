@@ -370,7 +370,7 @@ func (r *Runtime) RegLowerCall(fnv Value, args []Value, budget uint64) RegLowerR
 	cl := fd.closure
 	p, err := jitcompile.LowerRegInline(c.rc, cl.fn)
 	if err != nil {
-		return plain("refused: " + err.Error())
+		return plain("refused: " + err.Error()) // noscript: the compile's own
 	}
 	this := Undefined
 	if c.coerceThis {

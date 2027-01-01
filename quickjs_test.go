@@ -6014,8 +6014,10 @@ func TestRuntimeGC(t *testing.T) {
 		t.Fatalf("live.keep = %d, want 42", got)
 	}
 
-	// Verify calling rt.GC from a Go host callback invoked by JS is safe and
-	// schedules a major collection that runs by the next turn/safepoint.
+	// A Go function that a script calls may call it, and what the script dropped is gone
+	// once it has returned. The collection reads the goroutine's stack then, for the
+	// functions that wait: a word that an earlier call left in one's frame may keep an
+	// object by chance, one or two of twenty.
 	if err := rt.Set("hostGC", func(x int) int {
 		rt.GC()
 		return x + 1
@@ -6023,11 +6025,7 @@ func TestRuntimeGC(t *testing.T) {
 		t.Fatalf("set hostGC: %v", err)
 	}
 	if _, err := rt.Eval(`
-		var wr2;
-		(function() {
-			let tmp = { v: 99 };
-			wr2 = new WeakRef(tmp);
-		})();
+		var wr2 = Array.from({ length: 20 }, () => new WeakRef({ v: 99 }));
 	`); err != nil {
 		t.Fatalf("callback setup eval: %v", err)
 	}
@@ -6038,12 +6036,12 @@ func TestRuntimeGC(t *testing.T) {
 	if got := cbRes.Int(); got != 42 {
 		t.Fatalf("hostGC(41) = %d, want 42", got)
 	}
-	deref2, err := rt.Eval(`wr2.deref() === undefined`)
+	left, err := rt.Eval(`wr2.filter(w => w.deref() !== undefined).length`)
 	if err != nil {
 		t.Fatalf("callback deref check: %v", err)
 	}
-	if !deref2.Bool() {
-		t.Fatal("deferred Runtime.GC from host callback did not reclaim WeakRef target")
+	if n := left.Int(); n > 2 {
+		t.Fatalf("Runtime.GC called by a Go function that the script called left %d of 20 objects that nothing has", n)
 	}
 
 	// Closed runtime GC is a no-op.

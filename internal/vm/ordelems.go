@@ -688,7 +688,7 @@ func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o Object, b uint64, r
 		}
 		j++
 		if !ok {
-			if val, err = e.rt.getProp(o, indexAtomOf(uint32(bits.TrailingZeros64(x))), v); err != nil {
+			if val, err = e.rt.getProp(o, indexAtomOf(uint32(bits.TrailingZeros64(x))), v); err != nil { // elems: vals is nil here, or has a value for each index
 				return buf, written, err
 			}
 		}
@@ -704,7 +704,7 @@ func (e *jsonEncoder) writeWordRecord(buf []byte, v Value, o Object, b uint64, r
 		} else {
 			buf = append(buf, key[1:]...)
 		}
-		if buf, ok, err = e.encode(buf, val); err != nil {
+		if buf, ok, err = e.encode(buf, val); err != nil { // elems: val is an object only where vals is nil (needsApply)
 			return buf, written, err
 		}
 		if !ok {

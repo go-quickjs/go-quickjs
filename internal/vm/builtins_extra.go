@@ -355,7 +355,7 @@ func (r *Runtime) initArrayExtras2() {
 		// The copy is sorted as it is, not by calling its sort method: a
 		// script that replaces Array.prototype.sort has not changed toSorted.
 		// Holes were read as undefined, so there are none to keep.
-		if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil {
+		if err := rt.sortValues(rt.objElems(out), arg(args, 0)); err != nil { // elems: no script has out yet
 			return Undefined, err
 		}
 		return Obj(out), nil
@@ -1637,11 +1637,11 @@ func (r *Runtime) spliceDense(this Value, args []Value) (Value, bool, error) {
 	r.objOwnElems(o)
 	elems := r.objElemsRoom(o) // gcroot: the array has them, and converting a number runs nothing
 	n := int64(len(elems))
-	start, err := r.relativeIndex64(args[0], n, 0)
+	start, err := r.relativeIndex64(args[0], n, 0) // elems: converting a number runs nothing
 	if err != nil {
 		return Undefined, false, nil
 	}
-	c, err := r.toInteger(args[1])
+	c, err := r.toInteger(args[1]) // elems: converting a number runs nothing
 	if err != nil {
 		return Undefined, false, nil
 	}
@@ -1798,11 +1798,11 @@ func (r *Runtime) sliceDense(this Value, args []Value) (Value, bool, error) {
 	}
 	elems := r.objElems(o) // gcroot: the array has them, and converting a number runs nothing
 	n := int64(len(elems))
-	start, err := r.relativeIndex64(arg(args, 0), n, 0)
+	start, err := r.relativeIndex64(arg(args, 0), n, 0) // elems: converting a number runs nothing
 	if err != nil {
 		return Undefined, false, nil
 	}
-	end, err := r.relativeIndex64(arg(args, 1), n, n)
+	end, err := r.relativeIndex64(arg(args, 1), n, n) // elems: converting a number runs nothing
 	if err != nil {
 		return Undefined, false, nil
 	}

@@ -741,9 +741,15 @@ func (r *Runtime) Close() error {
 // allocate next. One that is left alone, or called for next to nothing, is
 // collected by itself within some seconds, and gives that memory back. A host
 // calls GC where it wants that sooner, or between two requests, so that fewer
-// collections fall into one. If called inside a non-collecting section (such as a
-// Go callback invoked from JavaScript), collection is deferred to the next
-// safepoint. Calling GC on a nil or closed runtime is a no-op. Like every Runtime
+// collections fall into one.
+//
+// A Go function that a script called may call it too. The functions that wait for
+// that one may hold objects, which are found by reading the goroutine's stack, where a
+// word that an earlier call left may keep an object or two that nothing has any
+// more, until a later collection. Where none can be made -- on another goroutine than
+// the script's, whose stack is not read -- it is made at the next safepoint instead.
+//
+// Calling GC on a nil or closed runtime is a no-op. Like every Runtime
 // method, GC must be called on the runtime's goroutine.
 func (r *Runtime) GC() {
 	if r == nil || r.closed || r.rt == nil {
@@ -1358,7 +1364,7 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 		return Value{v: got, rt: r.rt}, nil
 	}
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return Value{}, r.closedOrInitErr()
 	}
@@ -1390,7 +1396,7 @@ func (r *Runtime) Set(name string, v any) (err error) {
 		return nil
 	}
 	var g vm.EntryGuard
-	ok := r.enterHost(false, &g)
+	ok := r.enterHost(true, &g)
 	if !ok {
 		return r.closedOrInitErr()
 	}

@@ -749,7 +749,8 @@ meanwhile waits a few milliseconds
 runtime had kept for its script to use next. A host that waits between requests
 can call it there, so that fewer collections fall into a request. One that leaves a
 runtime unused need not, unless the memory is wanted sooner than the engine gives it
-back by itself:
+back by itself. A Go function that a script called can call it too; from there it may
+leave a few objects that nothing has any more for a later collection:
 
 ```go
 rt.GC()

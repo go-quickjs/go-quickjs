@@ -762,7 +762,7 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		e.p, e.callee, e.hostOnly = j.p, rt.asCallee, rt.asHostOnly
 		if rt.err != nil {
 			r.jitNoteCrash("optimizing", j.cl.fn, rt.err)
-			e.refusal = rt.err.Error()
+			e.refusal = rt.err.Error() // noscript: the compile's own
 		}
 	}
 	if j.snap != nil && !j.key.gone() && derived {

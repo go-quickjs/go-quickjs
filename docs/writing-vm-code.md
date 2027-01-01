@@ -369,7 +369,13 @@ counts it, and says so when much of it has gone:
   - A backing store growth (`ObjEnsureElemsCap`, `ObjReserveProps`) replaces
     `Elems`/`Vals` with a new `ValueArray`.
   - Script can detach or replace the store, and a collection free it.
-  - Re-fetch `r.objElems(o)` / `r.heap.Ptr(ref)` after either.
+  - Re-fetch `r.objElems(o)` / `r.heap.Ptr(ref)` after either. An address in
+    a Go variable keeps its store from the collection, but the store may no
+    longer be the object's: it reads as it was, or as undefined, and what is
+    written there is lost.
+  - `rootcheck -elems` finds a slice of elements, properties or a map's
+    entries used after either. Where that is in order, the line of the call
+    says why (`// elems: reason`).
 - **Avoid Go 1.27 `unsafe.Add` hoisting hazards.** Never write `unsafe.Add`
   pointer arithmetic inside a loop guarded by a nil check where the compiler
   could hoist `nil + offset` into the loop preheader (`AGENTS.md`,
@@ -486,6 +492,7 @@ go run ./internal/cmd/rootcheck -tags quickjs_jit              # Go's memory wit
 go run ./internal/cmd/rootcheck -barriers -tags quickjs_jit    # writes into payloads and records without a barrier
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit       # names given to what the JIT keeps with no word of it
 go run ./internal/cmd/rootcheck -views -tags quickjs_jit       # a view of a string kept past its use
+go run ./internal/cmd/rootcheck -elems -tags quickjs_jit       # a slice of elements or properties used after what may replace them
 go run ./internal/cmd/rootcheck -shares -tags quickjs_jit      # writes into what a template's functions share
 go test ./internal/cmd/rootcheck                               # all of them, held to no finding
 ```
@@ -583,7 +590,7 @@ finds a breach of it for certain.
 | a cache keyed on an atom's or a layout's number is swept or asks the version (5) | no check of its own: a stale answer after the number is used again |
 | a list a compile shares is not written (6) | the check at each compile's end in the package's tests; the race detector |
 | what the heap keeps of Go's is counted (7) | no check: a figure of memory that is off |
-| no slice or pointer into the cage over growth or a call (8) | `rootcheck -views` for strings; for elements and properties only poison and stress |
+| no slice or pointer into the cage over growth or a call (8) | `rootcheck -elems` for elements, properties and a map's entries; `rootcheck -views` for where a string's text goes |
 | a sum hoisted past its nil check (8) | `internal/cmd/hoistcheck`, a CI job |
 | 32-bit lengths (8) | the 386 builds' tests, where a test is long enough |
 | registers do not alias in the string helpers (9, 10) | no check: tests of each representation |

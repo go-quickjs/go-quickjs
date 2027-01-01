@@ -1462,14 +1462,16 @@ above 0, the heap grows, and a collection that is due waits. It is for:
 - **a critical section:** a stretch that runs no script and holds a view of a
   [string's bytes](#borrowed-strings), or leaves structures half made, as the
   making of a realm and the applying of an exit do;
-- **an entry from outside that is not audited.** Each exported method of the
+- **an entry from outside that runs no script.** Each exported method of the
   root package that can touch the heap or run script opens an `EntryGuard`
-  ([entry.go](../internal/vm/entry.go)). Those under which whole programs run
-  -- `Eval` and its like, `Call`, `New`, `RunJobs` -- are audited, and leave
-  `noGC` alone. The others raise it for the time of the call: `Set` runs a
-  setter with values in locals, and the conversions of Go maps, slices and
-  iterators hold half-built objects (`TestHeapHostEntryLocals`,
-  `TestHeapAuditedHostEntries`);
+  ([entry.go](../internal/vm/entry.go)). One that makes an object, or reads or
+  detaches a buffer, raises `noGC` for the time of the call. One that may run a
+  script leaves it alone (it is *audited*), were it but for a getter, a
+  conversion or a key's `String`: the script may be a program. A getter that drops
+  four million arrays had its process at 229 MB with collections held off, and
+  has it at 14 MB (`TestEntriesLeaveNoGarbage`). `rootcheck -off` lists where a
+  package outside holds them off around what may run a script, and its test holds the
+  list empty;
 - **an entry from another goroutine** while a frame waits, or another entry
   ([one goroutine](#the-goroutines-stack)).
 
@@ -1763,8 +1765,24 @@ closed; a minor collection reads [what is new in it](#roots). A built-in's scope
 from any tier, goes through `Runtime.callNative`
 (`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
 every way out (`openHeld`, `closeHeld`); a host package does so by
-`OpenHeld` and `CloseHeld`. The public package holds collections off instead
-while it converts a value of the host's to script (`startMaking`).
+`OpenHeld` and `CloseHeld`.
+
+What the public entries hold over a script's or a host's code:
+
+| Function | calls | in variables | in Go's memory | which is found by |
+|---|---|---|---|---|
+| the conversions of `Encode`, `Set`, `NewArray`, a call's arguments and a Go function's results (`encodeAt`) | a map key's `String`, an error's `Error` | the object or the array it fills: each element is in its array before the next is made (`NewArrayWith`) | | the stack |
+| `SetModule`, `DefineSyntheticModule` | the same, for a later export | | the exports | a handle for each |
+| `Call`, `New` | the same, for a later argument | | | a handle for each argument that is converted |
+| `Decode` | getters, conversions | the object it reads | the names of the keys | `HoldKeys` |
+| `Value.Keys` | a deferred module's body | | the names | `pinKeys` |
+| `Serialize` | getters, the codec | what it reads | the objects met, by where they lie; what it transfers; a `Map`'s entries | `hold`, `holdValues`, handles |
+| `Deserialize` | the codec's `Revive` | the object it fills | what is made so far | `HoldValues` |
+| `Await` | a `then` getter, jobs | the promise | | what the host has of it, until the end (`KeepAlive`) |
+| `Get`, `Set`, `Index`, `Len`, `String`, `Float`, `Equal`, `Error.Stack`, `Promise.Resolve` | a getter, a setter, a trap, a conversion | the receiver, what it is given | | the stack |
+
+`TestEntriesKeepWhatTheyHave` calls each with a script that drops what it can reach and
+has both collectors run.
 
 Arguments are kept by who makes the call, on the value stack or the argument
 stack, never in a slice made for it.
@@ -3730,6 +3748,7 @@ What no run finds, a check of the code may:
 | [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
 | `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
 | `rootcheck -names`, `TestEveryNameTheJITKeepsIsTold` | a name written into what the JIT keeps with no word of it, and a table of the JIT's that no collection reads |
+| `rootcheck -elems`, `TestStorageIsReadAfresh` | a slice or a pointer into elements, properties or entries, used after a call that may run a script or give the object other storage |
 | `rootcheck -layouts`, `TestKeptLayoutsAreAskedOf` | a layout kept for objects made later by what did not ask whether objects share it |
 | `TestSharedLayoutsAreLookedAt` | a field said to keep only layouts that objects share, of which no heap that checks itself asks |
 | `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |

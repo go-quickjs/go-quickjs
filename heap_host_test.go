@@ -844,3 +844,110 @@ func TestHeapResultsOfAFunctionAreKept(t *testing.T) {
 		})
 	}
 }
+
+// TestSerializeCollects clones values whose getters drop them and have both
+// collectors run: what a clone has met, and what it has still to go through, are its
+// to keep. So is what the host transfers, while its codec runs a script for another.
+func TestSerializeCollects(t *testing.T) {
+	// Serial: collects Go's memory.
+	const setup = `
+		function drop() { churn(); gogc(); churn() }
+		function get(v) { return { get a() { drop(); return v } } }`
+	for _, c := range []struct{ name, src, show, want string }{
+		{"objects", `(() => { const o = { x: { n: 1 }, get y() { delete this.x; drop(); return { n: 2 } }, z: [{ n: 3 }, get("s" + 1)] }; o.o = o; return o })()`,
+			`[v.x.n, v.y.n, v.z[0].n, v.z[1].a, v.o === v].join()`, "1,2,3,s1,true"},
+		{"a map", `(() => { const m = new Map([[{ k: 1 }, get("v" + 1)], [get("k" + 2), { v: 2 }], ["b" + 3, 10n ** 30n]]);
+			const e = [...m]; Object.defineProperty(e[0][0], "k", { get() { m.clear(); e.length = 0; drop(); return 5 }, enumerable: true }); return m })()`,
+			`[...v].map(([k, w]) => [k.k ?? k.a ?? k, w.a ?? w.v ?? w].join(":")).join()`, "5:v1,k2:2,b3:1000000000000000000000000000000"},
+		{"an error", `(() => { const e = new TypeError("m" + 1, { cause: get("c" + 1) }); Object.defineProperty(e, "stack", { get() { drop(); return "st" + 2 } }); return e })()`,
+			`[v instanceof TypeError, v.message, v.stack, v.cause.a].join()`, "true,m1,st2,c1"},
+		{"buffers", `(() => { const b = new Uint8Array([1, 2, 3]); return [get(b), new DataView(b.buffer, 1), new Date(5), /x/g, Object("w" + 1), Object(2n ** 70n)] })()`,
+			`[v[0].a.join("-"), v[1].getUint8(0), v[0].a.buffer === v[1].buffer, +v[2], v[3], v[4], v[5]].join()`, "1-2-3,2,true,5,/x/g,w1,1180591620717411303424"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: collects Go's memory.
+			r := newStressed(t)
+			mustEval(t, r, setup)
+			v, err := r.Eval(c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := r.Serialize(v, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := r.Deserialize(s, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Set("v", got); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustEval(t, r, c.show).String(); got != c.want {
+				t.Errorf("the clone is %s, want %s", got, c.want)
+			}
+		})
+	}
+	t.Run("transferred", func(t *testing.T) {
+		// Serial: collects Go's memory.
+		r := newStressed(t)
+		mustEval(t, r, setup)
+		codec := &quickjs.CloneCodec{
+			Transfer: func(quickjs.Value) (any, bool, error) {
+				_, err := r.Eval(`drop()`)
+				return "port", true, err
+			},
+			Revive: func(token any) (quickjs.Value, error) { return r.Eval(`"revived"`) },
+		}
+		send := func() (*quickjs.Serialized, error) {
+			opts := &quickjs.CloneOptions{Codec: codec}
+			made := make(chan struct{})
+			go func() { // whose stack no collection reads: this one's would have the objects still
+				defer close(made)
+				for i := range 8 { // more than Go keeps on the stack
+					v, err := r.Eval([]string{`({})`, `new Uint8Array([7, 8]).buffer`}[i%2])
+					if err != nil {
+						t.Error(err)
+					}
+					opts.Transfer = append(opts.Transfer, v)
+				}
+			}()
+			<-made
+			return r.Serialize(mustEval(t, r, `"nothing"`), opts)
+		}
+		s, err := send()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, err := r.Deserialize(s, codec); err != nil || v.String() != "nothing" {
+			t.Errorf("got %v, %v", v, err)
+		}
+	})
+}
+
+// TestSerializeLeavesNoGarbage: a getter that a clone runs may be a program, whose
+// garbage goes as it does anywhere. It had stayed until the clone was done.
+func TestSerializeLeavesNoGarbage(t *testing.T) {
+	t.Parallel()
+	r := quickjs.New()
+	defer r.Close()
+	h := apitest.Heap(r)
+	if !h.ScansStack() {
+		t.Skip("no collection is made under an engine's function where no stack is read")
+	}
+	most := uint64(0)
+	if err := r.Set("look", func() { most = max(most, h.MemoryStats().CommittedHeapBytes) }); err != nil {
+		t.Fatal(err)
+	}
+	v, err := r.Eval(`({ get a() { let g; for (let i = 0; i < 1e6; i++) { g = [i]; if (i % 1e5 == 0) look() } look(); return 1 } })`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Serialize(v, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A million arrays are 56 MB.
+	if most > 24<<20 {
+		t.Errorf("the engine's heap came to %d bytes under a clone's getter, want less than %d", most, 24<<20)
+	}
+}

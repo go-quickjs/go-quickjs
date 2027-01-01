@@ -1241,7 +1241,7 @@ func (sc *seedCache) refresh() {
 		sc.hdr, sc.slots, sc.seqs, sc.old = nil, nil, nil, false
 		return
 	}
-	sc.hdr, sc.slots = sc.m.entriesHdrSlots()
+	sc.hdr, sc.slots = sc.m.entriesHdrSlots() // elems: put reads them again after it has grown the entries, and nothing between runs a script
 	sc.old = sc.hdr.Flags&heap.ColorMask != heap.ColorYoung
 	sc.seqs = sc.m.seqs[:sc.m.entriesCap]
 }
