@@ -159,6 +159,9 @@ func (r *Runtime) readPlain(o Object, key Atom) (Value, bool) {
 		class := headClass(h)
 		switch {
 		case class != ClassObject && class != ClassArray:
+			if t := r.headTyped(h); t != nil && key.IsIndex() {
+				return t.read(float64(key.Index()))
+			}
 			return Undefined, false
 		case key.IsIndex():
 			f := headFlags(h)

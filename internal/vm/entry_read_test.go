@@ -117,6 +117,71 @@ func TestReadsAreGuardedOnes(t *testing.T) {
 	}
 }
 
+// TestReadsOfTypedElements: an index of a typed array of numbers is read without an
+// entry, and is what a script reads, of each kind of element at the ends of its range and
+// where the array is a prototype. What takes more is left to an entry: an element that is
+// made as it is read, one of a view that has its buffer's length, one past the end, and
+// one of a buffer that was detached or has shrunk. An index past the end asks no
+// prototype.
+func TestReadsOfTypedElements(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	const bits = `new Uint8Array([0, 0, 0, 0, 0, 0, 0xf0, 0x7f, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0x80, 127, 128, 0, 0xc0, 0x7f, 0xff, 0x7f, 0x80]).buffer`
+	shrink := func(size string) string {
+		return `(() => { const b = new ArrayBuffer(64, { maxByteLength: 64 }), a = new Uint8Array(b, 8, 32).fill(1); a[0]; b.resize(` + size + `); return a })()`
+	}
+	for _, c := range []struct {
+		src  string
+		took int
+	}{
+		{"new Int8Array(" + bits + ")", 32},
+		{"new Uint8Array(" + bits + ")", 32},
+		{"new Uint8ClampedArray(" + bits + ")", 32},
+		{"new Int16Array(" + bits + ")", 16},
+		{"new Uint16Array(" + bits + ", 2)", 15},
+		{"new Int32Array(" + bits + ")", 8},
+		{"new Uint32Array(" + bits + ", 4, 6)", 6},
+		{"new Float32Array(" + bits + ")", 8},
+		{"new Float64Array(" + bits + ", 8)", 3},
+		{"new Uint8Array(new SharedArrayBuffer(4))", 4},
+		{"Object.setPrototypeOf({ a: 1 }, new Uint8Array([7, 8, 9, 10]))", 4},
+		{"Object.setPrototypeOf([1, , 3], new Uint8Array([7, 8, 9, 10]))", 4},
+		{"Object.assign(new (class extends Uint8Array {})(4), { x: 1 })", 4},
+		{"(() => { class A extends Uint8Array {} A.prototype[2] = A.prototype[5] = 99; return new A(4) })()", 4},
+		{shrink("48"), 32},
+		{shrink("40"), 32},
+		{shrink("39"), 0},
+		{"new Uint8Array(0)", 0},
+		{"new Float16Array(" + bits + ")", 0},
+		{"new BigInt64Array(" + bits + ")", 0},
+		{"new BigUint64Array(" + bits + ")", 0},
+		{"new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }))", 0},
+		{"(() => { const b = new ArrayBuffer(8, { maxByteLength: 8 }), a = new Uint8Array(b).fill(1); a[0]; b.resize(3); return a })()", 0},
+		{"(() => { const b = new ArrayBuffer(8, { maxByteLength: 8 }), a = new Uint8Array(b, 4).fill(1); a[0]; b.resize(3); return a })()", 0},
+		{"(() => { const a = new Uint8Array(4); a[0]; a.buffer.transfer(); return a })()", 0},
+	} {
+		both, err := entryRun(t, r, "{ const o = "+c.src+"; [o, Array.from({ length: 70 }, (_, i) => o[i])] }")
+		if err != nil {
+			t.Fatal(c.src, err)
+		}
+		pair := r.objElems(both.Object())
+		v, script := pair[0], r.objElems(pair[1].Object())
+		took := 0
+		for i, want := range script {
+			got, root, ok := r.ReadIndex(v, uint32(i))
+			if ok && (root != nil || !got.sameBits(want)) {
+				t.Errorf("%s: ReadIndex(%d) is %x, with a root %t, the script's %x", c.src, i, uint64(got), root != nil, uint64(want))
+			}
+			if ok && !got.IsUndefined() {
+				took++
+			}
+		}
+		if took != c.took {
+			t.Errorf("%s: %d elements were read without an entry, want %d", c.src, took, c.took)
+		}
+	}
+}
+
 // TestWritesAreGuardedOnes: the same objects, in two runtimes, are the same after one
 // had its writes made by WriteProp, where it takes them, and the other by SetProp.
 func TestWritesAreGuardedOnes(t *testing.T) {
