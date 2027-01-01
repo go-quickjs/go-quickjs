@@ -589,6 +589,9 @@ type gen struct {
 	// dead is the call whose value the expression being compiled leaves
 	// unused but for its truth: a statement's, a condition's.
 	dead *ast.Call
+	// called is the call being compiled whose value the next calls
+	// (windowOf): it leaves it in the first register of its window.
+	called *ast.Call
 	// marks is the calls' marks, by pc (RegCode.Marks).
 	marks []pcU8
 	// markUsed and loopUsed count entries taken from s.markBuf and s.loopBuf.
@@ -1085,6 +1088,38 @@ func (g *gen) allocN(n int) int {
 // them while it has the window.
 func (g *gen) window(n int) int {
 	return g.allocN(WindowRecordRegs+n) + WindowRecordRegs
+}
+
+// windowOf takes a call's window of n registers that is to have the value of
+// e in its register at. Where e is itself a call, it is computed before the
+// window is taken, and what it took is given back: the windows of
+// f(x)(y)(z)... are not one above another. Its value is in the first
+// register of its own window, and the window is taken where that is its
+// register at, with nothing to move. For any other e, not computed, it
+// reports false.
+func (g *gen) windowOf(e ast.Expr, n, at int) (w int, computed bool) {
+	switch c := e.(type) {
+	case *ast.TaggedTemplate:
+	case *ast.Call:
+		if _, ok := importPhase(c); ok || isSuper(c.Callee) {
+			return g.window(n), false
+		}
+		if _, ok := g.rec.EvalOf(c); ok {
+			return g.window(n), false
+		}
+		g.called = c
+	default:
+		return g.window(n), false
+	}
+	mark := g.top
+	g.allocN(at)
+	v := g.expr(e, -1)
+	g.top = max(mark, v-at-WindowRecordRegs)
+	w = g.window(n)
+	if v != w+at {
+		g.emit(bytecode.MakeR(bytecode.RMove, 0, r16(w+at), r16(v), 0))
+	}
+	return w, true
 }
 
 // WindowRecordRegs is how many registers gen.window reserves below a
@@ -4451,8 +4486,8 @@ func (g *gen) args(args []ast.Expr, at int) {
 }
 
 func (g *gen) call(n *ast.Call, dst int) int {
-	dead := g.dead == n
-	g.dead = nil
+	dead, called := g.dead == n, g.called == n
+	g.dead, g.called = nil, nil
 	if phase, ok := importPhase(n); ok {
 		return g.importCall(n, phase, dst)
 	}
@@ -4466,7 +4501,7 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		return g.superCall(n, dst)
 	}
 	if wideArgs(n.Args) {
-		return g.spreadCall(n, dst)
+		return g.spreadCall(n, dst, called)
 	}
 	if m, ok := n.Callee.(*ast.Member); ok && g.fn.ForwardsArguments && len(n.Args) == 2 && g.isArguments(n.Args[1]) {
 		if name, ok := propName(m); ok && name == "apply" && !m.Computed && !m.Optional {
@@ -4492,9 +4527,15 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		// A temporary of its own, or a binding's register that an
 		// assignment left it in -- (o = x).f() -- which the call's value
 		// must not take.
-		recvTemp = recv >= m
+		recvTemp = recv >= m && !called
 	}
-	w := g.window(2 + argc)
+	// What is called, or the receiver of a computed key's method, where it
+	// is a call's value too.
+	in, reg := n.Callee, 0
+	if c, ok := n.Callee.(*ast.Member); ok && c.Computed && !c.Optional && !special(c) {
+		in, reg = c.Object, 1
+	}
+	w, computed := g.windowOf(in, 2+argc, reg)
 	op := bytecode.RCallW
 	argLit, mname := false, ""
 	switch c := n.Callee.(type) {
@@ -4514,14 +4555,13 @@ func (g *gen) call(n *ast.Call, dst int) int {
 			o := g.expr(c.Object, -1)
 			g.at(c.Property.Pos())
 			g.getNamed(bytecode.RGetMethodW, w, o, name)
-		} else if g.into(c.Object, w+1); c.Computed {
+		} else if c.Computed {
+			if !computed {
+				g.into(c.Object, w+1)
+			}
 			k := g.expr(c.Property, -1)
 			g.at(c.Property.Pos())
 			g.emit(bytecode.MakeR(bytecode.RGetIndex, 0, r16(w), r16(w+1), r16(k)))
-		} else {
-			name := memberName(c)
-			g.at(c.Property.Pos())
-			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
 		if name, ok := propName(c); ok && !c.Computed {
@@ -4546,7 +4586,9 @@ func (g *gen) call(n *ast.Call, dst int) int {
 		}
 		g.into(c, w)
 	default:
-		g.into(n.Callee, w)
+		if !computed {
+			g.into(n.Callee, w)
+		}
 	}
 	if argLit {
 		// The literal is made by call_arg_lit: nothing can see it made

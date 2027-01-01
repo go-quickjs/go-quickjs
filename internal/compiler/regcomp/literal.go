@@ -101,13 +101,20 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		// spread call's.
 		argc = 1
 	}
-	w := g.window(2 + argc)
+	// The tag, or the receiver of a method, where it is a call's value too.
+	in, reg := n.Tag, 0
+	if m, ok := n.Tag.(*ast.Member); ok && !m.Optional && !special(m) {
+		in, reg = m.Object, 1
+	}
+	w, computed := g.windowOf(in, 2+argc, reg)
 	op := bytecode.RCallW
 	if m, ok := n.Tag.(*ast.Member); ok && !m.Optional && special(m) {
 		g.specialCallee(m, w)
 		op = bytecode.RCallMW
 	} else if ok && !m.Optional {
-		g.into(m.Object, w+1)
+		if !computed {
+			g.into(m.Object, w+1)
+		}
 		if m.Computed {
 			k := g.expr(m.Property, -1)
 			g.at(m.Property.Pos())
@@ -120,7 +127,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		op = bytecode.RCallMW
 	} else if id, ok := n.Tag.(*ast.Ident); ok && g.withCallee(id, w) {
 		op = bytecode.RCallMW
-	} else {
+	} else if !computed {
 		g.into(n.Tag, w)
 	}
 	g.emit(bytecode.MakeRBC(bytecode.RTemplateObject, 0, r16(w+2), idx))
@@ -368,9 +375,10 @@ func (g *gen) noReceiver(op bytecode.ROp, w int) {
 
 // spreadCall compiles a call with a spread among its arguments
 // (call_spread): the function, its this -- a method's receiver,
-// or undefined -- and an array of the arguments in a window.
-func (g *gen) spreadCall(n *ast.Call, dst int) int {
-	w := g.window(3)
+// or undefined -- and an array of the arguments in a window, whose first
+// register the value is left in where the next calls it (gen.called).
+func (g *gen) spreadCall(n *ast.Call, dst int, called bool) int {
+	w, computed := g.windowOf(n.Callee, 3, 0)
 	if m, ok := n.Callee.(*ast.Member); ok && special(m) {
 		mm := *m
 		if m.Optional {
@@ -394,7 +402,9 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 		}
 	} else if id, ok := n.Callee.(*ast.Ident); !ok || !g.withCallee(id, w) {
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
-		g.into(n.Callee, w)
+		if !computed {
+			g.into(n.Callee, w)
+		}
 	}
 	if n.Optional {
 		if g.chain == nil {
@@ -412,7 +422,13 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 	if flags == 0 {
 		g.spreadArray(n.Args, w+2)
 	}
-	d := g.dest(dst)
+	d := dst
+	if d < 0 {
+		d = w
+		if !called {
+			d = g.alloc()
+		}
+	}
 	g.at(n.TracePos())
 	g.emit(bytecode.MakeR(bytecode.RCallSpread, flags, r16(w), r16(d), 0))
 	return d
@@ -521,7 +537,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		// The arguments in an array, as a spread call's.
 		argc = 1
 	}
-	w := g.window(2 + argc)
+	w, computed := g.windowOf(n.Callee, 2+argc, 0)
 	op := bytecode.RCallW
 	callee := n.Callee
 	var outer *chainCtx
@@ -559,7 +575,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		op = bytecode.RCallMW
 	} else if id, ok := callee.(*ast.Ident); ok && g.withCallee(id, w) {
 		op = bytecode.RCallMW
-	} else {
+	} else if !computed {
 		g.into(callee, w)
 	}
 	if outer != nil {
