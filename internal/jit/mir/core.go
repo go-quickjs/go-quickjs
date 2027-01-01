@@ -49,8 +49,8 @@ type core struct {
 	// emitted is the value the emission has come to, for a crash's report
 	// (recovered).
 	emitted *ssa.Value
-	// told are the objects of the block being emitted that the collector is
-	// told of so far (isTold).
+	// told lists the objects the collector is known to have heard
+	// of on the path to the current instruction (isTold).
 	told []*ssa.Value
 	// inside are the shapes whose objects' values the code takes to be in
 	// the objects (insideDep): Code's Inside. insideCases counts the
@@ -10365,8 +10365,22 @@ func madeRoot(x *ssa.Value) *ssa.Value {
 	}
 }
 
+// endTold carries one object across a fallthrough with no other
+// entry. Only a back edge can poll, and it goes to a loop header.
+// Keep the search in isTold bounded by the work of this block
+// and one more object, however long the chain of blocks.
+func (c *core) endTold(b, next *ssa.Block) {
+	if len(c.told) == 0 {
+		return
+	}
+	if len(c.told) != 1 || b.Kind != ssa.BlockPlain || next == nil || b.Succs[0] != next ||
+		next.LoopHeader || next.PC < 0 || len(next.Preds) != 1 {
+		c.told = c.told[:0]
+	}
+}
+
 // isTold reports whether the collector is known to be told, where the value now
-// emitted stands, of the object x is: its block has made the object or run the
+// emitted stands, of the object x is: the path here made the object or ran the
 // barrier for it, with nothing since in which a collection may begin (told).
 // The code of a heap that checks what is done to it asks (checkTold).
 func (c *core) isTold(x *ssa.Value) bool {

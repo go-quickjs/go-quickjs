@@ -3263,6 +3263,13 @@ between the writes rules this out. It may give a prototype a
 layout of its own, preserving the existing slots but requiring the
 next addition to invalidate the prototype chain.
 
+An object just taken from a pool is already logged. The backends
+can carry that fact into an inlined constructor across a plain
+fallthrough to a block with no other entry. They forget it at a
+join, a loop header or any operation that can start a collection.
+They carry at most one object across an edge, so the list searched
+at a store cannot grow with the number of blocks.
+
 Where a site has a single addition and no way to write an existing
 property, both backends branch directly to the miss on a failed
 check. Success falls through. There is no slot to look for after

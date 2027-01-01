@@ -155,3 +155,38 @@ func TestFollowsAddition(t *testing.T) {
 		t.Fatal("two different receivers")
 	}
 }
+
+func TestToldAcrossFallthrough(t *testing.T) {
+	t.Parallel()
+	o := &ssa.Value{Op: ssa.OpLoadSlot}
+	b := &ssa.Block{Kind: ssa.BlockPlain}
+	next := &ssa.Block{Preds: []*ssa.Block{b}}
+	b.Succs = []*ssa.Block{next}
+	c := core{told: []*ssa.Value{o}}
+	c.endTold(b, next)
+	if !c.isTold(o) {
+		t.Fatal("lost the receiver on a plain fallthrough")
+	}
+	c.noteTold(&ssa.Value{Op: ssa.OpPoll})
+	if c.isTold(o) {
+		t.Fatal("a poll can clear the logged bit")
+	}
+	check := func(reason string, following *ssa.Block) {
+		t.Helper()
+		c.told = append(c.told[:0], o)
+		c.endTold(b, following)
+		if c.isTold(o) {
+			t.Errorf("kept the receiver at %s", reason)
+		}
+	}
+	check("the end of the function", nil)
+	check("an unrelated block", &ssa.Block{Preds: []*ssa.Block{{}}})
+	next.LoopHeader = true
+	check("a loop header", next)
+	next.LoopHeader = false
+	next.PC = -1
+	check("an entry", next)
+	next.PC = 0
+	next.Preds = append(next.Preds, &ssa.Block{})
+	check("a join", next)
+}

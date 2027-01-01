@@ -755,6 +755,7 @@ func compileAMD64Once(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options,
 			next = nil // filling follows
 		}
 		c.block(b, next)
+		c.endTold(b, next)
 		if filled {
 			c.fillBlock(i, len(emit))
 		}
@@ -12575,7 +12576,6 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	if c.stackFirst != nil && c.stackFirst[b.ID] != 0 {
 		runs = c.stackRuns[c.stackFirst[b.ID]-1:]
 	}
-	c.told = c.told[:0]
 	for _, v := range b.Values {
 		if c.skipValue(v) {
 			continue
