@@ -145,7 +145,7 @@ for (var k = 0; k < 20; k++) work(pt, 5);
 			if s, ok := f.StringContent(pc); !ok || s != "tag" && s != "" {
 				t.Errorf("pc %d: string constant %q, %v", pc, s, ok)
 			}
-			if _, ok := f.StringCell(pc); !ok {
+			if _, _, ok := f.StringCell(pc); !ok {
 				t.Errorf("pc %d: no string constant's cell", pc)
 			}
 			strs++

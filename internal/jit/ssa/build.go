@@ -1701,9 +1701,10 @@ type IntrinsicFeedback interface {
 
 // ConstantFeedback is Feedback that keeps string constants in cells: the
 // address of the cell the constant pushed at pc is in, which the VM keeps
-// alive and unchanged (ir.StringConst).
+// alive and unchanged (ir.StringConst), and the word it holds, which code may
+// hold in the cell's place for as long.
 type ConstantFeedback interface {
-	StringCell(pc int) (uintptr, bool)
+	StringCell(pc int) (cell uintptr, word uint64, ok bool)
 }
 
 // StringContentFeedback is ConstantFeedback that says what the string
@@ -5275,7 +5276,7 @@ func (b *builder) hostOf(pc int) bool {
 		_, _, ok := b.literal(pc)
 		return !ok
 	case ir.StringConst:
-		_, ok := b.stringCell(pc)
+		_, _, ok := b.stringCell(pc)
 		return !ok
 	case ir.BigIntConst:
 		f, ok := b.fb.(BigIntConstFeedback)
@@ -5604,13 +5605,13 @@ func cellIndex(p *ir.Program, slot int) int {
 }
 
 // stringCell is the cell of the string constant at pc (ConstantFeedback).
-func (b *builder) stringCell(pc int) (uintptr, bool) {
+func (b *builder) stringCell(pc int) (cell uintptr, word uint64, ok bool) {
 	f := b.constFB()
 	if f == nil {
-		return 0, false
+		return 0, 0, false
 	}
-	cell, ok := f.StringCell(pc)
-	return cell, ok && cell != 0
+	cell, word, ok = f.StringCell(pc)
+	return cell, word, ok && cell != 0
 }
 
 // define is what the literal's field at pc adds (LiteralFeedback), an
@@ -14099,7 +14100,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		w.Key, w.Upvalue = upvalueKey, true
 		b.write(slot, blk, x)
 	case ir.StringConst:
-		cell, ok := b.stringCell(pc)
+		cell, word, ok := b.stringCell(pc)
 		if !ok {
 			blk.ExitKind = ir.HostExit
 			blk.State = state()
@@ -14111,7 +14112,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		if sf := b.strContentFB(); sf != nil {
 			if s, ok := sf.StringContent(pc); ok {
 				ic := f.cache(c)
-				ic.Str, ic.HasStr = s, true
+				ic.Str, ic.HasStr, ic.StrWord = s, true, word
 			}
 		}
 		v := f.newValue(blk, OpLoadCell, Tagged, c)

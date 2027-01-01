@@ -116,6 +116,10 @@ type Asm struct {
 	// often and fast -- the baseline tier's -- is made so: Finish's rounds
 	// of shortening had been a fifth of its compile.
 	Sized bool
+	// KeepDisp has a bit for each register whose operands have a displacement
+	// even of 0, of a byte: for code that one Stamp makes for every slot off
+	// the register.
+	KeepDisp uint16
 	// PadJCC pads jumps and conditional jumps in Finish so none crosses or
 	// ends on a 32-byte boundary, mitigating the Intel Skylake/Coffee Lake
 	// JCC erratum. MarkPadJCCEnd limits padding to fixups emitted before it
@@ -1542,23 +1546,34 @@ func (a *Asm) rex(w bool, r, b byte, force bool) {
 // modrmRR is ModRM for two registers.
 func (a *Asm) modrmRR(reg, rm byte) { a.emit(0xC0 | (reg&7)<<3 | rm&7) }
 
-// modrmMem is ModRM (and SIB) for [base + disp]: a byte of displacement
-// where it fits, as most of a frame's slots' do, else four. RSP and R12 as
-// a base need a SIB byte; RBP and R13 are fine with a displacement, which
-// is always given.
+// modrmMem is ModRM (and SIB) for [base + disp]: no displacement where it is
+// 0, but of RBP and R13, which have no such form; a byte where it fits, as most
+// of a frame's slots' do; else four. RSP and R12 as a base need a SIB byte.
+//
+// KeepDisp has some registers' operands take a byte all the same.
+//
+// A byte of 0 is not only a byte: the op cache takes an instruction with a
+// displacement as a longer one, and a loop of a typed array's checks took 3
+// cycles for each on Zen 5 where it takes 2.2 without.
 func (a *Asm) modrmMem(reg byte, base Reg, disp int32) {
+	none := a.noDisp(base, disp)
 	short := disp == int32(int8(disp))
 	mod := byte(0x80)
-	if short {
+	switch {
+	case none:
+		mod = 0
+	case short:
 		mod = 0x40
 	}
 	a.emit(mod | (reg&7)<<3 | byte(base)&7)
 	if base&7 == 4 {
 		a.emit(0x24)
 	}
-	if short {
+	switch {
+	case none:
+	case short:
 		a.emit(byte(disp))
-	} else {
+	default:
 		a.imm32(disp)
 	}
 }
@@ -1627,7 +1642,7 @@ func (a *Asm) JmpMem(base Reg, disp int32) {
 		i = 1
 	}
 	b[i] = 0xFF
-	a.buf = a.buf[:n+memAt(b, i+1, 4, base, disp)]
+	a.buf = a.buf[:n+a.memAt(b, i+1, 4, base, disp)]
 }
 
 // LeaLabel is dst = the address l is bound at, RIP-relative.
@@ -1948,7 +1963,7 @@ func (a *Asm) TestMem8(base Reg, disp int32, imm uint8) {
 		i = 1
 	}
 	b[i] = 0xF6
-	i = memAt(b, i+1, 0, base, disp)
+	i = a.memAt(b, i+1, 0, base, disp)
 	b[i] = imm
 	a.grown(i + 1)
 	a.noteFuse(n)
@@ -1964,7 +1979,7 @@ func (a *Asm) CmpMem8(base Reg, disp int32, imm uint8) {
 		i = 1
 	}
 	b[i] = 0x80
-	i = memAt(b, i+1, 7, base, disp)
+	i = a.memAt(b, i+1, 7, base, disp)
 	b[i] = imm
 	a.grown(i + 1)
 	a.noteFuse(n)
@@ -2098,8 +2113,14 @@ func (a *Asm) CmpImm16(r Reg, imm uint16) {
 }
 
 // OpImm is dst op= imm, sign-extended to 64 bits if wide: in a byte where
-// it fits one, signed, as most do -- an increment, a slot's offset.
+// it fits one, signed, as most do -- an increment, a slot's offset. A
+// comparison with 0 is a test of dst with itself, a byte shorter: both leave
+// the same conditions.
 func (a *Asm) OpImm(op ALU, dst Reg, imm int32, wide bool) {
+	if op == Cmp && imm == 0 {
+		a.Op(Test, dst, dst, wide)
+		return
+	}
 	n := len(a.buf)
 	b := a.room()
 	i := 0
@@ -2226,11 +2247,15 @@ const (
 
 // SSEOp is dst op= src (for UcomiSD, compares dst with src).
 func (a *Asm) SSEOp(op SSE, dst, src XReg) {
-	pfx := byte(0x66)
+	var pfx byte
 	switch op {
 	case AddSD, MulSD, SubSD, DivSD, SqrtSD:
 		pfx = 0xF2
+	case UcomiSD:
+		pfx = 0x66
 	}
+	// The rest are of all 128 bits, whose form for single precision does the
+	// same without a prefix.
 	a.rr2(pfx, false, byte(op), byte(dst), byte(src))
 }
 

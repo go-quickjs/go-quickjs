@@ -3374,7 +3374,10 @@ the HeapNumber map's prototype -- or off a prototype of that one's, a
 number's `hasOwnProperty` off `Object.prototype`, the site's holders the
 prototypes from the kind's on (the VM's `jitPrimitiveChain`), each checked
 by its shape as a read's holders are, as V8 checks the HeapNumber map's
-prototype chain. Such a method had made the site megamorphic at its first
+prototype chain. Where the chain has a validity cell the code depends on it
+and compares no holder: it asks the receiver's kind, and the load takes the
+method from its place on the prototype ([Dependencies](#exits-and-deoptimization)).
+Such a method had made the site megamorphic at its first
 deoptimization, and every receiver of the kind left native code there, the
 exit teaching nothing. Each kind is one more case of the site, as a
 V8 IC keeps the HeapNumber or the String map among an object's maps: a site
@@ -4817,18 +4820,19 @@ slower (`forward_array`, `regexp_match_g`); the V8 suite, Octane and Are
 We Fast Yet were level with the padding off (+0.2, +0.8 and +0.1%).
 
 For a read of a receiver's own property at a monomorphic site, the shape
-guard leaves the property table in a scratch register, and the load reads
-the value's word at the slot's displacement from it (`pairedCell`,
-`tableCell`). The shape check and the check of the word keep their
-respective exits. A return of such a read loads the word into the value's
-register directly. The initialization check on the return still exits at
-its original PC, with the uninitialized sentinel in every state slot that
-held the checked value. When a source stays within its defining block
-after the last call, its location can hold the property table, and the
-reads carry the fixed slot displacement. An exit describes the table's
-register or spill slot and the property index. A record that takes the
-full address forms it at that use. Sources published across an edge or
-call keep their ordinary address. A monomorphic write stores the word at
+guard leaves the object, or its property table, in a scratch register, and
+the load that follows reads the value's word at the slot's displacement
+from it (`pairedCell`). An array's element is read by the check that it is
+no hole, which leaves its word to the load (`elemWord`); a primitive's
+method, found on a prototype, as a property is. No such cell's
+address is made: the value is its word once read, and nothing goes back to
+the cell for it. Which object a value is, a callee's check most often, is one
+comparison of its word with the object's (`knownObject`): the tag is not
+looked at, nor an address made, where nothing else reads that. The shape check and the check of the word keep their
+respective exits. A return of such a property loads the word into the
+value's register directly. The initialization check on the return still
+exits at its original PC, with the uninitialized sentinel in every state
+slot that held the checked value. A monomorphic write stores the word at
 its displacement, and then makes the engine heap's barrier on the owner
 where the value may be a reference.
 
@@ -4982,7 +4986,14 @@ spills a parameter to its incoming stack slot. Octane's compiles had
 stored 1,634 parameters at their entries so. A constant cell can keep a
 register across repeated reads. If spilled whole, its uses take its
 address from the code and an exit takes it from the description's
-constants. A captured local's cell is always at a fixed displacement
+constants. A string constant whose text the feedback knows needs no cell in
+the code: `embedStrings`, once the passes that look for its load are done,
+makes the load a constant, the string's word, made where it is used like a
+number's. The heap moves no object, and the cell, which lives as long as the
+code, keeps the string; it stays the constant's shadow, so that a store of it
+runs the write barrier as a store of any reference does. `x === "abc"`
+compares with the text as immediates and asks for the word for a rope alone. A
+captured local's cell is always at a fixed displacement
 from the window. Its word loads address the window directly. An object,
 array or indexed-object guard of an unchanged tagged entry slot still
 checks its operand at the guard. If its pointer spills for its whole
@@ -5789,7 +5800,10 @@ code reads, and the JIT's tests run under `-d=checkptr=2`.
 - An exit writes each slot the word of its value. The compile also follows
   where a reference was read from -- a slot, or an object's cell -- through a
   merge by a phi of its own, a shadow (ssa's `origin.go`): it tells a slot's
-  own value, unchanged, from one to write.
+  own value, unchanged, from one to write. A shadow is what the compiler
+  knows of a value, not a use of the place: it takes no register, and a phi
+  of places that nothing else reads is not made (mir's `deadSources`). Only
+  the check of a deep call's path looks at the place again (`OpJoinCheck`).
 - A store of a value into an object tells the engine's heap where it may
   make an old object name a young one, and a store of a pointer of Go's into
   Go's memory tests Go's write-barrier flag first, as compiled Go does (see
@@ -5892,6 +5906,11 @@ keeps each value -- a register its shared routine saved, a spill slot, a
 constant, the frame -- which Go reads only when it needs them
 (`jit.ExpandGoCall`): a site writes little more than the description's
 address.
+
+A description says too which instruction makes the call, `PC` and `InlinePC`,
+also of a call that Go makes without asking (`SetsPC` false). They cost no code
+and nobody reads them but a sampled runtime's profile, which names the function
+that allocates by them (docs/engine-heap-design.md, "Profiles").
 
 **Routines of their own.** A call of Go that has a routine of its own
 (`abi.Encoding`'s `GoStubs`, `abi.GoStub`) is made as V8's code calls a

@@ -190,7 +190,8 @@ type jitSnapAnsCalledClosure struct {
 type jitSnapAnsStringCell struct {
 	_  [0]func()
 	r0 uintptr
-	r1 bool
+	r1 uint64
+	r2 bool
 }
 
 type jitSnapAnsStringContent struct {
@@ -953,7 +954,7 @@ func (q *jitRegSnapshot) CalledClosure(pc int) (r0 ssa.MadeCallback, r1 ssa.Inli
 	return r0, r1, r2
 }
 
-func (q *jitRegSnapshot) StringCell(pc int) (r0 uintptr, r1 bool) {
+func (q *jitRegSnapshot) StringCell(pc int) (r0 uintptr, r1 uint64, r2 bool) {
 	q.s.ready()
 	e := q.s.a.StringCell.find(int64(pc))
 	if e != nil && e.eff != 0 {
@@ -965,7 +966,8 @@ func (q *jitRegSnapshot) StringCell(pc int) (r0 uintptr, r1 bool) {
 	}
 	r0 = e.v.r0
 	r1 = e.v.r1
-	return r0, r1
+	r2 = e.v.r2
+	return r0, r1, r2
 }
 
 func (q *jitRegSnapshot) StringContent(pc int) (r0 string, r1 bool) {
@@ -1983,15 +1985,15 @@ func jitRegSnapAskCalledClosure(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 
 func jitRegSnapAskStringCell(s *jitSnapshot, fb *jitRegFeedback, pc int) {
 	before := s.begin(fb.fb)
-	r0, r1 := fb.StringCell(pc)
+	r0, r1, r2 := fb.StringCell(pc)
 	eff := s.end(fb.fb, before)
-	ok := r1
+	ok := r2
 	if h := fb.fb.r.jitTest.snapAsked; h != nil {
-		h(s, snapStringCell, int64(pc), ok, []any{r0, r1})
+		h(s, snapStringCell, int64(pc), ok, []any{r0, r1, r2})
 	}
 	if ok || eff != 0 {
 		s.a.StringCell.reserve(s, snapStringCell)
-		s.a.StringCell.put(int64(pc), eff, ok, jitSnapAnsStringCell{r0: r0, r1: r1})
+		s.a.StringCell.put(int64(pc), eff, ok, jitSnapAnsStringCell{r0: r0, r1: r1, r2: r2})
 	}
 }
 

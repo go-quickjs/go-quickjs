@@ -286,6 +286,8 @@ rounds:
 	stringBuilders(f)
 	f.checkPass("stringBuilders")
 	returnInitStates(f)
+	embedStrings(f)
+	f.checkPass("embedStrings")
 	shadowMerges(f)
 	f.checkPass("shadowMerges")
 	if kept, live := keepAcrossStores(f); kept && live != nil {
@@ -1562,6 +1564,30 @@ func (v *Value) WordConstant() (*Value, ir.Value, bool) {
 		return x, y.Const, true
 	}
 	return nil, ir.Value{}, false
+}
+
+// embedStrings makes each load of a string constant's cell whose string is
+// known (ConstString) the string's word, a constant as a number's is: the
+// engine's heap moves nothing, and the cell, which the VM keeps as long as the
+// code, keeps the string. It is made where it is used, of the code's own
+// constants, and takes no register to where it may not be: a comparison with it
+// by its bytes, as immediates (mir's strictConst), needs it for a rope alone.
+// It runs once the passes that know such a load are done.
+func embedStrings(f *Func) {
+	for _, b := range f.Blocks {
+		for _, v := range b.Values {
+			if v.Op != OpLoadCell || len(v.Args) != 1 {
+				continue
+			}
+			cell := v.Args[0]
+			if _, ok := cell.ConstString(); !ok || cell.IC.StrWord == 0 {
+				continue
+			}
+			v.Op, v.Const, v.IC = OpConst, ir.Value{Kind: ir.Word, Bits: cell.IC.StrWord}, cell.IC
+			cell.Uses--
+			v.Args = nil // the cell stays its shadow: it is a reference still
+		}
+	}
 }
 
 // numberEqualities makes an equality of two numbers (OpEqTagged), each a

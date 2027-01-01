@@ -773,14 +773,6 @@ func (c *a64Compiler) slotSource(slot int, dst arm64.Reg) {
 // cellWord returns the base and displacement of a word in cell. A local's
 // address is a displacement from the window itself.
 func (c *a64Compiler) cellWord(cell *ssa.Value, off int32, scratch arm64.Reg) (arm64.Reg, int32) {
-	if c.tableCell(cell) {
-		l := c.locAt(cell)
-		if l.reg >= 0 {
-			return arm64.Reg(l.reg), int32(cell.Index)*c.enc.ValueSize + off
-		}
-		c.spillLoad(scratch, l.spill)
-		return scratch, int32(cell.Index)*c.enc.ValueSize + off
-	}
 	if cell.Op == ssa.OpLocalCell {
 		return a64Locals, int32(cell.Index)*c.enc.ValueSize + off
 	}
@@ -790,11 +782,6 @@ func (c *a64Compiler) cellWord(cell *ssa.Value, off int32, scratch arm64.Reg) (a
 // gpr returns a register holding v's word, loading a spilled or lazy value
 // into scratch.
 func (c *a64Compiler) gpr(v *ssa.Value, scratch arm64.Reg) arm64.Reg {
-	if c.tableCell(v) {
-		base, off := c.cellWord(v, 0, scratch)
-		c.a.AddImm(scratch, base, int64(off), true)
-		return scratch
-	}
 	if c.isLazy(v) {
 		c.materialize(v, scratch)
 		return scratch
@@ -848,10 +835,6 @@ func (c *a64Compiler) gdst(v *ssa.Value) arm64.Reg {
 
 // gprInto puts v's word in dst, as amd64's does.
 func (c *a64Compiler) gprInto(v *ssa.Value, dst arm64.Reg) {
-	if c.tableCell(v) {
-		c.gpr(v, dst)
-		return
-	}
 	if c.isLazy(v) {
 		c.materialize(v, dst)
 		return
@@ -1476,8 +1459,8 @@ func (c *a64Compiler) returnFast(x *ssa.Value) bool {
 	paired := x.Op == ssa.OpLoadCell && c.isLazy(x)
 	var off int32
 	if paired {
-		// The shape guard left the table in A. Both paths need the value.
-		off = int32(x.Shadow.Index) * c.enc.ValueSize
+		// Both paths need the value.
+		off = c.pairAt
 		c.a.Load(a64RetNum, a64A, off+c.enc.NumOffset)
 		if tail := x.Block.Values; tail[len(tail)-1].Op == ssa.OpCheckInit {
 			check := tail[len(tail)-1]
@@ -1747,7 +1730,11 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Store(a64Ctx, abi.OffGoArgs+size+c.enc.NumOffset, a64A)
 		stub := it.l2
 		c.goSaving(uint64(ssa.GoElemCell), &stub)
-		c.movImm(a64A, c.enc.UndefinedCell)
+		if c.elemWord(it.v) {
+			c.movImm(a64B, c.constWord(ir.Value{Kind: ir.Undefined}))
+		} else {
+			c.movImm(a64A, c.enc.UndefinedCell)
+		}
 		c.a.B(it.l1)
 	case a64ColdElemWriteSlow:
 		c.a.Bind(it.l0)
@@ -5334,15 +5321,10 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 				}
 			}
 		}
-		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v) || c.tableCell(v)
+		slot := !v.Megamorphic() && (v.Op == ssa.OpPropRead || v.Op == ssa.OpPropWrite && len(v.Args) == 2) || c.pairedCell(v)
 		if c.insideDep(uintptr(v.Const.Bits)) {
 			// In the object, past ObjectHeader (ObjectRoom), as amd64's.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
-			if c.pairedCell(v) || c.tableCell(v) {
-				c.a.AddImm(a64A, a64A, int64(c.enc.ObjectRoom), true)
-				c.a.Bind(found)
-				return int32(v.Index) * c.enc.ValueSize
-			}
 			if slot {
 				c.a.Bind(found)
 				return at
@@ -14258,6 +14240,17 @@ func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, in
 	c.typedWriteGeneric(v, done, slow, again, inF2)
 }
 
+// stringPropAt leaves the place of the property v, an OpStringProp, found on the
+// object at D, as amd64's does.
+func (c *a64Compiler) stringPropAt(v *ssa.Value) {
+	c.heapObjPropsPtr(a64A, a64D)
+	c.pairAt = int32(v.Index) * c.enc.ValueSize
+	if !c.pairedCell(v) {
+		c.a.AddImm(a64A, a64A, int64(c.pairAt), true)
+		c.setG(v, a64A)
+	}
+}
+
 // elementCell turns the index in A into the address of an array's element
 // there, in A, failing unless it is within the dense elements and not a
 // hole, as amd64's does. It uses B and C.
@@ -14271,6 +14264,21 @@ func (c *a64Compiler) elementCell(array *ssa.Value, guard a64Guard) {
 	c.refToPtr(a64B, a64B)
 	c.a.AddLsl(a64A, a64B, a64A, 3)
 	c.a.Load(a64B, a64A, 0)
+	c.movImm(a64C, c.holeWord())
+	c.a.Cmp(a64B, a64C, true)
+	guard.jump(arm64.EQ)
+}
+
+// elementWord is elementCell that leaves the element's word, in B, and not its
+// address.
+func (c *a64Compiler) elementWord(array *ssa.Value, guard a64Guard) {
+	c.refToPtr(a64C, c.gpr(array, a64C))
+	c.a.LoadU32(a64B, a64C, c.enc.ArrLen)
+	c.a.Cmp(a64A, a64B, true)
+	guard.jump(arm64.HS)
+	c.a.LoadU32(a64B, a64C, c.enc.ArrElems)
+	c.a.Op(arm64.Add, a64A, a64A, a64B, true)
+	c.a.LoadIdx(a64B, a64Cage, a64A, true)
 	c.movImm(a64C, c.holeWord())
 	c.a.Cmp(a64B, a64C, true)
 	guard.jump(arm64.EQ)
@@ -14719,8 +14727,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			guard.jump(arm64.NE)
 			break
 		}
-		c.movImm(a64B, v.Const.Bits)
-		c.a.Cmp(c.gpr(arg(0), a64A), a64B, true)
+		if o := arg(0); c.knownObject(o) {
+			c.movImm(a64B, c.enc.TagObject|v.Const.Bits)
+			c.a.Cmp(c.gpr(o.Args[0], a64A), a64B, true)
+		} else {
+			c.movImm(a64B, v.Const.Bits)
+			c.a.Cmp(c.gpr(o, a64A), a64B, true)
+		}
 		guard.jump(arm64.NE)
 	case ssa.OpSameCode:
 		// As amd64's: byCode's check, as a guard.
@@ -14811,7 +14824,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(a64Cold{kind: a64ColdPropNone, l0: none, l1: found})
 			break
 		}
-		c.property(v, c.guardFor(v))
+		c.pairAt = c.property(v, c.guardFor(v))
 		if !c.pairedCell(v) {
 			c.setG(v, a64A)
 		}
@@ -14959,6 +14972,13 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 				c.a.Cbz(a64A, c.stubLabel(v.State, exitKind(v.Aux)), true)
 			}
 		}
+		if len(chain) != 0 && c.chainDep(chain[0]) {
+			// As amd64's, by the chain's validity cell.
+			c.movImm(a64A, uint64(chain[len(chain)-1].Object))
+			c.refToPtr(a64D, a64A)
+			c.stringPropAt(v)
+			break
+		}
 		if len(chain) != 0 {
 			c.protoChain(chain[:len(chain)-1], guard, false)
 			c.movImm(a64A, uint64(chain[len(chain)-1].Object))
@@ -14981,9 +15001,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 		c.a.LoadU32(a64B, a64B, int32(v.Index)*c.enc.KeySize+c.enc.PropertyKey)
 		c.a.CmpImm(a64B, int64(v.Key), false)
 		guard.jump(arm64.NE)
-		c.heapObjPropsPtr(a64A, a64D)
-		c.a.AddImm(a64A, a64A, int64(int32(v.Index)*c.enc.ValueSize), true)
-		c.setG(v, a64A)
+		c.stringPropAt(v)
 	case ssa.OpStringCode:
 		c.stringCode(v, c.guardFor(v))
 	case ssa.OpStringChar:
@@ -15015,8 +15033,11 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 	case ssa.OpLoadCell:
 		d := c.gdst(v)
 		if cell := arg(0); c.pairedCell(cell) {
-			at := int32(cell.Index) * c.enc.ValueSize
-			c.a.Load(d, a64A, at+c.enc.NumOffset)
+			c.a.Load(d, a64A, c.pairAt+c.enc.NumOffset)
+			c.setG(v, d)
+			break
+		} else if c.elemWord(cell) {
+			c.a.MovRR(d, a64B) // which the guard left
 			c.setG(v, d)
 			break
 		}
@@ -15059,6 +15080,11 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.addCold(a64Cold{kind: a64ColdElemCellSlow, l0: slow, l1: done, l2: stub, v: v})
 		}
 		c.indexBounded(arg(1), fail)
+		if c.elemWord(v) {
+			c.elementWord(arg(0), fail)
+			c.a.Bind(done)
+			break
+		}
 		c.elementCell(arg(0), fail)
 		c.a.Bind(done)
 		c.setG(v, a64A)

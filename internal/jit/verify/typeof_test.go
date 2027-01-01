@@ -45,9 +45,9 @@ func (typeofs) TypeofCells() (uintptr, bool) { return 0x94000, true }
 // StringCell and StringContent keep the string constants in cells of
 // their own and say what each is (ssa.ConstantFeedback,
 // ssa.StringContentFeedback).
-func (t typeofs) StringCell(pc int) (uintptr, bool) {
+func (t typeofs) StringCell(pc int) (uintptr, uint64, bool) {
 	_, ok := t.StringContent(pc)
-	return 0x95000 + uintptr(pc)*16, ok
+	return 0x95000 + uintptr(pc)*16, 0xFFF9_0200_0000_0000 + uint64(pc), ok
 }
 func (t typeofs) StringContent(pc int) (string, bool) {
 	w, ok := regInstr(t.p, pc)
@@ -118,8 +118,10 @@ func TestMirTypeof(t *testing.T) {
 							cells++
 						case ssa.OpTypeIs:
 							tests++
-						case ssa.OpConstCell:
-							if _, ok := v.ConstString(); ok {
+						case ssa.OpConst:
+							// Its word, in the place of its cell's load
+							// (ssa's embedStrings).
+							if v.IC != nil && v.IC.HasStr {
 								strs++
 							}
 						}

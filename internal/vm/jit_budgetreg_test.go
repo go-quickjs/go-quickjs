@@ -103,8 +103,8 @@ var jitBudgetCases = []jitBudgetCase{
 
 // A loop with calls of Go takes the budget's register only where no value
 // its every turn reads gives one up (mir's held): microbench's
-// string_at_negative, whose turn reads its bound and calls Go for a
-// string's at on its slow way, uses as many slots as with every budget in
+// string_at_negative with a number more, whose turn reads its bound and calls
+// Go for a string's at on its slow way, uses as many slots as with every budget in
 // memory, and on amd64, whose turn's values fill the registers, keeps
 // the bound in its register and counts its budget in memory (arm64 has
 // a register to spare for it). Weighed by cost, the bound had been
@@ -117,13 +117,14 @@ func TestJITBudgetYieldsToTurnReads(t *testing.T) {
 	}
 	const src = `
 		function f(n) {
-			var s = "abcdefghijklmnop", h = 0, i, j;
+			var s = "abcdefghijklmnop", h = 0, i, j, a = 1;
 			for (j = 0; j < n; j++) {
 				i = j & 15;
+				a = (a ^ j) + 1 | 0;
 				if (s.at(-1 - i) === "e")
 					h++;
 			}
-			return h;
+			return h + a;
 		}`
 	compiled := func(memory bool) (regs, spills int) {
 		seen := false

@@ -361,9 +361,6 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 				continue
 			}
 			add(v)
-			if v.Shadow != nil && !isKeepCell(v.Shadow) {
-				add(v.Shadow)
-			}
 		}
 	}
 	for _, b := range c.order {
@@ -400,7 +397,7 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 						uses = append(uses, use{v: x, pos: pa, again: again})
 					}
 				}
-				if a.Shadow != nil && !isKeepCell(a.Shadow) {
+				if v.Op == ssa.OpJoinCheck && a.Shadow != nil && !isKeepCell(a.Shadow) {
 					uses = append(uses, use{v: a.Shadow, pos: pa, again: again})
 				}
 			}
@@ -428,9 +425,6 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 				}
 			} else {
 				uses = append(uses, use{v: b.Control, pos: end[b.ID]})
-				if b.Control.Shadow != nil && !isKeepCell(b.Control.Shadow) {
-					uses = append(uses, use{v: b.Control.Shadow, pos: end[b.ID]})
-				}
 			}
 		}
 		useState(b.State, end[b.ID], nil)
@@ -445,6 +439,9 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 				for _, phi := range s.Values {
 					if phi.Op != ssa.OpPhi {
 						break
+					}
+					if c.isLazy(phi) {
+						continue // nothing reads it (deadSources)
 					}
 					uses = append(uses, use{v: phi.Args[i], pos: end[b.ID]})
 				}

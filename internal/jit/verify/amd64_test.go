@@ -227,6 +227,12 @@ func TestAMD64Integer(t *testing.T) {
 			}
 			// A byte's immediate where it fits one, signed; four bytes past.
 			for _, imm := range []int32{0, 1, -1, 127, -128, 128, -129, 0x7fffffff, -0x80000000} {
+				if op == amd64.Cmp && imm == 0 {
+					// A test of the register with itself, which leaves the same conditions.
+					expect(t, "CMP 0", encode(func(a *amd64.Asm) { a.OpImm(op, d, 0, true) }), x86asm.TEST, r64(d), r64(d))
+					expect(t, "CMP32 0", encode(func(a *amd64.Asm) { a.OpImm(op, d, 0, false) }), x86asm.TEST, r32(d), r32(d))
+					continue
+				}
 				expect(t, fmt.Sprintf("%v r%d,%d", xop, d, imm), encode(func(a *amd64.Asm) { a.OpImm(op, d, imm, true) }), xop, r64(d), int64(imm))
 				expect(t, fmt.Sprintf("%v32 r%d,%d", xop, d, imm), encode(func(a *amd64.Asm) { a.OpImm(op, d, imm, false) }), xop, r32(d), int64(imm))
 			}
@@ -255,8 +261,8 @@ func TestAMD64Integer(t *testing.T) {
 
 func TestAMD64SSE(t *testing.T) {
 	ops := map[amd64.SSE]x86asm.Op{amd64.AddSD: x86asm.ADDSD, amd64.MulSD: x86asm.MULSD, amd64.SubSD: x86asm.SUBSD,
-		amd64.DivSD: x86asm.DIVSD, amd64.UcomiSD: x86asm.UCOMISD, amd64.XorPD: x86asm.XORPD, amd64.MovAPD: x86asm.MOVAPD,
-		amd64.SqrtSD: x86asm.SQRTSD, amd64.AndPD: x86asm.ANDPD, amd64.OrPD: x86asm.ORPD}
+		amd64.DivSD: x86asm.DIVSD, amd64.UcomiSD: x86asm.UCOMISD, amd64.XorPD: x86asm.XORPS, amd64.MovAPD: x86asm.MOVAPS,
+		amd64.SqrtSD: x86asm.SQRTSD, amd64.AndPD: x86asm.ANDPS, amd64.OrPD: x86asm.ORPS}
 	for op, xop := range ops {
 		for _, d := range xregs {
 			for _, s := range xregs {

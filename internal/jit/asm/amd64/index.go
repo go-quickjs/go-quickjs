@@ -124,10 +124,16 @@ func (a *Asm) CmpMem16Imm8(base Reg, disp int32, imm int8) {
 	a.noteFuse(n)
 }
 
-// CmpMem32Imm compares the 32 bits at [base + disp] with imm.
+// CmpMem32Imm compares the 32 bits at [base + disp] with imm, in a byte where
+// it fits one.
 func (a *Asm) CmpMem32Imm(base Reg, disp int32, imm int32) {
 	n := len(a.buf)
-	a.mem1(0, false, 0x81, 7, base, disp, false)
-	a.imm32(imm)
+	if imm == int32(int8(imm)) {
+		a.mem1(0, false, 0x83, 7, base, disp, false)
+		a.emit(byte(imm))
+	} else {
+		a.mem1(0, false, 0x81, 7, base, disp, false)
+		a.imm32(imm)
+	}
 	a.noteFuse(n)
 }

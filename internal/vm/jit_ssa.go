@@ -6778,9 +6778,10 @@ func (fb *jitFeedback) stringPropertyOf(pc int, c *propCache, key Atom, big bool
 // one has it as its own data (jitPrimitiveChain): Shape and Index are the
 // one that has it, a BigInt's, a number's and a boolean's naming the
 // prototypes from the kind's on as its holders, a string's too where
-// String.prototype has it not, each with the shape it has. A number's
-// hasOwnProperty, Object.prototype's, is read so as V8 reads it off the
-// HeapNumber map's prototype chain, the chain's objects checked.
+// String.prototype has it not or the chain has a validity cell, each with the
+// shape it has. A number's hasOwnProperty, Object.prototype's, is read so as V8
+// reads it off the HeapNumber map's prototype chain: the chain's objects
+// checked, or, where it has a cell, the code left to that.
 func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.PropertySite, bool) {
 	r := fb.r
 	proto := r.jitPrimitiveProto(kind)
@@ -6795,7 +6796,8 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 	sh := r.objShape(chain[len(chain)-1])
 	k := fb.keep()
 	site := ssa.PropertySite{Key: uint32(key), Shape: uintptr(unsafe.Pointer(sh)), Index: i, Primitive: kind}
-	if kind == ssa.PrimitiveString && len(chain) == 1 {
+	cell := r.jitStableCell(proto)
+	if cell == nil && kind == ssa.PrimitiveString && len(chain) == 1 {
 		// String.prototype's own, which native code finds where Go put
 		// it before the entry (abi.Context's StringMethods).
 		k.shapes = append(k.shapes, remember(sh))
@@ -6809,6 +6811,11 @@ func (fb *jitFeedback) primitiveSiteOf(kind ssa.Primitive, key Atom) (ssa.Proper
 		} else {
 			site.More = append(site.More, h)
 		}
+	}
+	if cell != nil {
+		// Taken as it is (jitChainCells).
+		k.chainCells = append(k.chainCells, cell)
+		site.Holders[0].Cell = uintptr(unsafe.Pointer(cell))
 	}
 	r.jitVerifyPrimitiveChain(&site)
 	return site, true

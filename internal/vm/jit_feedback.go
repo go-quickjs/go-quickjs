@@ -844,8 +844,8 @@ func (f *jitRegFeedback) callTarget(pc int) (Object, *closure, bool) {
 }
 
 // StringCell is ssa.ConstantFeedback's: a cell holding the string constant
-// the program's instruction pc reads, as jitFeedback's.
-func (f *jitRegFeedback) StringCell(pc int) (uintptr, bool) {
+// the program's instruction pc reads, as jitFeedback's, and the constant.
+func (f *jitRegFeedback) StringCell(pc int) (cell uintptr, word uint64, ok bool) {
 	c := f.constSrc()
 	return jitStringCellOf(&c, pc, f.fb.keep())
 }

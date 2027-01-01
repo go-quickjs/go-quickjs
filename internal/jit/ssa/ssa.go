@@ -1092,6 +1092,8 @@ type InlineCache struct {
 	// with by its length and its bytes.
 	Str    string
 	HasStr bool
+	// StrWord is the string's word, for the code to hold (embedStrings).
+	StrWord uint64
 	// Global says, on a cell with a constant global's value (OpConstCell,
 	// GlobalSite's Value), that it is one, Object the object's address, or
 	// 0 for none, and Function that it is a function.

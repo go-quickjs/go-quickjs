@@ -173,7 +173,7 @@ type archState struct {
 // them unless the compile is unsized, and takes the Layout's stamps where
 // the compile uses them (archState).
 func (c *Compiler) archReset() {
-	c.a.Sized = !c.unsized
+	c.a.Sized, c.a.KeepDisp = !c.unsized, slotBases
 	if c.a.Sized && DebugX == 0 && !c.noStamps {
 		c.arch.st = getAMD64Stamps(c.l)
 	} else {

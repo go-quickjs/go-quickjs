@@ -17,7 +17,8 @@ import (
 // already holding a reference. Such a phi has a shadow: a Source phi
 // holding, at run time, where its value came from -- the address of the
 // slot's value, which is in the frame, in the context for the receiver, or
-// in a captured binding's cell -- or 0 for a primitive.
+// in a captured binding's cell -- or 0 for a primitive. The code makes it only
+// where something reads it, which a join's check alone does (OpJoinCheck).
 //
 // A reference loaded from an object (OpLoadCell) came from a heap cell, not
 // a slot: its shadow is the cell's address. A value used past a store or a
@@ -106,6 +107,11 @@ func origins(f *Func) OriginMap {
 				origin[v.ID] = v.Aux
 			case OpLoadCell, OpKept, OpBoxObject:
 				origin[v.ID] = OriginHeap
+			case OpConst:
+				origin[v.ID] = OriginScalar
+				if v.Shadow != nil {
+					origin[v.ID] = OriginHeap // a string's word (embedStrings)
+				}
 			default:
 				origin[v.ID] = OriginScalar
 			}

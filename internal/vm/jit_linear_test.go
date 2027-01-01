@@ -584,7 +584,15 @@ func TestJITCompileLinear(t *testing.T) {
 			// 16.6 KB at 4,000, 8,000 and 16,000, had been 17.4 times.
 			for i, v := range jitCPUVariants {
 				for p := mir.Phase(0); p < mir.NumPhases; p++ {
-					if b.steps[i][p] > 24*max(s.steps[i][p], 2*small) {
+					// The encoder's rounds, which shorten jumps, look at all of
+					// them where one is left open, about nine a value, and at
+					// none otherwise: elemlists' code has none open at 1,000
+					// values and some at 8,000.
+					least := int64(2 * small)
+					if p == mir.PhaseEncode {
+						least = 9 * small
+					}
+					if b.steps[i][p] > 24*max(s.steps[i][p], least) {
 						t.Errorf("%s, the compile's %s: eight times the values took %.1f times the steps", v.name, p, float64(b.steps[i][p])/float64(max(s.steps[i][p], 1)))
 					}
 					bytesBound := int64(16)

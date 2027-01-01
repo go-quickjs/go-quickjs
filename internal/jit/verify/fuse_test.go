@@ -203,6 +203,17 @@ func TestMirFusedBranches(t *testing.T) {
 				ops = append(ops, in.Op.String())
 				off += in.Len
 			}
+			// The pad before an aligned loop, a jump over its NOPs, is no
+			// part of the test before it.
+			if n := len(ops); n > 0 && ops[n-1] == "NOP" {
+				for n > 0 && ops[n-1] == "NOP" {
+					n--
+				}
+				if n > 0 && ops[n-1] == "JMP" {
+					n--
+				}
+				ops = ops[:n]
+			}
 			if len(ops) != 2 || ops[0] != "CMP" || !strings.HasPrefix(ops[1], "J") {
 				t.Errorf("(%d) %s: %v, not a compare and a jump\n%s", i, m.Tag, ops, mc.Listing)
 			}

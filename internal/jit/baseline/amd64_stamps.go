@@ -102,6 +102,7 @@ var amd64StampRecPool = sync.Pool{
 	New: func() any {
 		sc := new(Compiler)
 		sc.a.Reserve(256, 32, 32)
+		sc.a.KeepDisp = slotBases
 		return sc
 	},
 }
@@ -1695,3 +1696,8 @@ func (c *Compiler) typedWriteInlineStamped(kind uint8, miss Label) {
 	}
 	c.typedWriteInline(kind, miss)
 }
+
+// slotBases are the registers whose operands a stamp is made for one form of,
+// from offset 0: the frame's slots', the caches', the context's words', and
+// those of what a stamp has loaded into RCX, a table of epochs or constants.
+const slotBases = 1<<R12 | 1<<R15 | 1<<RDI | 1<<RCX

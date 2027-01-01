@@ -18,7 +18,7 @@ func TestCmpMem8Rorx(t *testing.T) {
 		emit func(a *Asm)
 		want []byte
 	}{
-		{func(a *Asm) { a.CmpMem8(RCX, 0, 0x1A) }, []byte{0x80, 0x79, 0, 0x1A}},
+		{func(a *Asm) { a.CmpMem8(RCX, 0, 0x1A) }, []byte{0x80, 0x39, 0x1A}},
 		{func(a *Asm) { a.CmpMem8(R11, 5, 0xFF) }, []byte{0x41, 0x80, 0x7B, 0x05, 0xFF}},
 		{func(a *Asm) { a.CmpMem8(R12, 0x100, 1) }, []byte{0x41, 0x80, 0xBC, 0x24, 0, 1, 0, 0, 1}},
 		{func(a *Asm) { a.Rorx(RAX, RCX, 32) }, []byte{0xC4, 0xE3, 0xFB, 0xF0, 0xC1, 0x20}},
@@ -70,9 +70,9 @@ func TestArithSD3(t *testing.T) {
 	}
 }
 
-// A memory operand's displacement takes a byte where it fits, four where
-// it does not; RSP and R12 as a base take a SIB byte, and RBP and R13 a
-// displacement even of 0.
+// A memory operand's displacement takes nothing where it is 0, a byte where it
+// fits, four where it does not; RSP and R12 as a base take a SIB byte, and RBP
+// and R13 a displacement even of 0.
 func TestMemoryDisplacements(t *testing.T) {
 	for _, tc := range []struct {
 		base Reg
@@ -84,6 +84,9 @@ func TestMemoryDisplacements(t *testing.T) {
 		{RBX, 127, []byte{0x48, 0x8B, 0x43, 0x7F}},
 		{RBX, 128, []byte{0x48, 0x8B, 0x83, 0x80, 0x00, 0x00, 0x00}},
 		{RBX, -129, []byte{0x48, 0x8B, 0x83, 0x7F, 0xFF, 0xFF, 0xFF}},
+		{RBX, 0, []byte{0x48, 0x8B, 0x03}},
+		{RSP, 0, []byte{0x48, 0x8B, 0x04, 0x24}},
+		{R12, 0, []byte{0x49, 0x8B, 0x04, 0x24}},
 		{RBP, 0, []byte{0x48, 0x8B, 0x45, 0x00}},
 		{R13, 0, []byte{0x49, 0x8B, 0x45, 0x00}},
 		{RSP, 16, []byte{0x48, 0x8B, 0x44, 0x24, 0x10}},

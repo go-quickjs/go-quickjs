@@ -1374,7 +1374,7 @@ func (c *compiler) heapPropStore(v *ssa.Value, guard guardTo) {
 		c.a.Bind(done)
 	default:
 		mono := v.Holders() == nil && len(v.Cases()) == 0 && v.Const.Bits != 0 && !v.Megamorphic() &&
-			len(v.Args) == 2 && !c.pairedCell(v) && !c.tableCell(v)
+			len(v.Args) == 2 && !c.pairedCell(v)
 		inside := mono && c.insideDep(uintptr(v.Const.Bits))
 		var disp int32
 		if v.Type == ssa.Bool {

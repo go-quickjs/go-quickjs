@@ -449,17 +449,17 @@ func reloads(f *ssa.Func, mc *mir.Code, blocks map[*ssa.Block]bool) []string {
 // register up to its last such use, and its slot, written as it is made,
 // is what the frame states after read. Here a loop of BigInt.asUintN's
 // and asIntN's, as microbench's bigint64_fnv1a has them, every register
-// taken: each reads the global BigInt -- its cell, then the function --
+// taken by the three numbers it carries: each reads the global BigInt,
 // whose next instruction reads asUintN off it, and which only the frame
 // states read after, to the call, which reads no receiver. Spilling
 // whole, the allocation kept those in their registers and spilled a value
 // the turn read again (a shift's result, read by the zero-extension three
-// instructions on): stored and loaded back each turn. Split, the cells
-// and the function are stored as they are made and nothing the turn
-// stores is loaded back in it.
+// instructions on): stored and loaded back each turn. Split, BigInt and
+// the function are stored as they are made and nothing the turn stores is
+// loaded back in it.
 //
 // The global's reads are found again (ssa's facts' walk): a loop that
-// writes no binding reads BigInt's cell and function once, before it, and
+// writes no binding reads BigInt and the function once, before it, and
 // carries them through, as TurboFan's code reads a global's constant cell
 // at its compile, so bigCorpus's loop reads neither again. Its turn here
 // ends with a write of a global binding, which kills what the loop knew of
@@ -467,7 +467,7 @@ func reloads(f *ssa.Func, mc *mir.Code, blocks map[*ssa.Block]bool) []string {
 // Some value of the loop's own blocks is split.
 func TestMirSplitsWhatOnlyStatesRead(t *testing.T) {
 	enc := verifyEnc()
-	src := `function f(n,x){for(let i=0;i<n;i++){x^=BigInt.asUintN(64,x<<13n);x^=x>>7n;x^=BigInt.asIntN(64,x<<17n);g=x}return x}`
+	src := `function f(n,x,y,z){for(let i=0;i<n;i++){x^=BigInt.asUintN(64,(x<<13n)^(y<<5n)^(z<<5n));y^=x;z^=x;x^=BigInt.asIntN(64,x<<17n);g=x}return x^y^z}`
 	for i, p := range lowered(t, src) {
 		f, err := ssa.BuildWith(p, bigs{p: p})
 		if err != nil {

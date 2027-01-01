@@ -88,7 +88,7 @@ func TestAMD64StampsAsEmitted(t *testing.T) {
 		}
 		emit := func(stamped bool, ops []int64) []byte {
 			c := &Compiler{l: l}
-			c.a.Sized = true
+			c.a.Sized, c.a.KeepDisp = true, slotBases
 			labels := make([]Label, sc.nlabs)
 			for i := range labels {
 				labels[i] = c.a.NewLabel()

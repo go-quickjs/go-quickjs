@@ -66,9 +66,12 @@ type core struct {
 	// and boxes used only by frame states and returns, which are
 	// rematerialized where needed. lazy, locs and hasLoc are by value ID.
 	lazy []bool
-	// useFlags records which words property loads need and which entry
-	// loads an exit or a phi needs outside their original frame slot.
+	// useFlags records which entry loads an exit or a phi needs outside their
+	// original frame slot.
 	useFlags []byte
+	// pairAt is where the value of the property whose guard was emitted last
+	// lies from scratch register A (pairedCell).
+	pairAt int32
 	// intOther counts uses that cannot run a conversion in scratch.
 	intOther []int32
 	// fused values are computed by the branch that ends their block, as a
@@ -1415,7 +1418,7 @@ func pointerGuard(op ssa.Op) bool {
 // skipValue reports a definition that emits no instructions. A pointer
 // rematerialized from its input's home still has its guard at definition.
 func (c *core) skipValue(v *ssa.Value) bool {
-	return v.Op == ssa.OpPhi || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell
+	return v.Op == ssa.OpPhi || c.knownObject(v) || c.isLazy(v) && !pointerGuard(v.Op) && v.Op != ssa.OpPropCell && v.Op != ssa.OpElemCell && v.Op != ssa.OpStringProp
 }
 
 // homeSpills reads each spilled entry's load of a parameter from its slot
@@ -2031,32 +2034,12 @@ const (
 	lazyElsewhere                  // anywhere but its own slot in frame states
 )
 
-// propNeedsRef marks a load whose uses can inspect the reference word.
-const propNeedsRef byte = 1 << 3
-
-// propTable keeps the table as a local cell's location. Reads carry its
-// slot displacement, and an exit describes the slot relative to the table.
-const propTable byte = 1 << 4
+// wordKnown marks the guard of an object that only the guard of which object it
+// is reads (knownObject).
+const wordKnown byte = 1 << 3
 
 // otherSlot marks an entry load that cannot use its own slot as its spill.
 const otherSlot byte = 1 << 5
-
-func (c *core) tableCell(v *ssa.Value) bool {
-	return v.Op == ssa.OpPropCell && c.useFlags != nil && c.useFlags[v.ID]&propTable != 0
-}
-
-// readsTagOnly lists operations whose native path reads only the value's
-// word, not what it names. Their exit states account for their own uses.
-func readsTagOnly(v *ssa.Value) bool {
-	switch v.Op {
-	case ssa.OpUnboxF64, ssa.OpNumberF64, ssa.OpNumberIs, ssa.OpEqWord, ssa.OpStrictNullish, ssa.OpCheckInit, ssa.OpCheckTrue:
-		return true
-	case ssa.OpOddballF64:
-		// Index 1 can convert a string or call Go with the value.
-		return v.Index != 1
-	}
-	return false
-}
 
 // findLazy marks values that need no location of their own.
 //
@@ -2092,6 +2075,7 @@ func (c *core) findLazy() error {
 	// (frameKept): a block of the chain past its first block reads the
 	// slots as the entry found them up to its first value that is not.
 	chain, clean := c.int32s(numBlocks(f)), c.bools(numBlocks(f))
+	var sources []*ssa.Value // the phis of sources
 	for _, b := range f.Blocks {
 		switch {
 		case len(b.Preds) == 0:
@@ -2107,16 +2091,22 @@ func (c *core) findLazy() error {
 				}
 			}
 			fbit := lazyUsed
+			if v.Op == ssa.OpPhi && v.Type == ssa.Source {
+				sources = c.appendValue(sources, v) // its operands below
+				continue
+			}
 			if v.Op == ssa.OpPhi {
 				fbit |= lazyByPhi
 			}
-			if !readsTagOnly(v) {
-				fbit |= propNeedsRef
-			}
 			for _, a := range v.Args {
 				id := a.ID
-				flags[id] |= fbit
 				uses[id]++
+				if a.Op == ssa.OpConst && a.IC != nil && strictWith(v, a) {
+					// Its bytes are the instruction's, and its word is made
+					// for the call that compares it with a rope.
+					continue
+				}
+				flags[id] |= fbit
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
 					// entry's chain before anything there may write the
@@ -2132,8 +2122,16 @@ func (c *core) findLazy() error {
 			if kept {
 				kept = frameKept(v.Op)
 			}
-			if v.Shadow != nil {
+			if v.Shadow != nil && isKeepCell(v.Shadow) {
 				uses[v.Shadow.ID]++
+			}
+			if v.Op == ssa.OpJoinCheck {
+				for _, a := range v.Args {
+					if a.Shadow != nil && !isKeepCell(a.Shadow) {
+						uses[a.Shadow.ID]++
+						flags[a.Shadow.ID] |= lazyUsed
+					}
+				}
 			}
 			ref(v.State)
 			ref(v.LeftOut())
@@ -2142,7 +2140,6 @@ func (c *core) findLazy() error {
 		if b.Control != nil {
 			cid := b.Control.ID
 			uses[cid]++
-			flags[cid] |= propNeedsRef
 			if b.Kind != ssa.BlockReturn {
 				flags[cid] |= lazyUsed
 			}
@@ -2154,6 +2151,7 @@ func (c *core) findLazy() error {
 		ref(b.Header)
 	}
 	c.lazy = c.bools(n)
+	c.deadSources(sources, uses, flags)
 	// The registers past the parameters the code reads in memory, found in
 	// the same walk (layRegHomes).
 	homes := c.homesBegin()
@@ -2179,16 +2177,33 @@ func (c *core) findLazy() error {
 					returning = len(tail) == 2 && uses[b.Control.ID] == 1 ||
 						len(tail) == 3 && tail[2].Op == ssa.OpCheckInit && tail[2].Args[0] == b.Control && uses[b.Control.ID] == 2
 				}
-				if pairedProperty(tail, uses, flags, returning) {
-					c.lazy[v.ID] = true
-					if returning {
-						c.lazy[b.Control.ID] = true
-						if len(tail) == 3 {
-							c.lazy[tail[2].ID] = true
-						}
+				c.lazy[v.ID] = true
+				if returning {
+					c.lazy[b.Control.ID] = true
+					if len(tail) == 3 {
+						c.lazy[tail[2].ID] = true
 					}
-				} else if v.Index > 0 && v.Index <= 65535 {
-					flags[v.ID] |= propTable
+				}
+			case ssa.OpObjectOf:
+				// Which object it is asks its value's word alone.
+				if v.Index == 0 && uses[v.ID] == 1 && i+1 < len(b.Values) && c.enc.TagObject != 0 {
+					if is := b.Values[i+1]; is.Op == ssa.OpSameObject && is.Index == 0 && is.Args[0] == v && is.State == v.State && is.Aux == v.Aux {
+						c.lazy[v.ID] = true
+						flags[v.ID] |= wordKnown
+					}
+				}
+			case ssa.OpStringProp:
+				if i+1 < len(b.Values) && uses[v.ID] == 1 {
+					if load := b.Values[i+1]; load.Op == ssa.OpLoadCell && load.Args[0] == v {
+						c.lazy[v.ID] = true
+					}
+				}
+			case ssa.OpElemCell:
+				// Its hole's check has read the word its load is of.
+				if i+1 < len(b.Values) && uses[v.ID] == 1 {
+					if load := b.Values[i+1]; load.Op == ssa.OpLoadCell && load.Args[0] == v {
+						c.lazy[v.ID] = true
+					}
 				}
 			case ssa.OpConstSource:
 				c.lazy[v.ID] = true
@@ -2205,7 +2220,8 @@ func (c *core) findLazy() error {
 				if _, ok := keepCellIndex(v); ok && flags[v.ID]&lazyByPhi == 0 {
 					c.lazy[v.ID] = true
 				}
-			case ssa.OpConst, ssa.OpBoxBool:
+			case ssa.OpConst, ssa.OpBoxBool, ssa.OpConstCell:
+				// A string constant's cell may be its word's shadow alone.
 				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
 				}
@@ -2261,6 +2277,36 @@ func (c *core) findLazy() error {
 	return nil
 }
 
+// deadSources marks the phis of sources that nothing reads as never made
+// (lazy), and counts the operands of the others (findLazy's uses and flags). A
+// value's shadow is no use of it: an exit writes the value's word, wherever that
+// was read. Only a join's check looks at the cell again (OpJoinCheck).
+func (c *core) deadSources(phis []*ssa.Value, uses []int32, flags []byte) {
+	for _, v := range phis {
+		c.lazy[v.ID] = true
+	}
+	live := phis[:0:0]
+	for _, v := range phis {
+		if uses[v.ID] != 0 {
+			c.lazy[v.ID] = false
+			live = c.appendValue(live, v)
+		}
+	}
+	for len(live) != 0 {
+		v := live[len(live)-1]
+		live = live[:len(live)-1]
+		for _, a := range v.Args {
+			c.steps++
+			uses[a.ID]++
+			flags[a.ID] |= lazyUsed | lazyByPhi
+			if a.Op == ssa.OpPhi && a.Type == ssa.Source && c.lazy[a.ID] {
+				c.lazy[a.ID] = false
+				live = c.appendValue(live, a)
+			}
+		}
+	}
+}
+
 // markStateUses reads each distinct node once. Shared nodes cover the
 // same slot range in every state. One extra use per leaf entry excludes
 // a value from every fold that needs its ordinary uses to be exhaustive.
@@ -2280,8 +2326,6 @@ func markStateUses(nd *ssa.SlotNode, height, base int, seen []bool, uses []int32
 	for _, v := range nd.Vals() {
 		uses[v.ID]++
 		switch v.Op {
-		case ssa.OpLoadCell:
-			flags[v.ID] |= propNeedsRef
 		case ssa.OpLoadSlot:
 			if v.Aux != base+bits.TrailingZeros64(mask) {
 				flags[v.ID] |= lazyElsewhere | otherSlot
@@ -2299,32 +2343,27 @@ func ownPropertyLoad(values []*ssa.Value, uses []int32) bool {
 	}
 	cell, load := values[0], values[1]
 	return cell.Const.Bits != 0 && !cell.Tries() && !cell.Megamorphic() && cell.Holders() == nil && len(cell.Cases()) == 0 &&
-		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 2
+		load.Op == ssa.OpLoadCell && load.Args[0] == cell && load.Shadow == cell && uses[cell.ID] == 1
 }
 
-// pairedProperty reports whether the load needs only the word's tag, or
-// can consume the word while it stays in scratch.
-func pairedProperty(values []*ssa.Value, uses []int32, flags []byte, returning bool) bool {
-	load := values[1]
-	if returning || flags[load.ID]&propNeedsRef == 0 {
-		return true
-	}
-	if len(values) < 3 {
-		return false
-	}
-	next := values[2]
-	if pointerGuard(next.Op) {
-		return next.Args[0] == load && uses[load.ID] == 1
-	}
-	if next.Op != ssa.OpKeep || len(next.Args) != 1 || next.Args[0] != load || uses[load.ID] != 2 || len(values) < 4 {
-		return false
-	}
-	kept := values[3]
-	return kept.Op == ssa.OpKept && kept.Args[0] == next && kept.Args[1] == load && kept.Shadow == next
-}
-
+// pairedCell reports whether a property's guard leaves its cell to the load
+// that follows it: where the value is, from scratch register A, is pairAt.
 func (c *core) pairedCell(cell *ssa.Value) bool {
-	return cell != nil && cell.Op == ssa.OpPropCell && c.isLazy(cell)
+	return cell != nil && (cell.Op == ssa.OpPropCell || cell.Op == ssa.OpStringProp) && c.isLazy(cell)
+}
+
+// knownObject reports whether v is an object's guard with no code of its own:
+// the guard that follows it, of which object it is (OpSameObject), compares
+// the value's whole word, its tag with the rest, and nothing else reads the
+// address.
+func (c *core) knownObject(v *ssa.Value) bool {
+	return v.Op == ssa.OpObjectOf && c.useFlags[v.ID]&wordKnown != 0
+}
+
+// elemWord reports whether an element's guard leaves the element's word for
+// the load that follows it, which is all that reads the cell.
+func (c *core) elemWord(cell *ssa.Value) bool {
+	return cell.Op == ssa.OpElemCell && c.isLazy(cell)
 }
 
 // frameKept reports whether a value of op leaves the frame's registers as
@@ -3456,9 +3495,6 @@ func (c *core) allocate() error {
 			if bigKept(v) != nil || c.isLazy(v) || remat(v) {
 				r.slot = slotMade
 			}
-			if v.Shadow != nil && !isKeepCell(v.Shadow) {
-				r.slot |= slotShadow
-			}
 			if isFloat(v) {
 				r.slot |= slotFloat
 			}
@@ -3544,14 +3580,10 @@ func (c *core) allocate() error {
 		for _, v := range s.All() {
 			c.steps++
 			if moved == nil {
-				if sl := rec[v.ID].slot & (slotMade | slotShadow); sl == 0 {
-					// Neither a BigInt's box, nor made where needed, nor with
-					// a shadow: the value itself.
+				if rec[v.ID].slot&slotMade == 0 {
+					// Neither a BigInt's box nor made where needed: the
+					// value itself.
 					use(v, at)
-					continue
-				} else if sl == slotShadow {
-					use(v, at)
-					use(v.Shadow, at)
 					continue
 				}
 			}
@@ -3572,9 +3604,6 @@ func (c *core) allocate() error {
 				continue
 			}
 			add(v)
-			if v.Shadow != nil && !isKeepCell(v.Shadow) {
-				add(v.Shadow)
-			}
 		}
 		inState = false
 	}
@@ -3648,7 +3677,7 @@ func (c *core) allocate() error {
 		bid := int32(cur.ID)
 		for _, v := range nd.Vals() {
 			r := &rec[v.ID]
-			if sl := r.slot & (slotMade | slotShadow); sl == 0 {
+			if r.slot&slotMade == 0 {
 				if r.def > 0 {
 					if aEnd > r.end {
 						r.end = aEnd
@@ -3670,10 +3699,6 @@ func (c *core) allocate() error {
 					panicOutsideUse(v)
 				}
 				continue
-			} else if sl == slotShadow {
-				useAsk(v, a)
-				useAsk(v.Shadow, a)
-				continue
 			}
 			if x := bigKept(v); x != nil {
 				useAsk(x, a)
@@ -3690,9 +3715,6 @@ func (c *core) allocate() error {
 				continue
 			}
 			useAsk(v, a)
-			if v.Shadow != nil && !isKeepCell(v.Shadow) {
-				useAsk(v.Shadow, a)
-			}
 		}
 	}
 	useStates := func() {
@@ -3825,6 +3847,9 @@ func (c *core) allocate() error {
 			}
 			if v.Type == ssa.Source {
 				kv = append(kv, v)
+				if c.isLazy(v) {
+					continue // nothing reads it (deadSources)
+				}
 			}
 			mv := member(&rec[v.ID], v.ID)
 			for i, a := range v.Args {
@@ -3966,13 +3991,9 @@ func (c *core) allocate() error {
 						spend(x, bw)
 					}
 				}
-				if r := &rec[a.ID]; r.slot&slotShadow != 0 || r.def == 0 && a.Shadow != nil && !isKeepCell(a.Shadow) {
-					// Where its operand came from is kept as long as the
-					// operand, for the record of an exit made here, which
-					// reads it there. A value the frame state names keeps
-					// its shadow alive there too, but a captured local's
-					// is in no state (its slot is its cell), and the slot
-					// IR reads a local as an operand.
+				if isJoinCheck && a.Shadow != nil && !isKeepCell(a.Shadow) {
+					// The check reads the cell its operand came from
+					// (joinCheck).
 					use(a.Shadow, pa)
 					spend(a.Shadow, bw)
 				}
@@ -4020,9 +4041,6 @@ func (c *core) allocate() error {
 			} else {
 				use(b.Control, end[b.ID])
 				spend(b.Control, bw)
-				if b.Control.Shadow != nil && !isKeepCell(b.Control.Shadow) {
-					use(b.Control.Shadow, end[b.ID])
-				}
 			}
 		}
 		laterState(b.State, end[b.ID])
@@ -4074,16 +4092,6 @@ func (c *core) allocate() error {
 		}
 		it := &iv[id]
 		it.end = int(r.end)
-		if c.tableCell(it.v) {
-			// An outgoing edge or a call can publish the actual cell
-			// address or let a poll rehome it. Keep its usual form there:
-			// Rehome (jit's rehomeChecked) and the calls' states read no
-			// table source (abi.ExitTableReg).
-			b := it.v.Block
-			if r.xhead != 0 || it.end >= end[b.ID] || callIn[b.ID] >= it.start {
-				c.useFlags[id] &^= propTable
-			}
-		}
 		if lo[id] >= 0 {
 			it.start, it.end = min(it.start, lo[id]), max(it.end, hi[id])
 		}
@@ -5521,15 +5529,11 @@ func (c *core) constWord(k ir.Value) uint64 {
 const maxConstString = 64
 
 // strConstOf is v's operands, an OpEqTagged's, where one is a string
-// constant's cell loaded whose string is known (ssa.Value's ConstString),
-// ASCII and of no more than maxConstString bytes: the other and the
-// string; false for any other.
+// constant that is known (constString), ASCII and of no more than
+// maxConstString bytes: the other and the string; false for any other.
 func strConstOf(v *ssa.Value) (*ssa.Value, string, bool) {
 	for i, y := range v.Args[:2] {
-		if y.Op != ssa.OpLoadCell || len(y.Args) != 1 {
-			continue
-		}
-		k, ok := y.Args[0].ConstString()
+		k, ok := constString(y)
 		if !ok || len(k) > maxConstString {
 			continue
 		}
@@ -5542,6 +5546,16 @@ func strConstOf(v *ssa.Value) (*ssa.Value, string, bool) {
 		}
 	}
 	return nil, "", false
+}
+
+// strictWith reports whether v is a strict equality with the string constant k
+// that strictConst compares with as immediates.
+func strictWith(v, k *ssa.Value) bool {
+	if v.Op != ssa.OpEqTagged || v.Index != 1 {
+		return false
+	}
+	x, _, ok := strConstOf(v)
+	return ok && x != k
 }
 
 // strBytes compares n bytes as chunk compares a chunk of size bytes at at
@@ -6548,7 +6562,7 @@ func hasResult(v *ssa.Value) bool { return v.Type != ssa.None }
 // value that needs no location, 0 for one not in the function; xhead, 1
 // plus the index in xuses of its last use in another block, or 0; mid, 1
 // plus its number among the phis' groups' members, or 0 (allocate's);
-// slot, what a use of it uses besides or instead (slotMade, slotShadow).
+// slot, what a use of it uses instead (slotMade).
 //
 // hot is the last use's position but a call of Go's state's, which only its
 // refusal reads (saved's cold).
@@ -6567,10 +6581,9 @@ type useRec struct {
 }
 
 // useRec's slot: a value made where needed or a BigInt's box, whose state
-// slots use what it is made of; one with a shadow.
+// slots use what it is made of.
 const (
 	slotMade = 1 << iota
-	slotShadow
 	// slotFloat is no use's but the value's class: a floating-point
 	// value's.
 	slotFloat
@@ -8603,6 +8616,14 @@ func (c *core) goState(op uint64, keep int, v *ssa.Value, args []*ssa.Value) (*a
 		// and whether anything reads its result.
 		st.Leaf, st.Unused, st.Give, st.Reuse = v.Calls()[0].Leaf, v.Calls()[0].Unused, v.Calls()[0].Give, v.Calls()[0].Reuse
 	}
+	if v != nil && v.State != nil && !st.SetsPC {
+		// Any other call's place, for the heap profiler alone (abi.GoCallState's
+		// PC): what the call allocates is allocated there.
+		st.PC = uint32(v.State.PC)
+		if in := v.State.Inline; in != nil {
+			st.InlinePC = in.PC + 1
+		}
+	}
 	c.goCalls = append(c.goCalls, st)
 	if len(args) == 0 {
 		return st, nil
@@ -9510,9 +9531,12 @@ func stringAdds(site *ssa.CallSite, argc int, enc abi.Encoding) bool {
 		enc.CallGo != 0 && enc.HostNumberPool != 0 && enc.NumberBlockBytes != 0 && enc.StringHdrSize != 0
 }
 
-// constString is the string of x where x is a string's constant: a load of
-// its cell (ssa.Value's ConstString).
+// constString is the string of x where x is a string's constant: its word
+// (ssa's embedStrings), or a load of its cell (ssa.Value's ConstString).
 func constString(x *ssa.Value) (string, bool) {
+	if x.Op == ssa.OpConst && x.IC != nil && x.IC.HasStr {
+		return x.IC.Str, true
+	}
 	if x.Op != ssa.OpLoadCell || len(x.Args) != 1 {
 		return "", false
 	}

@@ -39,13 +39,25 @@ func rexOf(w bool, reg, base byte, force bool) byte {
 	return v
 }
 
+// noDisp reports whether [base + disp] has no displacement in its encoding.
+func (a *Asm) noDisp(base Reg, disp int32) bool {
+	return disp == 0 && base&7 != 5 && a.KeepDisp>>base&1 == 0
+}
+
 // memAt writes ModRM (and SIB) and the displacement of [base + disp] with
 // reg into b at i, and reports where it ends. b has six bytes from i, the
 // most it writes, whatever it writes.
-func memAt(b []byte, i int, reg byte, base Reg, disp int32) int {
+func (a *Asm) memAt(b []byte, i int, reg byte, base Reg, disp int32) int {
 	p := b[i : i+6]
 	m := (reg&7)<<3 | byte(base)&7
 	if disp == int32(int8(disp)) {
+		if a.noDisp(base, disp) {
+			p[0], p[1] = m, 0x24
+			if base&7 != 4 {
+				return i + 1
+			}
+			return i + 2
+		}
 		if base&7 != 4 {
 			p[0] = 0x40 | m
 			p[1] = byte(disp)
@@ -81,7 +93,7 @@ func (a *Asm) mem1(pfx byte, w bool, op, reg byte, base Reg, disp int32, force b
 		i++
 	}
 	b[i] = op
-	a.grown(memAt(b, i+1, reg, base, disp))
+	a.grown(a.memAt(b, i+1, reg, base, disp))
 }
 
 // memW is mem1 of a 64-bit operation with no prefix: REX.W always, so
@@ -98,6 +110,15 @@ func (a *Asm) memW(op, reg byte, base Reg, disp int32) {
 	b[1] = op
 	m := (reg&7)<<3 | byte(base)&7
 	if disp == int32(int8(disp)) {
+		if a.noDisp(base, disp) {
+			b[2], b[3] = m, 0x24
+			if base&7 != 4 {
+				a.buf = a.buf[:n+3]
+			} else {
+				a.buf = a.buf[:n+4]
+			}
+			return
+		}
 		if base&7 != 4 {
 			b[2] = 0x40 | m
 			b[3] = byte(disp)
@@ -135,7 +156,7 @@ func (a *Asm) mem2(pfx byte, w bool, op, reg byte, base Reg, disp int32) {
 		i++
 	}
 	b[i], b[i+1] = 0x0F, op
-	a.grown(memAt(b, i+2, reg, base, disp))
+	a.grown(a.memAt(b, i+2, reg, base, disp))
 }
 
 // rr1 is an instruction of one opcode byte on two registers, reg and rm,
@@ -223,7 +244,7 @@ func (a *Asm) memImm8(op, reg byte, base Reg, disp int32, imm byte) {
 	b := a.room()
 	b[0] = 0x48 | (reg&8)>>1 | (byte(base)&8)>>3
 	b[1] = op
-	i := memAt(b, 2, reg, base, disp)
+	i := a.memAt(b, 2, reg, base, disp)
 	b[i] = imm
 	a.grown(i + 1)
 }
@@ -234,7 +255,7 @@ func (a *Asm) memImm32(op, reg byte, base Reg, disp, imm int32) {
 	b := a.room()
 	b[0] = 0x48 | (reg&8)>>1 | (byte(base)&8)>>3
 	b[1] = op
-	i := memAt(b, 2, reg, base, disp)
+	i := a.memAt(b, 2, reg, base, disp)
 	binary.LittleEndian.PutUint32(b[i:], uint32(imm))
 	a.grown(i + 4)
 }
@@ -256,7 +277,11 @@ func (a *Asm) ensureBytes(need int) int {
 // putJmpMemRDI writes JmpMem(RDI, off)'s bytes into b at i -- FF /4 on
 // [RDI + off], which needs no REX, with a byte's displacement where off
 // fits one -- and reports where they end. b has six bytes from i.
-func putJmpMemRDI(b []byte, i int, off int32) int {
+func (a *Asm) putJmpMemRDI(b []byte, i int, off int32) int {
+	if a.noDisp(RDI, off) {
+		b[i], b[i+1] = 0xFF, 0x27
+		return i + 2
+	}
 	if off == int32(int8(off)) {
 		b[i], b[i+1], b[i+2] = 0xFF, 0x67, byte(off)
 		return i + 3
@@ -274,7 +299,7 @@ func (a *Asm) EmitStubMiss(imm uint32, ctxOff int32) {
 	b := a.buf[n : n+16]
 	b[0] = 0xB9
 	binary.LittleEndian.PutUint32(b[1:], imm)
-	a.buf = a.buf[:n+putJmpMemRDI(b, 5, ctxOff)]
+	a.buf = a.buf[:n+a.putJmpMemRDI(b, 5, ctxOff)]
 }
 
 // EmitStubLink emits what LeaLabel(R14, back) and then JmpMem(RDI, ctxOff)
@@ -283,7 +308,7 @@ func (a *Asm) EmitStubLink(back Label, ctxOff int32) {
 	n := a.ensureBytes(16)
 	b := a.buf[n : n+16]
 	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
-	end := putJmpMemRDI(b, 7, ctxOff)
+	end := a.putJmpMemRDI(b, 7, ctxOff)
 	a.buf = a.buf[:n+end]
 	if a.Sized {
 		if p := a.labels[back].pos; p >= 0 {
@@ -303,7 +328,7 @@ func (a *Asm) EmitRoutine2(l1, l2 Label, ctxOff int32) {
 	b := a.buf[n : n+24]
 	b[0], b[1], b[2] = 0x4C, 0x8D, 0x35
 	b[7], b[8], b[9] = 0x48, 0x8D, 0x05
-	end := putJmpMemRDI(b, 14, ctxOff)
+	end := a.putJmpMemRDI(b, 14, ctxOff)
 	a.buf = a.buf[:n+end]
 	if a.Sized {
 		if p := a.labels[l1].pos; p >= 0 {
@@ -327,15 +352,14 @@ func (a *Asm) EmitRoutine2(l1, l2 Label, ctxOff int32) {
 }
 
 // EmitArith emits SSEOp(MovAPD, 0, xb), SSEOp(op, 0, xc), and SSEOp(MovAPD,
-// xa, 0) in a single buffer room check (max 15 bytes) for AddSD, SubSD, MulSD,
+// xa, 0) in a single buffer room check (max 13 bytes) for AddSD, SubSD, MulSD,
 // or DivSD.
 func (a *Asm) EmitArith(op SSE, xa, xb, xc XReg) {
 	b := a.room()
-	b[0] = 0x66
-	i := 1
+	i := 0
 	if xb >= 8 {
-		b[1] = 0x41
-		i = 2
+		b[0] = 0x41
+		i = 1
 	}
 	b[i], b[i+1], b[i+2] = 0x0F, byte(MovAPD), 0xC0|byte(xb)&7
 	i += 3
@@ -347,8 +371,6 @@ func (a *Asm) EmitArith(op SSE, xa, xb, xc XReg) {
 	}
 	b[i], b[i+1], b[i+2] = 0x0F, byte(op), 0xC0|byte(xc)&7
 	i += 3
-	b[i] = 0x66
-	i++
 	if xa >= 8 {
 		b[i] = 0x44
 		i++
@@ -406,7 +428,10 @@ func (a *Asm) EmitLoader(x XReg, off int32, fail, next Label, ctxOff int32) {
 	b := a.buf[n : n+32]
 	// cmp r10, [r12 + off]
 	i := 0
-	if off == int32(int8(off)) {
+	if a.noDisp(R12, off) {
+		b[0], b[1], b[2], b[3] = 0x4D, 0x3B, 0x14, 0x24
+		i = 4
+	} else if off == int32(int8(off)) {
 		b[0], b[1], b[2], b[3], b[4] = 0x4D, 0x3B, 0x54, 0x24, byte(off)
 		i = 5
 	} else {
@@ -440,7 +465,10 @@ func (a *Asm) EmitLoader(x XReg, off int32, fail, next Label, ctxOff int32) {
 	b[i+1] = 0x41 | (byte(x)&8)>>1
 	b[i+2], b[i+3] = 0x0F, 0x10
 	m := (byte(x)&7)<<3 | 4
-	if off == int32(int8(off)) {
+	if a.noDisp(R12, off) {
+		b[i+4], b[i+5] = m, 0x24
+		i += 6
+	} else if off == int32(int8(off)) {
 		b[i+4], b[i+5], b[i+6] = 0x40|m, 0x24, byte(off)
 		i += 7
 	} else {
@@ -450,7 +478,7 @@ func (a *Asm) EmitLoader(x XReg, off int32, fail, next Label, ctxOff int32) {
 	}
 	// jmp [rdi + ctxOff] or jmp next
 	if ctxOff >= 0 {
-		end := putJmpMemRDI(b, i, ctxOff)
+		end := a.putJmpMemRDI(b, i, ctxOff)
 		a.buf = a.buf[:n+end]
 		return
 	}

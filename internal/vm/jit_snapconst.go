@@ -85,12 +85,12 @@ func (c *jitConstSrc) constant(pc int, op ir.Op) (Value, bool) {
 
 // jitStringCellOf is StringCell's answer at pc of c, the cell appended to
 // k's, the feedback that keeps what the code holds.
-func jitStringCellOf(c *jitConstSrc, pc int, k *jitFeedback) (uintptr, bool) {
+func jitStringCellOf(c *jitConstSrc, pc int, k *jitFeedback) (cell uintptr, word uint64, ok bool) {
 	v, ok := c.constant(pc, ir.StringConst)
 	if !ok {
-		return 0, false
+		return 0, 0, false
 	}
-	return uintptr(unsafe.Pointer(k.allocCell(v))), true
+	return uintptr(unsafe.Pointer(k.allocCell(v))), uint64(v), true
 }
 
 // jitStringContentOf is StringContent's answer at pc of c.
@@ -245,12 +245,12 @@ func deriveConst(s *jitSnapshot) {
 		asks := jitSnapAsks[op]
 		if asks&(1<<snapStringCell) != 0 {
 			before := s.begin(sink)
-			r0, r1 := jitStringCellOf(&c, pc, sink.keep())
+			r0, r1, r2 := jitStringCellOf(&c, pc, sink.keep())
 			eff := s.endDerived(sink, before)
-			s.heard(snapStringCell, int64(pc), r1, r0, r1)
-			if r1 || eff != 0 {
+			s.heard(snapStringCell, int64(pc), r2, r0, r1, r2)
+			if r2 || eff != 0 {
 				s.a.StringCell.reserve(s, snapStringCell)
-				s.a.StringCell.put(int64(pc), eff, r1, jitSnapAnsStringCell{r0: r0, r1: r1})
+				s.a.StringCell.put(int64(pc), eff, r2, jitSnapAnsStringCell{r0: r0, r1: r1, r2: r2})
 			}
 		}
 		if asks&(1<<snapStringContent) != 0 {

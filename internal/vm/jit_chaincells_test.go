@@ -48,31 +48,39 @@ function work(n, at) {
 }
 `
 
+// chainCellsMut is a change of a prototype. compared says that native code
+// finds it by a comparison, not by a broken cell, and held that it need not
+// make the code invalid.
+type chainCellsMut struct {
+	name, mut      string
+	compared, held bool
+}
+
 // chainCellsMuts are the changes of a prototype's layout or chain that
 // make a compare the code left out (a chain's validity cell) wrong, each
 // by one of the paths the cell's invalidation is made on (protoChanged's
 // callers), and one that changes no answer.
-var chainCellsMuts = []struct{ name, mut string }{
+var chainCellsMuts = []chainCellsMut{
 	// shapeAdded, a prototype's layout of its own: a method shadowing the
 	// one up the chain.
-	{"add-shadow", "Leaf.prototype.m = function () { return 2 };"},
+	{name: "add-shadow", mut: "Leaf.prototype.m = function () { return 2 };"},
 	// shapeAdded, a key nothing reads: the answers as they were.
-	{"add-unrelated", "Leaf.prototype.zz = 1;"},
+	{name: "add-unrelated", mut: "Leaf.prototype.zz = 1;"},
 	// layoutChanged, by a delete.
-	{"delete", "delete Base.prototype.v;"},
+	{name: "delete", mut: "delete Base.prototype.v;"},
 	// setProto, a prototype's prototype.
-	{"setproto", "Object.setPrototypeOf(Leaf.prototype, Other.prototype);"},
+	{name: "setproto", mut: "Object.setPrototypeOf(Leaf.prototype, Other.prototype);"},
 	// An accessor defined over a data property.
-	{"accessor", "Object.defineProperty(Base.prototype, 'v', { get: function () { return 7 }, configurable: true });"},
+	{name: "accessor", mut: "Object.defineProperty(Base.prototype, 'v', { get: function () { return 7 }, configurable: true });"},
 	// An attribute changed (setFlagsAt): w no longer writable, so the add
 	// along the chain adds nothing.
-	{"readonly", "Object.defineProperty(Base.prototype, 'w', { writable: false });"},
+	{name: "readonly", mut: "Object.defineProperty(Base.prototype, 'w', { writable: false });"},
 	// A prototype born loose (ensureProtoShape gave it a layout of its
 	// own), its value deleted.
-	{"loose-delete", "delete L.v;"},
+	{name: "loose-delete", mut: "delete L.v;", compared: true},
 	// A prototype born with its prototype in its table (depoly), given
 	// another.
-	{"poly-setproto", "Object.setPrototypeOf(PP, Other.prototype);"},
+	{name: "poly-setproto", mut: "Object.setPrototypeOf(PP, Other.prototype);", compared: true},
 }
 
 // TestJITChainCells changes a prototype on a chain native code reads
@@ -85,6 +93,48 @@ var chainCellsMuts = []struct{ name, mut string }{
 // V8's code is invalidated at any change of a stable prototype map.
 func TestJITChainCells(t *testing.T) {
 	t.Parallel()
+	testChainCells(t, chainCellsSrc, chainCellsMuts)
+}
+
+// primitiveCellsSrc's work calls, at each of its turns, methods of a string, a
+// number, a boolean and a BigInt, the prototype's own and Object.prototype's.
+const primitiveCellsSrc = `
+var str = "abcd", num = 12, yes = true, big = 5n;
+Object.prototype.up = function () { return 1000 };
+function brk(i, at) { if (i === at) { MUT } }
+function work(n, at) {
+	var s = 0;
+	for (var i = 0; i < n; i++) {
+		WAY
+		s += str.charCodeAt(i & 3) + str.up() + num.toFixed(1).length + num.up() + yes.toString().length + big.toString().length;
+	}
+	return s;
+}
+`
+
+// primitiveCellsMuts are the changes of the prototypes of primitives.
+var primitiveCellsMuts = []chainCellsMut{
+	{name: "add-shadow", mut: "String.prototype.up = function () { return 7 };"},
+	{name: "add-shadow-number", mut: "Number.prototype.up = function () { return 7 };"},
+	{name: "add-unrelated", mut: "String.prototype.zz = 1;"},
+	{name: "delete", mut: "delete Number.prototype.toFixed; Object.prototype.toFixed = function () { return 'nothing' };"},
+	{name: "delete-up", mut: "delete Object.prototype.up; Object.prototype.up = function () { return 9 };"},
+	{name: "setproto", mut: "Object.setPrototypeOf(String.prototype, { up() { return 3 } });"},
+	{name: "accessor", mut: "Object.defineProperty(String.prototype, 'charCodeAt', { get() { return function () { return 2 } }, configurable: true });"},
+	// In place, the layout as it was: the code reads the method each time.
+	{name: "value", mut: "String.prototype.charCodeAt = function () { return 5 };", held: true},
+	{name: "value-up", mut: "Object.prototype.up = function () { return 6 };", held: true},
+}
+
+// TestJITPrimitiveChainCells is TestJITChainCells of the prototypes a
+// primitive's methods are read off, whose first is the kind's.
+func TestJITPrimitiveChainCells(t *testing.T) {
+	t.Parallel()
+	testChainCells(t, primitiveCellsSrc, primitiveCellsMuts)
+}
+
+// testChainCells runs src's work with each of muts made in it.
+func testChainCells(t *testing.T, chainCellsSrc string, chainCellsMuts []chainCellsMut) {
 	for _, m := range chainCellsMuts {
 		for _, way := range []string{"own", "callee", "inlined", "between"} {
 			t.Run(m.name+"/"+way, func(t *testing.T) {
@@ -150,8 +200,7 @@ func TestJITChainCells(t *testing.T) {
 					// prototype in its table had no layout of its own when the
 					// compile asked: compared (jitStableCell), its change is a
 					// failed compare, not a broken cell.
-					compared := m.name == "loose-delete" || m.name == "poly-setproto"
-					if !e.invalid || !compared && r.jit.depBreaks == breaks {
+					if !m.held && (!e.invalid || !m.compared && r.jit.depBreaks == breaks) {
 						t.Errorf("the change left work's code valid (%v), %d codes invalidated by a dependency", !e.invalid, r.jit.depBreaks-breaks)
 					}
 					// And again, compiled after it.

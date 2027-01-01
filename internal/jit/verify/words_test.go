@@ -3,6 +3,7 @@
 package verify
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -70,5 +71,114 @@ func TestMirWordsComparedOnce(t *testing.T) {
 	}
 	if stretches == 0 {
 		t.Fatal("the corpus compares no words")
+	}
+}
+
+// readCorpus reads elements and properties and merges what it reads with a
+// slot's value, in loops.
+var readCorpus = []string{
+	`function f(a,o,n){let x=o,s=0;for(let i=0;i<n;i++){if(x===o)s++;x=a[i]}return s}`,
+	`function f(a,o,n){let x=o,y=a,s=0;for(let i=0;i<n;i++){y=x;x=x.p;if(typeof a[i]==='function')s++;if(y===x)s+=o.q}return y}`,
+}
+
+// A value is its word once it is read: the check that an element is no hole
+// leaves the word to the load, the property's guard its place, and no address
+// is made of either cell; and where a merged value was read from, its shadow,
+// has no register.
+func TestMirReadsLeaveNoAddress(t *testing.T) {
+	t.Parallel()
+	enc := verifyEnc()
+	enc.Mega = false
+	loads, shadows := 0, 0
+	for _, src := range readCorpus {
+		for _, p := range lowered(t, src) {
+			f, err := ssa.BuildWith(p, props{p: p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			regShape(f, p)
+			ssa.Optimize(f)
+			mc, err := mir.CompileAMD64With(f, enc, annotated())
+			if err != nil {
+				t.Fatal(err)
+			}
+			locs := " " + mc.Locations()
+			for _, b := range f.Blocks {
+				for i, v := range b.Values {
+					name := fmt.Sprintf(" v%d:", v.ID)
+					switch {
+					case v.Op == ssa.OpPhi && v.Type == ssa.Source:
+						shadows++
+					case (v.Op == ssa.OpElemCell || v.Op == ssa.OpPropCell) && i+1 < len(b.Values) && b.Values[i+1].Op == ssa.OpLoadCell:
+						loads++
+					default:
+						continue
+					}
+					if strings.Contains(locs, name) && !strings.Contains(locs, name+"lazy ") {
+						t.Errorf("%s: %v (%v) has a location:%s", src, v, v.Op, locs)
+					}
+				}
+			}
+			for i, m := range mc.Marks {
+				if _, op, _ := strings.Cut(m.Tag, " "); op != "elemcell" {
+					continue
+				}
+				at := 0
+				for _, ins := range stretch(mc, i) {
+					if m, ok := ins.Args[1].(x86asm.Mem); ok && ins.Op == x86asm.MOV && m.Index != 0 {
+						at++
+					} else if ins.Op == x86asm.LEA {
+						t.Errorf("%s: an element's address is made: %v", src, ins)
+					}
+				}
+				if at != 1 {
+					t.Errorf("%s: %d loads of an element in its guard", src, at)
+				}
+			}
+		}
+	}
+	if loads == 0 || shadows == 0 {
+		t.Fatalf("%d loads and %d shadows looked at", loads, shadows)
+	}
+}
+
+// Which object a callee is, is one comparison of its word and a jump (mir's
+// knownObject): its tag is not looked at, nor its address made, where nothing
+// else reads that.
+func TestMirKnownObjectByWord(t *testing.T) {
+	t.Parallel()
+	enc := verifyEnc()
+	enc.CallGo = 0x72000
+	known := 0
+	for _, c := range leafCorpus {
+		for _, p := range lowered(t, c.src) {
+			f, err := ssa.BuildWith(p, leaves{p: p, plain: c.plain})
+			if err != nil {
+				continue
+			}
+			regShape(f, p)
+			f.CallEntry = true
+			ssa.Optimize(f)
+			mc, err := mir.CompileAMD64With(f, enc, annotated())
+			if err != nil {
+				t.Fatalf("%s: %v", c.src, err)
+			}
+			for i, m := range mc.Marks {
+				if _, op, _ := strings.Cut(m.Tag, " "); op != "sameobject" || i == 0 || strings.HasSuffix(mc.Marks[i-1].Tag, " objectof") {
+					continue
+				}
+				known++
+				ins := stretch(mc, i)
+				for len(ins) > 2 && ins[0].Op == x86asm.MOV {
+					ins = ins[1:] // the word, from its slot
+				}
+				if len(ins) != 2 || ins[0].Op != x86asm.CMP || ins[1].Op != x86asm.JNE {
+					t.Errorf("%s: which object by %v", c.src, ins)
+				}
+			}
+		}
+	}
+	if known == 0 {
+		t.Fatal("no callee's check compiled")
 	}
 }

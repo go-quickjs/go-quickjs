@@ -1333,7 +1333,14 @@ const GoCaught = 2
 // True, False and NaN its words for booleans and the canonical NaN, for
 // Go to read the operands with no more than the description.
 type GoCallState struct {
-	Op, Keep  uint64
+	Op, Keep uint64
+	// PC is written for every call, SetsPC for one whose PC, and Depth, Go
+	// goes by. In a call without it, PC and InlinePC are read by the heap
+	// profiler alone (the VM's jitStackFrames), to name what allocates: PC is
+	// then the instruction of the code's own, and InlinePC, for a call inside
+	// an inlined callee, one more than that of the callee's, 0 for a call of
+	// the code's own, Inline 0 in both. A call made for no instruction's value
+	// has 0 in both.
 	PC, Depth uint32
 	SetsPC    bool
 	// Room, for an operator's or a comparison's routine (GoStubCompare),

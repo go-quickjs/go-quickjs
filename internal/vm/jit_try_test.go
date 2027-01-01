@@ -89,8 +89,8 @@ func TestJITRegTryLoops(t *testing.T) {
 				}
 				// Each a cvtsi2sd of a 32-bit register -- F2, a REX prefix
 				// without W where a register is past the eighth, 0F 2A --
-				// right after an xorpd of its register -- 66, a REX prefix,
-				// 0F 57 -- but a truncation's check, which converts back
+				// right after an xorps of its register -- a REX prefix, 0F 57,
+				// its ModRM -- but a truncation's check, which converts back
 				// what a cvttsd2si -- F2, a REX prefix, 0F 2C, its ModRM --
 				// made: an i2f's value is not always converted where it is
 				// marked (a loop's peeled iteration's, read from its box
@@ -106,12 +106,12 @@ func TestJITRegTryLoops(t *testing.T) {
 						continue
 					}
 					conversions++
-					if x[k-4] == 0x66 && x[k-3] == 0x0F && x[k-2] == 0x57 || x[k-5] == 0x66 && x[k-4]&0xF0 == 0x40 && x[k-3] == 0x0F && x[k-2] == 0x57 {
+					if x[k-3] == 0x0F && x[k-2] == 0x57 {
 						zeroed++
 					}
 				}
 				if zeroed < conversions {
-					t.Errorf("%s: %d conversions of an int32 to a double, %d of them after an xorpd", name, conversions, zeroed)
+					t.Errorf("%s: %d conversions of an int32 to a double, %d of them after an xorps", name, conversions, zeroed)
 				}
 				all += conversions
 			}
