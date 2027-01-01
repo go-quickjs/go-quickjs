@@ -117,9 +117,10 @@ func (r *Runtime) saysOpen(builtin Object) {
 
 // calledOpen is the first act of such a built-in, and reports whether the levels below
 // it are open: where it is its frame's function that was named (sayHost), and not one
-// of the host's that has not asked.
+// of the host's that has not asked. The frame is asked only where a function was named:
+// native code puts the frame of a built-in it calls off, and a read makes it.
 func (r *Runtime) calledOpen() bool {
-	if r.below != uint32(r.topFrame().callee)+1 {
+	if r.below <= belowOpen || r.below != uint32(r.topFrame().callee)+1 {
 		return false
 	}
 	r.below = belowOpen

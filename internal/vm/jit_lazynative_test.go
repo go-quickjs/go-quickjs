@@ -54,6 +54,32 @@ const lazyNativeSetup = `
 		}
 		return s
 	}
+	var like = { length: 0, forEach: [].forEach }, done = (function* () {})()
+	function nothing() {}
+	function quietEach(n) {
+		var t, s = 0
+		for (var i = 0; i < n; i++) {
+			t = i
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			s = (s + t + (like.forEach(nothing) === undefined ? 1 : 2)) | 0
+		}
+		return s
+	}
+	function quietNext(n) {
+		var t, s = 0
+		for (var i = 0; i < n; i++) {
+			t = i
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			t = (t * 31 + 7) | 0; t = (t ^ (t >>> 5)) | 0
+			s = (s + t + (done.next().done ? 1 : 2)) | 0
+		}
+		return s
+	}
 	function each(f, n) { var r; for (var i = 0; i < n; i++) r = f(); return r }
 `
 
@@ -63,9 +89,11 @@ const lazyNativeSetup = `
 var lazyNativeReaders = []string{"newErr", "fromThrow", "jsonThrow", "sortThrow", "applyThrow", "fromCaller"}
 
 // lazyNativeQuiet are lazyNativeSetup's loops of calls of built-ins that
-// make no frame: copyWithin reads none, and Object's question of its own
-// frame is answered without it (jitTopPutOff).
-var lazyNativeQuiet = []string{"quiet", "quietObject"}
+// make no frame: copyWithin reads none, Object's question of its own frame
+// is answered without it (jitTopPutOff), and forEach and next, which ask
+// whether their caller holds nothing (calledOpen), ask a frame only where it
+// said so, as native code does not.
+var lazyNativeQuiet = []string{"quiet", "quietObject", "quietEach", "quietNext"}
 
 // lazyNativeRounds are lazyNativeSetup's rounds: each function warmed,
 // then called many times.
