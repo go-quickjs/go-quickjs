@@ -26,15 +26,15 @@ func TestHeapAuditedHostEntries(t *testing.T) {
 		"Runtime.Serialize":     true, // whose getters may be a program
 		"Value.CallWithThis":    true,
 		"Value.New":             true,
-		"Runtime.Get":           true,
+		"Runtime.getEntered":    true, // Get's, where it cannot read without one
 		"Runtime.Set":           true,
 		"Runtime.Encode":        true,
 		"Runtime.Deserialize":   true,
 		"Runtime.SetModule":     true,
 		"Runtime.NewArray":      true,
-		"Value.Get":             true,
+		"Value.getEntered":      true, // Get's, likewise
 		"Value.Set":             true,
-		"Value.Index":           true,
+		"Value.indexEntered":    true, // Index's, likewise
 		"Value.Len":             true,
 		"Value.Keys":            true,
 		"Value.String":          true,

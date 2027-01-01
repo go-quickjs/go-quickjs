@@ -534,7 +534,7 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 }
 
 // Get reads a property.
-func (v Value) Get(name string) (_ Value, err error) {
+func (v Value) Get(name string) (Value, error) {
 	if v.readable() {
 		got, root, ok := v.rt.ReadProp(v.v, v.root, name)
 		v.keep()
@@ -542,6 +542,11 @@ func (v Value) Get(name string) (_ Value, err error) {
 			return Value{v: got, root: root, rt: v.rt}, nil
 		}
 	}
+	return v.getEntered(name)
+}
+
+// getEntered is Get by an entry.
+func (v Value) getEntered(name string) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {
@@ -599,7 +604,7 @@ func (v Value) Set(name string, val any) (err error) {
 }
 
 // Index reads an array element.
-func (v Value) Index(i int) (_ Value, err error) {
+func (v Value) Index(i int) (Value, error) {
 	if v.readable() && uint(i) < 1<<31 {
 		got, root, ok := v.rt.ReadIndex(v.v, v.root, uint32(i))
 		v.keep()
@@ -607,6 +612,11 @@ func (v Value) Index(i int) (_ Value, err error) {
 			return Value{v: got, root: root, rt: v.rt}, nil
 		}
 	}
+	return v.indexEntered(i)
+}
+
+// indexEntered is Index by an entry.
+func (v Value) indexEntered(i int) (_ Value, err error) {
 	var g vm.EntryGuard
 	host, ok := v.enterHost(true, &g)
 	if !ok {

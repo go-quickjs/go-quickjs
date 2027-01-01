@@ -1415,13 +1415,18 @@ func (r *Runtime) Global() Value {
 }
 
 // Get reads a global by name.
-func (r *Runtime) Get(name string) (_ Value, err error) {
+func (r *Runtime) Get(name string) (Value, error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
 	if got, root, ok := r.rt.ReadProp(vmObj(r.rt.Global()), nil, name); ok {
 		return Value{v: got, root: root, rt: r.rt}, nil
 	}
+	return r.getEntered(name)
+}
+
+// getEntered is Get by an entry.
+func (r *Runtime) getEntered(name string) (_ Value, err error) {
 	var g vm.EntryGuard
 	ok := r.enterHost(true, &g)
 	if !ok {
