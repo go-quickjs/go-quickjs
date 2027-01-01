@@ -250,8 +250,8 @@ func (s *jitSnapshot) askLeafCalls(fb *jitRegFeedback) {
 }
 
 // nestReg is site with its callee's register feedback a snapshot, asked
-// ahead, once for each callee the root has met; past jitSnapDepth, one
-// that answers nothing. A callee's feedback the answer left to the build
+// ahead, once for each callee, as it is inlined (jitSnapCallee), that the
+// root has met; past jitSnapDepth, one that answers nothing. A callee's feedback the answer left to the build
 // (ssa.InlineSite's Late) is made here, of the live state, as the build
 // of the snapshot never asks the live state.
 func (s *jitSnapshot) nestReg(site ssa.InlineSite) ssa.InlineSite {
@@ -266,7 +266,7 @@ func (s *jitSnapshot) nestReg(site ssa.InlineSite) ssa.InlineSite {
 		return site
 	}
 	root := s.root
-	key := jitSnapCallee{cl: f.fb.cl, fn: f.fb.fn, root: f.fb.root}
+	key := jitSnapCalleeOf(f)
 	if c := root.callees[key]; c != nil && c.reg != nil {
 		if !c.d.node || root.walk.asked(c) {
 			site.Feedback = c.reg

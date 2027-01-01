@@ -118,6 +118,7 @@ func TestJITGatherStopped(t *testing.T) {
 						} else {
 							without++
 						}
+						pinUnclosedForTest(r)
 						panic(fmt.Sprintf("a crash of the gather at its stop %d, a test's", stops))
 					}
 				}
@@ -129,11 +130,15 @@ func TestJITGatherStopped(t *testing.T) {
 					}
 				}
 				r.jitTest.snapWalked = func(s *jitSnapshot, _ int) { at(s) }
+				vals, atoms := r.heap.HandleMarks()
 				if _, err := r.Run(compileForTest(t, c.src)); err != nil {
 					t.Fatal(err)
 				}
 				for i, call := range c.calls {
 					jitCallForTest(t, r, call, want[i])
+				}
+				if v, a := r.heap.HandleMarks(); v != vals || a != atoms {
+					t.Errorf("the crashes left %d values and %d atoms held", v-vals, a-atoms)
 				}
 				r.jitTest.snapAsked, r.jitTest.snapWalked = nil, nil
 				return stops, withProgram, without, r

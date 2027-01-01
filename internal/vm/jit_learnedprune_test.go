@@ -309,3 +309,51 @@ func TestJITLearnedLiveSupersededLinear(t *testing.T) {
 	}
 	runtime.KeepAlive(held)
 }
+
+// TestJITLearnedCountGrows has a function's learned calls change in ways that
+// leave the list as long or shorter -- one learned by its object called by
+// its code from now on, one let go of or retired to its code as its closure
+// died -- and holds each to count as learning (jitLearnedCount): the
+// function's code compiled again then has learned more than its loop's own
+// code, which calls the function by its object still and is let go of for it
+// (regOSRAtInstall). Uncounted, the loop's code was kept, and left at every
+// call of a closure made anew.
+func TestJITLearnedCountGrows(t *testing.T) {
+	t.Parallel()
+	alive := &closure{}
+	learned := func(pc int32, cl *closure, fn uintptr) jitInline {
+		x := jitInline{pc: pc, cl: jitWeakClosure{at: 1, fn: fn, realm: 1}}
+		if cl != nil {
+			x.cl.p, x.cl.at = weak.Make(cl), uintptr(unsafe.Pointer(cl))
+		}
+		return x
+	}
+	life := func(calls ...jitInline) *jitEntry {
+		return &jitEntry{jitLearned: &jitLearned{nativeCalls: calls}}
+	}
+	l := life(learned(1, alive, 1), learned(2, alive, 2))
+	was := jitLearnedCount(l)
+	l.calledByCode(0, nil, 0)
+	if n := jitLearnedCount(l); !l.nativeCalls[0].byCode || n != was+1 {
+		t.Errorf("a call by its object called by its code: %d learned, was %d", n, was)
+	}
+	was = jitLearnedCount(l)
+	l.calledByCode(0, nil, 0)
+	if n := jitLearnedCount(l); n != was {
+		t.Errorf("a call by its code again: %d learned, was %d", n, was)
+	}
+
+	died := learned(1, nil, 1)
+	retired := learned(2, nil, 2)
+	retired.tmpl = &jitTemplate{}
+	l = life(died, retired, learned(3, alive, 3))
+	was = jitLearnedCount(l)
+	l.pruneTargets(&jitState{})
+	if len(l.nativeCalls) != 2 || !l.nativeCalls[0].byCode || l.nativeCalls[1].byCode {
+		t.Fatalf("pruned to %+v, want the second by its code and the third", l.nativeCalls)
+	}
+	if n := jitLearnedCount(l); n != was+1 {
+		t.Errorf("one let go of and one retired to its code: %d learned, was %d", n, was)
+	}
+	runtime.KeepAlive(alive)
+}

@@ -96,8 +96,7 @@ func (r *Runtime) jitRegForEachSeen(f *frame, e *jitRegEntry, rpc int, callee, r
 			// its callback's object and code beside the built-in's
 			// (jitInline's forEach), which the rule's search passes over.
 			byCode := x.byCode
-			l.took()
-			l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, cb.Object())
+			l.calledByCode(i, cl, cb.Object())
 			if !byCode {
 				r.jitRegReopt(f.cl, e)
 			}

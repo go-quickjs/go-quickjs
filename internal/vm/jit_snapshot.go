@@ -411,12 +411,29 @@ func (t *jitSnapTable[T]) answered() int {
 }
 
 // jitSnapCallee is what makes a callee's feedback answer as it does: its
-// closure, its function, the forwarding frames it is inlined at, and the
-// feedback it keeps what it holds in.
+// closure, its function, the feedback it keeps what it holds in, and, of a
+// forwarder inlined with its call's arguments, that call (jitForwardFrame) --
+// ctor the function it constructs with, 0 for a plain call, args its count of
+// arguments plus one, 0 for any other callee. The closure does not say which
+// function was constructed, as all of a template share it: known by the
+// closure alone, every class whose constructor is made by one
+// function(){this.initialize.apply(this, arguments)} had answered with the
+// first one's initialize and count of arguments, and was not inlined.
 type jitSnapCallee struct {
 	cl   *closure
-	fn   any
+	fn   *bytecode.Function
 	root *jitFeedback
+	ctor Object
+	args int32
+}
+
+// jitSnapCalleeOf is f's callee's.
+func jitSnapCalleeOf(f *jitRegFeedback) jitSnapCallee {
+	k := jitSnapCallee{cl: f.fb.cl, fn: f.fb.fn, root: f.fb.root}
+	if f.fwd != nil {
+		k.ctor, k.args = f.fwd.ctor, int32(f.fwd.argc)+1
+	}
+	return k
 }
 
 // jitSnapDepth is how deep in callees the snapshot asks: one past

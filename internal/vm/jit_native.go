@@ -5480,8 +5480,9 @@ made:
 	// Pin v, callee, this, and first across post-call learning and pool
 	// refills (e.g. jitRegGenMakeSeen -> jitRefillPool -> jitFillGens), which
 	// can trigger a collection before v is published into *jitGoKept(ctx).
+	// The scope is closed by hand at each return: a function of so many
+	// has Go keep its defers in a list, which took 50 instructions a call.
 	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
 	r.heap.PinValue(v.HeapValue())
 	r.heap.PinValue(callee.HeapValue())
 	r.heap.PinValue(this.HeapValue())
@@ -5542,13 +5543,16 @@ made:
 		r.jitRegForEachSeen(f, run.e, rpc, callee, this, first, argc)
 	}
 	if err != nil && r.jitRegCaught(ctx, run, idx, rpc, err) {
+		r.heap.CloseHandleScope(sc)
 		return false
 	}
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, v: v, err: err, due: r.jitLeftForDue(run, err)}
+		r.heap.CloseHandleScope(sc)
 		return false
 	}
 	*jitGoKept(ctx) = v
+	r.heap.CloseHandleScope(sc)
 	return true
 }
 
@@ -5878,16 +5882,15 @@ func (q *jitCallCtx) protocolSites(pc int) []ssa.CallSite {
 		if x.pc != rpc || x.pool != nil || !x.learned() || len(sites) == jitCallTargets {
 			continue
 		}
-		cl, o := x.closure(), x.object()
-		if cl == nil || o == 0 && !x.byCode {
-			// Died since it was learned: as never learned.
+		cl, o, byCode := x.target()
+		if cl == nil || o == 0 && !byCode {
 			continue
 		}
 		rc := src.reg(cl)
 		if rc == nil {
 			continue
 		}
-		if site, ok := q.callSite(pc, o, cl, rc, 0, true, nil, 0, x.byCode, false); ok {
+		if site, ok := q.callSite(pc, o, cl, rc, 0, true, nil, 0, byCode, false); ok {
 			sites = append(sites, site)
 		}
 	}
@@ -6723,8 +6726,8 @@ func (r *Runtime) jitRegOpMade(ctx *abi.Context, idx int, run *jitRegRun, rpc in
 		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, err: err}
 		return false
 	}
-	if r.stopped != nil || run.e.invalid || run.leave {
-		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: -1, v: Undefined}
+	if r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(run, idx) {
+		s.regPending = jitGoPending{set: true, pc: rpc, ctx: idx, whole: true, next: rpc + 1, reg: -1, v: Undefined, due: r.jitLeftForDue(run, nil)}
 		s.wholeLeft++
 		return false
 	}

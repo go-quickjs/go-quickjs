@@ -1422,6 +1422,9 @@ func (r *Runtime) regCtorThis(at *closureCode, e *regCallCache, fd *funcData) Ob
 		p = own.value()
 		if i := r.objFindOwn(o, atomPrototype); i >= 0 && s != nil && !s.loose &&
 			s.keys[i].flags&(propAccessor|propPrivate|propDeleted|propUninit) == 0 {
+			if at != nil && !at.regCallsYoung {
+				r.regCallsHold(at)
+			}
 			e.protoShape, e.protoIdx = remember(s), i
 		}
 	}

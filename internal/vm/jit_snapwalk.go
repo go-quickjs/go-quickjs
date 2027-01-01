@@ -909,6 +909,8 @@ func (s *jitSnapshot) prepareNode(r *Runtime, cl *closure) *jitWalkNode {
 	n.megaOf(r, k)
 	n.argsOf()
 	_, n.h, n.cached = r.jitRegHintsCopy(cl, n.rc)
+	// Of no call's arguments: a forwarder inlined with them is none of the
+	// walk's (jitWalkForwarder).
 	key := jitSnapCallee{cl: cl, fn: cl.fn, root: k}
 	if old := root.callees[key]; old != nil {
 		// Asked already, of a site the asking asked on the runtime's

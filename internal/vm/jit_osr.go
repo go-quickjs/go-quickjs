@@ -37,8 +37,12 @@ type jitLearned struct {
 	// letGo counts the native calls let go of once learned, one more for
 	// each site they were let go of at (jitRegSpreadIterated): in what the
 	// code learned (jitLearnedCount) in their place, so that letting go of
-	// one is learning too, and code compiled before it learned less.
+	// one is learning too, and code compiled before it learned less. byCodes
+	// counts those learned by their object and called by their code since
+	// (calledByCode), learning that leaves the list as long as it was: a
+	// loop's own code, which calls them by their object still, learned less.
 	letGo   uint32
+	byCodes uint32
 	regLink *jitLink
 	// lists are the runtime's lists, which have it as it takes a reference
 	// (took); nil in what is listed nowhere, a compile's copy.

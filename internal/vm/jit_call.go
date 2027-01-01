@@ -403,8 +403,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				// Learned by its object: called by its code from now on,
 				// written anew, never in place (jitLearnedByCode); or by
 				// its code, of a closure that died: of this one now.
-				l.took()
-				l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, e.cl, e.callee)
+				l.calledByCode(same, e.cl, e.callee)
 			case same < 0 && t.n != 0 && l != nil && !at.has(func(x *jitInline) bool { return x.byCode && x.sameCode(e.cl) || x.obj.is(e.callee) }):
 				x := jitLearn(rpc, e.cl, e.callee)
 				x.byCode = byCode
@@ -479,8 +478,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 				}
 				switch {
 				case same >= 0 && (!l.nativeCalls[same].byCode || l.nativeCalls[same].closure() == nil) && t.n != 0:
-					l.took()
-					l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, fe.cl, fe.o)
+					l.calledByCode(same, fe.cl, fe.o)
 				case same < 0 && t.n > n && l != nil && !at.has(func(x *jitInline) bool {
 					return x.byCode && x.sameCode(fe.cl) || fe.o != 0 && x.obj.is(fe.o)
 				}):
@@ -1287,8 +1285,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				// made by Go at every call. Of a closure that died, of this
 				// one from now on, which a compile asks.
 				if x.closure() == nil {
-					l.took()
-					l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, o)
+					l.calledByCode(i, cl, o)
 				}
 				r.jitRegKnownCallee(o, cl, f.cl, rpc)
 				if w.Op() != bytecode.RNewW {
@@ -1300,8 +1297,9 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 			// is read by a worker (TestJITLearnedListsPersist). Every
 			// other call of the code that learned a closure of the same
 			// code by its object too (jitLearnedByCodeAll).
+			l.calledByCode(i, cl, o)
 			l.took()
-			l.nativeCalls = jitLearnedByCodeAll(jitLearnedByCode(l.nativeCalls, i, cl, o), cl, o)
+			l.nativeCalls = jitLearnedByCodeAll(l.nativeCalls, cl, o)
 			r.jitRegReopt(f.cl, e)
 			return true
 		}
@@ -1387,8 +1385,7 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 				// Another object of a function it met, called by its code
 				// (ssa.CallSite's ByCode), as below: the second closure of
 				// a code the call meets (jitLearnsByCode), whoever made it.
-				l.took()
-				l.nativeCalls = jitLearnedByCode(l.nativeCalls, k, mcl, m.object())
+				l.calledByCode(k, mcl, m.object())
 				continue
 			}
 			learned = r.jitRegCallTarget(l, w, m) || learned
@@ -1403,6 +1400,17 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 	}
 	r.jitRegReopt(f.cl, e)
 	return true
+}
+
+// calledByCode marks l's native call i called by its code, of cl's closure,
+// function object o (jitLearnedByCode): learning, where it was called by its
+// object until now.
+func (l *jitLearned) calledByCode(i int, cl *closure, o Object) {
+	if !l.nativeCalls[i].byCode {
+		l.byCodes++
+	}
+	l.took()
+	l.nativeCalls = jitLearnedByCode(l.nativeCalls, i, cl, o)
 }
 
 // jitLearnedByCode is list, a function's learned native calls, with its
@@ -1667,8 +1675,7 @@ func (r *Runtime) jitRegPolyMissed(f *frame, c *regCode, e *jitRegEntry, wb, rpc
 	case same >= 0:
 		// Another closure of a function it learned, of its template: called
 		// by its code from now on (jitRegSameTemplate), not a target more.
-		l.took()
-		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)
+		l.calledByCode(same, cl, o)
 	case cl != nil && cl.reg != nil && r.jitRegCallable(o, cl, cl.reg, int(w.X())):
 		if jitCountAt(l.nativeCalls, rpc) < jitCallTargets {
 			l.took()
@@ -1734,8 +1741,7 @@ func (r *Runtime) jitRegInlinePolyMissed(f *frame, c *regCode, wb, rpc int) bool
 	_, same := jitLearnsByCode(f.cl, l, at, o, cl)
 	switch {
 	case same >= 0:
-		l.took()
-		l.nativeCalls = jitLearnedByCode(l.nativeCalls, same, cl, o)
+		l.calledByCode(same, cl, o)
 	case cl != nil && cl.reg != nil && jitCountAt(l.nativeCalls, rpc) < jitCallTargets && r.jitRegCallable(o, cl, cl.reg, int(w.X())):
 		l.took()
 		l.nativeCalls = append(l.nativeCalls, jitLearn(at, cl, o))

@@ -5557,12 +5557,18 @@ function json_parse_read(n)
     return n * 100;
 }
 
+/* how many keys the two tests below have named: a key named in an earlier
+   run may find the layout made then, where no collection has freed it, and
+   the run would cost less the longer the process runs */
+var extra_new_keys = 0;
+
 /* a key no document had: a layout made for one object, and not met again */
 function json_parse_new_layout(n)
 {
-    var j, v;
+    var j, v, first = extra_new_keys;
+    extra_new_keys += n;
     for (j = 0; j < n; j++)
-        v = JSON.parse('{"a":1,"k' + (j % 1000) + '":2,"x' + j + '":3}');
+        v = JSON.parse('{"a":1,"k' + (j % 1000) + '":2,"x' + (first + j) + '":3}');
     global_res = v;
     return n;
 }
@@ -5570,11 +5576,12 @@ function json_parse_new_layout(n)
 /* a layout written once and not again */
 function json_stringify_new_layout(n)
 {
-    var j, o, s;
+    var j, o, s, first = extra_new_keys;
+    extra_new_keys += n;
     for (j = 0; j < n; j++) {
         o = { a: 1 };
         o["k" + (j % 1000)] = 2;
-        o["x" + j] = 3;
+        o["x" + (first + j)] = 3;
         s = JSON.stringify(o);
     }
     global_res = s;

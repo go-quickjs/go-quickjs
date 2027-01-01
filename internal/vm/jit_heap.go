@@ -4285,6 +4285,7 @@ func (j *jitRegJob) collectRefs() {
 			}
 			for k, c := range sn.callees {
 				addClosure(k.cl)
+				addObj(k.ctor)
 				addSnapNode(c)
 			}
 		}

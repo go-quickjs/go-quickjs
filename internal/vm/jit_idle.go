@@ -1036,6 +1036,7 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 		regRemembered(p.learned, l.jitLearned)
 		l.jitLearned = p.learned
 		l.parked = false
+		l.took() // it may stay where the code does not
 	}
 	if s.regCache == nil {
 		s.regCache = map[jitKey]*jitRegEntry{}

@@ -52,11 +52,17 @@ func (r *Runtime) JITCrashes() (int, []JITCrash) {
 // (workRecovering); unrecovered here, a bug of the SSA's had ended the
 // host's call.
 //
+// The run goes on after the crash, as after the others' here, so that each
+// puts the handle stacks back to where they were: a scope that is closed by
+// hand, not by a defer, is left open by a panic.
+//
 // site names which of those it is, for the package's tests'
 // jitTestConfig's ssaCrash: jitSiteSpot, jitSiteMiss.
 func (r *Runtime) jitSSABuild(site int, w *ssa.Workspace, p *ir.Program, fb ssa.Feedback, at int) (f *ssa.Func, err error) {
+	vals, atoms := r.heap.HandleMarks()
 	defer func() {
 		if v := recover(); v != nil {
+			r.heap.RestoreHandleMarks(vals, atoms)
 			if _, ok := v.(jitSnapMiss); ok {
 				panic(v)
 			}
@@ -83,8 +89,10 @@ const (
 // jitSSAOptimize is ssa.Optimize of f on the runtime's goroutine, a panic
 // of its passes a crash (crash.Of) as its error, as jitSSABuild's.
 func (r *Runtime) jitSSAOptimize(site int, f *ssa.Func) (err error) {
+	vals, atoms := r.heap.HandleMarks()
 	defer func() {
 		if v := recover(); v != nil {
+			r.heap.RestoreHandleMarks(vals, atoms)
 			err = crash.Of(v)
 		}
 	}()
@@ -111,8 +119,10 @@ func (r *Runtime) jitSSAOptimize(site int, f *ssa.Func) (err error) {
 // and passes over once there. The walk's room for the targets it finds
 // (keptFound) is cleared, holding nothing the stopped walk put there.
 func (r *Runtime) jitRegSnapshotGuarded(rf *jitRegFeedback, p *ir.Program) (snap *jitRegSnapshot, err error) {
+	vals, atoms := r.heap.HandleMarks()
 	defer func() {
 		if v := recover(); v != nil {
+			r.heap.RestoreHandleMarks(vals, atoms)
 			snap, err = nil, crash.Of(v)
 			if s := r.jit; s != nil {
 				clear(s.keptFound[:cap(s.keptFound)])
@@ -136,8 +146,10 @@ func (r *Runtime) jitRegSnapshotGuarded(rf *jitRegFeedback, p *ir.Program) (snap
 // or an entry at a time, and none of the rest: learning lost, none half
 // written.
 func (r *Runtime) jitRegGuarded(f func()) (err error) {
+	vals, atoms := r.heap.HandleMarks()
 	defer func() {
 		if v := recover(); v != nil {
+			r.heap.RestoreHandleMarks(vals, atoms)
 			err = crash.Of(v)
 		}
 	}()

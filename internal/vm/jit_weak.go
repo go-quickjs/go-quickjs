@@ -413,6 +413,17 @@ func (m *jitPruneMark) of(l *jitEntry, epoch uint32) bool {
 	return same
 }
 
+// jitByCodes is how many of list's calls are called by their code.
+func jitByCodes(list []jitInline) int {
+	n := 0
+	for i := range list {
+		if list[i].byCode {
+			n++
+		}
+	}
+	return n
+}
+
 // pruneTargets lets go of the calls l learned whose targets died
 // (jitLearnedLive): its native calls, inlined calls and calls settling.
 // It is asked where the learning is read for a compile and before a
@@ -428,7 +439,13 @@ func (l *jitEntry) pruneTargets(s *jitState) {
 	}
 	s.learnedPrunes++
 	s.learnedPruneSteps += uint64(len(l.nativeCalls) + len(l.inlines) + len(l.settling))
+	had, byCode := len(l.nativeCalls), jitByCodes(l.nativeCalls)
 	l.nativeCalls = jitLearnedLive(l.nativeCalls)
+	// What the code learned (jitLearnedCount) never falls: a call let go of,
+	// and one called by its code now that its closure died, are learning,
+	// which code compiled before had less of.
+	l.letGo += uint32(had - len(l.nativeCalls))
+	l.byCodes += uint32(max(0, jitByCodes(l.nativeCalls)-byCode))
 	l.inlines = jitInlinedLive(l.inlines, l.nativeCalls)
 	l.settling = jitLearnedLive(l.settling)
 	l.pruned.of(l, l.pruned.epoch)

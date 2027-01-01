@@ -96,6 +96,37 @@ func TestJITNoteCrash(t *testing.T) {
 	t.Error("a crash did not panic")
 }
 
+// pinUnclosedForTest opens a scope of r's handles and holds a value and an
+// atom in it, as a function does that closes its scope by hand: a panic
+// leaves it open. Where the run goes on after the panic, what recovered it
+// closes the scope.
+func pinUnclosedForTest(r *Runtime) {
+	r.heap.OpenHandleScope()
+	r.heap.PinValue(r.globalThis.HeapValue())
+	r.heap.PinAtom(uint32(atomLength))
+}
+
+// TestJITGuardedStepClosesScopes: a step of a compile that panics is its error,
+// and holds nothing after.
+func TestJITGuardedStepClosesScopes(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	vals, atoms := r.heap.HandleMarks()
+	err := r.jitRegGuarded(func() {
+		pinUnclosedForTest(r)
+		panic("a crash of a step, a test's")
+	})
+	if err == nil || !strings.Contains(err.Error(), "a test's") {
+		t.Errorf("the step's error is %v", err)
+	}
+	if v, a := r.heap.HandleMarks(); v != vals || a != atoms {
+		t.Errorf("it left %d values and %d atoms held", v-vals, a-atoms)
+	}
+}
+
 // jitSiteCrashForTest runs run in a runtime made by mk with the SSA's
 // build or optimization crashing at site (jitTestConfig's ssaCrash), once
 // as outside a test and once as in one: outside, the crash counted, of
@@ -107,17 +138,19 @@ func jitSiteCrashForTest(t *testing.T, site int, optimize bool, fn string, mk fu
 	for _, panics := range []bool{false, true} {
 		t.Run(map[bool]string{false: "refused", true: "panicked"}[panics], func(t *testing.T) {
 			crashed := 0
+			var r *Runtime
 			jitTestSwitch(t, func(jc *jitTestConfig) {
 				jc.crashPanics = panics
 				jc.ssaCrash = func(s int, opt bool) bool {
 					if s == site && opt == optimize {
 						crashed++
+						pinUnclosedForTest(r)
 						return true
 					}
 					return false
 				}
 			})
-			r := mk(t)
+			r = mk(t)
 			defer jitCrashesTaken(r)
 			if panics {
 				defer func() {
@@ -129,7 +162,11 @@ func jitSiteCrashForTest(t *testing.T, site int, optimize bool, fn string, mk fu
 				run(t, r)
 				t.Fatalf("no panic: %d crashes at the site", crashed)
 			}
+			vals, atoms := r.heap.HandleMarks()
 			run(t, r)
+			if v, a := r.heap.HandleMarks(); v != vals || a != atoms {
+				t.Errorf("the crashes left %d values and %d atoms held", v-vals, a-atoms)
+			}
 			n, list := r.JITCrashes()
 			if crashed == 0 || n != crashed || len(list) == 0 || list[0].Name != fn || !strings.Contains(list[0].Message, "a test's") {
 				t.Fatalf("%d crashes at the site, %d counted, %+v", crashed, n, list)

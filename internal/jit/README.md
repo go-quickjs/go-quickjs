@@ -1471,10 +1471,15 @@ those asked by a state's PC (`Resumed`, `EntryGeneric`) at the learned
 resume and failed-entry positions and after cached recursive calls,
 with unlisted positions inside the register code answered false,
 of the function and of the callees it may inline, each a snapshot of
-its own, to `jitSnapDepth`, nothing of a callee no site inlines whatever its
-feedback (`ssa.NeverInlined`: too long, or of what `InlineCalls` refuses
-before it reads the callee's feedback), and of each leaf an answer names its
-kind and, at its call, its pool and its array made again (`askLeafCalls`) --
+its own, kept once a compile by what its answers depend on -- its closure,
+which all the functions of a template share, its function and, of a
+forwarder inlined with its call's arguments, the constructor the call
+constructs with and its count of arguments (`jitSnapCallee`;
+`TestJITBackgroundInlinesAsOnTheSpot`) -- to `jitSnapDepth`, nothing of a
+callee no site inlines whatever its feedback (`ssa.NeverInlined`: too long,
+or of what `InlineCalls` refuses before it reads the callee's feedback), and
+of each leaf an answer names its kind and, at its call, its pool and its
+array made again (`askLeafCalls`) --
 into a `jitRegSnapshot`, which has
 `jitRegFeedback`'s methods alone, generated from them (`snapgen`,
 `jit_snapshot_gen.go`), so that the build finds the same optional
@@ -2059,7 +2064,9 @@ of the loop (`FeedbackVector::SetOptimizedOsrCode`), whatever code of its
 own the function is given. The function's code installed -- compiled for
 the first time, again for what it learned, or after a deoptimization --
 lets go of the code for its loops built from less than it learned at its
-exits (`jitRegEntry`'s `learned`, `jitLearnedCount` when it was compiled;
+exits (`jitRegEntry`'s `learned`, `jitLearnedCount` when it was compiled, a
+count that never falls: a call learned by its object and called by its code
+since, and one let go of as its function died, are in it too;
 `regOSRAtInstall`), which would leave where the new code does not, and of
 the refusals, asked again of the new code; the rest stays, and a frame at
 its loop goes on in it from the new code. Code for a loop built from all

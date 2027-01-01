@@ -172,6 +172,7 @@ func TestJITCallOfDeadFunction(t *testing.T) {
 	for _, c := range []struct{ name, setup string }{
 		{"call", `function mk(k) { return function (x) { return x * k } } function f(k, n) { let s = mk(k)(3)`},
 		{"method", `function mk(k) { return { m(x) { return x * k } } } function f(k, n) { let s = mk(k).m(3)`},
+		{"iterator", `function mk(k) { return { [Symbol.iterator]() { let i = k; return { next() { return { value: i++, done: false } }, return() { return this } } } } } function f(k, n) { let s = 0; for (const v of mk(k)) { s += v; break }`},
 	} {
 		for _, background := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/background=%v", c.name, background), func(t *testing.T) {

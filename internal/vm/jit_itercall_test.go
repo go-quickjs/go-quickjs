@@ -133,6 +133,31 @@ func TestJITIterCalls(t *testing.T) {
 	}
 }
 
+// A function that only native code calls, compiled before it met an iterator
+// with a return method, is compiled again for it as a close Go makes finds
+// that due, and closes natively from then on: its Go calls had not asked,
+// so that it stayed as it was for good.
+func TestJITIterCloseLearnedLate(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		const make = (k, ret) => { const o = { next: () => ({ value: k++, done: false }) }; if (ret) o.return = function () { return this }; return { [Symbol.iterator]: () => o } };
+		function first(x) { for (const v of x) return v; return -1 }
+		function drive(n, ret) { let s = 0; for (let i = 0; i < n; i++) s += first(make(i & 7, ret)); return s }`
+	r := jitAgreesForTest(t, setup, `drive(3000, false)`, `drive(3000, false)`, `drive(3000, true)`, `drive(3000, true)`, `drive(3000, true)`)
+	r.SetJITReport(true)
+	before := r.RegNativeStats()
+	if v, err := r.Run(compileForTest(t, "''+drive(2000, true)")); err != nil || r.strGo(v.String()) != "7000" {
+		t.Fatalf("%s, %v", r.strGo(v.String()), err)
+	}
+	st := r.RegNativeStats()
+	if n := st.GoCalls - before.GoCalls; n > 20 || st.Hosts-before.Hosts > 4 {
+		t.Errorf("%d calls of Go, %d exits; want hardly any: %v", n, st.Hosts-before.Hosts, st.GoCallOps)
+	}
+}
+
 // TestJITTemplateObject: the strings object a tagged template hands its
 // tag is a constant of the code: one a site for as long as the site's
 // function lives, whichever closure of it runs, made before the site has

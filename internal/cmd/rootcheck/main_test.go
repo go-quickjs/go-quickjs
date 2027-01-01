@@ -321,7 +321,7 @@ func TestEveryNameTheJITKeepsIsTold(t *testing.T) {
 		t.Skip("compiles package vm with -gcflags=-m and type-checks it, plain and with the JIT")
 	}
 	t.Parallel()
-	const most = 22 // exceptions
+	const most = 20 // exceptions
 	r := vmNameRules()
 	if n := len(r.except); n > most {
 		t.Errorf("%d functions are excepted, want at most %d: tell of the name instead", n, most)

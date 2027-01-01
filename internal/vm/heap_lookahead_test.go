@@ -469,3 +469,104 @@ func TestLookAheadAtConstants(t *testing.T) {
 		})
 	}
 }
+
+// toldCase is a store into one of a function's caches after the look ahead: fn is the
+// function, warm what fills its caches before the mark, first what runs after the
+// look, and store what makes the store the case is of. All is one turn, whose end
+// lets go of call caches.
+type toldCase struct {
+	name, fn, warm, first, store string
+}
+
+var toldCases = []toldCase{
+	{"a property site", "read",
+		`function read(o) { return o.x } const kept = [{x: 1}, {x: 1, y: 2}]; for (let i = 0; i < 60; i++) read(kept[0])`,
+		``, `kept.push({w: 1, x: 3}); read(kept[2]) + read(kept[2]) + read(kept[1])`},
+	{"a call of one template's functions", "call",
+		`function make(k) { return function (x) { let s = k; for (let i = 0; i < 2; i++) s += x; return s } }
+		const kept = [make(1), make(2), make(3)]; function call(f) { return f(3) } for (let i = 0; i < 60; i++) call(kept[0])`,
+		`call(kept[1])`, `call(kept[2])`},
+	{"a construction", "build",
+		`function F(v) { this.v = v } function G(v) { this.w = v } function build(C) { return new C(1) } for (let i = 0; i < 60; i++) { build(F); new G(2) }`,
+		``, `build(G); build(G).w`},
+	{"a construction whose function got another layout", "build",
+		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()
+		const P = {}; function other(v) {} Object.setPrototypeOf(other, P)`,
+		``, `Object.setPrototypeOf(F, P); build(); build().v`},
+	{"a construction whose function got a layout that dies", "build",
+		`function F(v) { this.v = v } function build() { return new F(1) } for (let i = 0; i < 60; i++) build()`,
+		``, `Object.setPrototypeOf(F, {}); build(); Object.setPrototypeOf(F, {})`},
+}
+
+// run runs c in r: past() goes on to where the look ahead of a mark in steps is done
+// and has found fn's template clean, and end() ends the mark. It returns the panic of
+// the end of the mark, or "".
+func (c *toldCase) run(t *testing.T, r *Runtime) (found string) {
+	t.Helper()
+	noGoCycles(t, r)
+	define := func(name string, f func() error) {
+		fn := r.NewFunction(name, 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, f() })
+		if err := r.SetProp(Obj(r.Global()), r.Intern(name), fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	define("past", func() error {
+		fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
+		r.heap.CollectMinor()
+		for was := r.heap.Steps().Finished; !r.heap.WillPassBy(heap.RecordTemplate, fn.recordID); {
+			if r.heap.CollectMinor(); r.heap.Steps().Finished > was+3 {
+				return fmt.Errorf("no look ahead found %s clean", c.fn)
+			}
+		}
+		return nil
+	})
+	define("end", func() error {
+		defer func() {
+			if p := recover(); p != nil {
+				found = fmt.Sprint(p)
+				r.heap.EndCollections()
+			}
+		}()
+		for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+			r.heap.CollectMinor()
+		}
+		return nil
+	})
+	stressRun(t, r, c.warm+"\n; past(); "+c.first+"; "+c.store+"; end()")
+	return found
+}
+
+// testToldStores makes each case's store in the runtimes of new after the look ahead,
+// and ends the mark, whose checks find fault with no name that a site was given.
+func testToldStores(t *testing.T, new func(t *testing.T) *Runtime) {
+	for _, c := range toldCases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if found := c.run(t, new(t)); found != "" {
+				t.Error(found)
+			}
+		})
+	}
+}
+
+// Each way that Go's handlers and the native ones fill a function's caches is told of,
+// so that the last step looks at them. A construction whose function had been given
+// another layout wrote that into its site and told nobody.
+func TestLookAheadToldOfStores(t *testing.T) {
+	t.Parallel()
+	for name, native := range map[string]testSwitch{"the Go table": switchOff, "native handlers": switchOn} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testToldStores(t, func(t *testing.T) *Runtime { return toldRuntime(t, Config{}, testConfig{native: native}) })
+		})
+	}
+}
+
+// toldRuntime is a runtime whose marks go on by the test's minor collections alone.
+func toldRuntime(t *testing.T, cfg Config, test testConfig) *Runtime {
+	t.Helper()
+	test.heapChecks = &heap.Checks{Poison: true}
+	test.heapSteps = &heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 8}
+	cfg.test = &test
+	return newTestRuntime(t, cfg)
+}
