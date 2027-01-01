@@ -667,7 +667,9 @@ func TestIdleBesideABubble(t *testing.T) {
 				t.Error("a runtime made in a bubble is looked at from elsewhere")
 			}
 			resting.mu.Unlock()
+			within.BeginUse() // the look at it has it in use, from a goroutine of its own
 			had := within.heap.MemoryStats().GivenBack
+			within.EndUse()
 			time.Sleep(2 * idleAfter)
 			synctest.Wait()
 			within.BeginUse()
