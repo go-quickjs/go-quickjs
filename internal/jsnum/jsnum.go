@@ -162,6 +162,11 @@ func FormatRadix(v float64, radix int) string {
 	if radix == 10 {
 		return FormatFloat(v)
 	}
+	// No radix is 0: the layout lock's pad is kept in the binary, never
+	// called (internal/cmd/layoutpad's keptBy).
+	if radix == 0 {
+		layoutPadXF()
+	}
 	switch {
 	case math.IsNaN(v):
 		return "NaN"

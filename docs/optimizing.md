@@ -318,6 +318,7 @@ byte stores, 7 bytes of code each, so that it fills any whole number of
 | X | `layoutPadX`, a function in `internal/regexp/aa_layoutpad.go`, its constant in that package's own configuration files | every function of package regexp, and what follows it up to vm, whose levers absorb it | the matcher, `(*matcherASCII).run`, and with it its `search` and the searches for a unit (`indexUnit`, `skipUnitsASCII`) |
 | XN | `layoutPadXN`, a function in `internal/bignum/aa_layoutpad.go`, its constant in that package's own configuration files | every function of package bignum, and what follows it up to regexp, whose pad absorbs it | the BigInt arithmetic, `Mul` (with `Norm` in it), `Add` and their word loops, at `51ed92ab7`'s layout without the JIT, which every configuration takes: the packages linked before it, from `jsnum` on, move it |
 | XA | `layoutPadXA`, a function in `internal/wtf8/wtf8_a_layoutpad.go`, a file of its own sorted between `wtf8.go` and `wtf8_ascii.go`, which `wtf8.go` was split into at `ASCIIPrefix` for it, its constant in that package's own configuration files | `ASCIIPrefix` and the rest of package wtf8, and what follows it up to bignum, whose pad absorbs it | `ASCIIPrefix`, the ASCII prefix JSON.stringify's strings ask, at `d864f05cb`'s offset in the build with the JIT, which every configuration takes: `DecodeUTF16`'s move after `Scan` and `encoding/binary.Varint`'s leaving had put it 768 bytes back, and `json_stringify_allow` with the JIT was 4.3% slower at three placements of four on a Ryzen 9 9950X3D2, and level with it held; `Scan`, before the pad, keeps the place that move gave it |
+| XF | `layoutPadXF`, a function in `internal/jsnum/aa_layoutpad.go`, its constant in that package's own configuration files, kept by the package's `FormatRadix` with no init, so that it brings no data but its stores' page | every function of package jsnum, and what follows it up to wtf8, whose pad absorbs it | a number's text: `ParseShort`, which JSON.parse reads numbers with, and `IntDigits` and `AppendFloat` before it, where the build without the JIT has them, which every configuration takes. What is linked before the package had moved it with the JIT as it grew, `ParseShort` to 0xc20, 0x560 and 0x580 on Windows, its code the same: held at 0x9a0, `json_parse_decimals` with the JIT ran 8.2% faster on a Ryzen 5 3600 and `json_parse_exponents` 4.0% |
 | XH XO XP | `layoutPadX`, functions in `internal/heap`: `aa_layoutpad.go`, `bar_layoutpad.go` before `barrier.go` and `vm_a_layoutpad.go` before `vm_helpers.go`, their constants in that package's own configuration files, kept by the package's `New` with no init, so that they bring no data but their stores' page | every function of package heap after it to the next of the three, and after XP what follows the package up to the next outer pad, which absorbs it | the engine heap's hot code at `fa99ed895`'s offsets without the JIT, which every configuration takes: the allocation, `AllocValueArray` with `AllocObject`, `AllocArrayWithFlags` and `AllocExotic` after it (XH), the barriers, `ObjectBarrier` with `StoreElem` after it (XO), and the properties' append and the elements, `ObjAppendPropInRoom` with `ObjAppendProp`, `ObjSetElems` and `ObjEnsureElemsCap` after it (XP). The collector's code before and between them, which changes most, moved them by 1,664 to 1,984 bytes in the page, with what is linked before the package, and nothing took that back |
 | XJ | `layoutPadXJ`, a function in `internal/jit/aa_layoutpad.go`, its constant in that package's own configuration files | every function of package jit, and what follows it up to vm, whose levers absorb it | native code's calls of Go, `ExpandGoCall`, at `8097c77b`'s layout, in the builds with the JIT |
 | XB | `layoutPadXB`, a function in `internal/vm/baselineroutines/aa_layoutpad.go`, its constant in that package's own configuration files | the package's Go code and its assembly after it, and what follows it up to vm, whose levers absorb it | the baseline tier's routines, `code` (the TEXT symbol baselinegen writes), in the builds with the JIT |
@@ -486,17 +487,13 @@ What each lever cannot move:
   every placement alike, as a cost of the change. The other packages
   before vm -- go-intl, the JIT's compiler -- are not pinned, and the
   placements do not vary them either.
-  Nor is `internal/jsnum`, linked before wtf8: when
+  `internal/jsnum`, linked before wtf8, is held by XF: when
   `encoding/binary.Varint`, linked before jsnum, left the build,
   `jsnum.IntDigits` moved 192 bytes back, and `int_to_string` without
   the JIT was 8.6% slower at three placements of four on a Ryzen 9
   9950X3D2, `json_stringify_allow` with the JIT, through `AppendFloat`,
-  4.4% at four. A pad at jsnum's start holding `IntDigits` at its old
-  offset, timed as a proof, left them 3.9% slower at one placement and
-  2.0% at two: the cost is placement. It is not built: that pad moves
-  wtf8 192 bytes too, `Scan` among it, and holding `Scan` as well takes
-  a pad in wtf8 before it of about 4 KB, which put 431 anchors on
-  another page.
+  4.4% at four, where a pad that held `IntDigits` left them 3.9% slower at
+  one placement and 2.0% at two.
   Their order follows the order in which vm's files, in file-name order,
   first import them: renaming vm's files put `internal/bignum` and
   `internal/bytecode` before go-intl, moved the matcher 14 KB, which X
