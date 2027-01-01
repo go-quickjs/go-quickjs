@@ -69,7 +69,7 @@ func TestNoPointerIntoWhatIsGiven(t *testing.T) {
 			r := newTestRuntime(t, cfg)
 			g.stack = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(r.stack))))
 			r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-				r.heap.CollectAll()
+				collectBelow(r, r.heap.CollectAll)
 				return Undefined, nil
 			})
 			r.defMethod(r.global, "measure", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
@@ -311,7 +311,7 @@ func TestGivenWhileGoMarks(t *testing.T) {
 		}
 	}}})
 	r.defMethod(r.global, "collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-		r.heap.CollectAll()
+		collectBelow(r, r.heap.CollectAll)
 		return Undefined, nil
 	})
 	times := 0

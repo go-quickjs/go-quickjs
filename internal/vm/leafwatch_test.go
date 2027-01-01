@@ -38,7 +38,7 @@ func TestLeafThatCollectsIsFound(t *testing.T) {
 				own, fd.native = fd.native, nil
 				fd.native = r.watchLeaf(fd.elemOp, func(r *Runtime, this Value, args []Value) (Value, error) {
 					if ran++; ran == 1 || c.framed {
-						r.heap.CollectMinor()
+						collectBelow(r, r.heap.CollectMinor)
 					}
 					return own(r, this, args)
 				})

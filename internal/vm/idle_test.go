@@ -694,7 +694,7 @@ func TestIdleBesideABubble(t *testing.T) {
 // client are, collects as one that is not, also where no stack is read.
 func TestEntryWithinAUse(t *testing.T) {
 	t.Parallel()
-	for _, noScan := range []bool{false, true} {
+	for _, noScan := range noScanModes {
 		t.Run(fmt.Sprintf("noScan=%v", noScan), func(t *testing.T) {
 			t.Parallel()
 			setTestSwitch(t, func(tc *testConfig) { tc.noStackScan = noScan })

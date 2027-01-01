@@ -54,7 +54,7 @@ func TestDebuggerWorkWaitsForTheScript(t *testing.T) {
 					if walking && !called {
 						within++
 					}
-					rt.heap.CollectMajor()
+					collectBelow(rt, rt.heap.CollectMajor)
 				})
 				rt.fillCalls(100) // the walk itself comes to the check
 				return Undefined, nil
@@ -97,7 +97,7 @@ func TestDebuggerWorkWaitsForTheFrame(t *testing.T) {
 			r := newTestRuntime(t, Config{Debug: true, test: &testConfig{noStackScan: true, heapChecks: &heap.Checks{Poison: true}}})
 			ran := 0
 			r.defMethod(r.global, "post", 0, func(rt *Runtime, _ Value, args []Value) (Value, error) {
-				rt.DebugPost(func() { ran++; rt.heap.CollectMajor() })
+				rt.DebugPost(func() { ran++; collectBelow(rt, rt.heap.CollectMajor) })
 				rt.fillCalls(int(args[0].Number()))
 				return Undefined, nil
 			})

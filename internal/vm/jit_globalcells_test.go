@@ -729,7 +729,7 @@ func TestJITGlobalCellsWriterKeepsNothing(t *testing.T) {
 		return Undefined, nil
 	})
 	set("gone", func(*Runtime, Value, []Value) (Value, error) {
-		r.heap.CollectMajor()
+		collectBelow(r, r.heap.CollectMajor)
 		runtime.GC()
 		return Bool(!held.alive()), nil
 	})
@@ -794,7 +794,7 @@ func TestJITGlobalCellsSameAddress(t *testing.T) {
 			if cell.same != notSame {
 				t.Errorf("%s: the words are %v after the change, want no value's", way, cell.same)
 			}
-			r.heap.CollectMajor()
+			collectBelow(r, r.heap.CollectMajor)
 			runtime.GC()
 			var o Object
 			for range 1 << 14 {

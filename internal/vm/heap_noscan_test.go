@@ -208,7 +208,7 @@ func TestHandlersHoldWhatTheyRead(t *testing.T) {
 			if strings.Contains(want, "Error") {
 				t.Fatalf("the program throws: %s", want)
 			}
-			for _, noScan := range []bool{false, true} {
+			for _, noScan := range noScanModes {
 				for _, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
 					for _, native := range nativeModes {
 						got := run(&testConfig{
@@ -274,7 +274,7 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 // many calls are under way above it.
 func TestUnknownFunctionHoldsCollections(t *testing.T) {
 	t.Parallel()
-	for _, noScan := range []bool{false, true} {
+	for _, noScan := range noScanModes {
 		for _, native := range nativeModes {
 			r := newTestRuntime(t, Config{test: &testConfig{
 				noStackScan: noScan, heapChecks: &heap.Checks{Stress: heap.StressMajor, Poison: true},
@@ -494,7 +494,7 @@ func TestHostCallCollectsWithoutTheScan(t *testing.T) {
 // function is under way that may hold a reference in a variable.
 func TestPollCollectsWhereACollectionMayBeMade(t *testing.T) {
 	t.Parallel()
-	for _, noScan := range []bool{false, true} {
+	for _, noScan := range noScanModes {
 		t.Run(fmt.Sprintf("stack read=%t", !noScan), func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{HeapHooks: &heap.ReserveHooks{MaxCageBytes: 16 << 20}, test: &testConfig{

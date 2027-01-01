@@ -75,7 +75,7 @@ func TestSeenListsAreNotReadAgain(t *testing.T) {
 				r := newTestRuntime(t, Config{})
 				counted := false
 				r.defMethod(r.global, "collect", 0, func(*Runtime, Value, []Value) (Value, error) {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 					return Undefined, nil
 				})
 				r.defMethod(r.global, "count", 0, func(*Runtime, Value, []Value) (Value, error) {
@@ -291,7 +291,7 @@ func TestListsOverCollections(t *testing.T) {
 				r.SetEvaluator(captureEvaluator)
 				defineClone(r)
 				r.defMethod(r.global, "collect", 0, func(*Runtime, Value, []Value) (Value, error) {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 					return Undefined, nil
 				})
 				stressRun(t, r, fmt.Sprintf(`var sum = 0, n = %d;
@@ -456,7 +456,7 @@ func TestSerializeKeepsWhatItMet(t *testing.T) {
 	defer r.Close()
 	met, gone := 0, 0
 	r.defMethod(r.global, "look", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMajor()
+		collectBelow(rt, rt.heap.CollectMajor)
 		for _, e := range rt.held {
 			if s, ok := e.refs.(*serializer); ok {
 				for o := range s.memory {

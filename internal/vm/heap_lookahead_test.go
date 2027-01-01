@@ -550,9 +550,9 @@ func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 	}
 	define("past", func() error {
 		fn := r.objFn(r.objGetOwn(r.global, r.atoms.intern(c.fn)).value().Object()).closure
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		for was := r.heap.Steps().Finished; !r.heap.WillPassBy(heap.RecordTemplate, fn.recordID); {
-			if r.heap.CollectMinor(); r.heap.Steps().Finished > was+3 {
+			if collectBelow(r, r.heap.CollectMinor); r.heap.Steps().Finished > was+3 {
 				return fmt.Errorf("no look ahead found %s clean", c.fn)
 			}
 		}
@@ -578,7 +578,7 @@ func (c *toldCase) run(t *testing.T, r *Runtime, told bool) (found string) {
 			}
 		}()
 		for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 		}
 		return nil
 	})

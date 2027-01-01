@@ -25,7 +25,7 @@ func TestJITGenFinishedByGoKeepsYoung(t *testing.T) {
 	missing := 0
 	r.heap.OnMinorVerify = func(refs []heap.Ref) { missing += len(refs) }
 	minor := r.NewFunction("minor", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		return Undefined, nil
 	})
 	if err := r.SetProp(Obj(r.Global()), r.Intern("minor"), minor); err != nil {

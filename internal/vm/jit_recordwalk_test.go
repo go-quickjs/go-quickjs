@@ -90,7 +90,7 @@ func TestJITRecordSlotsReadAsValues(t *testing.T) {
 			// value, finds no object already collected (the tests' heaps
 			// overwrite those).
 			if walks%16 == 0 {
-				r.heap.CollectMajor()
+				collectBelow(r, r.heap.CollectMajor)
 			}
 			if err := r.measureMemory(0); err != nil {
 				return Undefined, err
@@ -249,7 +249,7 @@ func TestJITRawWordsReadAsValues(t *testing.T) {
 				return Undefined, err
 			}
 			if walks%64 == 0 {
-				r.heap.CollectMajor()
+				collectBelow(r, r.heap.CollectMajor)
 				runtime.GC()
 			}
 			for i := r.stackTop; i < min(len(r.stack), r.stackTop+1<<12); i++ {

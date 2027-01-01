@@ -2005,13 +2005,39 @@ collects nothing until that returns. A loop, calls, methods and promises
 collect as often as ever (`TestCollectsWithoutTheScan`). Runtimes that read the
 stack pay nothing for any of this, not even a count.
 
-`QJS_NOSTACKSCAN=1` has a process run so. The tests make single runtimes so
-(`testConfig.noStackScan`): `TestHandlersHoldWhatTheyRead` and
-`TestGoCodeHoldsWhatItReads` run what makes Go call script -- operators,
-property access, calls, iteration, classes, built-ins -- with a collection at
-every safepoint both ways, and
-`TestUnknownFunctionHoldsCollections` has a function that is not on the list
-hold an object in a variable.
+`QJS_NOSTACKSCAN=1` has a process run so, and the root package's tests are the ones
+to run with it: their scripts come in through the public API, so that every function
+between an entry and a collection is the engine's or a host's. Package vm's tests are not
+run so as a whole. Most call the runtime from a function of their own, which is a function
+nobody has read: it holds collections off, and a test that counts collections finds none.
+Those that are about these rules make single runtimes so (`testConfig.noStackScan`), in
+every run of the package:
+
+| What is asked | Tests |
+|---|---|
+| a loop, a call, a constructor, an async function and a job collect | `TestCollectsWithoutTheScan` |
+| a poll and a heap that is spent collect, and only where they may | `TestPollCollectsWhereACollectionMayBeMade`, `TestHeapSpentEndsTheScript` |
+| none is made under a function that is not listed, however deep | `TestUnknownFunctionHoldsCollections` |
+| operators, property access, calls, iteration, classes and built-ins lose nothing over the script they run | `TestHandlersHoldWhatTheyRead`, `TestGoCodeHoldsWhatItReads` |
+| a text read in place, and what a callback is given, are there after one | `TestViewsUnderCollection`, `TestCollectionAtACallbackHasWhatItIsGiven` |
+| a host's function collects, and what waits for it loses nothing | `TestHostCallCollectsWithoutTheScan`, `TestWhatWaitsOpenLosesNothing` |
+| an entry inside a running script, on its goroutine or another | `TestEntryWithinAUse`, `TestEntryOfAnotherGoroutineHolds`, `TestEntryAllocatesNothingWithoutTheScan`, `TestStackScanOneGoroutine` |
+| a runtime left alone is collected | `TestIdleCollectedOnce` and the tests beside it (`idleTestModes`) |
+| a debugger's work waits for the frame | `TestDebuggerWorkWaitsForTheFrame` |
+| no JIT | `TestNoJITWithoutTheScan` |
+
+What they leave out: the package's other tests, more than nine of ten, run only where
+the stack is read. Seven places ask whether a collection may be made before they make one:
+`Runtime.GC`, a poll, a safepoint, a heap that is spent, the end of an entry inside another,
+an entry of another goroutine, and the end of an outermost entry. Without the question one
+of the tests above fails for each of the first six. The seventh has no test that fails: no
+call is under way there, so that the answer is always yes. No job of CI runs in this mode;
+the root package's tests are run in it by hand, and those of `stdlib`, `wasm/wasmjs`,
+`inspector` and `cmd/qjs`, whose Go code calls into the engine, pass in it too.
+
+A function of a test's own that a script calls and that collects asks first whether a
+collection may be made (`collectBelow`), as `Runtime.GC` does:
+`TestFunctionsOfTestsAskToCollect` finds one that does not.
 
 ### What Go's memory holds
 

@@ -452,7 +452,7 @@ func TestJITCollectionUnderAView(t *testing.T) {
 			if rt.jit.viewRunsUp != 0 {
 				made++
 			}
-			rt.heap.CollectMajor()
+			collectBelow(rt, rt.heap.CollectMajor)
 		}
 		return Undefined, nil
 	})
@@ -581,7 +581,7 @@ func TestForInCursorIsRemembered(t *testing.T) {
 	r := jitRuntimeForTest(t, Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Poison: true}}})
 	r.SetJITBackground(false)
 	collect := r.NewFunction("collect", 0, func(*Runtime, Value, []Value) (Value, error) {
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		return Undefined, nil
 	})
 	if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), collect); err != nil {

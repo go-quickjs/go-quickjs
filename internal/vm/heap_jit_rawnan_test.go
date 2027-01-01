@@ -69,7 +69,7 @@ func TestJITRawWordsInASuspendedFrame(t *testing.T) {
 	calls := 0
 	look := r.NewFunction("look", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		calls++
-		rt.heap.CollectMajor()
+		collectBelow(rt, rt.heap.CollectMajor)
 		return Undefined, rt.measureMemory(0)
 	})
 	nop := r.NewFunction("nop", 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, nil })

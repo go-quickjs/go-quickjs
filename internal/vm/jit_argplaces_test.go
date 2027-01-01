@@ -33,7 +33,7 @@ func TestJITArgPlacesPastTheirCount(t *testing.T) {
 		if !armed {
 			return Undefined, nil
 		}
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		for i, c := range r.jit.ssaCtxs {
 			if r.jitContextIdle(c) {
 				continue

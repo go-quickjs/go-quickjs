@@ -229,7 +229,7 @@ func TestJITCellsOutliveTheirPool(t *testing.T) {
 	collects := 0
 	r.objSetOwnRaw(r.global, r.atoms.intern("collectNow"), r.NewFunction("collectNow", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		collects++
-		rt.heap.CollectMinor()
+		collectBelow(rt, rt.heap.CollectMinor)
 		return Undefined, nil
 	}), propDefault)
 	run := func(src string) float64 {

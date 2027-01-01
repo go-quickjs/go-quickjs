@@ -211,7 +211,7 @@ func TestConcatOfEveryKind(t *testing.T) {
 		r := newTestRuntime(t, Config{}.withNative(native))
 		defer r.Close()
 		if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-			r.heap.CollectMajor()
+			collectBelow(r, r.heap.CollectMajor)
 			return Undefined, nil
 		})); err != nil {
 			t.Fatal(err)

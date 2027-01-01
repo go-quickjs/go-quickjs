@@ -58,9 +58,9 @@ func TestJITGoArgsPastTheirCall(t *testing.T) {
 					t.Error("a visit takes a word of GoArgs for a value")
 				}
 				if major {
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 				} else {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 				}
 				for i := range c.GoArgs {
 					if got := c.GoArgs[i].Num; got != r.jit.spentArg {

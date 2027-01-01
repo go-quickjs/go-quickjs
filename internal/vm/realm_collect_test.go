@@ -479,7 +479,7 @@ func TestCleanupsOutliveTheirRealm(t *testing.T) {
 	r.objSetOwnRaw(r.global, r.atoms.intern("drop"), r.NewFunction("drop", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		seen = append(seen, "drop")
 		rt.heap.ReleaseHostRoot(root)
-		rt.heap.CollectMajor()
+		collectBelow(rt, rt.heap.CollectMajor)
 		return Undefined, nil
 	}), propDefault)
 	if _, err := r.Run(compileForTest(t, `

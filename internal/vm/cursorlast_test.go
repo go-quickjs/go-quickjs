@@ -94,9 +94,9 @@ func TestCursorSteppedLast(t *testing.T) {
 					was := collections()
 					switch turn++; turn % 3 {
 					case 0:
-						r.heap.CollectMajor()
+						collectBelow(r, r.heap.CollectMajor)
 					case 1:
-						r.heap.CollectMinor()
+						collectBelow(r, r.heap.CollectMinor)
 					default:
 						for n := 0; n < 1000 && r.heap.CollectIdle(time.Millisecond); n++ {
 						}

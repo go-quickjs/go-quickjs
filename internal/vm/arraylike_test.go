@@ -45,9 +45,9 @@ func onPrimitives(t *testing.T, f func(t *testing.T, r *Runtime, plain bool)) {
 				for name, fn := range map[string]NativeFunc{
 					"collect": func(r *Runtime, _ Value, _ []Value) (Value, error) {
 						if turn++; turn%16 == 0 {
-							r.heap.CollectMajor()
+							collectBelow(r, r.heap.CollectMajor)
 						} else {
-							r.heap.CollectMinor()
+							collectBelow(r, r.heap.CollectMinor)
 						}
 						return Undefined, nil
 					},

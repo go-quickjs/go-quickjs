@@ -128,9 +128,9 @@ func TestEntryEndsTheStack(t *testing.T) {
 							defer r.EnterNoGC()
 						}
 						if major {
-							r.heap.CollectMajor()
+							collectBelow(r, r.heap.CollectMajor)
 						} else {
-							r.heap.CollectMinor()
+							collectBelow(r, r.heap.CollectMinor)
 						}
 						return Undefined, nil
 					}), propDefault)
@@ -240,9 +240,9 @@ func TestEntryEndsTheStackAsAnotherCollects(t *testing.T) {
 					s := r.newString("the engine's own")
 					wipeBelow()
 					if major {
-						r.heap.CollectMajor()
+						collectBelow(r, r.heap.CollectMajor)
 					} else {
-						r.heap.CollectMinor()
+						collectBelow(r, r.heap.CollectMinor)
 					}
 					if got := r.strGo(s); got != "the engine's own" {
 						t.Errorf("collection %d: a variable's string is %q", collections, got)

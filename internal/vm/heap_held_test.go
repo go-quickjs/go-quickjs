@@ -26,7 +26,7 @@ func TestGoCodeHoldsWhatItReads(t *testing.T) {
 	for i, m := range regexp.MustCompile(`(?m)^C\('([^']*)'`).FindAllSubmatch(src, -1) {
 		t.Run(string(m[1]), func(t *testing.T) {
 			t.Parallel()
-			for _, noScan := range []bool{false, true} {
+			for _, noScan := range noScanModes {
 				for _, native := range nativeModes {
 					r := newTestRuntime(t, Config{test: &testConfig{noStackScan: noScan, heapChecks: &heap.Checks{
 						Stress: heap.StressMajor, Poison: true,
@@ -68,7 +68,7 @@ func TestViewsUnderCollection(t *testing.T) {
 		{Stress: heap.StressMinor, Every: 1, Poison: true}, {Stress: heap.StressMajor, Every: 1, Poison: true},
 		{Stress: heap.StressMinor, Every: 1, Leaves: true}, {Stress: heap.StressMajor, Every: 1, Leaves: true},
 	} {
-		for _, noScan := range []bool{false, true} {
+		for _, noScan := range noScanModes {
 			for _, c := range []struct {
 				name string
 				cfg  Config

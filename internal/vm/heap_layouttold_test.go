@@ -78,7 +78,7 @@ func (p *layoutStore) run(t *testing.T, r *Runtime, tier, by string, lost bool) 
 	r.objSetOwnRaw(r.global, r.atoms.intern("old"), Obj(r.newNativeFunc("old", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 		if due {
 			due = false
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 			if l := r.heap.Unremembered(); len(l) != 0 {
 				t.Errorf("before the store: %q", l)
 			}

@@ -89,8 +89,8 @@ func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(s
 	g := Obj(r.Global())
 	for name, fn := range map[string]func(r *Runtime, _ Value, args []Value) (Value, error){
 		"minor": func(r *Runtime, _ Value, _ []Value) (Value, error) {
-			if collects && r.mayCollect() {
-				r.heap.CollectMinor()
+			if collects {
+				collectBelow(r, r.heap.CollectMinor)
 			}
 			return Undefined, nil
 		},

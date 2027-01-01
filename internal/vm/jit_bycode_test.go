@@ -261,7 +261,7 @@ func TestJITLearningIgnoresCollections(t *testing.T) {
 		emptied := 0
 		r.objSetOwnRaw(r.global, r.atoms.intern("used"), Obj(r.newNativeFunc("used", 0, func(*Runtime, Value, []Value) (Value, error) {
 			if kind == "the heap's" {
-				r.heap.CollectMinor()
+				collectBelow(r, r.heap.CollectMinor)
 				if calls := jitClassForTest(t, r, "each").regCalls; len(calls) != 0 && calls[0].callee == 0 {
 					emptied++
 				}

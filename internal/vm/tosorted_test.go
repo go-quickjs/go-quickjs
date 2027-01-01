@@ -43,7 +43,7 @@ func TestToSortedKeepsItsElements(t *testing.T) {
 				r := newTestRuntime(t, Config{test: &test})
 				defer r.Close()
 				if err := r.SetProp(Obj(r.Global()), r.Intern("minor"), r.NewFunction("minor", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 					return Undefined, nil
 				})); err != nil {
 					t.Fatal(err)
@@ -97,7 +97,7 @@ func TestToSortedOfNumbers(t *testing.T) {
 			r := newTestRuntime(t, Config{test: &test})
 			defer r.Close()
 			if err := r.SetProp(Obj(r.Global()), r.Intern("minor"), r.NewFunction("minor", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-				r.heap.CollectMinor()
+				collectBelow(r, r.heap.CollectMinor)
 				return Undefined, nil
 			})); err != nil {
 				t.Fatal(err)

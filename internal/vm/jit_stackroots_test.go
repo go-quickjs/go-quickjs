@@ -150,9 +150,9 @@ func TestJITShownFrameKeepsItsRegisters(t *testing.T) {
 						}
 						collect := func() {
 							if major {
-								r.heap.CollectMajor()
+								collectBelow(r, r.heap.CollectMajor)
 							} else {
-								r.heap.CollectMinor()
+								collectBelow(r, r.heap.CollectMinor)
 							}
 						}
 						highest := 0

@@ -334,14 +334,14 @@ func TestNamesOfAnInlinedCalleeUnderItsCode(t *testing.T) {
 					first, _ := r.atoms.lookup("first")
 					if steps {
 						r.heap.SetSteps(heap.StepMode{On: true, Every: 1, Hold: 1 << 20})
-						r.heap.CollectMinor()
+						collectBelow(r, r.heap.CollectMinor)
 						if !r.heap.MarkOpen() {
 							t.Error("no mark is open")
 						}
 					}
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 					r.heap.SetSteps(heap.StepMode{On: true})
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 					died += had - templates()
 					bakedNamesGive(r, map[Atom]string{first: "late"})
 					for _, e := range r.jit.regCache {

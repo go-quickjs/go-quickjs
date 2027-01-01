@@ -504,7 +504,7 @@ func TestFunctionPartsAreRemembered(t *testing.T) {
 				r.SetEvaluator(captureEvaluator)
 				// wait is a minor collection, and fill writes over what one freed.
 				if err := r.SetProp(Obj(r.Global()), r.Intern("wait"), r.NewFunction("wait", 0, func(*Runtime, Value, []Value) (Value, error) {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 					return Undefined, nil
 				})); err != nil {
 					t.Fatal(err)
@@ -613,7 +613,7 @@ func TestRegistryOfAnotherRealmsCallback(t *testing.T) {
 				}
 				r.objSetOwnRaw(r.global, r.atoms.intern("called"), called, propDefault)
 				r.defMethod(r.global, "minor", 0, func(*Runtime, Value, []Value) (Value, error) {
-					r.heap.CollectMinor()
+					collectBelow(r, r.heap.CollectMinor)
 					return Undefined, nil
 				})
 				r.heap.CollectMajor()

@@ -115,7 +115,7 @@ func TestFreshCodeMakesNoLiteralShapes(t *testing.T) {
 		r := newTestRuntime(t, Config{})
 		r.objSetOwnRaw(r.global, r.atoms.intern("collect"), Obj(r.newNativeFunc("collect", 0,
 			func(r *Runtime, _ Value, _ []Value) (Value, error) {
-				r.heap.CollectMajor()
+				collectBelow(r, r.heap.CollectMajor)
 				return Undefined, nil
 			})), propDefault)
 		return r, func(i int, collect bool) {

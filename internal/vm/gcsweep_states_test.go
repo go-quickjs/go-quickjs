@@ -60,7 +60,7 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 			})
 			set("collect", func(r *Runtime) Value {
 				nativeSettled()
-				r.Heap().CollectMajor()
+				collectBelow(r, r.Heap().CollectMajor)
 				return Undefined
 			})
 			left := func() (n int) {

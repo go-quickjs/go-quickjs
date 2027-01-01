@@ -236,14 +236,14 @@ func testKeepsPreparedCode(t *testing.T, end func(h *heap.Heap)) {
 	runs := r.NewFunction("runs", 1, func(r *Runtime, _ Value, args []Value) (Value, error) {
 		fn := compileForTest(t, fmt.Sprintf(`(function () { const o = {['key' + %d]: 'text %[1]d', own%[1]d: 1};
 			const f = () => { const p = {inner%[1]d: 'more %[1]d'}; return p.inner%[1]d + /x%[1]d/.source }; return Object.keys(o) + o['key' + %[1]d] + f() })()`, int(args[0].Number())))
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		s := r.heap.Steps()
 		if s.Opened != s.Finished+1 {
 			t.Errorf("no mark is open: %+v", s)
 		}
 		cl := r.prepare(fn)
 		for range 3 {
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 		}
 		end(r.heap)
 		if now := r.heap.Steps(); now.Finished != s.Finished+1 {

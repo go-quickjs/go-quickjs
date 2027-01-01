@@ -31,7 +31,7 @@ func TestStackScanOneGoroutine(t *testing.T) {
 			next()
 		}},
 	} {
-		for _, noScan := range []bool{false, true} {
+		for _, noScan := range noScanModes {
 			name := c.name
 			if noScan {
 				name += ", no scan"

@@ -343,9 +343,9 @@ func TestJITLearnedStaysWhileALoopsCodeRuns(t *testing.T) {
 						code, learned = e, l.jitLearned
 					}
 					looks++
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 					flushAge()
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 					if c.letGo {
 						if looks == 3 {
 							r.jit.dropReg(key, code)

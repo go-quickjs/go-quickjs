@@ -296,7 +296,7 @@ func collectToldForTest(t *testing.T, r *Runtime) {
 		if l := r.heap.Unremembered(); len(l) != 0 {
 			t.Errorf("not told of: %q", l)
 		}
-		r.heap.CollectMinor()
+		collectBelow(r, r.heap.CollectMinor)
 		return Undefined, nil
 	})), propDefault)
 }

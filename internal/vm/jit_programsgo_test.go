@@ -71,7 +71,7 @@ func TestJITProgramsLeaveNoLearning(t *testing.T) {
 			r.SetJITBackground(false)
 			collect := r.NewFunction("collect", 1, func(r *Runtime, _ Value, a []Value) (Value, error) {
 				if p.amid && int(a[0].Number()) == 10 {
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 				}
 				return Undefined, nil
 			})

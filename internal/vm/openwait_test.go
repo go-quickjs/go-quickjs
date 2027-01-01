@@ -69,7 +69,7 @@ func newOpenWait(t *testing.T, mode openWaitMode, opens bool) *openWait {
 		},
 		"sweep": func(r *Runtime, _ Value, _ []Value, _ bool) (Value, error) {
 			if w.on {
-				r.heap.CollectMajor()
+				collectBelow(r, r.heap.CollectMajor)
 			}
 			return Undefined, nil
 		},

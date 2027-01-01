@@ -238,7 +238,7 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 				}), propDefault)
 			}
 			define("meanwhile", func() {
-				r.heap.CollectMajor()
+				collectBelow(r, r.heap.CollectMajor)
 				at = r.heap.MemoryStats().MajorGCs
 				tc.meanwhile(r)
 			})
@@ -709,7 +709,7 @@ func TestHeapNativeReturnRaisesStackHigh(t *testing.T) {
 		if rt.stackHigh < rt.stackTop {
 			t.Errorf("stackHigh (%d) < stackTop (%d) before minorGC", rt.stackHigh, rt.stackTop)
 		}
-		rt.Heap().CollectMinor()
+		collectBelow(rt, rt.Heap().CollectMinor)
 		return Undefined, nil
 	})
 	if err := r.SetProp(Obj(r.Global()), r.Intern("minorGC"), gcFn); err != nil {

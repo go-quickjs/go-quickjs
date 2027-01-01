@@ -90,7 +90,7 @@ func runYoungCacheCase(t *testing.T, r *Runtime, c youngCacheCase) (got string, 
 		young = append(young, rt.cachesUnlisted()...)
 		rt.young = lists
 		majors := rt.heap.MemoryStats().MajorGCs
-		rt.heap.CollectMinor()
+		collectBelow(rt, rt.heap.CollectMinor)
 		if rt.heap.MemoryStats().MajorGCs != majors && heapSteps.Every == 0 { // or it ends a mark in steps
 			t.Error("a minor collection was made a major")
 		}

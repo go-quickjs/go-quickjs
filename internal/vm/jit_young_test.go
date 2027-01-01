@@ -82,12 +82,12 @@ func TestJITCollectionLooksAtRunningCodeOnce(t *testing.T) {
 		levels := 0
 		if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
 			r.jitScanLevels(func(jitScanLevel) bool { levels++; return true })
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 			was := r.jit.young.looked
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 			minor := r.jit.young.looked - was
 			was = r.jit.young.looked
-			r.heap.CollectMajor()
+			collectBelow(r, r.heap.CollectMajor)
 			looked[depth] = [2]uint64{minor, r.jit.young.looked - was}
 			return Undefined, nil
 		})); err != nil {

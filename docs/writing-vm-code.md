@@ -519,6 +519,9 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   collection under a function that `holdsNothing`
   ([heap_noscan.go](../internal/vm/heap_noscan.go)) does not list. With stress,
   it finds one that is listed and holds a reference after all.
+  The root package's tests run with it. Package vm's do not as a whole; the
+  design lists those that ask for it themselves and what each covers
+  ([where the stack cannot be read](engine-heap-design.md#where-the-stack-cannot-be-read)).
 - **`QJS_GC_IDLE=eager`**: has every runtime be [collected on another
   goroutine](engine-heap-design.md#a-collection-while-the-host-is-away) each few
   milliseconds that no call of the host's is in it, whatever it allocated. With

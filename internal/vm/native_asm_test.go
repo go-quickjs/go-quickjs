@@ -166,7 +166,7 @@ func checkAsmNaNs(t *testing.T, cfg Config) {
 	calls := 0
 	collect := r.NewFunction("collect", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
 		if calls++; calls%50 == 1 {
-			rt.heap.CollectMajor()
+			collectBelow(rt, rt.heap.CollectMajor)
 		}
 		return Undefined, nil
 	})

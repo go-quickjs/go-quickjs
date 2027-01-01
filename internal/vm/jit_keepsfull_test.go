@@ -39,7 +39,7 @@ past(...pair(1, false)); past(...pair(1, true));`)
 			jitTestSwitch(t, func(jc *jitTestConfig) { jc.tableExits, jc.keepLimit = tables, statements })
 			rts := regNativeRuntimesWith(t, src, func(r *Runtime) {
 				if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
-					r.heap.CollectMajor()
+					collectBelow(r, r.heap.CollectMajor)
 					return Undefined, nil
 				})); err != nil {
 					t.Fatal(err)

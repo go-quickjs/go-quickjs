@@ -27,7 +27,7 @@ func TestLeafThatCollectsIsFoundInNativeCode(t *testing.T) {
 		}
 		// The call before this was native code's, and this one, of the same loop, is too.
 		if natively = r.jit.leafFast > before; natively {
-			r.heap.CollectMinor()
+			collectBelow(r, r.heap.CollectMinor)
 		}
 		before = r.jit.leafFast
 		return own(r, this, args)

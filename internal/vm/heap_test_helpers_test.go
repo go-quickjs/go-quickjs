@@ -1,6 +1,14 @@
 package vm
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -111,11 +119,86 @@ func collectApartBy(r *Runtime, collect func(*heap.Heap)) {
 		defer func() { r.heap.InFrame = inFrame }()
 		collect(r.heap)
 	}}
-	go func() {
-		clearStack()
-		c.collect()
-	}()
-	<-done
+	collectBelow(r, func() {
+		go func() {
+			clearStack()
+			c.collect()
+		}()
+		<-done
+	})
+}
+
+// collectBelow makes a collection, collect, as a function of a test's that a script may
+// have called: where one may be made, as Runtime.GC asks (mayCollect). The heap's own
+// asks nothing, and where no collection reads the goroutine's stack would let go of what
+// a function of the engine's has in a variable. Under no script and no entry nothing of
+// the engine's waits.
+func collectBelow(r *Runtime, collect func()) {
+	if r.heap.ScansStack() && r.heap.NoGC() != 0 {
+		panic("vm: a test collects where collections are held off")
+	}
+	if r.frameDepth == 0 && r.entryDepth == 0 || r.mayCollect() {
+		collect()
+	}
+}
+
+// noScanModes is whether the goroutine's stack is left unread, for a test that has its
+// runtimes both ways: never read where the process reads none (QJS_NOSTACKSCAN).
+var noScanModes = func() []bool {
+	if noStackScanDefault {
+		return []bool{true}
+	}
+	return []bool{false, true}
+}()
+
+// TestFunctionsOfTestsAskToCollect looks for a function that a test gives a script and
+// that has the heap collect without asking (collectBelow).
+func TestFunctionsOfTestsAskToCollect(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := regexp.MustCompile(`^Collect(Minor|Major|All)$`)
+	natives, asked := 0, 0
+	for _, name := range files {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(src, []byte(".Collect")) {
+			continue
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			fn, ok := n.(*ast.FuncLit)
+			if !ok || fn.Type.Results == nil || len(fn.Type.Results.List) != 2 || len(fn.Type.Params.List) < 3 || types.ExprString(fn.Type.Params.List[0].Type) != "*Runtime" {
+				return true
+			}
+			natives++
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "collectBelow" {
+					asked++
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && direct.MatchString(sel.Sel.Name) {
+					t.Errorf("%s: %s in a function that a script calls, want collectBelow", fset.Position(call.Pos()), types.ExprString(call))
+				}
+				return true
+			})
+			return false
+		})
+	}
+	if natives < 50 || asked < 40 { // some fewer than there are
+		t.Errorf("%d functions looked at, %d calls that ask, want 50 and 40 at least", natives, asked)
+	}
 }
 
 // clearStack clears the 4 KB of the goroutine's stack below its caller.
@@ -131,11 +214,11 @@ func clearStack() {
 func installHeapGC(t *testing.T, r *Runtime) {
 	t.Helper()
 	minorFn := r.NewFunction("minorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMinor()
+		collectBelow(rt, rt.heap.CollectMinor)
 		return Undefined, nil
 	})
 	majorFn := r.NewFunction("majorGC", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMajor()
+		collectBelow(rt, rt.heap.CollectMajor)
 		return Undefined, nil
 	})
 	if err := r.SetProp(Obj(r.Global()), r.Intern("minorGC"), minorFn); err != nil {

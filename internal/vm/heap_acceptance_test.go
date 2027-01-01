@@ -468,7 +468,7 @@ func TestHeapTempAtomRoot(t *testing.T) {
 	// Expose a helper that forces a major GC and interns fresh keys to reuse
 	// any prematurely swept atom slots.
 	gcFn := r.newNativeFunc("gcAndChurn", 0, func(rt *Runtime, _ Value, _ []Value) (Value, error) {
-		rt.heap.CollectMajor()
+		collectBelow(rt, rt.heap.CollectMajor)
 		for i := 0; i < 64; i++ {
 			rt.atoms.intern(fmt.Sprintf("churn_atom_%03d", i))
 		}

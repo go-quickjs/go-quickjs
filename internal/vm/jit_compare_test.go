@@ -464,7 +464,7 @@ var fns = (function () {
 						}
 					})
 					native("collect", func([]Value) {
-						r.heap.CollectMajor()
+						collectBelow(r, r.heap.CollectMajor)
 						if met++; !held.alive() {
 							lost++
 						}
