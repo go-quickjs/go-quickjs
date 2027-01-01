@@ -1674,10 +1674,17 @@ whatever a function nobody has read runs is held.
   nothing (`SayEntry`), if it is the outermost or was made by the host's own code that
   runs open itself. What runs the script takes that first of all (`levelBegin`) and
   has the levels open.
-- They stay open through a script's calls of a script, an async function's steps and a
-  job, whose callee and arguments are in registers of a frame. A caller that may hold
-  closes them round the call: a built-in's callback, an operator's conversion, a getter,
-  a proxy's trap, a construction, `eval` (`runRegHolding`, `callClosure` and the like).
+- They stay open through a script's calls of a script, a base constructor's
+  construction, a getter a site reads by its name, a generator's and an async function's
+  steps and a job, whose callee and arguments are in registers of a frame, and through a
+  bound function and `f.call`, whose arguments are on the argument stack. A caller that
+  may hold closes them round the call: a built-in's callback, an operator's conversion, a
+  proxy's trap, a derived class's construction, `eval` (`runRegHolding`, `callClosure` and
+  the like).
+- A built-in that calls script and has all it goes on with in its frame or in handles may
+  ask whether the levels below it are open (`saysOpen`, `calledOpen`), and leaves them so:
+  `forEach`, a generator's `next` and the constructor `Promise`. It is told as a host's
+  function is, by the site that calls it; called by another built-in it is told nothing.
 - A call of a host's function names that function right before it enters it (`sayHost`);
   the host's own code runs open only if the function named is the one entered
   (`NewHostFunction`, `HostCode`). So a function of the engine's own, or a call that was

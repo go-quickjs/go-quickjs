@@ -31,6 +31,28 @@ func (r *Runtime) callBound(fd *funcData, args []Value) (Value, error) {
 	return v, err
 }
 
+// callBoundOpen is callBound for a level that holds nothing (callHost): the target,
+// its this and the arguments put before are the bound function's, which whoever
+// calls it has, and the list of all the arguments is the argument stack's.
+func (r *Runtime) callBoundOpen(fd *funcData, args []Value) (Value, error) {
+	x := fd.extra.rare
+	if err := r.nest(); err != nil {
+		return Undefined, err
+	}
+	i := len(r.argStack)
+	if len(x.boundArgs) != 0 {
+		r.argStack = append(append(r.argStack, x.boundArgs...), args...)
+		args = r.argStack[i:len(r.argStack):len(r.argStack)]
+	}
+	v, err := r.callOpen(Obj(x.boundTarget), x.boundThis, args)
+	if n := len(r.argStack); n != i {
+		clear(r.argStack[i:n])
+		r.argStack = r.argStack[:i]
+	}
+	r.unnest()
+	return v, err
+}
+
 // constructBound is constructWithTarget of a bound function o, fd its data:
 // the bound arguments put before the ones given, as callBound puts them, and
 // the target constructed with, which is new.target too where o is. Neither's

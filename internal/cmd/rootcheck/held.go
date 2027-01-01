@@ -829,9 +829,15 @@ func (c *checker) leaves(n, to ast.Node) bool {
 
 // replaced reports whether x is given a new value on every way from the call to
 // the use: by a statement before the use that the call does not come after without
-// going round to it.
+// going round to it, or by the one that gives x what the call itself gives.
 func (c *checker) replaced(x *variable, call, use ast.Node) bool {
 	return slices.ContainsFunc(x.defs, func(d ast.Node) bool {
+		if s, ok := d.(*ast.AssignStmt); ok && len(s.Rhs) == 1 && ast.Node(unparen(s.Rhs[0])) == call && !within(use, d) {
+			return slices.ContainsFunc(s.Lhs, func(l ast.Expr) bool {
+				id, ok := unparen(l).(*ast.Ident)
+				return ok && c.object(id) == types.Object(x.v)
+			})
+		}
 		if call.Pos() >= d.Pos() && call.Pos() < use.Pos() || !c.renews(x, d, use) {
 			return false
 		}

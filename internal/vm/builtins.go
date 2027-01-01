@@ -1746,41 +1746,7 @@ func (r *Runtime) initArrayBuiltins() {
 	// specification requires: an element the callback appends is not visited,
 	// and one it removes is skipped. Re-reading the length each step would
 	// also let a callback that pushes loop forever.
-	r.defIterationMethod(p, "forEach", func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error) {
-		ready := rt.regCallbackOf(cb, thisArg)
-		if ready != nil {
-			defer ready.end()
-		}
-		argv, direct := elementArgs(ready, Obj(a.o))
-		for i := int64(0); i < a.n; i++ {
-			// An element of the dense storage read at once, the step
-			// counted by the callback's call.
-			el, present := a.dense(i)
-			var err error
-			if !present {
-				if el, present, err = a.at(rt, i); err != nil {
-					return Undefined, err
-				}
-			}
-			if !present {
-				continue
-			}
-			if ready != nil {
-				argv[0] = el
-				if ready.reads > 1 {
-					argv[1] = Float(float64(i))
-				}
-				_, err = ready.call(argv[:])
-			} else {
-				direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
-				_, err = rt.callDirect(cb, thisArg, direct[:])
-			}
-			if err != nil {
-				return Undefined, err
-			}
-		}
-		return Undefined, nil
-	})
+	r.saysOpen(r.defMethod(p, "forEach", 1, arrayForEach))
 
 	r.defIterationMethod(p, "map", func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error) {
 		out, err := rt.arraySpeciesCreate(Obj(a.o), a.n)
@@ -2026,6 +1992,65 @@ func (r *Runtime) initArrayBuiltins() {
 
 	// Symbol.iterator is set alongside values, which it has to be the very same
 	// function as.
+}
+
+// arrayForEach is Array.prototype.forEach. The array, the callback and its this are
+// pinned over the calls, and of an element and of what a call returns it has nothing
+// any more as the next is made.
+func arrayForEach(rt *Runtime, this Value, args []Value) (Value, error) {
+	open := rt.calledOpen()
+	sc := rt.heap.OpenHandleScope()
+	defer rt.heap.CloseHandleScope(sc)
+	a, err := rt.viewArrayLike(this)
+	if err != nil {
+		return Undefined, err
+	}
+	cb, thisArg := arg(args, 0), arg(args, 1)
+	if !rt.isCallable(cb) {
+		return Undefined, rt.throwTypeError("%s requires a function", "forEach")
+	}
+	rt.heap.PinRef(heap.Ref(a.o))
+	rt.heap.PinValue(heap.Value(cb))
+	rt.heap.PinValue(heap.Value(thisArg))
+	ready := rt.regCallbackOf(cb, thisArg)
+	if ready != nil {
+		defer ready.end()
+		if open {
+			ready.open()
+		}
+	}
+	argv, direct := elementArgs(ready, Obj(a.o))
+	for i := int64(0); i < a.n; i++ {
+		// An element of the dense storage read at once, the step
+		// counted by the callback's call.
+		el, present := a.dense(i)
+		var err error
+		if !present {
+			if el, present, err = a.at(rt, i); err != nil {
+				return Undefined, err
+			}
+		}
+		if !present {
+			continue
+		}
+		if ready != nil {
+			argv[0] = el
+			if ready.reads > 1 {
+				argv[1] = Float(float64(i))
+			}
+			_, err = ready.call(argv[:])
+		} else if open {
+			direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+			_, err = rt.callOpen(cb, thisArg, direct[:])
+		} else {
+			direct[0], direct[1], direct[2] = el, Float(float64(i)), Obj(a.o)
+			_, err = rt.callDirect(cb, thisArg, direct[:])
+		}
+		if err != nil {
+			return Undefined, err
+		}
+	}
+	return Undefined, nil
 }
 
 // iterationFn is the body of an array method that takes a callback.

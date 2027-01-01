@@ -497,6 +497,25 @@ func filledByAnotherAndHeld(r *Runtime, n int) {
 //go:noinline
 func (r *Runtime) builder() *builder { return &builder{r: r, made: r.all()} }
 
+//go:noinline
+func (r *Runtime) allAfter() []Value { r.collect(); return r.all() }
+
+func givenAnewByTheCall(r *Runtime, b bool) {
+	l := r.all()
+	if b {
+		l = r.allAfter()
+	}
+	use(l...)
+}
+
+func givenMoreByTheCall(r *Runtime, b bool) {
+	l := r.all() // want
+	if b {
+		l = append(l, r.allAfter()...)
+	}
+	use(l...)
+}
+
 type pair struct{ one, other *list }
 
 //go:noinline

@@ -104,6 +104,28 @@ func (r *Runtime) regEnterHolding(o Object, cl *closure, rc *regCode, base, argc
 	return v, err
 }
 
+// saysOpen has the calls of a built-in tell it where the levels below it are open,
+// as a host's function is told: one that runs script and holds nothing of its own
+// meanwhile, and begins with calledOpen.
+func (r *Runtime) saysOpen(builtin Object) {
+	fd := r.objFn(builtin)
+	if fd.native == nil {
+		panic("vm: what says that it holds nothing is no built-in")
+	}
+	fd.planned = true
+}
+
+// calledOpen is the first act of such a built-in, and reports whether the levels below
+// it are open: where it is its frame's function that was named (sayHost), and not one
+// of the host's that has not asked.
+func (r *Runtime) calledOpen() bool {
+	if r.below != uint32(r.topFrame().callee)+1 {
+		return false
+	}
+	r.below = belowOpen
+	return true
+}
+
 // HostFunc is a host's function that has the host's code run with the levels
 // below it open: open is what HostCode and HostBack, right before that code and
 // right after, are to be given.

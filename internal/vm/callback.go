@@ -158,6 +158,10 @@ func (r *Runtime) regCallbackOf(fn, this Value) *regCallback {
 	return cb
 }
 
+// open has the callback's calls find the levels below as the built-in found them,
+// open: for one that holds nothing of its own over a call.
+func (cb *regCallback) open() { cb.r.below = belowOpen }
+
 // elementArgs gives an array method a list for its calls. A kept callback
 // copies its parameters to its window, so its list stays on the stack and
 // the receiver can be set once. Only callDirect needs a heap list, which

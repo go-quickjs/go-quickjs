@@ -1980,7 +1980,7 @@ func (r *Runtime) cachedGet(c *propCache, o Object, key Atom) (Value, bool, erro
 		if !ok || g == 0 {
 			return Undefined, true, nil
 		}
-		v, err := r.callDirect(Obj(g), Obj(o), nil)
+		v, err := r.siteGetter(g, o)
 		return v, true, err
 	}
 	if c.shape == dictShape {
@@ -2004,11 +2004,29 @@ func (r *Runtime) cachedGet(c *propCache, o Object, key Atom) (Value, bool, erro
 		if !ok || g == 0 {
 			return Undefined, true, nil
 		}
-		v, err := r.callDirect(Obj(g), Obj(o), nil)
+		v, err := r.siteGetter(g, o)
 		return v, true, err
 	}
 	r.fillPropCache(c, o, key, true)
+	if c.getter && r.below == belowOpen && c.shape == r.objShape(o) {
+		// The getter found, whose first call may be the one that waits.
+		if h := r.cacheHeld(c, o); h != 0 {
+			if g, _, ok := r.accessorOf(r.holderVal(h, c.idx)); ok && g != 0 {
+				v, err := r.siteGetter(g, o)
+				return v, true, err
+			}
+		}
+	}
 	return Undefined, false, nil
+}
+
+// siteGetter calls the getter g of o for a site's get (regGetProp), which has o in a
+// register and the getter in the property: where the levels below are open they stay so.
+func (r *Runtime) siteGetter(g, o Object) (Value, error) {
+	if r.below == belowOpen {
+		return r.callOpen(Obj(g), Obj(o), nil)
+	}
+	return r.callDirect(Obj(g), Obj(o), nil)
 }
 
 func (r *Runtime) cacheOwn(c *propCache, o Object) (Value, bool) {

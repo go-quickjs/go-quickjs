@@ -492,7 +492,13 @@ func (r *Runtime) regIterNext(f *frame, c *regCode, k *regKept, regs *[1 << 16]V
 		} else if !st.forIn && r.genNextFn != 0 && st.next.isObjPtr(r.genNextFn) {
 			f.pc = uint32(pc) + 1
 			if g := r.regGenCursor(st); g != nil {
-				v, more, err = r.regGenStep(st, g)
+				if r.below == belowOpen {
+					g.level = true // the cursor, which has g, is in a register
+					v, more, err = r.regGenStep(st, g)
+					g.level = false // where it ran nothing
+				} else {
+					v, more, err = r.regGenStep(st, g)
+				}
 			} else {
 				v, more, err = r.regStepNext(st)
 			}

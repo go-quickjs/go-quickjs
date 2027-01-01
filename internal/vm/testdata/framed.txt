@@ -1,5 +1,6 @@
 Runtime.callObject
 Runtime.callDirect
+Runtime.regHostDirect
 Runtime.callNative
 Runtime.run
 Runtime.regRunFD

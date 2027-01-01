@@ -513,8 +513,13 @@ func (r *Runtime) regCallOpen(w bytecode.RInstr, base, argc int, callee Value) (
 	}
 	o := callee.Object()
 	fd := r.objFn(o)
-	if fd == nil || fd.bound {
+	if fd == nil {
 		return Undefined, nil, false
+	}
+	args := r.stack[base+2 : base+2+argc]
+	if fd.bound {
+		v, err := r.callHostOther(o, fd, Undefined, args)
+		return v, err, true
 	}
 	if fd.native != nil {
 		if !fd.planned || fd.realm != nil && fd.realm != r.Realm {
@@ -536,10 +541,31 @@ func (r *Runtime) regCallOpen(w bytecode.RInstr, base, argc int, callee Value) (
 	if w.Op().MethodCall() {
 		this = r.stack[base+1]
 	}
-	v, err := r.callHost(callee, this, r.stack[base+2:base+2+argc])
-	if !fd.planned {
-		planCall(fd)
+	v, err := r.callOpen(callee, this, args)
+	return v, err, true
+}
+
+// regThroughOpen is callThrough, of the window at base, where the levels below are
+// open: call's frame has the function behind it, its this and its arguments.
+//
+//go:noinline
+func (r *Runtime) regThroughOpen(base, argc int) (Value, error, bool) {
+	if r.below != belowOpen || !regIsObject(&r.stack[base+1]) {
+		return Undefined, nil, false
 	}
+	f, args := r.stack[base+1], r.stack[base+2:base+2+argc]
+	if fd := r.objFn(f.Object()); fd == nil || fd.native != nil && !fd.planned {
+		return Undefined, nil, false
+	}
+	if err := r.pushNativeFrame(r.callFn, f, args, Undefined); err != nil {
+		return Undefined, err, true
+	}
+	this := Undefined
+	if argc > 0 {
+		this, args = args[0], args[1:]
+	}
+	v, err := r.callOpen(f, this, args)
+	r.frameDepth--
 	return v, err, true
 }
 
@@ -555,33 +581,34 @@ func (r *Runtime) regCallOpen(w bytecode.RInstr, base, argc int, callee Value) (
 // keeps its arguments as regEnterW enters it. A built-in of this realm is
 // called as the site would call it (regNative), one register on. ok is
 // false where the call is callThrough's: no this given, a callee of
-// another kind, a this to coerce.
+// another kind, a this to coerce -- unless the levels below are open
+// (regThroughOpen).
 func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, argc int) (Value, error, bool) {
 	calls := f.cl.regCalls
 	if argc < 1 || uint(w.C()) >= uint(len(calls)) || !regIsObject(&r.stack[base+1]) {
-		return Undefined, nil, false
+		return r.regThroughOpen(base, argc)
 	}
 	e, o := &calls[w.C()], r.stack[base+1].Object()
 	if e.callee != o || e.kind&regCallThrough == 0 {
 		fd := r.objFn(o)
 		switch {
 		case fd == nil || fd.bound:
-			return Undefined, nil, false
+			return r.regThroughOpen(base, argc)
 		case fd.native != nil:
 			// A built-in of this realm: called as the site would call it
 			// (regNative), one register on.
 			if fd.realm != nil && fd.realm != r.Realm || o == r.callFn {
-				return Undefined, nil, false
+				return r.regThroughOpen(base, argc)
 			}
 			*e = regCallCache{callee: o, kind: regCallNative | regCallThrough}
 		case fd.closure == nil || legacyKept(r.nodeQuirks, fd.closure.fn, fd.closure.reg):
 			// f.arguments reads the arguments as call passed them
 			// (regDirectLegacy): callThrough's.
-			return Undefined, nil, false
+			return r.regThroughOpen(base, argc)
 		default:
 			cl, rc, kind, this, enter := r.regCallKind(o, fd, true, c)
 			if !enter || kind == 0 || regTypedCross(rc, c) {
-				return Undefined, nil, false
+				return r.regThroughOpen(base, argc)
 			}
 			e.callee, e.cl, e.rc, e.this, e.kind = o, cl, rc, this, kind|regCallThrough
 		}
@@ -606,7 +633,7 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 		r.stack[nb+1] = e.this
 	case regCallObjThis:
 		if !r.stack[nb+1].IsObject() {
-			return Undefined, nil, false
+			return r.regThroughOpen(base, argc)
 		}
 	}
 	n := argc - 1
@@ -1300,6 +1327,9 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 				return Obj(m), nil
 			}
 		}
+		if r.below == belowOpen && fd != nil && fd.native != nil && fd.planned && fd.ctorKind != ctorNone && !fd.bound && fd.realm == r.Realm {
+			return r.constructOpen(o, fd, args)
+		}
 		return r.construct(callee, args)
 	}
 	cl := fd.closure
@@ -1372,10 +1402,9 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		// As regCallSlow keeps a call's.
 		r.regKeepWindow(base, int(rc.keep), argc)
 	}
-	b := r.below
-	r.below = belowHolds // the object made is this function's alone
+	// The object made is its frame's this, in the window, which is nobody else's as long
+	// as it runs: a construction gives its frame up to no tail call (regTailGives).
 	res, err := r.regEnterW(o, cl, rc, base, argc, args, Obj(o))
-	r.below = b
 	if err != nil {
 		return Undefined, err
 	}
@@ -1384,6 +1413,29 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		return res, nil
 	}
 	return this, nil
+}
+
+// constructOpen is regConstruct's construction by the built-in o of this realm where
+// the levels below are open, for one that asks whether they are (saysOpen): as
+// constructNative makes it, of new.target itself.
+//
+//go:noinline
+func (r *Runtime) constructOpen(o Object, fd *funcData, args []Value) (Value, error) {
+	if err := r.pushNativeFrame(o, Undefined, args, Obj(o)); err != nil {
+		return Undefined, err
+	}
+	b, saved := r.below, r.usedNewTargetProto
+	r.sayHost(o)
+	v, err := r.callNative(fd, Undefined, args)
+	r.below, r.usedNewTargetProto = b, saved
+	r.frameDepth--
+	if r.meter != nil && err == nil {
+		err = r.chargeResult(v)
+	}
+	if err == nil && !v.IsObject() {
+		v = Obj(r.newObj(r.proto.object, ClassObject)) // as constructNative
+	}
+	return v, err
 }
 
 // regCtorNote makes the cache of at's new_w site the construction's with o, of

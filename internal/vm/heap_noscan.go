@@ -226,6 +226,13 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).regEnterHolding":      true,
 	"/internal/vm.(*Runtime).regCallOpen":          true,
 	"/internal/vm.(*Runtime).callHost":             true,
+	"/internal/vm.(*Runtime).callHostOther":        true,
+	"/internal/vm.(*Runtime).callOpen":             true,
+	"/internal/vm.(*Runtime).constructOpen":        true,
+	"/internal/vm.(*Runtime).callBoundOpen":        true,
+	"/internal/vm.(*Runtime).regHostDirect":        true,
+	"/internal/vm.(*Runtime).regThroughOpen":       true,
+	"/internal/vm.(*Runtime).jitNoteCallThrough":   true, // of a site with no entry yet: it closes the levels else
 	"/internal/vm.(*Runtime).runProgram":           true,
 	"/internal/vm.(*Runtime).regScopedLegacy":      true,
 	"/internal/vm.sampledBuiltin":                  true,
@@ -245,7 +252,27 @@ var holdsNothing = map[string]bool{
 	"/internal/vm.(*Runtime).NewHostFunction.func1": true,
 	".wrapGoFunc.func1":                             true,
 
-	// Constructors: the object made is in a handle.
+	// A get: the object is in a register of its site's, and the getter is a property's.
+	"/internal/vm.rsGetProp":             true,
+	"/internal/vm.(*Runtime).regGetProp": true,
+	"/internal/vm.(*Runtime).cachedGet":  true,
+	"/internal/vm.(*Runtime).siteGetter": true,
+
+	// A step of a loop over a generator: the cursor is in a register of its loop's.
+	"/internal/vm.rhIterNext":             true,
+	"/internal/vm.(*Runtime).regIterNext": true,
+	"/internal/vm.(*Runtime).regGenStep":  true,
+	"/internal/vm.(*Runtime).regGenNext":  true,
+
+	// Built-ins: what they go on with is their frame's, or in a handle.
+	"/internal/vm.arrayForEach":                 true,
+	"/internal/vm.(*regCallback).call":          true,
+	"/internal/vm.(*Runtime).callSafepoint":     true, // the argument stack has the call it is given
+	"/internal/vm.(*Runtime).nativeCallbackRun": true,
+	"/internal/vm.generatorNext":                true,
+	"/internal/vm.promiseConstruct":             true,
+
+	// Constructors: the object made is in a handle, or its frame's this.
 	"/internal/vm.(*Runtime).regConstruct":        true,
 	"/internal/vm.(*Runtime).construct":           true,
 	"/internal/vm.(*Runtime).constructWithTarget": true,

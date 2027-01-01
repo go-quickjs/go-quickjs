@@ -24,6 +24,10 @@ var openCallers = map[string]string{
 	"Runtime.evaluateGraph":         "modules are the runtime's, by their names",
 	"Runtime.runProgram":            "the program's closure is its frame's",
 	"Runtime.callHost":              "the callee and what it is given are its caller's, and then the frame's",
+	"Runtime.regHostDirect":         "the callee and what it is given are in the window it lays out",
+	"Runtime.callHostOther":         "the same as callHost",
+	"Runtime.callOpen":              "the same as callHost",
+	"Runtime.callBoundOpen":         "the target is the bound function's, its caller's, and the list the argument stack's",
 	"Runtime.callClosureOpen":       "the same, or the generator's it makes",
 	"Runtime.regRunFD":              "the callee and what it is given are in the window it lays out",
 	"Runtime.regEnterScoped":        "the callee and what it is given are in the window",
@@ -53,6 +57,21 @@ var openCallers = map[string]string{
 	"nativeCallMissTyped":     "a handler called for the native ones",
 	"nativeJITCall":           "a handler called for the native ones",
 
+	// A get by its site.
+	"rsGetProp":          "the object is in the caller's register",
+	"Runtime.regGetProp": "the object is in the caller's register",
+	"Runtime.cachedGet":  "the object is in the caller's register, and the getter a property's",
+	"Runtime.siteGetter": "the getter is a property's, and then its frame's",
+
+	// A step of a loop over a generator.
+	"rhIterNext":          "the cursor is in the caller's register",
+	"Runtime.regIterNext": "the cursor, which has the generator, is in the caller's register",
+
+	// Built-ins that ask (calledOpen), named by what they are called by.
+	"arrayForEach":     "the array, the callback and its this are pinned",
+	"generatorNext":    "the generator is its frame's this",
+	"promiseConstruct": "the promise and the function that rejects it are pinned",
+
 	// The calls of a site: callee, this and arguments are in the caller's registers.
 	"rhCallW":                "all of the call is in the caller's registers",
 	"rhCallWT":               "all of the call is in the caller's registers",
@@ -62,9 +81,13 @@ var openCallers = map[string]string{
 	"Runtime.regCallMiss":    "all of the call is in the caller's registers",
 	"Runtime.regCallSlow":    "all of the call is in the caller's registers",
 	"Runtime.regCallThrough": "the function behind the callee, and its arguments, are laid out above them",
+	"Runtime.regThroughOpen": "all of the call is in the caller's registers",
 	"Runtime.regCallOpen":    "all of the call is in the caller's registers",
 	"Runtime.regEnterW":      "the callee and what it is given are in the window",
 	"Runtime.regEnterWTyped": "the callee and what it is given are in the window",
+	"rsNewW":                 "all of the construction is in the caller's registers",
+	"Runtime.regConstruct":   "the object it makes is its frame's this, in the window",
+	"Runtime.constructOpen":  "all of the construction is in the caller's registers, and then the frame's",
 	"Runtime.regGenCall":     "the generator is the frame's as it runs",
 	"Runtime.regAsyncRun":    "the callee and what it is given are in the window",
 	"Runtime.regNative":      "all of the call is in the caller's registers",
@@ -78,12 +101,11 @@ var belowClosers = map[string]string{
 	"Runtime.regEnterHolding":    "for a caller that may hold something",
 	"Runtime.regRunFDHolding":    "for a caller that may hold something",
 	"Runtime.callClosure":        "for a caller that may hold something",
-	"Runtime.regConstruct":       "it has the object it makes",
 	"Runtime.nativeJITExit":      "what goes on where compiled code left",
 	"Runtime.jitRegRunHolding":   "compiled code, and what goes on where it left",
 	"Runtime.jitRegEnterHolding": "for a caller that may hold something",
 	"Runtime.jitRegLoopGoOn":     "compiled code, and what goes on where it left",
-	"Runtime.jitNoteCallThrough": "it holds the entry of the site's cache that was",
+	"Runtime.jitNoteCallThrough": "it holds the entry of the site's cache that was, where there was one",
 	"Runtime.regGenRun":          "but for a generator that is said to run as a level's own (generator.level)",
 	"Runtime.jitLevelEnd":        "what goes on where compiled code left",
 	"Runtime.nativeJITInEnd":     "what goes on where compiled code left",
@@ -153,7 +175,7 @@ func TestRunRegCallersHoldNothing(t *testing.T) {
 		}
 	}
 	found := map[string]string{}
-	next := []string{"Runtime.sayHost", "handlers", "generator.level"}
+	next := []string{"Runtime.sayHost", "handlers", "generator.level", "regCallback.open"}
 	for len(next) != 0 {
 		callee := next[0]
 		next = next[1:]
@@ -162,7 +184,10 @@ func TestRunRegCallersHoldNothing(t *testing.T) {
 				continue
 			}
 			found[caller] = callee
-			if _, entry := callers["Runtime.levelBegin"][caller]; !entry {
+			// An entry, or a built-in, which asks what was said to it: whoever calls it
+			// without a word has it run with the levels closed.
+			_, entry := callers["Runtime.levelBegin"][caller]
+			if _, asks := callers["Runtime.calledOpen"][caller]; !entry && !asks {
 				next = append(next, caller)
 			}
 		}

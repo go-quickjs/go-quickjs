@@ -318,6 +318,8 @@ func (*Runtime) jitCodeKept(*closure) {}
 
 func (*Runtime) regNewMet(*closure, *regCode, uint16, Object) {}
 
+func (*Runtime) regNewMeets(*closure, *regCode, uint16, Value) bool { return false }
+
 // regTailRan notes nothing: there is no call feedback.
 func (*Runtime) regTailRan(*closure, *regCode, bytecode.RInstr) {}
 

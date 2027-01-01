@@ -2143,13 +2143,13 @@ func rsNewW(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState) int {
 			st.r.regCallsHold(st.cl.closureCode)
 		}
 	}
-	var prev Object
-	if uint(w.C()) < uint(len(st.cl.regCalls)) {
-		prev = st.cl.regCalls[w.C()].callee
-	}
-	v, err := st.r.regConstruct(st.cl, w.C(), regs[w.A()], st.wb+int(w.A()), int(w.X()))
+	callee := regs[w.A()]
+	met := st.r.regNewMeets(st.cl, st.c, w.C(), callee)
+	v, err := st.r.regConstruct(st.cl, w.C(), callee, st.wb+int(w.A()), int(w.X()))
 	st.r.regNewRan(st.cl, st.c, w.C())
-	st.r.regNewMet(st.cl, st.c, w.C(), prev)
+	if met {
+		st.r.regNewMet(st.cl, st.c, w.C(), callee.Object()) // its number alone
+	}
 	if err != nil {
 		return st.fail(err)
 	}

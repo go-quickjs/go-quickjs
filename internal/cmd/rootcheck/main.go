@@ -284,9 +284,11 @@ func vmRules() rules {
 		rootOf: map[string]string{"quickjs.Value": "root"},
 		// The three or four values of a built-in's calls of its callback; the
 		// last is the receiver.
-		lists:   set("elementArgs", "reduceArgs"),
-		parts:   set("iterState", "forInState", "zipState", "zipIter", "genRare", "disposeWalk", "disposeCapability", "usingScope"),
-		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike"),
+		lists: set("elementArgs", "reduceArgs"),
+		parts: set("iterState", "forInState", "zipState", "zipIter", "genRare", "disposeWalk", "disposeCapability", "usingScope"),
+		through: set("Obj", "Str", "Sym", "Value.Object", "Value.String", "Value.HeapValue", "arg", "Grow", "Runtime.viewArrayLike",
+			// A generator object's payload.
+			"Runtime.generatorOf"),
 		pins: set("Heap.PinValue", "Heap.PinRef", "Heap.PinRecord", "Heap.PinAtom", "Heap.PinAtoms", "Runtime.pinKeys",
 			"Runtime.hold", "Runtime.holdComplete", "Runtime.holdValues", "Runtime.holdPayload", "Runtime.holdThrown",
 			"Runtime.pinKey", "Runtime.HoldValue", "Runtime.HoldValues", "Runtime.HoldKeys", "Runtime.HoldUntil", "Handle.Set", "Runtime.objSetData", "Runtime.newObjWith", "Runtime.newStateWith", "Runtime.newShapedWith"),

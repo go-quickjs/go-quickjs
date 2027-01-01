@@ -60,6 +60,39 @@ func hostRun(t *testing.T, r *Runtime, src string) (string, error) {
 	return fn.got, fn.err
 }
 
+// A built-in's call of its callback that collects before it is made, where nothing reads the
+// goroutine's stack, lets go of nothing that it gives: an element that a getter made is in
+// no array, and the function bound is the callback's alone.
+func TestCollectionAtACallbackHasWhatItIsGiven(t *testing.T) {
+	t.Parallel()
+	for _, native := range []testSwitch{switchOff, switchOn} {
+		if native == switchOn && !regNativeBuilt {
+			continue
+		}
+		r := newTestRuntime(t, Config{test: &testConfig{native: native, noStackScan: true, heapChecks: &heap.Checks{Poison: true}}})
+		defer r.Close()
+		if err := r.SetProp(Obj(r.Global()), r.Intern("due"), r.NewFunction("due", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			r.heap.RequestMajorGC()
+			r.interruptCounter = 1 // the next call's check
+			return Undefined, nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		before := r.heap.MemoryStats().MajorGCs
+		got, err := hostRun(t, r, `
+			let out = "", list = [0, 0, 0];
+			for (let i = 0; i < 3; i++) Object.defineProperty(list, i, { get() { let v = { v: "made" + i }; due(); return v } });
+			for (let n = 0; n < 20; n++) { out = ""; list.forEach(function (x) { out += this.v + x.v + " " }, { v: "this " }) }
+			out`)
+		if want := "this made0 this made1 this made2 "; err != nil || got != want {
+			t.Errorf("native handlers %v: %q, %v, want %q", native, got, err, want)
+		}
+		if n := r.heap.MemoryStats().MajorGCs - before; n < 57 {
+			t.Errorf("native handlers %v: %d collections, want one at each of 57 calls, those of all lists but the first", native, n)
+		}
+	}
+}
+
 // heldHelpers are what heldPrograms' expressions call: functions that
 // allocate, so that a collection comes while the operator that called them
 // waits, and values whose conversions, getters and iterators do.

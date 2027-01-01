@@ -222,7 +222,8 @@ func (r *Runtime) Call(fn Value, this Value, args []Value) (Value, error) {
 
 // callHost is call for the host, and for any level that holds nothing: a function
 // of a script's in this realm, which most are, is entered here (regRunFD), without
-// what callObject and callClosure ask of every callee. Any other is theirs.
+// what callObject and callClosure ask of every callee. A bound function and one of
+// the host's have a way of their own (callHostOther), and any other is theirs.
 func (r *Runtime) callHost(fn, this Value, args []Value) (Value, error) {
 	if !fn.IsObject() {
 		return r.call(fn, this, args)
@@ -230,13 +231,17 @@ func (r *Runtime) callHost(fn, this Value, args []Value) (Value, error) {
 	o := fn.Object()
 	fd := r.objFn(o)
 	if fd == nil || fd.closure == nil || fd.bound || fd.closure.realm != r.Realm {
-		return r.call(fn, this, args)
+		return r.callHostOther(o, fd, this, args)
 	}
 	// Counted as callObject counts a call.
 	if r.interruptCounter--; r.interruptCounter <= 0 {
 		if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
 			return Undefined, err
 		}
+	}
+	// With the JIT each call has a frame, which counts toward the function's compile.
+	if c := fd.regCall; c != nil && fd.closure.reg != nil && !r.jitCounting() {
+		return r.regHostDirect(o, fd, c, this, args)
 	}
 	if fn := fd.closure.fn; isGeneratorTemplate(fn) || isClassConstructorKind(fn.Kind) {
 		return r.callClosureOpen(o, fd, this, args, Undefined)
@@ -251,6 +256,106 @@ func (r *Runtime) callHost(fn, this Value, args []Value) (Value, error) {
 	}
 	if err == errNoSuper {
 		err = r.throwError(errReference, "%s", errNoSuper.Error())
+	}
+	return v, err
+}
+
+// callOpen is callDirect for a level that holds nothing: what it calls finds the levels
+// below open where they are. A function of a script's is planned after its first call,
+// as it is likely to be called again.
+func (r *Runtime) callOpen(callee, this Value, args []Value) (Value, error) {
+	if !callee.IsObject() {
+		return r.call(callee, this, args)
+	}
+	o := callee.Object()
+	fd := r.objFn(o)
+	if fd == nil || fd.closure == nil || fd.bound {
+		return r.callHostOther(o, fd, this, args)
+	}
+	if c := fd.regCall; c != nil && fd.closure.realm == r.Realm && fd.closure.reg != nil {
+		if err := r.tick(); err != nil {
+			return Undefined, err
+		}
+		return r.regHostDirect(o, fd, c, this, args)
+	}
+	v, err := r.callHost(callee, this, args)
+	if !fd.planned {
+		planCall(fd)
+	}
+	return v, err
+}
+
+// regHostDirect is callHost of the function regPlan has given its register code c: as
+// regDirect calls one, but for what the levels below are said to be where it is run with
+// a frame. The caller has counted the call.
+func (r *Runtime) regHostDirect(o Object, fd *funcData, c *regCode, this Value, args []Value) (Value, error) { // gcroot: a frame has them, and a leaf that failed has not collected (watchLeaf)
+	if c.leaf != regLeafNone && c.leaf != regLeafPure && c.leaf != regLeafThis {
+		return r.regDirect(o, fd, c, this, args) // the body calls nothing
+	}
+	if c.fn.HasTailCall || r.nodeQuirks || c.coerceThis && !fd.arrow && !this.IsObject() && !this.IsNullish() {
+		// What its tail calls come to, the arguments kept for f.arguments and a this
+		// made an object are regRunFD's.
+		if fd.arrow {
+			this = r.arrowThis(o)
+		}
+		v, err, _ := r.regRunFD(fd.closure, this, args, Undefined, o, fd)
+		return v, err
+	}
+	if fd.arrow {
+		this = r.arrowThis(o)
+	} else if c.coerceThis && !this.IsObject() {
+		this = r.globalThis
+	}
+	base := r.stackTop
+	if top := base + int(c.numRegs); (top > r.stackEnd || r.frameDepth >= r.maxFrames) && !r.frameRoom(top) {
+		return Undefined, r.throwRangeError("maximum call stack size exceeded") // as regDirect
+	}
+	if c.leaf == regLeafPure {
+		if fd.closure.pureMiss < pureMissLimit {
+			if v, ok := r.pureCall(o, fd, this, args); ok {
+				return v, nil
+			}
+		}
+	} else if c.leaf == regLeafThis && this.IsObject() {
+		if v, ok := r.leafCall(fd.closure, this.Object(), args); ok {
+			return v, nil
+		}
+	}
+	m := min(int(c.params), len(args))
+	w := r.stack[base : base+2+m : base+2+m]
+	w[0] = Obj(o)
+	w[1] = this
+	for i, a := range args[:m] {
+		w[2+i] = a
+	}
+	return r.regEnterW(o, fd.closure, c, base, m, args, Undefined)
+}
+
+// callHostOther is callHost of what is no function of a script's in this realm.
+func (r *Runtime) callHostOther(o Object, fd *funcData, this Value, args []Value) (Value, error) {
+	bound := fd != nil && fd.bound
+	if !bound && (fd == nil || fd.native == nil || !fd.planned || fd.realm != nil && fd.realm != r.Realm) {
+		return r.callDirect(Obj(o), this, args)
+	}
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+			return Undefined, err
+		}
+	}
+	if bound {
+		return r.callBoundOpen(fd, args)
+	}
+	// A function of the host's, called as regHost calls one.
+	if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
+		return Undefined, err
+	}
+	b := r.below
+	r.sayHost(o)
+	v, err := r.callNative(fd, this, args)
+	r.below = b // as regHost
+	r.frameDepth--
+	if r.meter != nil && err == nil {
+		err = r.chargeResult(v)
 	}
 	return v, err
 }

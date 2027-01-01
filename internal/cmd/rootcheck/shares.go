@@ -47,6 +47,7 @@ func vmShareRules() shareRules {
 			"funcData.begin":            "data being made",
 			"regPlan":                   "the code a call enters at once is the template's",
 			"planCall":                  "as regPlan's",
+			"Runtime.saysOpen":          "a built-in's data is its own, and it panics at any other function",
 			"Runtime.nameValue":         "the string of the template's name, for all of them",
 		},
 		compares: map[string]string{

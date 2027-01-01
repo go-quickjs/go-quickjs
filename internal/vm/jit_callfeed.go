@@ -252,24 +252,34 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 	}
 }
 
-// regNewMet notes that the construction at call site site of caller's
-// register code c, whose cache held prev, constructed with another
-// constructor of the same function's code (jitFeedNewMet): a class or a
-// function made anew, as V8's construction feedback goes megamorphic at a
-// site's second constructor -- where the site holds constructors of codes
-// apart, as many as it constructs natively (jitCallTargets). It is the rule
-// of a call that meets a second closure of a code (jitLearnsByCode).
-func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev Object) {
-	if prev == 0 || !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) {
+// regNewMeets reports whether the construction about to be made at call site site of
+// caller's register code c, by callee, comes to a site whose cache holds another
+// constructor of the same function's code (jitFeedNewMet): a class or a function made
+// anew, where the site holds constructors of codes apart, as many as it constructs
+// natively (jitCallTargets). It is the rule of a call that meets a second closure of a
+// code (jitLearnsByCode). Asked before the construction, over which the cache may let
+// the other go.
+func (r *Runtime) regNewMeets(caller *closure, c *regCode, site uint16, callee Value) bool {
+	if !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) || !callee.IsObject() {
+		return false
+	}
+	prev, o := caller.regCalls[site].callee, callee.Object()
+	if prev == 0 || o == prev {
+		return false
+	}
+	if fb := caller.closureCode.jitCallFB; int(site) < len(fb) && fb[site].flags&jitFeedNewMet != 0 {
+		return false
+	}
+	return r.jitSameFunction(o, prev)
+}
+
+// regNewMet notes that the construction was made so, where the site's cache is now o's,
+// the constructor's.
+func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, o Object) {
+	if uint(site) >= uint(len(caller.regCalls)) || caller.regCalls[site].callee != o {
 		return
 	}
 	cc := caller.closureCode
-	if int(site) < len(cc.jitCallFB) && cc.jitCallFB[site].flags&jitFeedNewMet != 0 {
-		return
-	}
-	if o := caller.regCalls[site].callee; o == 0 || o == prev || !r.jitSameFunction(o, prev) {
-		return
-	}
 	if cc.jitCallFB == nil {
 		cc.jitCallFB = make([]jitCallFeed, c.rc.CallSites)
 	}
@@ -402,7 +412,9 @@ func (r *Runtime) jitNoteCallMet(f *frame, c *regCode, w bytecode.RInstr, pc int
 func (r *Runtime) jitNoteCallThrough(regs *[1 << 16]Value, w bytecode.RInstr, pc int, st *regState, e *regCallCache) int {
 	f, c, prev := st.f, st.c, *e
 	b := r.below
-	r.below = belowHolds // prev is held
+	if prev.callee != 0 || prev.cl != nil {
+		r.below = belowHolds // prev is held
+	}
 	next := regTable[w.Op()](regs, w, pc, st)
 	r.below = b
 	if e.callee != 0 && e.callee != prev.callee && e.kind&regCallThrough != 0 {

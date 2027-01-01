@@ -576,22 +576,33 @@ func (r *Runtime) instanceProtoFor(fn *bytecode.Function) Object {
 	return 0
 }
 
+// generatorNext is Generator.prototype.next. The generator is its frame's this.
+func generatorNext(rt *Runtime, this Value, args []Value) (Value, error) {
+	open := rt.calledOpen()
+	g, err := rt.generatorOf(this, "Generator.prototype.next")
+	if err != nil {
+		return Undefined, err
+	}
+	if open {
+		g.level = true
+	}
+	res, err := rt.resumeFull(g, arg(args, 0), resumeNext)
+	if open {
+		g.level = false // where it ran nothing
+	}
+	if err != nil {
+		return Undefined, err
+	}
+	return rt.result(res), nil
+}
+
 func (r *Runtime) initGeneratorBuiltins() {
 	r.proto.generator = r.newObj(r.proto.iterator, ClassObject)
 	p := r.proto.generator
 	keyOrder[struct{}](r, p, 0, "%GeneratorPrototype%")
 
-	next := r.defMethod(p, "next", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		g, err := rt.generatorOf(this, "Generator.prototype.next")
-		if err != nil {
-			return Undefined, err
-		}
-		res, err := rt.resumeFull(g, arg(args, 0), resumeNext)
-		if err != nil {
-			return Undefined, err
-		}
-		return rt.result(res), nil
-	})
+	next := r.defMethod(p, "next", 1, generatorNext)
+	r.saysOpen(next)
 	r.objFn(next).iterNext = iterNextGenerator
 	r.genNextFn = next
 

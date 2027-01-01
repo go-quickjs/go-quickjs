@@ -16,7 +16,7 @@ var keptListed = map[string]string{
 	"job.call: result":                 "the job has it, which jobNow is",
 	"job.call: cap":                    "the job has it, which jobNow is",
 	"Runtime.runAsync: result":         "the generator has it (promiseOf), and that is pinned",
-	"Runtime.regEnterScoped: v":        "it is given a value again (regRestartRun) before it is read",
+	"Runtime.regIterNext: g":           "the cursor in the loop's register has it, and the frame of its step (regGenStep) has it as its this (TestWhatWaitsOpenLosesNothing)",
 	"Runtime.regRestartRun: v":         "it is given a value again before it is read",
 	"Runtime.regConstruct: obj":        "it is the frame's this, whose register a construction keeps to its end (regTailGives)",
 	"Runtime.regConstruct: this":       "it is in the frame's register for it, as obj is",

@@ -914,47 +914,57 @@ func (r *Runtime) promiseThenSpecies(o Object, onFulfilled, onRejected Value) (V
 	return Obj(cap.promise), nil
 }
 
+// promiseConstruct is the constructor Promise. The executor is its frame's argument,
+// and the promise and the function that rejects it are pinned as it runs.
+func promiseConstruct(rt *Runtime, this Value, args []Value) (Value, error) {
+	open := rt.calledOpen()
+	if err := rt.requireNew("Promise"); err != nil {
+		return Undefined, err
+	}
+	executor := arg(args, 0)
+	if !rt.isCallable(executor) {
+		return Undefined, rt.throwTypeError("the Promise executor must be a function")
+	}
+	// The prototype is read here, before the executor runs: a getter that
+	// throws stops the construction rather than the executor.
+	proto, err := rt.protoFromNewTargetErr(rt.proto.promise)
+	if err != nil {
+		return Undefined, err
+	}
+	p := &promiseData{}
+	o := rt.newObjWith(proto, ClassPromise, objExtensible, p, unsafe.Sizeof(*p))
+	p.owner = o
+	// The pair the executor is handed are anonymous, which a script can
+	// check.
+	resolveFn, rejectFn := rt.resolvingFunctions(o)
+	// An executor that takes no parameters holds neither the pair nor,
+	// through it, the promise.
+	sc := rt.heap.OpenHandleScope()
+	defer rt.heap.CloseHandleScope(sc)
+	rt.heap.PinRef(heap.Ref(o))
+	rt.heap.PinRef(heap.Ref(rejectFn))
+	// The executor runs synchronously, unlike everything else here.
+	call := (*Runtime).call
+	if open {
+		call = (*Runtime).callHost
+	}
+	if _, err := call(rt, executor, Undefined, []Value{Obj(resolveFn), Obj(rejectFn)}); err != nil {
+		// A throw rejects the promise through the same pair, so an
+		// executor that has already resolved is not overruled by its own
+		// failure afterwards.
+		if _, err := rt.call(Obj(rejectFn), Undefined, []Value{rt.thrownValue(err)}); err != nil {
+			return Undefined, err
+		}
+	}
+	return Obj(o), nil
+}
+
 func (r *Runtime) initPromiseBuiltins() {
 	r.proto.promise = r.newObj(r.proto.object, ClassObject)
 	p := r.proto.promise
 
-	ctor := r.newCtor("Promise", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		if err := rt.requireNew("Promise"); err != nil {
-			return Undefined, err
-		}
-		executor := arg(args, 0)
-		if !rt.isCallable(executor) {
-			return Undefined, rt.throwTypeError("the Promise executor must be a function")
-		}
-		// The prototype is read here, before the executor runs: a getter that
-		// throws stops the construction rather than the executor.
-		proto, err := rt.protoFromNewTargetErr(rt.proto.promise)
-		if err != nil {
-			return Undefined, err
-		}
-		p := &promiseData{}
-		o := rt.newObjWith(proto, ClassPromise, objExtensible, p, unsafe.Sizeof(*p))
-		p.owner = o
-		// The pair the executor is handed are anonymous, which a script can
-		// check.
-		resolveFn, rejectFn := rt.resolvingFunctions(o)
-		// An executor that takes no parameters holds neither the pair nor,
-		// through it, the promise.
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
-		rt.heap.PinRef(heap.Ref(o))
-		rt.heap.PinRef(heap.Ref(rejectFn))
-		// The executor runs synchronously, unlike everything else here.
-		if _, err := rt.call(executor, Undefined, []Value{Obj(resolveFn), Obj(rejectFn)}); err != nil {
-			// A throw rejects the promise through the same pair, so an
-			// executor that has already resolved is not overruled by its own
-			// failure afterwards.
-			if _, err := rt.call(Obj(rejectFn), Undefined, []Value{rt.thrownValue(err)}); err != nil {
-				return Undefined, err
-			}
-		}
-		return Obj(o), nil
-	})
+	ctor := r.newCtor("Promise", 1, p, promiseConstruct)
+	r.saysOpen(ctor)
 
 	r.promiseCtor = ctor
 	r.promiseSpecies = r.defSpecies(ctor)
