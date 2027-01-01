@@ -1409,8 +1409,8 @@ func (r *Runtime) Get(name string) (_ Value, err error) {
 	if err := r.closedOrInitErr(); err != nil {
 		return Value{}, err
 	}
-	if got, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
-		return Value{v: got, rt: r.rt}, nil // gcroot: ReadProp gives nothing that needs one
+	if got, root, ok := r.rt.ReadProp(vmObj(r.rt.Global()), name); ok {
+		return Value{v: got, root: root, rt: r.rt}, nil
 	}
 	var g vm.EntryGuard
 	ok := r.enterHost(true, &g)

@@ -1,38 +1,57 @@
 package vm
 
+import "github.com/go-quickjs/go-quickjs/internal/heap"
+
 // ReadProp is GetProp for a read of the host's that finds a value and does nothing
-// else, and reports whether this was one. Such a read runs no script, makes nothing
-// in the engine's heap and brings about no collection, so that it needs nothing of
-// what an entry holds off and puts back (EnterGuard): it has the runtime for as long
-// as it takes, and that is all.
+// else but to make its root, if it needs one, and reports whether this was one. Such a
+// read runs no script, makes nothing in the engine's heap and brings about no collection,
+// so that it needs nothing of what an entry holds off and puts back (EnterGuard): it has
+// the runtime for as long as it takes, and that is all.
 //
 // Whatever would be more it leaves alone before any of that has begun, having changed
 // nothing, and its caller enters and reads from the start: a getter, a class that
-// answers for itself, a name nobody has used yet, a value that needs a root, a
-// collection that waits for a safepoint, a runtime that has unwound.
-func (r *Runtime) ReadProp(v Value, name string) (got Value, ok bool) {
+// answers for itself, a name nobody has used yet, a collection that waits for a
+// safepoint, a runtime that has unwound.
+func (r *Runtime) ReadProp(v Value, name string) (got Value, root *heap.RootCell, ok bool) {
 	if !v.IsObject() || !r.beginRead() {
-		return Undefined, false
+		return Undefined, nil, false
 	}
 	read := false
 	defer r.endRead(&read)
 	if key, known := r.atoms.hostAtomKnown(name); known {
-		got, ok = r.readPlain(v.Object(), key)
+		if got, ok = r.readPlain(v.Object(), key); ok && got.NeedsHostRoot() {
+			root, ok = r.readRoot(got)
+		}
 	}
 	read = true
-	return got, ok // gcroot: nothing collects unless this panics, and then it gives nothing
+	return got, root, ok // gcroot: root has it, and nothing collects before unless this panics, which gives nothing
 }
 
 // ReadIndex is ReadProp of an index.
-func (r *Runtime) ReadIndex(v Value, i uint32) (got Value, ok bool) {
+func (r *Runtime) ReadIndex(v Value, i uint32) (got Value, root *heap.RootCell, ok bool) {
 	if i >= atomIndexTag || !v.IsObject() || !r.beginRead() {
-		return Undefined, false
+		return Undefined, nil, false
 	}
 	read := false
 	defer r.endRead(&read)
-	got, ok = r.readPlain(v.Object(), indexAtomOf(i))
+	if got, ok = r.readPlain(v.Object(), indexAtomOf(i)); ok && got.NeedsHostRoot() {
+		root, ok = r.readRoot(got)
+	}
 	read = true
-	return got, ok // gcroot: nothing collects unless this panics, and then it gives nothing
+	return got, root, ok // gcroot: as ReadProp's
+}
+
+// readRoot is the root of got, which a read has found and gives to the host.
+//
+// A host may read and do nothing else, and the collection that its values ask for, or
+// the cycle of Go's that is to tell which of them it has dropped, comes at the end of an
+// entry. So none is made here while that is late (Behind), and what is asked for from now
+// on has the next read enter (beginRead): it waits for one call and no more.
+func (r *Runtime) readRoot(got Value) (root *heap.RootCell, ok bool) {
+	if r.entryDepth == 1 && r.heap.Behind() {
+		return nil, false
+	}
+	return r.newHostRoot(got.HeapValue()), true
 }
 
 // ReadBytes is Bytes, as ReadProp is GetProp, and reports in read whether it was made.
@@ -132,8 +151,8 @@ func (r *Runtime) readBroke(p any) {
 }
 
 // readPlain is key of o, or of the first of its prototypes that has it, where that is a
-// value in a table or an element, and none that needs a root; undefined where none of
-// them has it. It reports false where the answer takes more.
+// value in a table or an element; undefined where none of them has it. It reports false
+// where the answer takes more.
 func (r *Runtime) readPlain(o Object, key Atom) (Value, bool) {
 	for o != 0 {
 		h := r.head(o)
@@ -148,7 +167,7 @@ func (r *Runtime) readPlain(o Object, key Atom) (Value, bool) {
 			}
 			if i := key.Index(); f&objHasExt != 0 && i < r.refs.ElemsLen(h) {
 				if v := Value(r.refs.Elem(h, i)); !isHole(v) {
-					return v, !v.NeedsHostRoot()
+					return v, true
 				}
 			}
 		case class == ClassArray && key == atomLength:
@@ -160,8 +179,7 @@ func (r *Runtime) readPlain(o Object, key Atom) (Value, bool) {
 				if s.keys[i].flags&(propAccessor|propPrivate|propUninit) != 0 {
 					return Undefined, false
 				}
-				v := r.headVal(h, i)
-				return v, !v.NeedsHostRoot()
+				return r.headVal(h, i), true
 			}
 		}
 		o = r.headProto(h, s)

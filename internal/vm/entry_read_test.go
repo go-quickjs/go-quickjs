@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -88,9 +89,12 @@ func TestReadsAreGuardedOnes(t *testing.T) {
 			for at, v := range pool {
 				for _, name := range readNames {
 					had := r.heap.TotalAllocatedBytes()
-					got, ok := r.ReadProp(v, name)
+					got, root, ok := r.ReadProp(v, name)
 					if n := r.heap.TotalAllocatedBytes() - had; n != 0 || r.entryDepth != 0 {
 						t.Fatalf("object %d: the read of %q made %d bytes, %d entries deep", at, name, n, r.entryDepth)
+					}
+					if (root != nil) != (ok && got.NeedsHostRoot()) {
+						t.Errorf("object %d: ReadProp(%q) is %x, with a root %t", at, name, uint64(got), root != nil)
 					}
 					want, err := r.GetProp(v, r.Intern(name))
 					if ok && (err != nil || !got.sameBits(want)) {
@@ -100,7 +104,7 @@ func TestReadsAreGuardedOnes(t *testing.T) {
 						took++
 					}
 					if i, isIndex := arrayIndexOf(name); isIndex && i < atomIndexTag {
-						if got, ok := r.ReadIndex(v, i); ok && !got.sameBits(want) {
+						if got, _, ok := r.ReadIndex(v, i); ok && !got.sameBits(want) {
 							t.Errorf("object %d: ReadIndex(%d) is %x, GetProp %x", at, i, uint64(got), uint64(want))
 						}
 					}
@@ -189,23 +193,23 @@ func TestReadLeavesWhatIsDue(t *testing.T) {
 		g.Complete()
 	}
 	enter() // the first look at a new runtime
-	if _, ok := r.ReadProp(o, "a"); !ok {
+	if _, _, ok := r.ReadProp(o, "a"); !ok {
 		t.Fatal("a read of a runtime at rest has its caller enter")
 	}
 	had := r.heap.MemoryStats().MajorGCs
 	r.heap.RequestMajorGC()
-	if _, ok := r.ReadProp(o, "a"); ok {
+	if _, _, ok := r.ReadProp(o, "a"); ok {
 		t.Error("a read is made though a collection is due")
 	}
 	enter()
 	if n := r.heap.MemoryStats().MajorGCs - had; n != 1 {
 		t.Errorf("%d collections at the end of the entry, want one", n)
 	}
-	if _, ok := r.ReadProp(o, "a"); !ok {
+	if _, _, ok := r.ReadProp(o, "a"); !ok {
 		t.Error("a read has its caller enter though the collection has been made")
 	}
 	r.unwound = &Unwound{Value: "a test"}
-	if _, ok := r.ReadProp(o, "a"); ok {
+	if _, _, ok := r.ReadProp(o, "a"); ok {
 		t.Error("an unwound runtime is read")
 	}
 	r.unwound = nil
@@ -224,7 +228,7 @@ func TestReadsOfAHostThatOnlyReads(t *testing.T) {
 		o := r.global
 		entries := func(name string) (n int) {
 			for range 1000 {
-				if _, ok := r.ReadProp(Obj(o), name); ok {
+				if _, _, ok := r.ReadProp(Obj(o), name); ok {
 					continue
 				}
 				n++
@@ -260,7 +264,7 @@ func TestReadsWithinACall(t *testing.T) {
 	}
 	entered := func(times int) (n int) {
 		for range times {
-			if _, ok := r.ReadProp(o, "a"); ok {
+			if _, _, ok := r.ReadProp(o, "a"); ok {
 				continue
 			}
 			n++
@@ -284,7 +288,7 @@ func TestReadsWithinACall(t *testing.T) {
 		} {
 			entered(1) // another test's cycle of Go's may be told of
 			c.ask()
-			if _, ok := r.ReadProp(o, "a"); ok == c.want {
+			if _, _, ok := r.ReadProp(o, "a"); ok == c.want {
 				t.Errorf("with %s wanted a read within a call is made without an entry: %t", c.name, ok)
 			}
 			if n := entered(100); n > 2 || c.want && n == 0 {
@@ -292,7 +296,7 @@ func TestReadsWithinACall(t *testing.T) {
 			}
 		}
 		r.atEnd |= dueRelease
-		if _, ok := r.ReadProp(o, "a"); ok {
+		if _, _, ok := r.ReadProp(o, "a"); ok {
 			t.Error("a read within a call is made in a runtime that is being closed")
 		}
 		r.atEnd &^= dueRelease
@@ -302,19 +306,270 @@ func TestReadsWithinACall(t *testing.T) {
 		t.Fatal(called, err)
 	}
 	r.heap.WantIdle()
-	if _, ok := r.ReadProp(o, "a"); ok {
+	if _, _, ok := r.ReadProp(o, "a"); ok {
 		t.Error("an outermost read is made though a look at the runtime at rest is wanted")
 	}
 	entered(1) // whose end makes it
-	if _, ok := r.ReadProp(o, "a"); !ok {
+	if _, _, ok := r.ReadProp(o, "a"); !ok {
 		t.Error("an outermost read enters though nothing waits")
 	}
 	r.atEnd |= dueHeld
-	if _, ok := r.ReadProp(o, "a"); ok {
+	if _, _, ok := r.ReadProp(o, "a"); ok {
 		t.Error("an outermost read is made though very much is to be let go of")
 	}
 	if entered(1); r.atEnd != 0 {
 		t.Error("the end of the entry has let go of nothing")
+	}
+}
+
+// TestReadGivesItsRoot: what a read finds lives on, though nothing else has it any more,
+// until its root is let go of, and is what a script made, whichever kind of value it is.
+func TestReadGivesItsRoot(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	same := func(src string) func(v Value) string {
+		return func(v Value) string {
+			got, err := r.Call(mustFunc(t, r, src), Undefined, []Value{v})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r.strCopyGo(got.String())
+		}
+	}
+	for _, c := range []struct{ name, src, show, want string }{
+		{"an object", `({n: [1, 2]})`, `v => JSON.stringify(v)`, `{"n":[1,2]}`},
+		{"a flat string", `JSON.parse('"flat text \\ud800"')`, `v => String(v.length) + v.charCodeAt(10)`, "1155296"},
+		{"a rope", `['a'.repeat(40), 'b'.repeat(40)].reduce((a, b) => a + b)`, `v => v.length + v[39] + v[40]`, "80ab"},
+		{"a symbol", `Symbol('mine')`, `v => v.toString()`, "Symbol(mine)"},
+		{"a BigInt", `3n ** 90n`, `v => String(v)`, "8727963568087712425891397479476727340041449"},
+	} {
+		for _, at := range []string{"own", "inherited", "element"} {
+			o, err := entryRun(t, r, map[string]string{
+				"own":       `globalThis.o = {a: ` + c.src + `}`,
+				"inherited": `globalThis.o = Object.create({a: ` + c.src + `})`,
+				"element":   `globalThis.o = [` + c.src + `]`,
+			}[at])
+			if err != nil {
+				t.Fatal(err)
+			}
+			enterOnce(r)
+			had := r.heap.HostRootsLiveCount()
+			got, root, ok := r.ReadProp(o, "a")
+			if at == "element" {
+				got, root, ok = r.ReadIndex(o, 0)
+			}
+			if !ok || root == nil || r.heap.HostRootsLiveCount() != had+1 || r.entryDepth != 0 {
+				t.Errorf("%s, %s: read %t, root %v, %d roots more, %d entries deep", c.name, at, ok, root, r.heap.HostRootsLiveCount()-had, r.entryDepth)
+				continue
+			}
+			if _, err := entryRun(t, r, `delete globalThis.o; for (let i = 0; i < 1e4; i++) ({i}); 0`); err != nil {
+				t.Fatal(err)
+			}
+			g := r.EnterEntry(true, nil)
+			r.GC()
+			if s := same(c.show)(got); s != c.want {
+				t.Errorf("%s, %s: it is %s after a collection, want %s", c.name, at, s, c.want)
+			}
+			g.Complete()
+			g.Exit()
+			r.heap.ReleaseHostRoot(root)
+			if n := r.heap.HostRootsLiveCount() - had; n != 0 {
+				t.Errorf("%s, %s: %d roots more once it was let go of", c.name, at, n)
+			}
+		}
+	}
+}
+
+// enterOnce makes an entry that does nothing: what waits for the end of one is done.
+func enterOnce(r *Runtime) {
+	g := r.EnterEntry(true, nil)
+	g.Complete()
+	g.Exit()
+}
+
+// mustFunc is the function that src is.
+func mustFunc(t *testing.T, r *Runtime, src string) Value {
+	t.Helper()
+	f, err := r.Run(compileForTest(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// TestReadsPutOffNoMoreThanOneCall: whatever comes to wait for the end of an entry while a
+// host only reads values that need roots, the next read enters, and no other: in an
+// outermost call and within a script's, which a host function may read in without end.
+func TestReadsPutOffNoMoreThanOneCall(t *testing.T) {
+	t.Parallel()
+	r := readRuntime(t)
+	o, err := entryRun(t, r, `globalThis.o = {a: {}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enterOnce(r) // the first look at a new runtime
+	entered := func(times int) (n int) {
+		for range times {
+			if _, root, ok := r.ReadProp(o, "a"); ok {
+				r.heap.ReleaseHostRoot(root)
+				continue
+			}
+			n++
+			enterOnce(r)
+		}
+		return n
+	}
+	check := func(where string) {
+		if n := entered(100); n > 1 { // another test's cycle of Go's may be told of
+			t.Errorf("%s: %d of 100 reads enter, though nothing waits", where, n)
+		}
+		for name, ask := range map[string]func(){
+			"a collection":               func() { r.heap.RequestMajorGC() },
+			"a cycle of Go's that ended": func() { r.heap.LookSoon() },
+			"both":                       func() { r.heap.LookSoon(); r.heap.RequestMajorGC() },
+		} {
+			ask()
+			if _, _, ok := r.ReadProp(o, "a"); ok {
+				t.Errorf("%s: a read is made though %s waits", where, name)
+			}
+			if n := entered(100); n < 1 || n > 2 {
+				t.Errorf("%s: %d of 100 reads enter for %s, want one", where, n, name)
+			}
+		}
+	}
+	check("outermost")
+	idleTestFunc(r, "read", func(r *Runtime, this Value, args []Value) (Value, error) {
+		check("within a script's call")
+		return Undefined, nil
+	})
+	if _, err := entryRun(t, r, `read()`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReadsDuringOpenMark: a read within a call in which collections are held off makes a
+// root though a mark is open, of a value that the mark may not have come to, or that is
+// young. The value lives by that alone once the script has let go of it, and no longer. Where
+// collections are not held off such a read enters.
+func TestReadsDuringOpenMark(t *testing.T) {
+	t.Parallel()
+	const n = 400
+	const fill = `for (let i = 0; i < 400; i++) o['p' + i] = {i}; o`
+	for _, young := range []bool{false, true} {
+		for _, minors := range []int{0, 1, 3} { // between the read and the mark's end
+			for _, objects := range []int{1, 1 << 20} { // a step: the mark has come to none of them, or to all
+				for _, kept := range []bool{true, false} {
+					t.Run(fmt.Sprintf("young %t, %d minors, steps of %d, kept %t", young, minors, objects, kept), func(t *testing.T) {
+						t.Parallel()
+						r := newTestRuntime(t, Config{test: &testConfig{
+							heapSteps:  &heap.StepMode{On: true, Small: true, Every: 1, Objects: objects, Hold: 1000},
+							heapChecks: &heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true},
+						}})
+						noGoCycles(t, r)
+						o, err := entryRun(t, r, `globalThis.o = {}; `+fill)
+						if err != nil {
+							t.Fatal(err)
+						}
+						r.heap.CollectMajor()
+						g := r.EnterEntry(true, nil)
+						r.heap.CollectMinor()
+						r.heap.CollectMinor()
+						if young {
+							if _, err := r.Run(compileForTest(t, fill)); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if _, _, ok := r.ReadProp(o, "p0"); ok {
+							t.Error("a read is made though a mark is open whose steps wait")
+						}
+						r.EnterNoGC()
+						minor := r.heap.MemoryStats().MinorGCs
+						var roots [n]*heap.RootCell
+						var got [n]Value // turned over, so that the stack names none
+						for i := range roots {
+							v, root, ok := r.ReadProp(o, fmt.Sprint("p", i))
+							if !ok || root == nil {
+								t.Fatalf("read %d: made %t, root %v", i, ok, root)
+							}
+							roots[i], got[i] = root, ^v
+							if ok, err := r.deleteProp(o.Object(), r.Intern(fmt.Sprint("p", i)), false); !ok || err != nil {
+								t.Fatal(ok, err)
+							}
+						}
+						if !kept {
+							for _, c := range roots {
+								r.heap.ReleaseHostRoot(c)
+							}
+						}
+						r.LeaveNoGC()
+						if r.heap.MemoryStats().MinorGCs != minor {
+							t.Fatal("a collection came while they were held off")
+						}
+						for range minors {
+							r.heap.CollectMinor()
+						}
+						if !r.heap.MarkOpen() {
+							t.Fatal("no mark is open before its last step")
+						}
+						r.heap.CollectMajor()
+						r.heap.CollectMajor()
+						g.Complete()
+						g.Exit()
+						live := 0
+						for i, v := range got {
+							if !r.heap.IsLive(heap.Ref((^v).Object())) {
+								continue
+							}
+							live++
+							if x, err := r.GetProp(^v, r.Intern("i")); kept && (err != nil || x != Int(i)) {
+								t.Errorf("value %d is another: %v, %v", i, x, err)
+							}
+						}
+						if kept && live != n || !kept && live > n/10 {
+							t.Errorf("%d of %d values live", live, n)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestReadsByTheMillion: a host that only reads, and drops all that it is given, holds no
+// more values after each of Go's cycles than it has read since the last.
+func TestReadsByTheMillion(t *testing.T) {
+	// Serial: forces collections.
+	r := readRuntime(t)
+	o, err := entryRun(t, r, `globalThis.o = {a: {}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const step, steps = 50_000, 20
+	entries := 0
+	read := func() {
+		if _, _, ok := r.ReadProp(o, "a"); !ok {
+			entries++
+			g := r.EnterEntry(true, nil)
+			r.NewHostRoot(o)
+			g.Complete()
+			g.Exit()
+		}
+	}
+	for i := range steps {
+		for range step {
+			read()
+		}
+		runtime.GC()
+		runtime.GC()
+		for range 100 {
+			read()
+		}
+		if n := r.heap.HostRootsLiveCount(); n > step/2 {
+			t.Fatalf("step %d: %d values are held, all of them dropped", i, n)
+		}
+	}
+	if entries > step*steps/100 {
+		t.Errorf("%d of %d reads made an entry", entries, step*steps)
 	}
 }
 
@@ -401,7 +656,7 @@ func TestReadsBesideIdleCollections(t *testing.T) {
 				over = true
 			default:
 			}
-			if v, ok := r.ReadProp(o, "a"); ok {
+			if v, _, ok := r.ReadProp(o, "a"); ok {
 				if v.Number() != 1 {
 					t.Fatal("read ", v.Number())
 				}

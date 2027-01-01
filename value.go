@@ -548,10 +548,10 @@ func looseEqualsNative(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value
 // Get reads a property.
 func (v Value) Get(name string) (_ Value, err error) {
 	if v.readable() {
-		got, ok := v.rt.ReadProp(v.v, name)
+		got, root, ok := v.rt.ReadProp(v.v, name)
 		v.keep()
 		if ok {
-			return Value{v: got, rt: v.rt}, nil // gcroot: nothing that needs one
+			return Value{v: got, root: root, rt: v.rt}, nil
 		}
 	}
 	var g vm.EntryGuard
@@ -613,10 +613,10 @@ func (v Value) Set(name string, val any) (err error) {
 // Index reads an array element.
 func (v Value) Index(i int) (_ Value, err error) {
 	if v.readable() && uint(i) < 1<<31 {
-		got, ok := v.rt.ReadIndex(v.v, uint32(i))
+		got, root, ok := v.rt.ReadIndex(v.v, uint32(i))
 		v.keep()
 		if ok {
-			return Value{v: got, rt: v.rt}, nil // gcroot: nothing that needs one
+			return Value{v: got, root: root, rt: v.rt}, nil
 		}
 	}
 	var g vm.EntryGuard
@@ -645,7 +645,7 @@ func (v Value) Len() int {
 		return 0
 	}
 	if v.readable() {
-		got, ok := v.rt.ReadProp(v.v, "length")
+		got, _, ok := v.rt.ReadProp(v.v, "length")
 		v.keep()
 		if ok && got.IsNumber() {
 			return lenOf(got.Number())
