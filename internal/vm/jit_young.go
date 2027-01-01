@@ -303,17 +303,7 @@ func (r *Runtime) jitLearnedYoung(l *jitLearned, old func(heap.Ref) bool, record
 			}
 		}
 	}
-	x := *l
-	x.regLitReads = nil
-	for pc, c := range l.regLitReads {
-		if !slices.Contains(r.young.props, c) {
-			if x.regLitReads == nil {
-				x.regLitReads = map[int32]*propCache{}
-			}
-			x.regLitReads[pc] = c
-		}
-	}
-	return jitLearnedHasDead(&x, false, old, records)
+	return jitLearnedHasDead(l, false, old, records, r.young.props)
 }
 
 // holds reports whether w's closure is alive and names what isLive says is

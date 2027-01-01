@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -332,7 +333,10 @@ func TestStackScanForms(t *testing.T) {
 // TestStackScanValuesNameNothing: a value that is no reference, a small
 // negative number, an instruction of register code that jumps back and an
 // address outside the heap, each in a frame of the engine's, keep no large
-// object, which lie from the cage's end down.
+// object, which lie from the cage's end down. Every heap has such an object under
+// the same reference, which a test beside this one may have left on the memory
+// a goroutine is given: a value is at fault that keeps it on each of three
+// goroutines.
 func TestStackScanValuesNameNothing(t *testing.T) {
 	t.Parallel()
 	if goStackError() != nil {
@@ -346,21 +350,37 @@ func TestStackScanValuesNameNothing(t *testing.T) {
 		ShortBigIntBase | 5, math.Float64bits(math.Inf(-1)), ^uint64(0), uint64(math.MaxUint64 - 1<<19), 0xFFFF_FFF3,
 		0xFFF3_0008_0007_003A, 0x7F3A_FC12_3458, 0xFE00_0000_0000_0000,
 	} {
-		h, err := New(Config{})
-		if err != nil {
-			t.Fatal(err)
+		var kept []int
+		for len(kept) < 3 && !slices.Contains(kept, 0) {
+			var n int
+			var err error
+			together(1, func() { n, err = scanValue(w) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept = append(kept, n)
 		}
-		h.InFrame = func() bool { return true }
-		// All the references from the cage's end down to 0xFF00_0000.
-		if err := scanFill(h); err != nil {
-			t.Fatal(err)
+		if !slices.Contains(kept, 0) {
+			t.Errorf("%#x on the stack keeps %d bytes of large objects", w, kept)
 		}
-		scanWipe()
-		if n := scanBeside(h, w); n != 0 {
-			t.Errorf("%#x on the stack keeps %d bytes of large objects", w, n)
-		}
-		h.Close()
 	}
+}
+
+// scanValue returns how many bytes of large objects the word w on the stack
+// keeps of a heap that has all the references from the cage's end down to
+// 0xFF00_0000.
+func scanValue(w uint64) (int, error) {
+	h, err := New(Config{})
+	if err != nil {
+		return 0, err
+	}
+	defer h.Close()
+	h.InFrame = func() bool { return true }
+	if err := scanFill(h); err != nil {
+		return 0, err
+	}
+	scanWipe()
+	return int(scanBeside(h, w)), nil
 }
 
 // TestStackScanNumberBesideAddress: a number of 32 bits in a word whose upper
@@ -555,13 +575,29 @@ func TestStackScanSpare(t *testing.T) {
 // A goroutine that has ended leaves its stack to the next, so those of every
 // round stay until the last: each round's are made of memory anew, and not of
 // the stacks of the round before, or of a test's that ran before this one,
-// which hold no probe.
+// which hold no probe. Where Go had other memory at hand for all of them, as
+// where the package's other tests run beside, they end and it begins again.
 func TestStackSpareIsAll(t *testing.T) {
 	t.Parallel()
 	if goStackError() != nil {
 		t.Skip("the stack is not scanned here")
 	}
 	left, read := 0, 0
+	for tries := 0; tries < 100 && left == 0; tries++ {
+		l, r := stackSpareLeft()
+		left, read = left+l, read+r
+	}
+	if read != 0 {
+		t.Errorf("the first word a scan reads was not written by Go in %d goroutines", read)
+	}
+	if left == 0 {
+		t.Error("no goroutine had memory that another left: the test shows nothing")
+	}
+}
+
+// stackSpareLeft returns how many of 6,000 new goroutines have the probe in the
+// last word a scan leaves out, and how many in the first it reads.
+func stackSpareLeft() (left, read int) {
 	var ended sync.WaitGroup
 	end := make(chan struct{})
 	for range 20 {
@@ -581,12 +617,7 @@ func TestStackSpareIsAll(t *testing.T) {
 	}
 	close(end)
 	ended.Wait()
-	if read != 0 {
-		t.Errorf("the first word a scan reads was not written by Go in %d goroutines", read)
-	}
-	if left == 0 {
-		t.Error("no goroutine had memory that another left: the test shows nothing")
-	}
+	return left, read
 }
 
 // together runs f on n goroutines, none of which ends before all have run it.

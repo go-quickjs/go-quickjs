@@ -274,13 +274,15 @@ func (r *Runtime) verifyShared() {
 // sharedFault says which template's functions share data that is not what a
 // function of the template has as it is made, or is "" for none.
 func (r *Runtime) sharedFault() string {
+	want, extra := new(funcData), new(funcExtra)
 	for _, tmpl := range r.templateTable {
 		if tmpl == nil || tmpl.closureCode == nil || tmpl.closureCode.sharedFn == nil {
 			continue
 		}
 		s := tmpl.closureCode.sharedFn
-		fd, want := &s.fd, new(funcData)
-		want.begin(tmpl, &s.cl, new(funcExtra))
+		fd := &s.fd
+		*want, *extra = funcData{}, funcExtra{}
+		want.begin(tmpl, &s.cl, extra)
 		what := ""
 		switch {
 		case !fd.shared || fd.closure != &s.cl || s.cl.fn != tmpl.fn || s.cl.closureCode != tmpl.closureCode || s.cl.upvalues != nil:

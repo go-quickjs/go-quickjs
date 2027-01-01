@@ -221,10 +221,51 @@ func TestLargeObjectsMemoryIsUsedAgain(t *testing.T) {
 			h.reconcileConsumed()
 		}
 		h.CollectMajor()
-		if n := h.cage.warmLOSBytes; n != 0 {
+		if n := h.cage.warmBytes(); n != 0 {
 			t.Errorf("%d KB are kept for large objects that are made no more", n>>10)
 		}
 	}
+}
+
+// TestGrownObjectsMemoryIsUsedAgain has a script grow one array after another,
+// each step a large object half as large again as the one it copies: most of
+// what died is found by the major collections, and lies ready for the arrays that
+// grow next. What a round allocates it takes less than two thirds of from the
+// system anew, once some have shown how much that is.
+func TestGrownObjectsMemoryIsUsedAgain(t *testing.T) {
+	t.Parallel()
+	if is64Bit != 1 {
+		t.Skip("on 32 bits each is a mapping of its own")
+	}
+	var committed uint64
+	h, err := New(Config{Hooks: &ReserveHooks{Commit: func(mem []byte) error {
+		committed += uint64(len(mem))
+		return nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var last Ref
+	h.TraceRoots = func(v *Visitor) { v.VisitRef(last) }
+	var made uint64
+	for round := range 24 {
+		if round == 8 {
+			committed, made = 0, 0
+		}
+		for size := uint32(16 << 10); size < 8<<20; size += size / 2 {
+			ref, err := h.AllocRawArray(size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last, made = ref, made+uint64(size)
+			h.Safepoint()
+		}
+	}
+	if committed > made/3*2 {
+		t.Errorf("%d MB of the system for %d MB of large objects, want at most two thirds", committed>>20, made>>20)
+	}
+	t.Logf("%d MB of the system for %d MB of large objects", committed>>20, made>>20)
 }
 
 // TestDroppedAfterGoCycleFreed: what a heap lets go of once a cycle of Go's has

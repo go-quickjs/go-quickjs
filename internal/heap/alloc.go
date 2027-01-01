@@ -171,8 +171,9 @@ type Heap struct {
 	quietDue           bool          // majorDue is set for that
 	turns              uint32        // Polled's
 	givingBack         bool          // the major collection under way keeps nothing for what is allocated next (CollectAll)
-	losSinceGC         uint64        // the memory of the large objects allocated since the last collection
-	losWarm            uint64        // what warmLOS said last
+	losTaken           uint64        // the memory of the large objects allocated since losWarm was set
+	losWarm            uint64        // what a major collection found worth keeping committed (warmLOS)
+	losWarmAt          uint64        // totalAllocated then
 	lastMajorLiveBytes uint64
 	occupiedLineBytes  uint64
 	smallAllocSinceGC  uint64
@@ -561,7 +562,18 @@ func (h *Heap) Exhausted() bool { return h.exhausted }
 
 // Fits reports whether an allocation of n bytes finds room in the cage.
 func (h *Heap) Fits(n uint64) bool {
-	return h.cage.warmLOSBytes >= n || h.cage.hasRoom(n)
+	// Asked for each string a built-in makes: the part no large object nor
+	// chunk has reached does, short of a cage that is nearly full.
+	c := h.cage
+	return is64Bit == 1 && c.chunkNext+c.reserve+n <= c.losFloor || h.fitsStill(n)
+}
+
+// fitsStill is Fits where the part between the chunks and the large objects
+// does not do.
+//
+//go:noinline
+func (h *Heap) fitsStill(n uint64) bool {
+	return h.cage.warmBytes() >= n || h.cage.hasRoom(n)
 }
 
 func (h *Heap) slowAlloc(size uint64, kind Kind) (Ref, error) {
@@ -812,7 +824,7 @@ func (h *Heap) allocLOS(size uint64, kind Kind, zero bool) (Ref, error) {
 	// NEVER SmallAllocatedSinceGC!
 	h.totalAllocated += size
 	h.largeObjectBytes += size
-	h.losSinceGC += uint64(len(mem))
+	h.losTaken += uint64(len(mem))
 	h.allocSinceMinor += size
 	h.allocSinceGoGC += size
 	h.reconcileLimit()
@@ -2276,6 +2288,7 @@ func (h *Heap) AttachExtern(owner Ref, data any, extBytes uint64) {
 // memory: its blocks that have been used and its large objects. A heap that is
 // dropped gives it back once Go's collector has found it dead.
 func (h *Heap) tellHeld() {
+	h.cage.settleWarm()
 	c := h.cage
 	n := uint64(0)
 	if !goMemory {

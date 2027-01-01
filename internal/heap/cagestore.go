@@ -39,6 +39,7 @@ const (
 // keep offers c, a closed heap's, to the heaps made next, and reports false
 // where it is not to be kept, with what it holds as it was.
 func (c *cage) keep() bool {
+	c.settleWarm()
 	if is64Bit == 0 || c.hooks != nil || len(c.chunks) != 1 || !c.chunks[0].committed || c.losFloor != c.stackFloor {
 		return false
 	}

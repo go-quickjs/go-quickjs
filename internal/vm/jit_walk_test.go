@@ -748,15 +748,16 @@ func jitResumesInFrame(r *Runtime, run *abi.Context, base int) error {
 // does not scan and may free the objects of (jitViewEnded), and names no
 // window outside the VM's stack (jitWindowLetGo).
 func jitLeftNoView(c *abi.Context) error {
-	// None, as jitClearGoArgs leaves them.
+	// None, as jitClearGoArgs leaves them, or a collection since (spendArgs).
 	var spent [len(c.GoArgs)]abi.GoArg
 	for i := range spent {
 		spent[i].Num = (*Runtime)(c.Host).jit.spentArg
 	}
+	spentArgs := [len(c.Args)]abi.GoArg(spent)
 	switch {
 	case c.ViewOf != 0:
 		return fmt.Errorf("context %d, whose level ended, is left a view", c.Level)
-	case c.Argc != 0 || c.Args != [len(c.Args)]abi.GoArg{}:
+	case c.Argc != 0 || c.Args != [len(c.Args)]abi.GoArg{} && c.Args != spentArgs:
 		return fmt.Errorf("context %d, whose level ended, holds its arguments, %d of them", c.Level, c.Argc)
 	case c.GoArgs != spent:
 		return fmt.Errorf("context %d, whose level ended, holds its call of Go's operands", c.Level)

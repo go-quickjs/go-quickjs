@@ -441,7 +441,7 @@ func (h *Heap) visit(ref Ref, v *Visitor) {
 		if err := h.CheckRef(ref); err != nil {
 			panic(err)
 		}
-		if h.steps.known != nil && !h.steps.known[ref] {
+		if h.steps.known != nil && !h.steps.known.has(ref) {
 			h.steps.unknown(h, ref)
 		}
 	}
@@ -1488,7 +1488,7 @@ func (h *Heap) collectMinor() {
 	}
 	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
 
-	warmLOS := h.warmLOS()
+	warmLOS := h.warmLOS(false)
 	for _, e := range h.youngLOS {
 		if h.IsLive(e.ref) {
 			h.oldLOS = append(h.oldLOS, e)
@@ -1524,7 +1524,7 @@ func (h *Heap) collectMinor() {
 
 	poison := h.poisons()
 	if h.lists() {
-		h.poisonDead()
+		h.poisonDead(false)
 	}
 	h.endGoStack()
 	decommittedAny := false
@@ -1770,19 +1770,27 @@ func (h *Heap) trimTables() (dead uint64) {
 
 // warmLOS is how much of the memory of the large objects a collection finds
 // dead stays committed, for those allocated next: as much as was allocated
-// since the last collection, for a script that makes one large string after
-// another, each dead with the next, has the system clear fresh pages for every
-// one else. It is at most 128 MB, as with the blocks. A collection right after
-// another, as the major one that a minor one finds due, goes by what that did.
-func (h *Heap) warmLOS() uint64 {
-	if h.losSinceGC > h.losWarm || h.allocSinceMinor >= h.cfg.MinorTrigger/2 {
-		h.losWarm = min(h.losSinceGC, 128<<20)
+// from one major collection to the next, and never more than 128 MB, as with the
+// blocks. An array that grows, or a script that makes one large string after
+// another, takes again what died, where it would have the system clear fresh
+// pages for every step. Most of it dies old and all at once, at a major
+// collection, whatever the minor ones between free: by what was allocated since
+// the last of those, most of what a major one freed went back to the system
+// and was taken anew. What stays was committed before the collection too. A
+// major collection right after another, for which little was allocated, goes by
+// what that one said.
+func (h *Heap) warmLOS(major bool) uint64 {
+	taken := min(h.losTaken, 128<<20)
+	warm := max(taken, h.losWarm)
+	if major && (taken > h.losWarm || h.totalAllocated-h.losWarmAt >= h.cfg.MinorTrigger/2) {
+		warm, h.losWarm = taken, taken
+		h.losTaken, h.losWarmAt = 0, h.totalAllocated
 	}
-	h.losSinceGC = 0
 	if h.poisons() || h.nearLimit || h.givingBack || h.cage.spent {
 		h.losWarm = 0
+		return 0
 	}
-	return h.losWarm
+	return warm
 }
 
 // CollectMajor runs a full alternating-color major collection across all blocks,
@@ -1951,8 +1959,8 @@ func (h *Heap) collectMajor() {
 
 	// Release dead LOS spans across both young and old lists, and keep as many
 	// of them committed as are likely wanted.
-	warmLOS := h.warmLOS()
-	h.cage.trimWarmLOSSpans(warmLOS)
+	warmLOS := h.warmLOS(true)
+	h.cage.trimWarm(warmLOS)
 	liveLOS := h.oldLOS[:0]
 	for _, e := range h.oldLOS {
 		if h.isLiveMajor(e.ref) {
@@ -1982,7 +1990,7 @@ func (h *Heap) collectMajor() {
 
 	poison := h.poisons()
 	if h.lists() {
-		h.poisonDead()
+		h.poisonDead(true)
 	}
 	h.endGoStack()
 	// Keep a warm reserve of empty blocks committed across major cycles where

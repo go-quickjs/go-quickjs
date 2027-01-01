@@ -176,6 +176,16 @@ func init() {
 			return
 		}
 		lo := func(sl cellsSlab) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(sl.cells))) }
+		if blocks = slices.DeleteFunc(blocks, func(b uintptr) bool { // the last ones made are at the end
+			for i := len(s.cellsSlabs) - 1; i >= max(len(s.cellsSlabs)-8, 0); i-- {
+				if at := lo(s.cellsSlabs[i]); b >= at && b < at+uintptr(len(s.cellsSlabs[i].cells))*unsafe.Sizeof(upvalue(0)) {
+					return true
+				}
+			}
+			return false
+		}); len(blocks) == 0 {
+			return
+		}
 		slabs := slices.Clone(s.cellsSlabs)
 		slices.SortFunc(slabs, func(a, b cellsSlab) int { return cmp.Compare(lo(a), lo(b)) })
 		for _, b := range blocks {

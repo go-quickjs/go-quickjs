@@ -262,14 +262,25 @@ limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
 - What a collection finds idle is not all given back, since the system clears
   each page it gives anew. A major one keeps free blocks for the nursery, or
   for twice what lives if that is more; either kind keeps as much memory of
-  dead large objects as was allocated of them since the one before
-  (`Heap.warmLOS`), so that a script that makes a string of 16 MB again and
-  again has it in one place. Each is 128 MB at most. Under a memory limit, near
+  dead large objects as was allocated of them from one major collection to the
+  next (`Heap.warmLOS`), so that a script that makes a string of 16 MB again and
+  again has it in one place, and the steps by which an array grows, most of
+  which die old, lie ready for the next array. Each is 128 MB at most, and
+  what stays was committed before. Under a memory limit, near
   the host's `GOMEMLIMIT` and where the heap collects to be left alone
   (`Heap.CollectAll`), it keeps the first nursery's 4 MB at most, and in the
   last case the tables' spare room on Go's heap goes too
   (`TestCollectAllGivesBack`, `TestLargeObjectsMemoryIsUsedAgain`,
-  `TestRuntimeGCAfterAPeak`).
+  `TestGrownObjectsMemoryIsUsedAgain`, `TestRuntimeGCAfterAPeak`).
+- What is kept of the large objects goes back also where the runtime is no
+  longer called, and so collects nothing. After each cycle of Go's collector, of
+  which a process that does nothing makes one every two minutes, the goroutine
+  of the cleanups looks at the heaps that keep such memory (`lookAtWarm`), and
+  gives back what its heap has not touched for ten seconds. It is the one thing
+  that another goroutine does to a heap: the list of these spans has a lock,
+  no object lies in them, and what else there is to account for waits for the
+  heap to look for room or to collect (`settleWarm`,
+  `TestIdleWarmMemoryGoesBack`, `TestWarmMemoryGivenBackInUse`).
 - A chunk's blocks are made one by one as they are first used, the lowest
   first (`Heap.makeBlock`), so that a heap of a few blocks writes no header
   of the others, sweeps none and takes no memory for them

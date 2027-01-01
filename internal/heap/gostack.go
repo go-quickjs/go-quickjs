@@ -438,10 +438,7 @@ func (h *Heap) checkFound(place uintptr, o Ref, major bool) {
 	if !h.spans.whole || h.cage.blockOf(place) >= uintptr(h.cage.numBlocks()) {
 		return
 	}
-	if !h.spans.allReady {
-		h.listAll()
-	}
-	if want := h.spans.objectOf(place); want != o && (want == 0 || major || !h.IsLive(want)) {
+	if want := h.objectOf(place); want != o && (want == 0 || major || !h.IsLive(want)) {
 		panic(fmt.Sprintf("heap: a scan of the stack finds byte %#x in object %#x, which is in %#x (major %v)", place, o, want, major))
 	}
 }
@@ -517,7 +514,10 @@ func (h *Heap) beginGoStack(major bool) {
 func (h *Heap) endGoStack() {
 	s := &h.goStack
 	s.stale = true
-	h.spans.all, s.before = nil, nil
+	if h.lists() && len(s.before) != 0 && len(s.starts) != 0 && &s.before[0] != &s.starts[0] { // Begins has them be one
+		h.spans.look.spare = s.before
+	}
+	s.before = nil
 	if !h.lists() {
 		h.spans.fresh = h.spans.fresh[:0]
 	}
@@ -599,7 +599,6 @@ func (h *Heap) scanReady(major bool) {
 		s.next = append(s.next, next)
 		s.first[b] = int32(i)
 	}
-	h.spans.allReady = false
 }
 
 // findObject is the object that place is in: one allocated since the last

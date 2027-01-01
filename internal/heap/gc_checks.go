@@ -1,10 +1,8 @@
 package heap
 
 import (
-	"cmp"
 	"fmt"
-	"slices"
-	"sort"
+	"math/bits"
 	"sync/atomic"
 	"unsafe"
 )
@@ -126,8 +124,7 @@ func (h *Heap) Due() bool {
 func (h *Heap) OfGos() uint64 {
 	n := uint64(0)
 	if s := &h.spans; h.lists() {
-		n = uint64(cap(s.objs)+cap(s.all))*uint64(unsafe.Sizeof(objSpan{})) + uint64(cap(s.fresh))*16 +
-			uint64(len(s.starts))<<(startsShift-3)
+		n = uint64(cap(s.objs))*uint64(unsafe.Sizeof(objSpan{})) + uint64(cap(s.fresh))*16 + s.starts.bytes() + s.look.bytes()
 	}
 	if !goMemory {
 		return n
@@ -214,43 +211,73 @@ type spanSet struct {
 	// has grown by past settledTo.
 	settled   int
 	settledTo uintptr
+	old       int // how many of objs the last collection left
 
-	// all is every object of the blocks, by its reference, for one scan of
-	// the goroutine's stack, whose own way to find them it checks. sorted is
-	// the length of the sorted prefix of objs; allReady says all reflects
-	// the current objs and fresh spans.
-	all      []objSpan
-	sorted   int
-	allReady bool
-
-	// starts has a bit for each ref an object of a block begins at, by
-	// startsShift refs a table. whole says that it has them all: the heap
-	// has listed its objects since it was made.
-	starts map[Ref]*[1 << (startsShift - 6)]uint64
+	// starts has each ref an object of a block begins at. whole says that it
+	// has them all: the heap has listed its objects since it was made.
+	starts refSet
 	whole  bool
+
+	look stepLook // what the looks at a mark in steps note
+}
+
+// refSet is a set of references, a bit for each, by startsShift refs a table.
+type refSet struct {
+	tables []*[1 << (startsShift - 6)]uint64
 }
 
 const startsShift = 18
 
-// setStart notes that an object begins at ref, or that none does.
-func (s *spanSet) setStart(ref Ref, on bool) {
-	t := s.starts[ref>>startsShift]
-	if t == nil {
-		if !on {
-			return
-		}
-		if s.starts == nil {
-			s.starts = map[Ref]*[1 << (startsShift - 6)]uint64{}
-		}
-		t = new([1 << (startsShift - 6)]uint64)
-		s.starts[ref>>startsShift] = t
+func (s *refSet) has(ref Ref) bool {
+	i := uint(ref >> startsShift)
+	return i < uint(len(s.tables)) && s.tables[i] != nil && s.tables[i][ref&(1<<startsShift-1)>>6]&(1<<(ref&63)) != 0
+}
+
+func (s *refSet) add(ref Ref) {
+	i := int(ref >> startsShift)
+	if i >= len(s.tables) {
+		s.tables = append(s.tables, make([]*[1 << (startsShift - 6)]uint64, i+1-len(s.tables))...)
 	}
-	i, bit := ref&(1<<startsShift-1), uint64(1)<<(ref&63)
-	if on {
-		t[i>>6] |= bit
-	} else {
-		t[i>>6] &^= bit
+	if s.tables[i] == nil {
+		s.tables[i] = new([1 << (startsShift - 6)]uint64)
 	}
+	s.tables[i][ref&(1<<startsShift-1)>>6] |= 1 << (ref & 63)
+}
+
+func (s *refSet) remove(ref Ref) {
+	if i := int(ref >> startsShift); i < len(s.tables) && s.tables[i] != nil {
+		s.tables[i][ref&(1<<startsShift-1)>>6] &^= 1 << (ref & 63)
+	}
+}
+
+// last is the greatest of the set from low, the first of a word's 64, up to
+// ref, or RefNull.
+func (s *refSet) last(low, ref Ref) Ref {
+	at := uint32(ref)
+	for mask := uint64(1)<<(at&63+1) - 1; ; mask = ^uint64(0) {
+		word := at &^ 63
+		if i := int(at >> startsShift); i < len(s.tables) && s.tables[i] != nil {
+			if w := s.tables[i][at&(1<<startsShift-1)>>6] & mask; w != 0 {
+				at = word + uint32(63-bits.LeadingZeros64(w))
+				return Ref(at)
+			}
+		}
+		if word <= uint32(low) {
+			return RefNull
+		}
+		at = word - 1
+	}
+}
+
+// bytes is what the set takes of Go's heap.
+func (s *refSet) bytes() uint64 {
+	n := uint64(cap(s.tables)) * uint64(unsafe.Sizeof(uintptr(0)))
+	for _, t := range s.tables {
+		if t != nil {
+			n += uint64(unsafe.Sizeof(*t))
+		}
+	}
+	return n
 }
 
 // CheckRef says what is wrong with ref, of a heap that poisons what dies: an
@@ -281,7 +308,7 @@ func (h *Heap) CheckRef(ref Ref) error {
 // listed reports whether an object begins at ref, once settleSpans has listed
 // all there are.
 func (h *Heap) listed(ref Ref) bool {
-	if t := h.spans.starts[ref>>startsShift]; t != nil && t[ref&(1<<startsShift-1)>>6]&(1<<(ref&63)) != 0 {
+	if h.spans.starts.has(ref) {
 		return true
 	}
 	for _, l := range [2][]*losEntry{h.youngLOS, h.oldLOS} {
@@ -333,6 +360,13 @@ func (h *Heap) eachObject(span [2]uintptr, f func(ref Ref, size uint64)) {
 // those it knows one by one. fresh stays as it is, for the scan of the
 // goroutine's stack, until the collection's end.
 func (h *Heap) settleSpans() {
+	// Asked for each reference that a collection visits.
+	if s := &h.spans; len(s.fresh) != s.settled || s.settled != 0 && s.fresh[s.settled-1][1] != s.settledTo {
+		h.settleNew()
+	}
+}
+
+func (h *Heap) settleNew() {
 	s := &h.spans
 	for i := max(s.settled-1, 0); i < len(s.fresh); i++ {
 		f := s.fresh[i]
@@ -341,7 +375,7 @@ func (h *Heap) settleSpans() {
 		}
 		h.eachObject(f, func(ref Ref, size uint64) {
 			s.objs = append(s.objs, objSpan{ref, uint32(size)})
-			s.setStart(ref, true)
+			s.starts.add(ref)
 		})
 	}
 	if s.settled = len(s.fresh); s.settled != 0 {
@@ -352,21 +386,23 @@ func (h *Heap) settleSpans() {
 // poisonDead overwrites each object the collection now ending found dead,
 // among live ones on a line that stays, too: sweepLines overwrites the lines
 // that go. Its marks are made and what it had to release is released. A heap
-// that only lists its objects forgets the dead.
-func (h *Heap) poisonDead() {
+// that only lists its objects forgets the dead. None of those that the one before
+// left dies in a minor collection.
+func (h *Heap) poisonDead(major bool) {
 	h.settleSpans()
 	poison := h.poisons()
 	s := &h.spans
-	live, all, sorted := s.objs[:0], len(s.objs), 0
-	for i, o := range s.objs {
+	from := s.old
+	if major {
+		from = 0
+	}
+	live, all := s.objs[:from], len(s.objs)
+	for _, o := range s.objs[from:] {
 		if h.IsLive(o.ref) {
 			live = append(live, o)
-			if i < s.sorted {
-				sorted++
-			}
 			continue
 		}
-		s.setStart(o.ref, false)
+		s.starts.remove(o.ref)
 		if poison {
 			poisonRegion(h.cage.ptrAt(o.ref), uintptr(h.sizeNow(o)))
 		}
@@ -374,8 +410,8 @@ func (h *Heap) poisonDead() {
 	if poison && len(live) != all {
 		Ran.Poison.Add(1)
 	}
-	s.objs, s.sorted = live, sorted
-	s.fresh, s.settled, s.allReady = s.fresh[:0], 0, false
+	s.objs, s.old = live, len(live)
+	s.fresh, s.settled = s.fresh[:0], 0
 }
 
 // freeLarge gives back the memory of a large object that died. A reference
@@ -395,54 +431,16 @@ func (h *Heap) freeLarge(e *losEntry, warm uint64) {
 // another object may lie in what it left (gapsOf).
 func (h *Heap) sizeNow(o objSpan) uint32 { return min(o.size, uint32(h.AllocSize(o.ref))) }
 
-func cmpObjSpan(a, b objSpan) int { return cmp.Compare(a.ref, b.ref) }
-
-// listAll makes all, keeping objs sorted by ref and merging only the unsorted tail.
-func (h *Heap) listAll() {
+// objectOf is the object of a block that place is in, of all that the heap has
+// listed: what the scan of the goroutine's stack finds in ways of its own.
+func (h *Heap) objectOf(place uintptr) Ref {
 	h.settleSpans()
-	s := &h.spans
-	s.all = s.all[:0]
-	if s.sorted < len(s.objs) {
-		head := s.objs[:s.sorted]
-		tail := s.objs[s.sorted:]
-		slices.SortFunc(tail, cmpObjSpan)
-		i, j := 0, 0
-		for i < len(head) && j < len(tail) {
-			var o objSpan
-			if head[i].ref <= tail[j].ref {
-				o = head[i]
-				i++
-			} else {
-				o = tail[j]
-				j++
-			}
-			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
-		}
-		for ; i < len(head); i++ {
-			o := head[i]
-			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
-		}
-		for ; j < len(tail); j++ {
-			o := tail[j]
-			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
-		}
-		s.objs = append(s.objs[:0], s.all...)
-		s.sorted = len(s.objs)
-	} else {
-		for _, o := range s.objs {
-			s.all = append(s.all, objSpan{o.ref, h.sizeNow(o)})
-		}
+	// None reaches past its block.
+	o := h.spans.starts.last(refAt(place&^BlockMask), refAt(place))
+	if o == RefNull || place-placeOf(o) >= uintptr(h.AllocSize(o)) {
+		return RefNull
 	}
-	s.allReady = true
-}
-
-// objectOf is the object of all that place is in.
-func (s *spanSet) objectOf(place uintptr) Ref {
-	i := sort.Search(len(s.all), func(i int) bool { return placeOf(s.all[i].ref) > place }) - 1
-	if i < 0 || place-placeOf(s.all[i].ref) >= uintptr(s.all[i].size) {
-		return 0
-	}
-	return s.all[i].ref
+	return o
 }
 
 // SetMajorMinBytes has growth start no major collection below n bytes in

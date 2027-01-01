@@ -104,7 +104,7 @@ func (h *Heap) checkGaps(gaps []hole) {
 	for _, g := range gaps {
 		for at := g.start; at < g.end; at += 8 {
 			ref := h.cage.refOf(at)
-			if t := h.spans.starts[ref>>startsShift]; t != nil && t[ref&(1<<startsShift-1)>>6]&(1<<(ref&63)) != 0 {
+			if h.spans.starts.has(ref) {
 				panic(fmt.Sprintf("heap: the gap %#x..%#x of a block has the object %#x in it", h.cage.refOf(g.start), h.cage.refOf(g.end), ref))
 			}
 		}

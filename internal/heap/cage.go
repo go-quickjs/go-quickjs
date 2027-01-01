@@ -152,6 +152,17 @@ func (s *mappingSet) setPace(p *gopace.Heap) {
 	s.mu.Unlock()
 }
 
+// gaveBack tells the pace of n bytes that went back to the system without the
+// heap's doing.
+func (s *mappingSet) gaveBack(n uint64) {
+	s.mu.Lock()
+	p := s.pace
+	s.mu.Unlock()
+	if p != nil {
+		p.HoldsLess(n)
+	}
+}
+
 func (s *mappingSet) add(e mappingEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -371,8 +382,7 @@ type cage struct {
 	freeLOSBytes uint64       // what they hold
 	reserve      uint64       // what stays free of the cage until it is spent (Heap.spaceSpent)
 	spent        bool         // the reserve is being used
-	warmLOSSpans []cageSpan   // committed LOS spans cached across minor cycles (64-bit)
-	warmLOSBytes uint64       // total bytes currently held in warmLOSSpans
+	warm         warmSpans    // committed spans of dead large objects (64-bit)
 	chunks       []*cageChunk // all created chunks (64-bit and 32-bit)
 	decommChunks []*cageChunk // decommitted chunks (64-bit only) available to recommit
 
@@ -605,6 +615,7 @@ func (c *cage) close() {
 	if c == nil {
 		return
 	}
+	c.closeWarm()
 	// Clear directory entries before unmapping.
 	c.dir.entries = nil
 	c.owner.close()
@@ -655,6 +666,7 @@ func (c *cage) free() uint64 {
 
 // hasRoom says n more bytes leave the reserve, if it is not being spent.
 func (c *cage) hasRoom(n uint64) bool {
+	c.settleWarm()
 	free := c.free()
 	return n <= free && (c.spent || free-n >= c.reserve)
 }
@@ -941,24 +953,13 @@ func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, []byte, error)
 	}
 	spanSize := alignUp64(size, page)
 	if is64Bit == 1 {
-		// Try warm committed LOS spans first (zero mprotect/page-fault cost).
-		for i, sp := range c.warmLOSSpans {
-			if sp.size >= spanSize {
-				off := sp.off
-				mem := c.mem[off : off+spanSize]
-				if sp.size == spanSize {
-					copy(c.warmLOSSpans[i:], c.warmLOSSpans[i+1:])
-					c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
-				} else {
-					c.warmLOSSpans[i].off += spanSize
-					c.warmLOSSpans[i].size -= spanSize
-				}
-				c.warmLOSBytes -= spanSize
-				if zero {
-					clear(mem)
-				}
-				return Ref(off >> refShift), mem, nil, nil
+		// Warm committed spans first: no call of the system and no page fault.
+		if off, ok := c.takeWarm(spanSize); ok {
+			mem := c.mem[off : off+spanSize]
+			if zero {
+				clear(mem)
 			}
+			return Ref(off >> refShift), mem, nil, nil
 		}
 		if !c.hasRoom(spanSize) {
 			return 0, nil, nil, ErrMemoryLimit
@@ -1024,7 +1025,7 @@ func (c *cage) allocLOSSpan(size uint64, zero bool) (Ref, []byte, []byte, error)
 
 // freeLOSSpan returns a large-object span's pages to the OS and recycles its VA.
 // Where no more than warm bytes of such spans are then committed (on 64-bit),
-// the span stays committed in warmLOSSpans, to avoid mprotect/madvise + page-fault
+// the span stays committed as a warm one, to avoid mprotect/madvise + page-fault
 // thrashing on workloads that allocate short-lived large strings or arrays (e.g.
 // coffeescript). So does a span whose pages the system does not take back: it
 // holds its old contents, which are cleared on reuse unless the caller
@@ -1036,24 +1037,7 @@ func (c *cage) freeLOSSpan(ref Ref, mem, raw []byte, warm uint64) {
 	}
 	if is64Bit == 1 {
 		off := uint64(ref) << refShift
-		if c.warmLOSBytes+spanSize <= warm || c.hooks.decommit(mem) != nil {
-			i := sort.Search(len(c.warmLOSSpans), func(i int) bool {
-				return c.warmLOSSpans[i].off >= off
-			})
-			c.warmLOSSpans = append(c.warmLOSSpans, cageSpan{})
-			copy(c.warmLOSSpans[i+1:], c.warmLOSSpans[i:])
-			c.warmLOSSpans[i] = cageSpan{off: off, size: spanSize}
-			if i+1 < len(c.warmLOSSpans) && c.warmLOSSpans[i].off+c.warmLOSSpans[i].size == c.warmLOSSpans[i+1].off {
-				c.warmLOSSpans[i].size += c.warmLOSSpans[i+1].size
-				copy(c.warmLOSSpans[i+1:], c.warmLOSSpans[i+2:])
-				c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
-			}
-			if i > 0 && c.warmLOSSpans[i-1].off+c.warmLOSSpans[i-1].size == c.warmLOSSpans[i].off {
-				c.warmLOSSpans[i-1].size += c.warmLOSSpans[i].size
-				copy(c.warmLOSSpans[i:], c.warmLOSSpans[i+1:])
-				c.warmLOSSpans = c.warmLOSSpans[:len(c.warmLOSSpans)-1]
-			}
-			c.warmLOSBytes += spanSize
+		if c.keepWarm(cageSpan{off: off, size: spanSize}, warm) {
 			return
 		}
 		c.committedBytes -= spanSize
@@ -1071,26 +1055,8 @@ func (c *cage) freeLOSSpan(ref Ref, mem, raw []byte, warm uint64) {
 }
 
 func (c *cage) insertFreeLOSSpan(off, spanSize uint64) {
-	// Insert into sorted freeLOSSpans and coalesce adjacent spans.
 	c.freeLOSBytes += spanSize
-	i := sort.Search(len(c.freeLOSSpans), func(i int) bool {
-		return c.freeLOSSpans[i].off >= off
-	})
-	c.freeLOSSpans = append(c.freeLOSSpans, cageSpan{})
-	copy(c.freeLOSSpans[i+1:], c.freeLOSSpans[i:])
-	c.freeLOSSpans[i] = cageSpan{off: off, size: spanSize}
-	// Coalesce with next.
-	if i+1 < len(c.freeLOSSpans) && c.freeLOSSpans[i].off+c.freeLOSSpans[i].size == c.freeLOSSpans[i+1].off {
-		c.freeLOSSpans[i].size += c.freeLOSSpans[i+1].size
-		copy(c.freeLOSSpans[i+1:], c.freeLOSSpans[i+2:])
-		c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
-	}
-	// Coalesce with prev.
-	if i > 0 && c.freeLOSSpans[i-1].off+c.freeLOSSpans[i-1].size == c.freeLOSSpans[i].off {
-		c.freeLOSSpans[i-1].size += c.freeLOSSpans[i].size
-		copy(c.freeLOSSpans[i:], c.freeLOSSpans[i+1:])
-		c.freeLOSSpans = c.freeLOSSpans[:len(c.freeLOSSpans)-1]
-	}
+	c.freeLOSSpans = insertSpan(c.freeLOSSpans, cageSpan{off: off, size: spanSize})
 	// Raise losFloor if the lowest free span abuts it.
 	if len(c.freeLOSSpans) > 0 && c.freeLOSSpans[0].off == c.losFloor {
 		c.losFloor += c.freeLOSSpans[0].size
@@ -1100,23 +1066,20 @@ func (c *cage) insertFreeLOSSpan(off, spanSize uint64) {
 	}
 }
 
-// trimWarmLOSSpans decommits the cached warm LOS spans back to the OS, but for
-// those whose pages it does not take, until warm bytes are left.
-func (c *cage) trimWarmLOSSpans(warm uint64) {
-	if c.warmLOSBytes <= warm {
-		return
+// insertSpan puts sp among spans, which are sorted, and makes one of those that
+// touch.
+func insertSpan(spans []cageSpan, sp cageSpan) []cageSpan {
+	i := sort.Search(len(spans), func(i int) bool { return spans[i].off >= sp.off })
+	spans = slices.Insert(spans, i, sp)
+	if i+1 < len(spans) && spans[i].off+spans[i].size == spans[i+1].off {
+		spans[i].size += spans[i+1].size
+		spans = slices.Delete(spans, i+1, i+2)
 	}
-	kept := c.warmLOSSpans[:0]
-	for _, sp := range c.warmLOSSpans {
-		if c.warmLOSBytes <= warm || c.hooks.decommit(c.mem[sp.off:sp.off+sp.size]) != nil {
-			kept = append(kept, sp)
-			continue
-		}
-		c.committedBytes -= sp.size
-		c.warmLOSBytes -= sp.size
-		c.insertFreeLOSSpan(sp.off, sp.size)
+	if i > 0 && spans[i-1].off+spans[i-1].size == spans[i].off {
+		spans[i-1].size += spans[i].size
+		spans = slices.Delete(spans, i, i+1)
 	}
-	c.warmLOSSpans = kept
+	return spans
 }
 
 func sliceBase(b []byte) uintptr {

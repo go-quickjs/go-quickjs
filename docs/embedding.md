@@ -681,7 +681,8 @@ comes near, and asks for that cycle: Go would else take what they keep for
 alive, and let its heap grow to twice of it. A runtime collects as its script
 runs and as a call into it ends, and everything once two minutes have passed
 since it last did, in a loop that never ends too; one that nobody calls
-collects nothing.
+collects nothing, and only the memory it has ready for its next large arrays and
+strings goes back to the system, within some four minutes.
 
 `Runtime.GC` collects everything now, and gives the system the memory that the
 runtime had kept for its script to use next. A host that waits between requests

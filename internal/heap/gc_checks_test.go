@@ -255,11 +255,10 @@ func TestStressBackoffAcrossEarlySafepoints(t *testing.T) {
 	})
 }
 
-// TestSpanSetListAllSortedAfterPoison verifies that incremental merging in
-// listAll keeps spanSet.all strictly sorted across minor collections and
-// poisonDead filtering, and that objectOf finds live objects while rejecting
-// dead and out-of-bounds addresses.
-func TestSpanSetListAllSortedAfterPoison(t *testing.T) {
+// TestObjectOfAfterPoison verifies that objectOf finds the objects that live by
+// their first byte and by one inside, and none that a minor collection found dead
+// nor any out of bounds.
+func TestObjectOfAfterPoison(t *testing.T) {
 	t.Parallel()
 	h, err := New(Config{MinorTrigger: 32 << 20, Checks: Checks{Poison: true, VerifyHeap: true}})
 	if err != nil {
@@ -285,28 +284,60 @@ func TestSpanSetListAllSortedAfterPoison(t *testing.T) {
 			}
 		}
 		h.CollectMinor()
-		h.listAll()
-		all := h.spans.all
-		for i := 1; i < len(all); i++ {
-			if all[i].ref <= all[i-1].ref {
-				t.Fatalf("round %d: spans.all not strictly sorted at %d: %#x <= %#x", round, i, all[i].ref, all[i-1].ref)
-			}
-		}
 		for _, ref := range live {
-			if got := h.spans.objectOf(placeOf(ref)); got != ref {
+			if got := h.objectOf(placeOf(ref)); got != ref {
 				t.Fatalf("round %d: objectOf(live %#x) = %#x", round, ref, got)
 			}
-			if got := h.spans.objectOf(placeOf(ref) + 8); got != ref {
+			if got := h.objectOf(placeOf(ref) + 8); got != ref {
 				t.Fatalf("round %d: objectOf(live+8 %#x) = %#x", round, ref, got)
 			}
 		}
 		for _, ref := range dead {
-			if got := h.spans.objectOf(placeOf(ref)); got != 0 {
+			if got := h.objectOf(placeOf(ref)); got != 0 {
 				t.Fatalf("round %d: objectOf(dead %#x) = %#x, want 0", round, ref, got)
 			}
 		}
-		if got := h.spans.objectOf(^uintptr(0) &^ 7); got != 0 {
+		if got := h.objectOf(^uintptr(0) &^ 7); got != 0 {
 			t.Fatalf("round %d: objectOf(out-of-bounds) = %#x, want 0", round, got)
 		}
 	}
+}
+
+// TestRefSet has a set of references say what a map of the same ones does, and
+// find the last up to a reference.
+func TestRefSet(t *testing.T) {
+	t.Parallel()
+	const table = 1 << startsShift
+	in := []Ref{1, 63, 64, 200, 4095, table - 1, table, 3*table + 130}
+	var s refSet
+	want := map[Ref]bool{}
+	for _, ref := range in {
+		s.add(ref)
+		want[ref] = true
+	}
+	check := func() {
+		t.Helper()
+		for _, at := range in {
+			for ref := at - min(at, 70); ref < at+70; ref++ {
+				if got := s.has(ref); got != want[ref] {
+					t.Fatalf("has(%d) = %v", ref, got)
+				}
+				low, last := ref&^4095, RefNull
+				for r := low; r <= ref; r++ {
+					if want[r] {
+						last = r
+					}
+				}
+				if got := s.last(low, ref); got != last {
+					t.Fatalf("last(%d, %d) = %d, want %d", low, ref, got, last)
+				}
+			}
+		}
+	}
+	check()
+	for _, ref := range []Ref{64, table, 5 * table} {
+		s.remove(ref)
+		delete(want, ref)
+	}
+	check()
 }

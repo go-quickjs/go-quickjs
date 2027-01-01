@@ -74,7 +74,7 @@ type stepMark struct {
 	markCost, sweepCost  float64       // what the last major collections took, ns a byte (noteCosts)
 	last                 bool          // the last one was marked in steps
 	looks                int           // the steps after which checkStep was due
-	known                map[Ref]bool  // while checkSteps marks once more: what the steps kept
+	known                *refSet       // while checkSteps marks once more: what the steps kept
 }
 
 // StepMode says how major collections mark in steps.
@@ -215,7 +215,12 @@ func (h *Heap) beginStep() {
 	h.stepLists()
 	if s.on {
 		if n := h.cage.numBlocks() * blockStarts; n > len(m.starts) {
-			m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
+			if look := &h.spans.look; len(m.starts) == 0 && n <= len(look.spare) {
+				m.starts, look.spare = look.spare, nil
+				clear(m.starts)
+			} else {
+				m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
+			}
 		}
 		s.before, s.starts, s.ready = s.starts, m.starts, false
 	}
@@ -744,18 +749,50 @@ func (b *blockMeta) reachedLines() {
 	}
 }
 
-// oldObjects are all there are, in a heap that knows its objects one by one,
-// right after a minor collection.
-func (h *Heap) oldObjects() []Ref {
+// stepLook is what checkStep and checkSteps note, kept from one to the next:
+// a run that has nothing but such looks to do makes tens of thousands. The sets
+// are empty and the lists false between them.
+type stepLook struct {
+	refs    refSet
+	records [][]bool // by table and number
+	traced  []bool
+	starts  []uint64
+	// spare is what the next mark in steps may have for its starts: in a run
+	// that opens one at every few collections nothing else was so much of what
+	// the collector allocated.
+	spare []uint64
+}
+
+// bytes is what l takes of Go's heap.
+func (l *stepLook) bytes() uint64 {
+	n := l.refs.bytes() + uint64(cap(l.traced)) + uint64(cap(l.starts)+cap(l.spare))*8
+	for _, of := range l.records {
+		n += uint64(cap(of))
+	}
+	return n
+}
+
+// recordsOf is the list of the records of a table, n of them.
+func (l *stepLook) recordsOf(table, n int) []bool {
+	for table >= len(l.records) {
+		l.records = append(l.records, nil)
+	}
+	if of := l.records[table]; n > len(of) {
+		l.records[table] = append(of, make([]bool, n-len(of))...)
+	}
+	return l.records[table]
+}
+
+// oldObjects gives f each object there is, in a heap that knows its objects one
+// by one, right after a minor collection.
+func (h *Heap) oldObjects(f func(Ref)) {
 	h.settleSpans()
-	all := make([]Ref, 0, len(h.spans.objs)+len(h.oldLOS))
-	for _, o := range h.spans.objs {
-		all = append(all, o.ref)
+	for i := range h.spans.objs {
+		f(h.spans.objs[i].ref)
 	}
 	for _, e := range h.oldLOS {
-		all = append(all, e.ref)
+		f(e.ref)
 	}
-	return all
 }
 
 // checkStep, in a heap that knows its objects one by one, looks after a step at
@@ -764,17 +801,28 @@ func (h *Heap) oldObjects() []Ref {
 func (h *Heap) checkStep() {
 	m := &h.steps
 	reached := h.alsoLive
-	listed := make(map[Ref]bool, len(m.work)+len(m.large))
+	look := &h.spans.look
+	listed := &look.refs
 	for _, ref := range m.work {
-		listed[ref] = true
+		listed.add(ref)
 	}
 	for _, a := range m.large {
-		listed[a.ref] = true
+		listed.add(a.ref)
 	}
-	recordListed := make(map[recordRef]bool, len(m.records))
 	for _, rr := range m.records {
-		recordListed[rr] = true
+		look.recordsOf(int(rr.table), len(h.records[rr.table].slots))[rr.id] = true
 	}
+	defer func() {
+		for _, ref := range m.work {
+			listed.remove(ref)
+		}
+		for _, a := range m.large {
+			listed.remove(a.ref)
+		}
+		for _, rr := range m.records {
+			look.records[rr.table][rr.id] = false
+		}
+	}()
 	var by Ref
 	var rec recordRef
 	of := func() string {
@@ -794,18 +842,18 @@ func (h *Heap) checkStep() {
 			panic("heap: a mark in steps has been through " + of() + ", which has " + h.nameRecord(table, id) + ", not reached")
 		}
 	}
-	for _, ref := range h.oldObjects() {
+	h.oldObjects(func(ref Ref) {
 		hdr := h.Header(ref)
 		if hdr.Kind == KindPropStore {
 			// Looked at with its object, whose barrier tells of it. One that the
 			// stack alone holds has an object the mark has not come to.
-			continue
+			return
 		}
-		if hdr.Color() == reached && !listed[ref] && hdr.Kind != KindEphemeronTable {
+		if hdr.Color() == reached && hdr.Kind != KindEphemeronTable && !listed.has(ref) {
 			by = ref
 			h.scan(ref, v)
 		}
-	}
+	})
 	by = RefNull
 	// What the runtime lists elsewhere, a template's caches and its code, the
 	// last step visits by that (TraceFilled).
@@ -815,8 +863,11 @@ func (h *Heap) checkStep() {
 		if RecordTable(tbl) == RecordTemplate {
 			v = told
 		}
-		for id, s := range h.records[tbl].slots {
-			if rec = (recordRef{RecordTable(tbl), uint32(id)}); s.inUse && s.rec != nil && s.mark == h.recordMarkGen && !recordListed[rec] {
+		slots := h.records[tbl].slots
+		listed := look.recordsOf(tbl, len(slots))
+		for id := range slots {
+			if s := &slots[id]; s.inUse && s.rec != nil && s.mark == h.recordMarkGen && !listed[id] {
+				rec = recordRef{RecordTable(tbl), uint32(id)}
 				s.rec.TraceRecord(v)
 			}
 		}
@@ -828,34 +879,39 @@ func (h *Heap) checkStep() {
 // in steps, and fails where that reaches an object or a record that the steps
 // did not. It leaves the marks as they were.
 func (h *Heap) checkSteps() {
-	all := h.oldObjects()
-	var had []Ref
-	kept := make(map[Ref]bool, len(all))
-	for _, ref := range all {
+	look := &h.spans.look
+	kept, had := &look.refs, 0
+	h.oldObjects(func(ref Ref) {
 		hdr := h.Header(ref)
 		if hdr.Color() == h.liveColor {
-			kept[ref] = true
-			had = append(had, ref)
+			kept.add(ref)
+			had++
 		}
 		hdr.Flags &^= ColorMask
-	}
-	var records []recordRef
-	keptRecord := map[recordRef]bool{}
+	})
 	for tbl := range h.records {
-		for id, s := range h.records[tbl].slots {
-			if s.inUse && s.mark == h.recordMarkGen {
-				rr := recordRef{RecordTable(tbl), uint32(id)}
-				records, keptRecord[rr] = append(records, rr), true
-			}
+		slots := h.records[tbl].slots
+		keptRecord := look.recordsOf(tbl, len(slots))
+		for id := range slots {
+			s := &slots[id]
+			keptRecord[id] = s.inUse && s.mark == h.recordMarkGen
 		}
 	}
-	traced := make([]bool, len(h.tracedRefs.slots))
-	for i, s := range h.tracedRefs.slots {
+	if n := len(h.tracedRefs.slots); n > len(look.traced) {
+		look.traced = make([]bool, n+n/4)
+	}
+	traced := look.traced
+	for i := range h.tracedRefs.slots {
+		s := &h.tracedRefs.slots[i]
 		traced[i] = s.inUse && s.mark == h.tracedRefs.markGen
 	}
 	s, ephemerons, loose := &h.goStack, append([]Ref(nil), h.ephemerons...), h.loose
 	before, starts := s.before, s.starts
-	s.starts, s.ready = make([]uint64, len(starts)), false
+	if len(starts) > len(look.starts) {
+		look.starts = make([]uint64, len(starts))
+	}
+	s.starts, s.ready = look.starts[:len(starts)], false
+	clear(s.starts)
 	h.ephemerons, h.loose = nil, nil
 	settled := h.steps.settled
 	h.steps.settled = nil
@@ -875,34 +931,43 @@ func (h *Heap) checkSteps() {
 	}
 
 	found := 0
-	for _, ref := range all {
+	h.oldObjects(func(ref Ref) {
 		if h.Header(ref).Color() != h.liveColor {
-			continue
+			return
 		}
-		if found++; !kept[ref] {
-			panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref, all))
+		if found++; !kept.has(ref) {
+			panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref))
 		}
-	}
+	})
 	for tbl := range h.records {
-		for id, sl := range h.records[tbl].slots {
-			if sl.inUse && sl.mark == h.recordMarkGen && !keptRecord[recordRef{RecordTable(tbl), uint32(id)}] {
+		slots := h.records[tbl].slots
+		for id := range slots {
+			if sl := &slots[id]; sl.inUse && sl.mark == h.recordMarkGen && !look.records[tbl][id] {
 				panic("heap: a mark in steps has not reached " + h.nameRecord(RecordTable(tbl), uint32(id)))
 			}
 		}
 	}
 	Ran.Steps.Add(1)
-	Ran.StepsKept.Add(uint64(len(had)))
-	Ran.StepsMore.Add(uint64(len(had) - found))
+	Ran.StepsKept.Add(uint64(had))
+	Ran.StepsMore.Add(uint64(had - found))
 
 	s.before, s.starts, s.ready = before, starts, false
 	h.ephemerons, h.loose = ephemerons, loose
 	h.steps.settled = settled
-	for _, ref := range had {
-		hdr := h.Header(ref)
-		hdr.Flags = hdr.Flags&^ColorMask | h.liveColor
-	}
-	for _, rr := range records {
-		h.records[rr.table].slots[rr.id].mark = h.recordMarkGen
+	h.oldObjects(func(ref Ref) {
+		if kept.has(ref) {
+			kept.remove(ref)
+			hdr := h.Header(ref)
+			hdr.Flags = hdr.Flags&^ColorMask | h.liveColor
+		}
+	})
+	for tbl := range h.records {
+		slots := h.records[tbl].slots
+		for id := range slots {
+			if look.records[tbl][id] {
+				look.records[tbl][id], slots[id].mark = false, h.recordMarkGen
+			}
+		}
 	}
 	for i := range h.tracedRefs.slots {
 		s := &h.tracedRefs.slots[i]
@@ -922,7 +987,7 @@ func (m *stepMark) unknown(h *Heap, ref Ref) {
 		return
 	}
 	m.known = nil
-	panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref, h.oldObjects()))
+	panic("heap: a mark in steps has not reached " + h.nameObject(ref) + ", of " + h.holderOf(ref))
 }
 
 // nameRecord names a record, with what it says of itself, if it does.
@@ -942,17 +1007,21 @@ func (h *Heap) nameObject(ref Ref) string {
 
 // holderOf is one of all that is marked and refers to ref, a record that does,
 // or the roots that do.
-func (h *Heap) holderOf(ref Ref, all []Ref) string {
+func (h *Heap) holderOf(ref Ref) string {
 	found := false
 	v := &Visitor{h: h, isMajor: true, asMajor: true}
 	v.onVisitRef = func(r Ref) { found = found || r == ref }
 	v.onRecord = func(RecordTable, uint32) {}
-	for _, o := range all {
-		if h.Header(o).Color() == h.liveColor {
+	by := RefNull
+	h.oldObjects(func(o Ref) {
+		if !found && h.Header(o).Color() == h.liveColor {
 			if h.scan(o, v); found {
-				return h.nameObject(o)
+				by = o
 			}
 		}
+	})
+	if by != RefNull {
+		return h.nameObject(by)
 	}
 	for tbl := range h.records {
 		for id, sl := range h.records[tbl].slots {

@@ -121,7 +121,7 @@ type figures struct {
 }
 
 // Heap is what an engine heap tells the pace of itself. Its methods, but
-// Close, are for the goroutine that uses the heap.
+// Close and HoldsLess, are for the goroutine that uses the heap.
 type Heap struct {
 	allocated, inUse uint64
 	entered          bool   // a host's call is in the heap's runtime
@@ -169,6 +169,17 @@ func (h *Heap) Holds(n uint64) {
 	if n > old && moved.Add(n-old) >= step && pace.mu.TryLock() {
 		moved.Store(0)
 		h.settle()
+	}
+}
+
+// HoldsLess tells that n bytes of what h has went back to the system while its
+// runtime was not in use. Any goroutine may call it.
+func (h *Heap) HoldsLess(n uint64) {
+	for {
+		old := h.holds.Load()
+		if h.holds.CompareAndSwap(old, old-min(n, old)) {
+			return
+		}
 	}
 }
 

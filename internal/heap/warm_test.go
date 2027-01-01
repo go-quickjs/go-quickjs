@@ -1,0 +1,163 @@
+package heap
+
+import (
+	"runtime"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// warmed is a heap of which a major collection has kept some of the 48 MB of
+// large objects it found dead, and nothing alive.
+func warmed(t *testing.T, hooks *ReserveHooks) *Heap {
+	t.Helper()
+	if is64Bit != 1 {
+		t.Skip("on 32 bits each large object is a mapping of its own")
+	}
+	h, err := New(Config{Hooks: hooks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	for range 12 {
+		if _, err := h.AllocRawArray(4 << 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.CollectMajor()
+	if n := h.cage.warmBytes(); n < 32<<20 {
+		t.Fatalf("%d MB kept warm, want 32 at least", n>>20)
+	}
+	return h
+}
+
+// TestIdleWarmMemoryGoesBack: the memory a heap keeps for its next large
+// objects goes back to the system once the heap has not touched it for ten seconds,
+// without the heap's doing, and the heap counts it as free from then on.
+func TestIdleWarmMemoryGoesBack(t *testing.T) {
+	t.Parallel()
+	// With hooks no cycle of Go's has it looked at: the test alone does.
+	h := warmed(t, &ReserveHooks{})
+	h.tellHeld()
+	now := time.Now()
+	look := func(after time.Duration, again bool) {
+		t.Helper()
+		if got := h.cage.giveBackIdle(now.Add(after)); got != again {
+			t.Fatalf("a look %v later is to be repeated: %v, want %v", after, got, again)
+		}
+	}
+	look(0, true)
+	look(warmIdle-time.Second, true)
+	// Touched: the ten seconds begin anew at the next look.
+	if _, err := h.AllocRawArray(4 << 20); err != nil {
+		t.Fatal(err)
+	}
+	warm, committed, free := h.cage.warmBytes(), h.cage.committedBytes, h.cage.free()
+	look(warmIdle+time.Second, true)
+	look(2*warmIdle, true)
+	if n := h.cage.warmBytes(); n != warm {
+		t.Fatalf("%d MB warm, want all of %d still", n>>20, warm>>20)
+	}
+	look(2*warmIdle+time.Second, false)
+	if n := h.cage.warmBytes(); n != 0 {
+		t.Errorf("%d MB warm after ten seconds, want none", n>>20)
+	}
+
+	h.tellHeld()
+	if n := h.cage.committedBytes; n != committed-warm {
+		t.Errorf("%d bytes committed, want %d less than %d", n, warm, committed)
+	}
+	if n := h.cage.free(); n != free+warm {
+		t.Errorf("%d bytes of the cage free, want %d more than %d", n, warm, free)
+	}
+	ref, err := h.AllocRawArray(16 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range h.RawArrayBytes(ref) {
+		if b != 0 {
+			t.Fatalf("byte %d of a new object is %d", i, b)
+		}
+	}
+	h.CollectMajor()
+	h.VerifyHeap()
+}
+
+// TestWarmMemoryIsLookedAt: a cycle of Go's has the heaps with warm memory
+// looked at, and the look after it comes with the next cycle.
+func TestWarmMemoryIsLookedAt(t *testing.T) {
+	// Serial: it forces collections of Go's.
+	h := warmed(t, nil)
+	seen := func() time.Time {
+		h.cage.warm.mu.Lock()
+		defer h.cage.warm.mu.Unlock()
+		return h.cage.warm.since
+	}
+	for range 2 {
+		was := seen()
+		for end := time.Now().Add(20 * time.Second); seen().Equal(was); {
+			if time.Now().After(end) {
+				t.Fatal("nothing has looked at the heap's warm memory after Go's cycles")
+			}
+			runtime.GC()
+			time.Sleep(time.Millisecond)
+		}
+		// Touched, so that the next look sets the time again.
+		if _, err := h.AllocRawArray(4 << 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestWarmMemoryGivenBackInUse has another goroutine give the warm memory back
+// at any moment while a script's goroutine takes, writes and frees it, and
+// while the heap is closed.
+func TestWarmMemoryGivenBackInUse(t *testing.T) {
+	t.Parallel()
+	h := warmed(t, nil)
+	c := h.cage
+	stop, done := make(chan struct{}), make(chan struct{})
+	var gone atomic.Int32
+	go func() {
+		defer close(done)
+		now := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			now = now.Add(2 * warmIdle)
+			if !c.giveBackIdle(now) {
+				gone.Add(1)
+			}
+			runtime.Gosched()
+		}
+	}()
+	var last Ref
+	h.TraceRoots = func(v *Visitor) { v.VisitRef(last) }
+	// Beside other tests the looks may not come to run in 400 rounds.
+	for i, begun := 0, time.Now(); i < 400 || gone.Load() == 0 && time.Since(begun) < 30*time.Second; i++ {
+		ref, err := h.AllocRawArray(uint32(64<<10 + i%7<<16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := h.RawArrayBytes(ref)
+		if b[0] != 0 || b[len(b)-1] != 0 {
+			t.Fatal("a new object is not clear")
+		}
+		b[0], b[len(b)-1] = 1, 1
+		if last = ref; i%5 == 0 {
+			h.CollectMajor()
+			h.VerifyHeap()
+		}
+	}
+	last = RefNull
+	h.CollectMajor()
+	h.Close()
+	close(stop)
+	<-done
+	if gone.Load() == 0 {
+		t.Error("nothing was given back")
+	}
+}

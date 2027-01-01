@@ -2746,6 +2746,8 @@ type jitState struct {
 	// (jitLeafArgs). They are words and no Values, since they stay there when
 	// it is over, and what they name may die then.
 	leafArgs [abi.MaxGoArgs]uint64
+	// stackRegions is walkActiveStack's, empty between two walks.
+	stackRegions []jitStackRegion
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {
