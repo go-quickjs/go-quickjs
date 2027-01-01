@@ -130,8 +130,11 @@ func (r *Runtime) initSharedArrayBufferBuiltins() {
 			if err := h.grow(rt, n); err != nil {
 				return Undefined, err
 			}
+			// The copies that views have of it hold: a host's memory grows
+			// in place, so that they are short of it at most, as where a
+			// module's instruction or another agent grew it, and an access
+			// past one's end has it made anew (storageNow).
 			b.sharedMemory()
-			rt.bufferChanged(this.Object(), b)
 			return Undefined, nil
 		}
 		n, err := rt.toIndex(arg(args, 0))

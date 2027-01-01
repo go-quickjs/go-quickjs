@@ -2,6 +2,7 @@ package nativegen
 
 import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
@@ -110,7 +111,11 @@ var (
 	offSymAtom       int32
 	offFuncExtern    int32
 	offExoticExtern  int32
-	offTKind         int32
+	offTKind         int32 // of a typed array's heap.View, from its object
+	offTData         int32
+	offTLength       int32
+	offTEpoch        int32
+	offTReadOnly     int32
 	offESData        int32
 	offFDBound       int32
 	offFDArrow       int32
@@ -406,7 +411,9 @@ func loadOffsets() {
 	offSymAtom = off("SymbolObj.Atom")
 	offFuncExtern = off("FunctionHeader.Extern")
 	offExoticExtern = off("ExoticHeader.Extern")
-	offTKind = off("typedArrayData.kind")
+	view := int32(heap.ExoticHdrSize)
+	offTKind, offTReadOnly = view+off("View.Kind"), view+off("View.ReadOnly")
+	offTData, offTLength, offTEpoch = view+off("View.Data"), view+off("View.Length"), view+off("View.Epoch")
 	offESData = off("ExternSlot.Data")
 	offFDBound = off("funcData.bound")
 	offFDArrow = off("funcData.arrow")

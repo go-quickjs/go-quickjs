@@ -7,10 +7,10 @@ import (
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/amd64"
 )
 
-// typedView puts in R8 the typed array data (*typedArrayData) of the
-// ExoticHeader object at cage pointer obj, a view good as of the runtime's
-// typedEpoch with an element at the uint32 index in idx, or exits.
-// RDX and R9 are its scratch; obj and idx must differ from them and R8.
+// typedView exits unless the object at cage pointer obj is a typed array whose
+// view (heap.View) is good as of the runtime's typedEpoch and has an element at
+// the uint32 index in idx. RDX is its scratch; obj and idx must differ from it,
+// and from R8 and R9, which its callers use.
 func (g *nativeGen) typedView(obj, idx Reg) {
 	if obj == R8 || idx == R8 || obj == RDX || idx == RDX || obj == R9 || idx == R9 {
 		panic("nativegen: amd64 typedView: obj and idx must differ from R8, R9 and RDX")
@@ -19,13 +19,11 @@ func (g *nativeGen) typedView(obj, idx Reg) {
 	a.LoadU8(RDX, obj, offHdrKind)
 	a.OpImm(Cmp, RDX, int32(ClassTypedArray), false)
 	a.Jcc(CondNE, g.exit)
-	a.Load(R8, obj, offExoticExtern)
-	a.Load(R8, R8, offESData+8) // it has its data from when it is made (newViewOf)
 	a.Load(RDX, RDI, off("nativeCtx.typedEpoch"))
 	a.Load(RDX, RDX, 0)
-	a.CmpMem(RDX, R8, off("typedArrayData.epoch"), true)
+	a.CmpMem(RDX, obj, offTEpoch, true)
 	a.Jcc(CondNE, g.exit)
-	a.CmpMem(idx, R8, off("typedArrayData.length"), true)
+	a.CmpMem(idx, obj, offTLength, true)
 	a.Jcc(CondAE, g.exit)
 }
 
@@ -36,8 +34,8 @@ func (g *nativeGen) typedView(obj, idx Reg) {
 func (g *nativeGen) typedRead(obj, idx Reg, big *Label) {
 	a := g.a
 	g.typedView(obj, idx)
-	a.LoadU8(RDX, R8, offTKind)
-	a.Load(R8, R8, off("typedArrayData.data"))
+	a.LoadU8(RDX, obj, offTKind)
+	a.Load(R8, obj, offTData)
 	done := a.NewLabel()
 	type load struct {
 		kinds []elemType
@@ -147,11 +145,11 @@ func (g *nativeGen) typedBigRead() {
 func (g *nativeGen) typedWrite(obj, idx Reg) {
 	a := g.a
 	g.typedView(obj, idx)
-	a.LoadU8(RDX, R8, off("typedArrayData.readonly"))
+	a.LoadU8(RDX, obj, offTReadOnly)
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondNE, g.exit)
-	a.LoadU8(RDX, R8, offTKind)
-	a.Load(R8, R8, off("typedArrayData.data"))
+	a.LoadU8(RDX, obj, offTKind)
+	a.Load(R8, obj, offTData)
 	done := a.NewLabel()
 	notF64, notF32 := a.NewLabel(), a.NewLabel()
 	a.OpImm(Cmp, RDX, int32(elemFloat64), false)
@@ -274,15 +272,15 @@ func (g *nativeGen) typedBigWrite(obj, idx Reg) {
 	a.Store(RDI, scr(sV0), R9)
 	a.Load(idx, RDI, scr(sI))
 	g.typedView(obj, idx)
-	a.LoadU8(RDX, R8, off("typedArrayData.readonly"))
+	a.LoadU8(RDX, obj, offTReadOnly)
 	a.Op(Test, RDX, RDX, false)
 	a.Jcc(CondNE, g.exit)
-	a.LoadU8(RDX, R8, offTKind)
+	a.LoadU8(RDX, obj, offTKind)
 	a.OpImm(Cmp, RDX, int32(elemBigInt64), false)
 	a.Jcc(CondB, g.exit)
 	a.OpImm(Cmp, RDX, int32(elemBigUint64), false)
 	a.Jcc(CondA, g.exit)
-	a.Load(R8, R8, off("typedArrayData.data"))
+	a.Load(R8, obj, offTData)
 	a.LeaIdx(R8, R8, idx, 8, 0)
 	a.Load(R9, RDI, scr(sV0))
 	a.Store(R8, 0, R9)

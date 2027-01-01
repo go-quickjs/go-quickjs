@@ -2017,7 +2017,7 @@ func (c *a64Compiler) runCold(i int) {
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(retry)
-		c.heapExoticData(a64B, a64C)
+		c.refToPtr(a64B, a64C)
 		c.typedView(a64B, a64A, a64D, stale, guard)
 		// Where the copy's is no length to give, Go's.
 		c.a.LoadU8(a64A, a64B, c.enc.TypedKind+2)
@@ -13884,8 +13884,6 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, f
 			c.a.B(body)
 		})
 		c.a.Bind(body)
-		c.a.Load(a64C, a64C, c.enc.ObjectData)
-		c.a.Load(a64C, a64C, c.enc.ExternSlotData+8)
 	} else {
 		if again != nil {
 			retry = *again
@@ -13893,7 +13891,7 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, f
 			retry = c.a.NewLabel()
 			c.a.Bind(retry)
 		}
-		c.heapExoticData(a64C, c.gpr(array, a64C))
+		c.refToPtr(a64C, c.gpr(array, a64C))
 	}
 	c.typedView(a64C, a64B, a64D, stale, fail)
 	// The key an integer -- FCMP of NaN is unordered, not equal -- below

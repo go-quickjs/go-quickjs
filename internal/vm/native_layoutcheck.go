@@ -95,6 +95,11 @@ func init() {
 		unsafe.Offsetof((*heap.SymbolObj)(nil).Atom) != 8 ||
 		unsafe.Offsetof((*heap.ValueArrayHeader)(nil).AllocCap) != 8 ||
 		unsafe.Offsetof((*heap.ValueArrayHeader)(nil).InitLen) != 12 ||
+		unsafe.Offsetof((*heap.View)(nil).Data) != 0 ||
+		unsafe.Offsetof((*heap.View)(nil).Epoch) != 16 ||
+		unsafe.Offsetof((*heap.View)(nil).Kind) != 24 ||
+		unsafe.Offsetof((*heap.View)(nil).Length) != 8 ||
+		unsafe.Offsetof((*heap.View)(nil).ReadOnly) != 25 ||
 		unsafe.Offsetof((*arrayRoom)(nil).room) != 8 ||
 		unsafe.Offsetof((*arrayRoom)(nil).shapeID) != 36 ||
 		unsafe.Offsetof((*arrayRoom)(nil).wait) != 25 ||
@@ -451,11 +456,6 @@ func init() {
 		unsafe.Offsetof((*slotTable)(nil).e) != 0 ||
 		unsafe.Offsetof((*thisBinding)(nil).init) != 8 ||
 		unsafe.Offsetof((*thisBinding)(nil).value) != 0 ||
-		unsafe.Offsetof((*typedArrayData)(nil).data) != 0 ||
-		unsafe.Offsetof((*typedArrayData)(nil).epoch) != 16 ||
-		unsafe.Offsetof((*typedArrayData)(nil).kind) != 24 ||
-		unsafe.Offsetof((*typedArrayData)(nil).length) != 8 ||
-		unsafe.Offsetof((*typedArrayData)(nil).readonly) != 25 ||
 		unsafe.Sizeof(*(*bytecode.Constant)(nil)) != 56 ||
 		unsafe.Sizeof(*(*bytecode.SwitchCase)(nil)) != 40 ||
 		unsafe.Sizeof(*(*deepAdd)(nil)) != 120 ||

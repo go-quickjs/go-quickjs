@@ -16,6 +16,10 @@ const (
 	KindExotic // Map, Date, RegExp, Promise, generator, arguments, ordinary w/ objHasExt, etc.
 )
 
+// KindTyped is the exotic kind of a typed array, which has a View behind its
+// header.
+const KindTyped Kind = 25
+
 const (
 	KindValueArray Kind = 64 + iota
 	KindPropStore
@@ -194,6 +198,38 @@ type ExoticHeader struct {
 	Extern uint64 // the address of its payload's ExternSlot, or 0 (setExtern)
 }
 
+// View is what native code reads a typed array's elements by, behind the
+// object's header (TypedView), so that it reads nothing of the payload, which
+// is three loads away, each waiting for the one before. The payload's owner
+// writes it, whole, from what the payload says, which keeps the bytes at Data
+// alive: nothing here does.
+type View struct {
+	Data   uintptr // the address of the first element, or 0 where Length is 0
+	Length int
+	Epoch  uint64 // what the rest is as of; of another epoch it is not read
+	Kind   uint8  // of the elements
+	// Native code reads Kind and ReadOnly as one 16-bit word, the kind's alone
+	// where it may store.
+	ReadOnly bool
+	NoLength bool // Length is no answer to a read of the length
+}
+
+// ViewSize is the room a View has, on any machine.
+const ViewSize = 32
+
+// TypedView is the View of the typed array ref.
+func (h *Heap) TypedView(ref Ref) *View {
+	return (*View)(unsafe.Add(h.cage.ptrAt(ref), ExoticHdrSize))
+}
+
+// exoticTail is the bytes an exotic object of kind k has behind its header.
+func exoticTail(k Kind) uintptr {
+	if k == KindTyped {
+		return ViewSize
+	}
+	return 0
+}
+
 // FunctionHeader is the 48-byte header of a Function object. Its payload is its
 // own, which FlagHasExtern says, or its template's, which all the functions
 // share that the template has made and nothing has given what the others have
@@ -361,6 +397,7 @@ var (
 	_ [ObjectHdrSize]byte     = [unsafe.Sizeof(ObjectHeader{})]byte{}
 	_ [ArrayHdrSize]byte      = [unsafe.Sizeof(ArrayHeader{})]byte{}
 	_ [ExoticHdrSize]byte     = [unsafe.Sizeof(ExoticHeader{})]byte{}
+	_ [ViewSize - unsafe.Sizeof(View{})]byte
 	_ [FunctionHdrSize]byte   = [unsafe.Sizeof(FunctionHeader{})]byte{}
 	_ [CellSize]byte          = [unsafe.Sizeof(CellHeader{})]byte{}
 	_ [StringHdrSize]byte     = [unsafe.Sizeof(StringHeader{})]byte{}

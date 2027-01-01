@@ -11,6 +11,8 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 )
 
+func init() { compiledForTest = jitHasCompiled }
+
 // installHeapGC installs minorGC() and majorGC() host functions on r's global
 // object so JIT-compiled scripts can trigger StickyImmix minor and major
 // collections directly from native calls, exits, and callbacks without touching

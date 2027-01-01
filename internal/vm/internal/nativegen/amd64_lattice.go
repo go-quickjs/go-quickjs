@@ -331,9 +331,7 @@ func elemLatticeAMD64(a *Asm, op bytecode.ROp) {
 	// A typed array: its element type too, from its view's data
 	// (abi.ElemSeenKinded's form).
 	a.Bind(typed)
-	a.Load(RSI, R9, offExoticExtern)
-	a.Load(R8, RSI, offESData+8)
-	a.LoadU8(R8, R8, offTKind)
+	a.LoadU8(R8, R9, offTKind)
 	a.OpImm(Add, R8, 1, false)
 	a.ShiftImm(Shl, R8, abi.ElemSeenKindShift, false)
 	a.OpImm(Or, R8, int32(elemKinded|elemTyped), false)
@@ -445,9 +443,7 @@ func elemWriteAMD64(a *Asm, op bytecode.ROp) {
 	a.LoadU8(RDX, R9, offHdrKind)
 	a.OpImm(Cmp, RDX, int32(ClassTypedArray), false)
 	a.Jcc(CondNE, done)
-	a.Load(RSI, R9, offExoticExtern)
-	a.Load(R8, RSI, offESData+8)
-	a.LoadU8(RDX, R8, offTKind)
+	a.LoadU8(RDX, R9, offTKind)
 	a.OpImm(Add, RDX, int32(abi.ElemWroteTyped)+1, false)
 	// Stored where the byte is not that already: the type where it has
 	// none, that it met several where it has another.

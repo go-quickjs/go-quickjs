@@ -569,9 +569,11 @@ func (r *Runtime) newBufferOf(proto Object, d *arrayBufferData) Object {
 
 // newViewOf is a typed array of the prototype proto and the data t, new, its
 // view of the buffer made (cacheView): the one way to make one (newObjExt), so
-// that native code asks no typed array whether it has its data.
+// that every typed array has the view native code reads (heap.View).
 func (r *Runtime) newViewOf(proto Object, t *typedArrayData) Object {
-	return r.newObjWith(proto, ClassTypedArray, objExtensible, r.cacheView(proto, t), unsafe.Sizeof(*t))
+	o := r.newObjWith(proto, ClassTypedArray, objExtensible, r.cacheView(proto, t), unsafe.Sizeof(*t))
+	r.writeView(o, t)
+	return o
 }
 
 // newStateWith is newObjWith for an object of no prototype, which has no layout.

@@ -454,7 +454,7 @@ func (h *Heap) AllocSize(ref Ref) uint64 {
 		return alignUp64(uint64(RecordWordHdrSize)+uint64(hdr.Aux16)*8, 8)
 	default:
 		if hdr.Kind.IsExoticKind() {
-			return ExoticAllocSize(h.ExoticHeader(ref).InlineCap)
+			return ExoticAllocSize(h.ExoticHeader(ref).InlineCap) + uint64(exoticTail(hdr.Kind))
 		}
 		if h.CustomSize != nil {
 			sz := h.CustomSize(ref, hdr.Kind)

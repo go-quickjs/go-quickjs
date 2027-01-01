@@ -5,10 +5,8 @@ import (
 	. "github.com/go-quickjs/go-quickjs/internal/jit/asm/arm64"
 )
 
-// typedView puts in r8 the typed array data (*typedArrayData) of the
-// ExoticHeader object at cage pointer obj, a view good as of the runtime's
-// typedEpoch with an element at the uint32 index in idx, or exits.
-// rD and rT are its scratch; obj and idx must differ from r8, rD, and rT.
+// typedView is amd64's. rD and rT are its scratch; obj and idx must differ from
+// them, and from r8, which its callers use.
 func (g *armGen) typedView(obj, idx Reg) {
 	if obj == r8 || idx == r8 || obj == rD || idx == rD || obj == rT || idx == rT {
 		panic("nativegen: arm64 typedView: obj and idx must differ from r8, rD, and rT")
@@ -17,13 +15,11 @@ func (g *armGen) typedView(obj, idx Reg) {
 	a.LoadU8(rD, obj, offHdrKind)
 	a.CmpImm(rD, int64(ClassTypedArray), false)
 	a.BCond(NE, g.exit)
-	a.Load(r8, obj, offExoticExtern)
-	a.Load(r8, r8, offESData+8) // as amd64's
 	a.Load(rD, rCtx, off("nativeCtx.typedEpoch"))
 	a.Load(rD, rD, 0)
-	g.cmpMem(rD, r8, off("typedArrayData.epoch"))
+	g.cmpMem(rD, obj, offTEpoch)
 	a.BCond(NE, g.exit)
-	g.cmpMem(idx, r8, off("typedArrayData.length"))
+	g.cmpMem(idx, obj, offTLength)
 	a.BCond(HS, g.exit)
 }
 
@@ -33,8 +29,8 @@ func (g *armGen) typedView(obj, idx Reg) {
 func (g *armGen) typedRead(obj, idx Reg, big *Label) {
 	a := g.a
 	g.typedView(obj, idx)
-	a.LoadU8(rD, r8, offTKind)
-	a.Load(r8, r8, off("typedArrayData.data"))
+	a.LoadU8(rD, obj, offTKind)
+	a.Load(r8, obj, offTData)
 	done := a.NewLabel()
 	type load struct {
 		kinds []elemType
@@ -140,10 +136,10 @@ func (g *armGen) typedBigRead() {
 func (g *armGen) typedWrite(obj, idx Reg) {
 	a := g.a
 	g.typedView(obj, idx)
-	a.LoadU8(rD, r8, off("typedArrayData.readonly"))
+	a.LoadU8(rD, obj, offTReadOnly)
 	a.Cbnz(rD, g.exit, false)
-	a.LoadU8(rD, r8, offTKind)
-	a.Load(r8, r8, off("typedArrayData.data"))
+	a.LoadU8(rD, obj, offTKind)
+	a.Load(r8, obj, offTData)
 	done := a.NewLabel()
 	notF64, notF32 := a.NewLabel(), a.NewLabel()
 	a.CmpImm(rD, int64(elemFloat64), false)
@@ -247,14 +243,14 @@ func (g *armGen) typedBigWrite(obj, idx Reg) {
 	a.Store(rCtx, scr(sV0), r9)
 	a.Load(idx, rCtx, scr(sI))
 	g.typedView(obj, idx)
-	a.LoadU8(rD, r8, off("typedArrayData.readonly"))
+	a.LoadU8(rD, obj, offTReadOnly)
 	a.Cbnz(rD, g.exit, false)
-	a.LoadU8(rD, r8, offTKind)
+	a.LoadU8(rD, obj, offTKind)
 	a.CmpImm(rD, int64(elemBigInt64), false)
 	a.BCond(LO, g.exit)
 	a.CmpImm(rD, int64(elemBigUint64), false)
 	a.BCond(HI, g.exit)
-	a.Load(r8, r8, off("typedArrayData.data"))
+	a.Load(r8, obj, offTData)
 	a.AddLsl(r8, r8, idx, 3)
 	a.Load(r9, rCtx, scr(sV0))
 	a.Store(r8, 0, r9)

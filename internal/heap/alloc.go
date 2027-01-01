@@ -1500,8 +1500,10 @@ func (h *Heap) allocArraySlow(shapeID uint32, inlineCap uint8, objFlags uint16, 
 }
 
 // AllocExotic allocates an Exotic object (or ordinary object with ObjFlagHasExt).
+// A typed array's View has what the memory had: its maker writes it before
+// anything runs, and gives inlineCap 0.
 func (h *Heap) AllocExotic(kind Kind, shapeID uint32, inlineCap uint8, objFlags uint16) (Ref, error) {
-	sz := uintptr(ExoticHdrSize) + uintptr(inlineCap)*ValueSize
+	sz := uintptr(ExoticHdrSize) + uintptr(inlineCap)*ValueSize + exoticTail(kind)
 	if sz <= h.limit-h.cursor {
 		addr := h.cursor
 		h.cursor = addr + sz
@@ -1534,7 +1536,8 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 	t := &h.externs
 	young, handle := len(h.youngExterns), t.n
 	free := len(t.freeList)
-	if ExoticHdrSize > h.limit-h.cursor || young == cap(h.youngExterns) ||
+	sz := ExoticHdrSize + exoticTail(kind)
+	if sz > h.limit-h.cursor || young == cap(h.youngExterns) ||
 		free == 0 && int(handle/externChunk) == len(t.chunks) {
 		return h.allocWithExternSlow(kind, shapeID, objFlags, data, charge)
 	}
@@ -1545,7 +1548,7 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 		t.n = handle + 1
 	}
 	addr := h.cursor
-	h.cursor = addr + ExoticHdrSize
+	h.cursor = addr + sz
 	ref := h.cage.refOf(addr)
 	s := t.at(handle)
 	s.Data, s.bytes, s.handle, s.owner, s.inUse = data, charge, handle, ref, true

@@ -804,7 +804,7 @@ func (c *Compiler) typedData(fail Label) {
 	a.LoadU8(x2, x3, l.ObjClass)
 	a.CmpImm(x2, int64(l.ClassTyped), false)
 	a.BCond(NE, fail)
-	c.typedPayload(x4, x3)
+	a.MovRR(x4, x3) // its view, as amd64's
 	a.Load(x2, ctx, l.CtxTypedEpoch)
 	a.Load(x2, x2, 0)
 	c.cmpMem(x2, x4, l.TEpoch)

@@ -8,12 +8,19 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
-// A typed array's view's copy of where its elements are and how many,
-// which native code reads (typedArrayData's data and length). In a file of
-// its own, sorting after the interpreter's, so that what is here moves
-// none of their code.
+// Where a typed array's elements are and how many, which Go reads of its data
+// (typedArrayData's data and length) and native code of the object itself
+// (heap.View). Both are written here alone, and the second from the first
+// (writeView). In a file of its own, sorting after the interpreter's, so that
+// what is here moves none of their code.
 
-// cacheView fills in what native code reads of t: where its elements are
+// A typed array's class is the kind the heap makes a View for.
+const (
+	_ = ClassTypedArray - Class(heap.KindTyped)
+	_ = Class(heap.KindTyped) - ClassTypedArray
+)
+
+// cacheView fills in what is read of t: where its elements are
 // and how many, as its buffer has them now, and whether it may be written,
 // holding as of epoch, the runtime's typedEpoch. Whether a script's read of
 // the typed array's length gives that length is not the view's to say: it is
@@ -41,13 +48,21 @@ func (t *typedArrayData) cacheView(epoch uint64) {
 
 // storageNow is t.storage for an access that t's copy does not answer. Where another
 // agent has made a shared buffer longer, which advances no epoch of this runtime's, the
-// copy is short of what t has, and made again.
+// copy is short of what t has: the epoch is advanced, so that whoever goes by the copy
+// has it made again.
 func (t *typedArrayData) storageNow() *arrayBufferData {
 	b := t.storage()
-	if b != nil && b.block != nil && t.length < t.countIn(b) {
-		t.cacheView(t.rt.typedEpoch)
+	if b != nil && b.block != nil && t.epoch == t.rt.typedEpoch && t.length < t.countIn(b) {
+		t.rt.bufferChanged(0, b)
 	}
 	return b
+}
+
+// writeView has native code read of the typed array o what its data t says. It
+// is called wherever that has changed.
+func (r *Runtime) writeView(o Object, t *typedArrayData) {
+	*r.heap.TypedView(heap.Ref(o)) = heap.View{Data: uintptr(t.data), Length: t.length, Epoch: t.epoch,
+		Kind: uint8(t.kind), ReadOnly: t.readonly, NoLength: t.noLength}
 }
 
 // ownLengthAdded notes on o, a typed array, that it is given a property of
@@ -56,6 +71,7 @@ func (t *typedArrayData) storageNow() *arrayBufferData {
 func (r *Runtime) ownLengthAdded(o Object) {
 	if t, ok := r.objData(o).(*typedArrayData); ok {
 		t.ownLength, t.noLength = true, true
+		r.writeView(o, t)
 	}
 }
 
@@ -67,6 +83,22 @@ func (r *Runtime) cacheView(proto Object, t *typedArrayData) *typedArrayData {
 	t.cacheView(r.typedEpoch)
 	t.noLength = t.gone || t.ownLength || !r.plainLength(proto)
 	return t
+}
+
+// viewAnew makes the view of the typed array o, of the data t, anew
+// (cacheView).
+func (r *Runtime) viewAnew(o Object, t *typedArrayData) {
+	r.cacheView(r.objProto(o), t)
+	r.writeView(o, t)
+}
+
+// viewNow makes the view of the typed array o, of the data t, anew where what
+// native code reads of it is as of an epoch before the runtime's, so that an
+// element Go has read or written is native code's from the next on.
+func (r *Runtime) viewNow(o Object, t *typedArrayData) {
+	if !heap.BigEndian && r.heap.TypedView(heap.Ref(o)).Epoch != r.typedEpoch {
+		r.viewAnew(o, t)
+	}
 }
 
 // plainLength reports whether a read of the length of a typed array of the
@@ -125,8 +157,8 @@ func (r *Runtime) plainLengthSlow(proto Object) bool {
 // of its own, or the getter the read would run is no realm's own
 // (plainLength).
 func (r *Runtime) typedLength(o Object, t *typedArrayData) (int, bool) {
-	if t.epoch != r.typedEpoch {
-		r.cacheView(r.objProto(o), t)
+	if t.epoch != r.typedEpoch || r.heap.TypedView(heap.Ref(o)).Epoch != t.epoch {
+		r.viewAnew(o, t)
 	}
 	if !t.noLength {
 		return t.length, true
@@ -138,6 +170,7 @@ func (r *Runtime) typedLength(o Object, t *typedArrayData) (int, bool) {
 	// copy was made with no word of its prototypes (asmHeap), native code's
 	// to read from here on in the last case.
 	t.noLength = t.gone || t.ownLength
+	r.writeView(o, t)
 	return t.count(), true
 }
 
@@ -146,6 +179,7 @@ func (r *Runtime) typedLength(o Object, t *typedArrayData) (int, bool) {
 func (r *Runtime) protoMoved(o Object) {
 	if t, ok := r.objData(o).(*typedArrayData); ok {
 		t.epoch = 0
+		r.writeView(o, t)
 	}
 }
 

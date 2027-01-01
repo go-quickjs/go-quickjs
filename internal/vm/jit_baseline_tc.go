@@ -136,10 +136,10 @@ var blLayout = func() *baseline.Layout {
 		FlagHTMLDDA:        uint16(objHTMLDDA),
 		CtxTypedEpoch:      int32(unsafe.Offsetof(ctx.typedEpoch)),
 		ObjExtData:         int32(unsafe.Offsetof(heap.ExoticHeader{}.Extern)),
-		TData:              int32(unsafe.Offsetof(typedArrayData{}.data)),
-		TLength:            int32(unsafe.Offsetof(typedArrayData{}.length)),
-		TEpoch:             int32(unsafe.Offsetof(typedArrayData{}.epoch)),
-		TKind:              int32(unsafe.Offsetof(typedArrayData{}.kind)),
+		TData:              int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Data)),
+		TLength:            int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Length)),
+		TEpoch:             int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Epoch)),
+		TKind:              int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.Kind)),
 		FlagHasData:        uint16(objHasData),
 		ClassTyped:         uint8(ClassTypedArray),
 		FlagShared:         uint16(objSharedElems),
@@ -254,7 +254,7 @@ var blLayout = func() *baseline.Layout {
 		ShortIntBase:    heap.ShortBigIntBase,
 		ShortBigBase:    heap.ShortBigIntBase,
 		ShortBigLowBits: 50,
-		TReadonly:       int32(unsafe.Offsetof(typedArrayData{}.readonly)),
+		TReadonly:       int32(heap.ExoticHdrSize + unsafe.Offsetof(heap.View{}.ReadOnly)),
 	}
 	for op := range 256 {
 		h := bytecode.ROp(op)

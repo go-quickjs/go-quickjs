@@ -1705,11 +1705,11 @@ func (c *compiler) runCold(i int) {
 		c.setCtx(saved)
 	case amd64ColdTypedReadGeneric:
 		c.a.Bind(it.l0)
-		c.typedOther(it.v.Args[1], false)
+		c.typedOther(it.v.Args[0], it.v.Args[1], false)
 		c.typedReadGeneric(it.v, it.l1, it.l2, it.l3, it.l4, xScratch0)
 	case amd64ColdTypedWriteGeneric:
 		c.a.Bind(it.l0)
-		c.typedOther(it.v.Args[1], true)
+		c.typedOther(it.v.Args[0], it.v.Args[1], true)
 		c.typedWriteGeneric(it.v, it.l1, it.l2, it.l3, it.flags != 0)
 	case amd64ColdElemReadTyped:
 		// Each of the typed read's cases ends at the inline read's join
@@ -2036,14 +2036,13 @@ func (c *compiler) runCold(i int) {
 		}
 		retry, stale := c.a.NewLabel(), c.a.NewLabel()
 		c.a.Bind(retry)
-		c.heapExoticDataAt(scratchB, scratchC)
-		c.typedView(scratchB, scratchA, stale, guard)
+		c.typedView(scratchC, scratchA, stale, guard)
 		// Where the copy's is no length to give -- a view detached or out
 		// of its buffer, one another agent may grow, one with a length
 		// property of its own -- Go's.
-		c.a.TestMem8(scratchB, c.enc.TypedKind+2, 1)
+		c.a.TestMem8(scratchC, c.enc.TypedKind+2, 1)
 		guard.jump(amd64.CondNE)
-		c.a.Load(scratchC, scratchB, c.enc.TypedLength)
+		c.a.Load(scratchC, scratchC, c.enc.TypedLength)
 		c.a.Jmp(it.l1)
 		if c.enc.CallGo != 0 {
 			// Where the view's copy is stale, Go makes it anew
@@ -15872,20 +15871,21 @@ func (c *compiler) typedElement(array, key *ssa.Value, store bool, fail guardTo,
 		}
 		return
 	}
-	if i, ok := c.typedIndex(array, key, fail, again); ok {
+	view, i, ok := c.typedIndex(array, key, fail, again)
+	if ok {
 		c.movImm(scratchA, uint64(i))
 	}
-	c.typedParts(store)
+	c.typedParts(view, store)
 }
 
-// typedParts has scratchB and scratchC, whose view's address it is, be what
-// typedElement leaves in them.
-func (c *compiler) typedParts(store bool) {
-	c.a.Load(scratchB, scratchC, c.enc.TypedElems)
+// typedParts puts in scratchB and scratchC what typedElement leaves in them,
+// of the typed array whose address is in view.
+func (c *compiler) typedParts(view amd64.Reg, store bool) {
+	c.a.Load(scratchB, view, c.enc.TypedElems)
 	if store {
-		c.a.LoadU16(scratchC, scratchC, c.enc.TypedKind)
+		c.a.LoadU16(scratchC, view, c.enc.TypedKind)
 	} else {
-		c.a.LoadU8(scratchC, scratchC, c.enc.TypedKind)
+		c.a.LoadU8(scratchC, view, c.enc.TypedKind)
 	}
 }
 
@@ -15894,39 +15894,40 @@ func (c *compiler) typedParts(store bool) {
 // it returns, and nothing in the other registers. A view of another type goes
 // to other, which typedOther begins.
 func (c *compiler) typedElementOf(array, key *ssa.Value, store bool, kind int32, shift uint8, fail guardTo, again *amd64.Label, other guardTo) int32 {
-	i, ok := c.typedIndex(array, key, fail, again)
+	view, i, ok := c.typedIndex(array, key, fail, again)
 	if store {
-		c.a.CmpMem16Imm8(scratchC, c.enc.TypedKind, int8(kind))
+		c.a.CmpMem16Imm8(view, c.enc.TypedKind, int8(kind))
 	} else {
-		c.a.CmpMem8(scratchC, c.enc.TypedKind, uint8(kind))
+		c.a.CmpMem8(view, c.enc.TypedKind, uint8(kind))
 	}
 	other.jump(amd64.CondNE)
 	if ok {
-		c.a.Load(scratchA, scratchC, c.enc.TypedElems)
+		c.a.Load(scratchA, view, c.enc.TypedElems)
 		return i << shift
 	}
-	c.a.Load(scratchB, scratchC, c.enc.TypedElems)
+	c.a.Load(scratchB, view, c.enc.TypedElems)
 	c.a.LeaIdx(scratchA, scratchB, scratchA, 1<<shift, 0)
 	return 0
 }
 
 // typedOther makes, where typedElementOf found an element of another type,
 // what typedElement leaves in the scratch registers.
-func (c *compiler) typedOther(key *ssa.Value, store bool) {
+func (c *compiler) typedOther(array, key *ssa.Value, store bool) {
 	if i, ok := constIndex(key); ok {
 		c.movImm(scratchA, i)
 	}
-	c.typedParts(store)
+	c.typedParts(c.addr(array, scratchC), store)
 }
 
 // maxTypedDisp is the first index whose element is not at a displacement of
 // the view's first, whatever its type.
 const maxTypedDisp = 1 << 27
 
-// typedIndex is typedElement up to its view, whose address it leaves in
-// scratchC, found to have the element key names: a constant index, which it
-// returns, or one it puts in scratchA.
-func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.Label) (int32, bool) {
+// typedIndex is typedElement up to its view, found to have the element key
+// names: a constant index, which it returns, or one it puts in scratchA. The
+// typed array's address is in the register it returns, scratchC or one that
+// nothing may write.
+func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.Label) (amd64.Reg, int32, bool) {
 	stale := c.a.NewLabel()
 	var retry amd64.Label
 	if again != nil {
@@ -15935,8 +15936,8 @@ func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.
 		retry = c.a.NewLabel()
 		c.a.Bind(retry)
 	}
-	c.heapExoticDataAt(scratchC, c.addr(array, scratchC))
-	c.typedView(scratchC, scratchB, stale, fail)
+	view := c.addr(array, scratchC)
+	c.typedView(view, scratchB, stale, fail)
 	// The key an integer -- not NaN, which converts to 1<<63 -- below the
 	// length, compared unsigned: a negative one is past it. An int32 key
 	// is one if not negative.
@@ -15944,7 +15945,7 @@ func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.
 	constant = constant && i < maxTypedDisp
 	if constant {
 		// A constant index, nothing to check (index's) but the length.
-		c.a.CmpMemImm(scratchC, c.enc.TypedLength, int32(i))
+		c.a.CmpMemImm(view, c.enc.TypedLength, int32(i))
 		fail.jump(amd64.CondBE)
 	} else {
 		if i != 0 {
@@ -15960,7 +15961,7 @@ func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.
 			fail.jump(amd64.CondNE)
 			fail.jump(amd64.CondP)
 		}
-		c.a.CmpMem(scratchA, scratchC, c.enc.TypedLength, true)
+		c.a.CmpMem(scratchA, view, c.enc.TypedLength, true)
 		fail.jump(amd64.CondAE)
 	}
 	// The address of the element, which the element type's size scales:
@@ -15984,7 +15985,7 @@ func (c *compiler) typedIndex(array, key *ssa.Value, fail guardTo, again *amd64.
 		}
 		c.addCold(amd64Cold{kind: amd64ColdTypedStaleArray, l0: stale, l1: retry, l2: failLabel, flags: hasFail, i0: int32(c.budget), v: array})
 	}
-	return int32(i), constant
+	return view, int32(i), constant
 }
 
 // typedView jumps to stale unless the typed array's view whose pointer is
@@ -16220,7 +16221,7 @@ func (c *compiler) typedRead(v *ssa.Value, done amd64.Label, hot bool, d amd64.X
 	}
 	c.a.Jmp(done)
 	c.a.Bind(other)
-	c.typedOther(v.Args[1], false)
+	c.typedOther(v.Args[0], v.Args[1], false)
 	c.typedReadGeneric(v, done, slow, again, stub, d)
 }
 
@@ -16341,7 +16342,7 @@ func (c *compiler) typedWrite(v *ssa.Value, done, slow, again amd64.Label, inX2,
 	}
 	c.a.Jmp(done)
 	c.a.Bind(other)
-	c.typedOther(v.Args[1], true)
+	c.typedOther(v.Args[0], v.Args[1], true)
 	c.typedWriteGeneric(v, done, slow, again, inX2)
 }
 

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // sharedGrownOps are what a script may do with a length-tracking typed array A over
@@ -124,9 +126,13 @@ func TestSharedBufferGrownElsewhere(t *testing.T) {
 					if op.name == "read" {
 						// Native code reads the next by itself.
 						run("(f(A, 20), f(A, 21), 0)")
-						d := r.objData(r.objGetOwn(r.global, r.atoms.intern("A")).value().Object()).(*typedArrayData)
+						o := r.objGetOwn(r.global, r.atoms.intern("A")).value().Object()
+						d, v := r.objData(o).(*typedArrayData), r.heap.TypedView(heap.Ref(o))
 						if d.epoch != r.typedEpoch || d.length != 32 {
 							t.Errorf("the view's copy is stale: %v, of length %d; want one that holds, of 32", d.epoch != r.typedEpoch, d.length)
+						}
+						if m.name != "table" && !heap.BigEndian && (v.Epoch != r.typedEpoch || v.Length != 32) {
+							t.Errorf("the object's view is stale: %v, of length %d; want one that holds, of 32", v.Epoch != r.typedEpoch, v.Length)
 						}
 					}
 					if got := run("A.length"); got != "32" {

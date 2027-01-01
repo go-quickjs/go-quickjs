@@ -137,7 +137,7 @@ func (r *Runtime) jitTypedView(ctx *abi.Context) bool {
 	if !ok {
 		return false
 	}
-	r.cacheView(r.objProto(o), t)
+	r.viewAnew(o, t)
 	if m := r.jitTest.typedViewMade; m != nil {
 		m()
 	}

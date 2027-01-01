@@ -66,7 +66,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		reflect.TypeFor[protoCell](),
 		reflect.TypeFor[primEntry](),
 		reflect.TypeFor[hasEntry](),
-		reflect.TypeFor[typedArrayData](),
+		reflect.TypeFor[heap.View](),
 		reflect.TypeFor[iterObject](),
 		reflect.TypeFor[iterState](),
 		reflect.TypeFor[mapIterData](),

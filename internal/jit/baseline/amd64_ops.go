@@ -307,13 +307,6 @@ func (c *Compiler) externData(dataDst, objPtr Reg, externOff, typeOff int32, tmp
 	a.Load(dataDst, tmp, l.ESData+8)
 }
 
-// typedPayload puts in dataDst the data of the typed array at objPtr, which it
-// has from when it is made.
-func (c *Compiler) typedPayload(dataDst, objPtr Reg) {
-	c.a.Load(dataDst, objPtr, c.l.ObjExtData)
-	c.a.Load(dataDst, dataDst, c.l.ESData+8)
-}
-
 // externDataWord is externData comparing the payload's type word against
 // the immediate typeWord.
 func (c *Compiler) externDataWord(dataDst, objPtr Reg, externOff int32, typeWord uint64, tmp Reg, miss Label) {
@@ -3302,7 +3295,7 @@ func (c *Compiler) layTypedStoreRoutine(k *coldItem) {
 	a.LoadU8(RDX, RSI, l.ObjClass)
 	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 	a.Jcc(CondNE, fail)
-	c.typedPayload(R8, RSI)
+	a.MovRR(R8, RSI) // its view, which it has behind its header
 	a.Load(RDX, RDI, l.CtxTypedEpoch)
 	a.Load(RDX, RDX, 0)
 	a.CmpMem(RDX, R8, l.TEpoch, true)
@@ -3385,7 +3378,7 @@ func (c *Compiler) layTypedRoutine(k *coldItem) {
 	a.LoadU8(RDX, RSI, l.ObjClass)
 	a.OpImm(Cmp, RDX, int32(l.ClassTyped), false)
 	a.Jcc(CondNE, fail)
-	c.typedPayload(R8, RSI)
+	a.MovRR(R8, RSI) // its view, which it has behind its header
 	a.Load(RDX, RDI, l.CtxTypedEpoch)
 	a.Load(RDX, RDX, 0)
 	a.CmpMem(RDX, R8, l.TEpoch, true)

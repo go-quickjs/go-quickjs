@@ -215,6 +215,7 @@ func (r *Runtime) regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool
 		if t != nil {
 			// The element read here, as elemAt reads it, rather than
 			// through a second call.
+			r.viewNow(obj.object(), t)
 			kn := key.Number()
 			i := uint32(kn)
 			if float64(i) == kn && uint(i) < uint(t.fixedLength) {
@@ -271,6 +272,9 @@ func (r *Runtime) regElemMiss(c *regCode, k *regKept, regs *[1 << 16]Value) bool
 		var t *typedArrayData
 		if obj.IsObject() {
 			t = r.headTyped(r.head(obj.object()))
+		}
+		if t != nil {
+			r.viewNow(obj.object(), t)
 		}
 		if t != nil && v.IsNumber() {
 			// A number stored here, as setElem stores it.

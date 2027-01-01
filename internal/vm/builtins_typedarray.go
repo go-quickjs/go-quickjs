@@ -121,28 +121,27 @@ var elemInfos = [...]elemInfo{
 
 // typedArrayData is a view over a buffer.
 //
-// Its first fields are what native code reads of it to reach an element,
-// as V8's JSTypedArray keeps its data pointer and its length in the object:
-// the address of its first element and how many elements it has, copied
-// from its buffer by cacheView. The copy holds while epoch is the
-// runtime's typedEpoch, which everything that moves a buffer's bytes or
-// changes its length advances (bufferChanged): native code compares the
-// two, then the index with length, and loads the element at data, with no
-// load of the buffer's. A view detached or out of its buffer has length 0,
-// so that every index fails its bounds check and Go decides.
+// Its first fields are what reaches an element: the address of its first
+// element and how many elements it has, copied from its buffer by cacheView.
+// Native code reads them of the object, which has them too (heap.View), as
+// V8's JSTypedArray has its data pointer and its length. The copy holds while
+// epoch is the runtime's typedEpoch, which everything that moves a buffer's
+// bytes or changes its length advances (bufferChanged): native code compares
+// the two, then the index with length, and loads the element at data, with no
+// load of the buffer's. A view detached or out of its buffer has length 0, so
+// that every index fails its bounds check and Go decides.
 type typedArrayData struct {
+	_ [0]func() // no equality function: nothing compares two
 	// data is the address of the first element, in the buffer's bytes, or
-	// nil where length is 0. It keeps those bytes alive: native code reads
-	// through it, and a buffer may have let go of them.
+	// nil where length is 0. It keeps those bytes alive, which the object's
+	// copy does not: a buffer may have let go of them.
 	data unsafe.Pointer
 	// length is how many elements there are at data: the view's count, as
 	// of epoch.
 	length int
 	epoch  uint64
 	kind   elemType
-	// readonly is set, as of epoch, where the buffer is immutable: native
-	// code reads kind and readonly as one 16-bit word, the kind's alone
-	// where it may store.
+	// readonly is set, as of epoch, where the buffer is immutable.
 	readonly bool
 	// noLength is set, as of epoch, where length is no answer to a read of
 	// the typed array's length: where gone or ownLength is, and where the
@@ -155,6 +154,9 @@ type typedArrayData struct {
 	// tracks the length of a shared buffer, which another agent may grow at
 	// any moment, so that length is no more than its count.
 	gone bool
+	// tracking is set for a view made over a resizable buffer with no length of
+	// its own (fixedLength).
+	tracking bool
 	// ownLength is set once the typed array has been given a property of
 	// its own named length (ownLengthAdded), which a read of its length
 	// finds before its prototype's getter. It holds whatever the epoch, and
@@ -167,7 +169,6 @@ type typedArrayData struct {
 	// a view made over a resizable buffer with no length of its own covers
 	// whatever the buffer holds past its offset, however that changes.
 	fixedLength int
-	tracking    bool
 	// st and end are, for a view of a fixed length, its buffer's storage and
 	// the byte past its last element, which typedWrite fills in the
 	// first time it looks: buffer.data never changes, and neither

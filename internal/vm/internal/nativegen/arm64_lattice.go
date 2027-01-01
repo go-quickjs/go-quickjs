@@ -311,9 +311,7 @@ func elemLatticeARM64(a *Asm, op bytecode.ROp) {
 	a.B(have)
 	// A typed array: its element type too, as amd64's.
 	a.Bind(typed)
-	a.Load(rS, r9, offExoticExtern)
-	a.Load(r8, rS, offESData+8)
-	a.LoadU8(r8, r8, offTKind)
+	a.LoadU8(r8, r9, offTKind)
 	a.AddImm(r8, r8, 1, false)
 	a.ShiftImm(Lsl, r8, r8, abi.ElemSeenKindShift, false)
 	a.MovImm(rD, uint64(elemKinded|elemTyped))
@@ -416,9 +414,7 @@ func elemWriteARM64(a *Asm, op bytecode.ROp) {
 	a.LoadU8(rD, r9, offHdrKind)
 	a.CmpImm(rD, int64(ClassTypedArray), false)
 	a.BCond(NE, done)
-	a.Load(rS, r9, offExoticExtern)
-	a.Load(r8, rS, offESData+8)
-	a.LoadU8(rD, r8, offTKind)
+	a.LoadU8(rD, r9, offTKind)
 	a.AddImm(rD, rD, int64(abi.ElemWroteTyped)+1, false)
 	// Stored where the byte is not that already, as amd64's.
 	a.LoadU8(r9, rC, 0)

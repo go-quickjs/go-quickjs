@@ -586,7 +586,7 @@ func TestTypedArrayCallbacksAllocateOncePerLoop(t *testing.T) {
 	for _, cb := range []Value{get("pure"), get("tree")} {
 		allocs := func(ta Value) float64 {
 			args := []Value{ta, cb}
-			return allocsPerRun(t, r, 50, 2*heap.ExoticHdrSize, func() {
+			return allocsPerRun(t, r, 50, 2*heap.ExoticHdrSize+heap.ViewSize, func() {
 				if _, err := r.Call(each, Undefined, args); err != nil {
 					t.Fatal(err)
 				}

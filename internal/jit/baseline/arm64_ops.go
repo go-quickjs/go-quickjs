@@ -362,12 +362,6 @@ func (c *Compiler) externData(dataDst, objPtr Reg, externOff, typeOff int32, tmp
 	a.Load(dataDst, tmp, l.ESData+8)
 }
 
-// typedPayload is amd64's.
-func (c *Compiler) typedPayload(dataDst, objPtr Reg) {
-	c.a.Load(dataDst, objPtr, c.l.ObjExtData)
-	c.a.Load(dataDst, dataDst, c.l.ESData+8)
-}
-
 // externDataWord is externData comparing the payload's type word against
 // the immediate typeWord.
 func (c *Compiler) externDataWord(dataDst, objPtr Reg, externOff int32, typeWord uint64, tmp Reg, miss Label) {

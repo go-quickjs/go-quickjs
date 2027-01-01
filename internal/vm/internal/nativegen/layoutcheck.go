@@ -87,6 +87,7 @@ var qualified = map[string][2]string{
 	"RecordWordObj":    {"heap.RecordWordObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
 	"HeapBigIntObj":    {"heap.HeapBigIntObj", "github.com/go-quickjs/go-quickjs/internal/heap"},
 	"ExternSlot":       {"heap.ExternSlot", "github.com/go-quickjs/go-quickjs/internal/heap"},
+	"View":             {"heap.View", "github.com/go-quickjs/go-quickjs/internal/heap"},
 }
 
 // layoutCheck is the Go file, built where build holds, that checks at

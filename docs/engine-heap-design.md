@@ -564,6 +564,20 @@ wherever the slot lies. A store of more than 512 slots is carded and takes the
 or an exotic one, or has the header's `hasExtern`.** An arguments object has no
 payload, and native code writes its length property there.
 
+**A typed array has its view behind its header** (`heap.View`, 32 bytes): the
+address of its first element, how many it has, its elements' type, whether they
+may be written, and the epoch all that is as of. Native code reads elements by
+it and nothing of the payload, whose data is three loads further, each waiting
+for the one before. The payload's data has the same as Go reads it, and
+`writeView` alone copies one to the other. What the view's address points to is
+the payload's to keep, as before: no collection looks at a view.
+
+The view costs a typed array 32 bytes here and nothing for rounding: the heap
+has no size classes, and an object takes its size in words. Its payload became
+smaller in the same change, so that `new Uint8Array(8)`, with its buffer, takes
+349 bytes of both heaps for 332, and a `subarray` 198 for 180, without the
+array they are kept in.
+
 **Functions.** What makes an object callable is Go's: its payload is a
 `funcData`, with the template's code, a bound function's target and a built-in's
 Go function. Of a script's function, what it captured lies in the object: the
@@ -2731,9 +2745,9 @@ collected buffer must not leave dangling.
 | WebAssembly memory (`HostArrayBuffer`) | the mapping | its payload, with the memory that owns it |
 | `SharedArrayBuffer` | a Go `*SharedMemory`, pinned once shared | a payload in each runtime that views it; views that track it read its length atomically |
 
-- **Native code** reads a view's data address and length from its payload.
-  While the buffer or a view of it lives, the slot keeps the Go bytes, and Go
-  does not move them.
+- **Native code** reads a view's data address and length from the typed array
+  itself (`heap.View`). While the buffer or a view of it lives, the slot of its
+  payload keeps the Go bytes, and Go does not move them.
 - **Everything that changes the bytes' place or length** (`detach`, `resize`,
   `transfer`, a memory's growth) raises `typedEpoch`, by which the views'
   copies are known to be old. Code checks it after any call that could do so.
