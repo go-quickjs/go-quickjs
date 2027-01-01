@@ -426,6 +426,57 @@ func TestStackScanNumberBesideAddress(t *testing.T) {
 	}
 }
 
+// TestStackScanPartOfAStackAddress: what is left of an address of the value stack once a
+// variable of one or two bytes has been written over its lowest ones keeps no large object,
+// and neither does the address of the stack's first slot, where one that ends at a page's
+// end lies as near to it as any can.
+func TestStackScanPartOfAStackAddress(t *testing.T) {
+	t.Parallel()
+	if goStackError() != nil {
+		t.Skip("the stack is not scanned here")
+	}
+	if is64Bit == 0 {
+		t.Skip("a region begins at the page the system gives")
+	}
+	for _, slots := range []uint32{1 << 20, 1<<20 + 1, 5000} {
+		h, err := New(Config{Checks: Checks{Poison: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		h.InFrame = func() bool { return true }
+		for range 2 { // the second lies below the first
+			stack, err := h.NewValueStack(slots)
+			if err != nil {
+				t.Fatal(err)
+			}
+			words := []uint64{uint64(stack.baseAddr)}
+			for _, slot := range []uint32{0, 1, 35, slots / 2, slots - 1} {
+				at := uint64(stack.baseAddr) + uint64(slot)*ValueSize
+				for _, n := range []uint64{0, 1, 0x7F, 0xFF} {
+					words = append(words, at&^0xFF|n, at&^0xFFFF|n, at&^0xFFFF|n<<8)
+				}
+			}
+			for _, w := range words {
+				if err := scanFillPages(h); err != nil {
+					t.Fatal(err)
+				}
+				if n := scanKeeps(h, w); n != 0 {
+					t.Errorf("a stack of %d slots at %#x: %#x on Go's stack keeps %d bytes of large objects", slots, stack.baseAddr, w, n)
+				}
+			}
+		}
+	}
+}
+
+// scanFillPages is scanFill with an object of 128 KiB that ends where its pages do.
+//
+//go:noinline
+func scanFillPages(h *Heap) error {
+	_, err := h.AllocRawArray(128<<10 - RawArrayHdrSize)
+	return err
+}
+
 // scanFill allocates 128 MiB and drops the reference, which without
 // optimizations stays in the frame of the call.
 //

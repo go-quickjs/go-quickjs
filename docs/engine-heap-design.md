@@ -1754,7 +1754,14 @@ these ways, whatever it looks like (`scanWord`, `TestStackScanForms`):
   (`TestStackScanNumberBesideAddress`). Alone, a small number is a place and a
   reference below the first chunk, which lies 512 MB in or further
   (`firstChunk`); a cage of less than 8 GiB, as a process with thousands of
-  runtimes has, reserves a quarter of its size more for that (`lowRoom`);
+  runtimes has, reserves a quarter of its size more for that (`lowRoom`). A
+  variable of one or two bytes leaves an address but for its lowest bytes, which
+  leads up to 64 KB before or behind. Of an address of the value stack it still
+  leads to the value stack, which begins at a multiple of 64 KB with an empty
+  page below it, so that no address of a slot is a large object's end either
+  (`reserveStackRegion`, `TestStackScanPartOfAStackAddress`). That takes some
+  64 KB of a cage's addresses and no memory. Of an object's address it may lead
+  to a neighbour, and keep that until a collection that does not meet the word;
 - as an address in the Go structure of an object or a record;
 - as an atom, in either half, in a major collection.
 
@@ -1767,7 +1774,8 @@ and data are small there, and lie, read as such distances, in the chunks behind
 the first: a word of the stack that is one of them keeps one object, with all it
 leads to, for as long as its frame is there. So does any other number of some MB. A
 number on the stack can thus keep a graph that is no longer used: too much stays, never
-too little. That is one object a word at the most, and on 32 bits alone.
+too little. That is one object a word at the most. Numbers do so on 32 bits alone; on
+64 bits what is left of an object's address may, for a neighbour.
 
 A value that is held only as something made of it -- an index, a length, a
 slice of bytes in Go's memory -- is none of these. The audit finds that and not

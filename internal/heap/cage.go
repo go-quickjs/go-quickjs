@@ -907,6 +907,10 @@ func newCage(hooks *ReserveHooks) (*cage, error) {
 // halfWord is what the lower half of a word counts.
 const halfWord = 1 << 32
 
+// stackAlign is what the two lowest bytes of an address count: a region of the
+// value stack begins at a multiple of it (reserveStackRegion).
+const stackAlign = 1 << 16
+
 // cageReserve is the address space that a cage for size bytes takes.
 func cageReserve(size uint64) uint64 {
 	size += lowRoom(size)
@@ -1307,6 +1311,16 @@ func (c *cage) validateRange(ref Ref, extent uint64) bool {
 // ArgStack. On 64-bit it carves from the top of the cage so stack slots have
 // standard 32-bit Refs (enabling open Cells). On 32-bit it reserves a dedicated
 // OS mapping tracked in owner and mappingDir.
+//
+// On 64-bit a region begins at a multiple of stackAlign, and the page below it
+// stays empty. A variable of one or two bytes lies in a word whose others
+// nothing may have written, those of an address that was there before, and a scan
+// of the stack has to read the word as an address (cageBase). An address of the
+// value stack, of which a frame has most, is then still one of the value stack,
+// whatever its two lowest bytes have become. And the address of its first slot
+// is not the end of a large object, which the scan would keep by it. Both take
+// addresses alone. On 32-bit, where any number may be an object's address, a
+// region begins at the page the system gives.
 func (c *cage) reserveStackRegion(maxBytes uint64) (Ref, []byte, error) {
 	page := osPageSize
 	if page < 4096 {
@@ -1317,14 +1331,15 @@ func (c *cage) reserveStackRegion(maxBytes uint64) (Ref, []byte, error) {
 		spanSize = page
 	}
 	if is64Bit == 1 {
-		if spanSize > c.losFloor || c.losFloor-spanSize < c.chunkNext {
+		if most := spanSize + stackAlign + page; most > c.losFloor || c.losFloor-most < c.chunkNext {
 			return RefNull, nil, ErrMemoryLimit
 		}
-		off := c.losFloor - spanSize
+		off := alignDown64(c.losFloor-spanSize, stackAlign)
+		floor := off - page // where the large objects end
 		if c.stackFloor == c.losFloor {
-			c.stackFloor = off
+			c.stackFloor = floor
 		}
-		c.losFloor = off
+		c.losFloor = floor
 		mem := c.mem[off : off+spanSize]
 		return Ref(off >> refShift), mem, nil
 	}
