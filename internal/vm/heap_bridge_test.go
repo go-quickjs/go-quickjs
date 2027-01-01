@@ -299,7 +299,7 @@ func TestCollectedPastACanaryAWaitingFrameKeeps(t *testing.T) {
 				done.Store(true)
 			}()
 			waitWithWord(uintptr(unsafe.Pointer(canary.Value())), &begin, &done)
-			if canary.Value() == nil {
+			if canary.Value() == nil && !raceDetector { // whose Load is a call, where Go knows a word from a pointer
 				t.Fatal("the word in the waiting frame did not keep the canary")
 			}
 			counted := gopace.Passed() - armed
