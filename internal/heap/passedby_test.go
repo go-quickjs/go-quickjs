@@ -64,7 +64,9 @@ func TestGoCyclePaysForItself(t *testing.T) {
 	if h.AfterGoCycle() || !h.passedBy {
 		t.Error("the heap is not passed by the cycle that follows")
 	}
-	h.goPace.Collect(runtime.GC, nil)
+	for !h.goPace.Collect(runtime.GC, nil) {
+		runtime.Gosched() // one that a test before this asked for may be under way
+	}
 	for !gopace.Await(time.Second) {
 	}
 	if !h.AfterGoCycle() || h.passedBy {
