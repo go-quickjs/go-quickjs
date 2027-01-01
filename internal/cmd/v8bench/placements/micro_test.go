@@ -61,3 +61,19 @@ func TestReportMicro(t *testing.T) {
 		t.Errorf("no summary:\n%s", out)
 	}
 }
+
+// A test that a label has no time of is named, and a comparison of none says so.
+func TestReportMicroOfWhatOneLabelHas(t *testing.T) {
+	t.Parallel()
+	both, one := map[string][]float64{"both": {10}, "new": {5}}, map[string][]float64{"both": {10}}
+	var b strings.Builder
+	if n := reportMicro(&b, [2]string{"main", "change"}, []string{"both", "new"}, [2][]map[string][]float64{{one}, {both}}, 1, false); n != 1 {
+		t.Errorf("%d tests compared, want 1", n)
+	}
+	if want := "not compared, without a time of both labels at every placement: new\n"; !strings.Contains(b.String(), want) {
+		t.Errorf("no %q in\n%s", want, &b)
+	}
+	if n := reportMicro(&b, [2]string{"main", "change"}, []string{"new"}, [2][]map[string][]float64{{one}, {both}}, 1, false); n != 0 {
+		t.Errorf("%d tests compared, want none", n)
+	}
+}

@@ -443,7 +443,8 @@ code.
 - `-micro` compares the micro-benchmarks, in parallel too: each
   placement's binary in micro mode, each test's best round, beside each
   test at how many placements the second label is more than 2% slower,
-  then the tests 3% or more slower at every placement. A round is a
+  then the tests 3% or more slower at every placement, and those that one
+  label has no time of. A round is a
   process with `-n 1`: its figure is each test's first run, the compiles
   that run waits for included, so that half a millisecond spent once is
   8% of a test of 7 ms. Of a test it flags, give both figures, the first
@@ -457,6 +458,9 @@ code.
   `-k 4` takes 0, 16, 32 and 48). That moves its loops, which the backend
   starts at a line, and its branches within their lines and 32-byte fetch
   windows. Each is 0, and production code unchanged, outside the tool.
+- `compare` ends with 0 whatever is slower, which is for who reads it to
+  judge, and with 1 where a build is not what it is to be, a run fails or
+  nothing was compared.
 - A label `NAME@VAR=VALUE` runs a label's builds with an environment
   variable set, as `tip@QJS_JIT_PADJCC=0`.
 

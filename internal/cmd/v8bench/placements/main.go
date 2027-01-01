@@ -710,8 +710,13 @@ func compareCmd(args []string) error {
 		}
 	}
 	if *micro {
-		reportMicro(os.Stdout, labels, names, res, len(ns), *verbose)
+		if reportMicro(os.Stdout, labels, names, res, len(ns), *verbose) == 0 {
+			return errors.New("no test was compared")
+		}
 		return nil
+	}
+	if len(names) == 0 {
+		return errors.New("no benchmark was compared")
 	}
 	var steadyNames, firstNames []string
 	for _, name := range names {
@@ -1188,8 +1193,16 @@ func microRows(names []string, res [2][]map[string][]float64, placements int) []
 // labels, the change, the second label's spread over the placements and at
 // how many it was slower; then the geometric mean of the changes, and the
 // tests slower by microReport or more at every placement.
-func reportMicro(w io.Writer, labels [2]string, names []string, res [2][]map[string][]float64, placements int, verbose bool) {
+//
+// It returns how many tests it compared, and names those that a label has no time of.
+func reportMicro(w io.Writer, labels [2]string, names []string, res [2][]map[string][]float64, placements int, verbose bool) int {
 	rows := microRows(names, res, placements)
+	left := slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		return slices.ContainsFunc(rows, func(r microRow) bool { return r.name == n })
+	})
+	if len(left) != 0 {
+		defer fmt.Fprintf(w, "not compared, without a time of both labels at every placement: %s\n", strings.Join(left, ", "))
+	}
 	fmt.Fprintf(w, "%-28s%12s%12s   change  slower at  (spread of %s over placements; ns an operation)\n", "", labels[0], labels[1], labels[1])
 	logs := 0.0
 	for _, r := range rows {
@@ -1207,7 +1220,7 @@ func reportMicro(w io.Writer, labels [2]string, names []string, res [2][]map[str
 		logs += math.Log(r.b / r.a)
 	}
 	if len(rows) == 0 {
-		return
+		return 0
 	}
 	fmt.Fprintf(w, "%d tests, %s / %s %.3f by the geometric mean\n", len(rows), labels[1], labels[0], math.Exp(logs/float64(len(rows))))
 	fmt.Fprintf(w, "slower by %.0f%% or more at every placement:\n", 100*microReport)
@@ -1222,6 +1235,7 @@ func reportMicro(w io.Writer, labels [2]string, names []string, res [2][]map[str
 			fmt.Fprintf(w, "  %-28s %+6.1f%%\n", r.name, 100*(r.b-r.a)/r.a)
 		}
 	}
+	return len(rows)
 }
 
 // failureReport keeps a failed run's whole stdout and stderr in a file
