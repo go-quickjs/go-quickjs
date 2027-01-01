@@ -536,6 +536,9 @@ func (r *Runtime) initObjectExtras() {
 		rt.heap.PinRef(heap.Ref(out))
 		rt.pinKeys(keys)
 		for _, k := range keys {
+			if err := rt.tick(); err != nil {
+				return Undefined, err
+			}
 			d, err := rt.ownDescriptorOf(o, k)
 			if err != nil {
 				return Undefined, err

@@ -666,6 +666,9 @@ func (r *Runtime) setIntegrity(o Object, freeze bool) error {
 	defer r.heap.CloseHandleScope(sc)
 	r.pinKeys(keys)
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return err
+		}
 		d := &propDesc{configurable: false, hasConfigurable: true}
 		if freeze {
 			cur, err := r.ownPropDesc(o, k)
@@ -707,6 +710,9 @@ func (r *Runtime) testIntegrity(o Object, frozen bool) (bool, error) {
 	defer r.heap.CloseHandleScope(sc)
 	r.pinKeys(keys)
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return false, err
+		}
 		d, err := r.ownPropDesc(o, k)
 		if err != nil {
 			return false, err
@@ -736,17 +742,39 @@ func (r *Runtime) preventExtensionsOf(o Object) (bool, error) {
 	// Dense elements cannot express attributes, so an object about to have
 	// them constrained moves them into the property table first.
 	if len(r.objElems(o)) > 0 {
-		for i, el := range r.objElems(o) {
-			if !isHole(el) {
-				r.objSetOwnRaw(o, r.atoms.indexAtom(uint32(i)), el, propDefault)
-			}
+		if err := r.elemsToProps(o); err != nil {
+			return false, err
 		}
-		r.objMarkSparse(o)
-		r.objClearFlags(o, objSharedElems)
-		r.objSetElems(o, nil)
 	}
 	r.objClearFlags(o, objExtensible)
 	return true, nil
+}
+
+// elemsToProps moves the dense elements of o into its property table. Where the host
+// stops it on the way it takes back what it has moved: o is as it was.
+func (r *Runtime) elemsToProps(o Object) error {
+	elems, sparse := r.objElems(o), r.objFlags(o)&objHasSparseElements // gcroot: o has them
+	for i, el := range elems {
+		if isHole(el) {
+			continue
+		}
+		r.objSetOwnRaw(o, r.atoms.indexAtom(uint32(i)), el, propDefault)
+		if err := r.tickAt(i); err != nil {
+			for j := i; j >= 0; j-- {
+				if !isHole(elems[j]) {
+					r.objDeleteOwn(o, r.atoms.indexAtom(uint32(j)))
+				}
+			}
+			if sparse == 0 {
+				r.objClearFlags(o, objHasSparseElements)
+			}
+			return err
+		}
+	}
+	r.objMarkSparse(o)
+	r.objClearFlags(o, objSharedElems)
+	r.objSetElems(o, nil)
+	return nil
 }
 
 // createDataProperty defines a property the caller promised to create, so a

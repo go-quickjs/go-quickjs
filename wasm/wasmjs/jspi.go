@@ -203,7 +203,12 @@ func (c *stackContext) Err() error {
 		return errStackCanceled
 	default:
 	}
-	return vm.HostCheckInterrupt(c.r)
+	if vm.HostDebugWaits(c.r) {
+		// A debugger's work runs script, on the runtime's goroutine alone.
+		r := c.r
+		return c.callOut(stackMsg{run: func() error { return vm.HostCheckInterrupt(r) }})
+	}
+	return vm.HostCheckInterruptInside(c.r)
 }
 
 var errStackCanceled = errors.New("wasmjs: the suspended call can never resume")

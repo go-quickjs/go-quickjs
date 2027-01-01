@@ -1005,6 +1005,9 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 	if src.IsString() {
 		s := src.String()
 		for i := 0; i < r.strLen(s); i++ {
+			if err := r.tickAt(i); err != nil {
+				return err
+			}
 			if err := r.defineOwnProp(target, r.atoms.indexAtom(uint32(i)),
 				Str(r.unitString(s, i)), propDefault); err != nil {
 				return err
@@ -1059,6 +1062,9 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 			r.reserveProps(target, int(r.objValn(target))+int(r.objValn(o)))
 		}
 		for i, k := range r.objKeys(o) {
+			if err := r.tickAt(i); err != nil {
+				return err
+			}
 			if k.flags&propDeleted != 0 || k.flags&propEnumerable == 0 {
 				continue
 			}
@@ -1068,6 +1074,13 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 		}
 		return nil
 	}
+	return r.copyKeyedProps(target, o, src)
+}
+
+// copyKeyedProps is copyDataProps of an object that is asked for its keys, and for each
+// of them. It is a function of its own for its deferred call: with one, a function of
+// more than some fifteen returns pays Go's slow way out of every call, those above too.
+func (r *Runtime) copyKeyedProps(target, o Object, src Value) error {
 	keys, err := r.ownKeysOf(o, true)
 	if err != nil {
 		return err
@@ -1079,6 +1092,9 @@ func (r *Runtime) copyDataProps(target Object, src Value) error {
 		r.reserveProps(target, int(r.objValn(target))+len(keys))
 	}
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return err
+		}
 		enumerable, err := r.isEnumerable(o, k)
 		if err != nil {
 			return err
@@ -1137,6 +1153,9 @@ func (r *Runtime) objectRest(src Value, excluded []Value) (Value, error) {
 	}
 	r.pinKeys(keys)
 	for _, k := range keys {
+		if err := r.tick(); err != nil {
+			return Undefined, err
+		}
 		if skip[k] {
 			continue
 		}

@@ -1012,6 +1012,9 @@ func (r *Runtime) initReflectBuiltins() {
 		}
 		out := make([]Value, len(keys))
 		for i, k := range keys {
+			if err := rt.tick(); err != nil {
+				return Undefined, err
+			}
 			out[i] = rt.keyToValue(k)
 		}
 		return Obj(rt.newArrayFrom(out)), nil
@@ -1162,7 +1165,8 @@ func (r *Runtime) ownKeysOf(o Object, includeSymbols bool) ([]Atom, error) {
 		if r.objClass(o) == ClassFunction {
 			r.materializeCaller(o)
 		}
-		return r.objOwnKeys(o, includeSymbols, r.atoms), nil
+		keys := r.objOwnKeys(o, includeSymbols, r.atoms)
+		return keys, r.countWalk(int64(len(keys)))
 	}
 	keys, err := r.proxyOwnKeys(p)
 	if err != nil {

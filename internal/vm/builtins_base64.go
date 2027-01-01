@@ -154,7 +154,7 @@ func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		return Str(rt.newString(opts.encoding().EncodeToString(t))), nil
+		return Str(rt.newString(opts.encoding().EncodeToString(t))), rt.countWalk(int64(len(t)))
 	})
 
 	r.defMethod(uint8Proto, "toHex", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -169,7 +169,7 @@ func (r *Runtime) initBase64Builtins(uint8Ctor, uint8Proto Object) {
 			b.WriteByte(digits[c>>4])
 			b.WriteByte(digits[c&0xF])
 		}
-		return Str(rt.newString(b.String())), nil
+		return Str(rt.newString(b.String())), rt.countWalk(int64(len(t)))
 	})
 
 	// The setFrom variants decode into an existing array, reporting how much of
@@ -376,6 +376,9 @@ func (r *Runtime) decodeBase64Into(s string, opts base64Options, max int) ([]byt
 			chunk[2]<<6|chunk[3])
 		n = 0
 		read = i + 1
+		if err := r.tick(); err != nil {
+			return out, read, err
+		}
 	}
 
 	if n == 0 {
@@ -438,6 +441,9 @@ func (r *Runtime) decodeHex(s string, max int) ([]byte, int, error) {
 			return out, i, r.throwSyntaxError(hexError)
 		}
 		out = append(out, hi<<4|lo)
+		if err := r.tick(); err != nil {
+			return out, i, err
+		}
 	}
 	return out, len(s), nil
 }

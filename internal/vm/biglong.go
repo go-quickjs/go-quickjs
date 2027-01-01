@@ -62,6 +62,22 @@ func (r *Runtime) bigInterrupt() error {
 	return nil
 }
 
+// bigWalkWords is how many words of a BigInt an operation goes over, in some
+// microseconds, for it to ask by itself whether the host has stopped the script
+// (bigWalked).
+const bigWalkWords = 1 << 12
+
+// bigWalked is bigInterrupt after an operation that went over n words once and may
+// have made nothing: a loop of such asks only every backEdgeCheckInterval turns,
+// which for a number of 16 million words is seconds, and allocates too little to
+// bring a collection's check.
+func (r *Runtime) bigWalked(n int) error {
+	if n < bigWalkWords || !r.bigStoppable() {
+		return nil
+	}
+	return r.bigInterrupt()
+}
+
 // bigMulLong is bigOp's product of x and y, together bignum.Long words or
 // more, into blk's z, a square for sq.
 func (r *Runtime) bigMulLong(blk BigInt, z []uint, neg bool, x, y []uint, sq bool) (Value, error) {
@@ -91,7 +107,7 @@ func (r *Runtime) bigDivLong(op bytecode.Op, an bool, x []uint, bn bool, y []uin
 	if err != nil {
 		return Undefined, err
 	}
-	return r.bigOfKept(an, rem), nil
+	return r.bigOfKept(an, rem), r.bigWalked(len(x))
 }
 
 // bigPowLong is bigPow's squarings and products of a power of

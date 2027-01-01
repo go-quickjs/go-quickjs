@@ -182,6 +182,9 @@ func (r *Runtime) bigIntAsN(args []Value, signed bool) (Value, error) {
 	}
 	var buf bigScratch
 	neg, x := r.bigParts(v, &buf)
+	if err := r.bigWalked(len(x)); err != nil {
+		return Undefined, err
+	}
 	if signed && int64(bignum.BitLen(x)) < bits || !signed && !neg && int64(bignum.BitLen(x)) <= bits {
 		return v, nil
 	}

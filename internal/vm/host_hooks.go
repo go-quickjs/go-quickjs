@@ -113,6 +113,10 @@ var (
 	// HostCheckInterrupt reports why the host has stopped the runtime, if it
 	// has, looking now rather than at the next periodic check.
 	HostCheckInterrupt func(r *Runtime) error
+	// HostCheckInterruptInside is HostCheckInterrupt where no script may run:
+	// what a debugger has posted waits. HostDebugWaits reports whether any does.
+	HostCheckInterruptInside func(r *Runtime) error
+	HostDebugWaits           func(r *Runtime) bool
 	// HostBufferSource returns the bytes a buffer source -- an ArrayBuffer
 	// or a typed array over any buffer -- is looking at, and whether v is
 	// one; a detached buffer, or a view of one, has no bytes.
@@ -494,4 +498,6 @@ func init() {
 		}
 		m.values = append(m.values, reflect.ValueOf(d))
 	}
+	HostCheckInterruptInside = func(r *Runtime) error { return r.checkInterruptInside() }
+	HostDebugWaits = func(r *Runtime) bool { return r.debug != nil && r.debug.hasWork.Load() }
 }

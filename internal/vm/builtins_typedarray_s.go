@@ -1,7 +1,7 @@
 package vm
 
 import (
-	"cmp"
+	"bytes"
 	"encoding/binary"
 	"math"
 	"slices"
@@ -624,17 +624,12 @@ func (r *Runtime) constructTypedArray(kind elemType, proto Object, args []Value)
 		if kind.copiesBits(src.kind) {
 			// A copy of the same type must keep even a NaN's payload.
 			copy(t.st.bytes, st.bytes[src.byteOffset:])
-			return Obj(o), nil
+			return Obj(o), r.countMove(len(t.st.bytes))
 		}
 		if info.big != src.info().big {
 			return Undefined, r.typedArrayContentError(kind)
 		}
-		for i := 0; i < n; i++ {
-			if err := r.setElem(t, i, src.getElem(i)); err != nil {
-				return Undefined, err
-			}
-		}
-		return Obj(o), nil
+		return Obj(o), r.convertElems(kind, t.st.bytes, src.kind, st.bytes[src.byteOffset:][:n*src.info().size])
 
 	case first.IsObject():
 		// From an iterable when it has one, and from the array-like protocol
@@ -933,7 +928,7 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 	if t.kind.copiesBits(from.kind) {
 		// copy handles overlap and preserves even a signalling NaN.
 		copy(dst.bytes[start:end], src.bytes[first:last])
-		return nil
+		return r.countMove(end - start)
 	}
 	if t.info().big != from.info().big {
 		return r.typedArrayContentError(t.kind)
@@ -953,6 +948,9 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 					if err := r.setElem(t, int(offset)+i, from.getElem(i)); err != nil {
 						return err
 					}
+					if err := r.tickAt(i); err != nil {
+						return err
+					}
 				}
 				return nil
 			}
@@ -963,20 +961,21 @@ func (r *Runtime) setFromTypedArray(t *typedArrayData, length int, offset int64,
 		items := make([]Value, n) // gcroot: numbers or BigInts, which setElem converts with no call
 		for i := range items {
 			items[i] = from.getElem(i)
+			if err := r.tickAt(i); err != nil {
+				return err
+			}
 		}
 		for i, v := range items {
 			if err := r.setElem(t, int(offset)+i, v); err != nil {
 				return err
 			}
+			if err := r.tickAt(i); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	for i := range n {
-		if err := r.setElem(t, int(offset)+i, from.getElem(i)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.convertElems(t.kind, dst.bytes[start:end], from.kind, src.bytes[first:last])
 }
 
 func (r *Runtime) defineTypedArrayMethods(p Object) {
@@ -1156,11 +1155,14 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 				first := t.byteOffset + start*size
 				n := min(end-start, nt.count()) * size
 				copy(dst.bytes[nt.byteOffset:nt.byteOffset+n], src.bytes[first:first+n])
-				return res, nil
+				return res, rt.countMove(n)
 			}
 		}
 		for i := 0; i < end-start && i < nt.count(); i++ {
 			if err := rt.setElem(nt, i, t.getElem(start+i)); err != nil {
+				return Undefined, err
+			}
+			if err := rt.tickAt(i); err != nil {
 				return Undefined, err
 			}
 		}
@@ -1203,10 +1205,13 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 			return Undefined, err
 		}
 		if end-start > 1 && repeatTypedElement[struct{}](t, start, end) {
-			return this, nil
+			return this, rt.countMove((end - start) * t.info().size)
 		}
 		for i := start + 1; i < end; i++ {
 			if err := rt.setElem(t, i, v); err != nil {
+				return Undefined, err
+			}
+			if err := rt.tickAt(i); err != nil {
 				return Undefined, err
 			}
 		}
@@ -1235,12 +1240,8 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		// found rather than finding undefined everywhere, which is where it
 		// parts company with includes.
 		avail := t.count()
-		for i := from; i < length && i < avail; i++ {
-			if rt.StrictEquals(t.getElem(i), target) {
-				return Int(i), nil
-			}
-		}
-		return Int(-1), nil
+		i, err := rt.elemIndex(t, target, from, min(length, avail), false)
+		return Int(i), err
 	})
 
 	r.defMethod(p, "includes", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1254,12 +1255,24 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if err != nil || !ok {
 			return False, err
 		}
-		for i := from; i < length; i++ {
-			if rt.SameValueZero(t.getElem(i), target) {
-				return True, nil
-			}
+		avail := t.count()
+		if target.IsUndefined() {
+			return Bool(avail < length), nil // as what is no longer there reads
 		}
-		return False, nil
+		if n := target; n.IsNumber() && n.Number() != n.Number() {
+			// NaN, which is the same value as itself here, of any bits.
+			for i := from; i < min(length, avail); i++ {
+				if rt.SameValueZero(t.getElem(i), target) {
+					return True, nil
+				}
+				if err := rt.tickAt(i); err != nil {
+					return False, err
+				}
+			}
+			return False, nil
+		}
+		i, err := rt.elemIndex(t, target, from, min(length, avail), false)
+		return Bool(i >= 0), err
 	})
 
 	r.defMethod(p, "with", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1297,6 +1310,9 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 				el = v
 			}
 			if err := rt.setElem(dst, i, el); err != nil {
+				return Undefined, err
+			}
+			if err := rt.tickAt(i); err != nil {
 				return Undefined, err
 			}
 		}
@@ -1365,6 +1381,9 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 				dst := t.byteOffset + to*size
 				src := t.byteOffset + from*size
 				copy(b[dst:dst+count*size], b[src:src+count*size])
+				if err := rt.countMove(count * size); err != nil {
+					return Undefined, err
+				}
 			}
 		}
 		return this, nil
@@ -1402,12 +1421,8 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if avail := t.count(); from >= avail {
 			from = avail - 1
 		}
-		for i := from; i >= 0; i-- {
-			if rt.StrictEquals(t.getElem(i), target) {
-				return Int(i), nil
-			}
-		}
-		return Int(-1), nil
+		i, err := rt.elemIndex(t, target, 0, from+1, true)
+		return Int(i), err
 	})
 
 	r.defMethod(p, "join", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
@@ -1503,16 +1518,6 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 	// They once borrowed Array.prototype's methods, looked up as the script
 	// had left them, which handed a replacement the engine's working array --
 	// and a hole put in it reached places no hole may.
-	sortValues := func(rt *Runtime, vals []Value, cmp Value) error {
-		if !cmp.IsUndefined() {
-			return rt.sortValues(vals, cmp)
-		}
-		// A typed array sorts numerically by default, where an
-		// ordinary array sorts by string: [10, 9] is [9, 10] here.
-		return stableSort(vals, func(x, y Value) (bool, error) {
-			return rt.compareNumeric(x, y) < 0, nil
-		})
-	}
 	// comparator is sort's argument, which must be undefined or callable:
 	// a mistake reported before the receiver is even looked at.
 	comparator := func(rt *Runtime, args []Value) (Value, error) {
@@ -1524,21 +1529,27 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 	}
 	// snapshot is the view's values. BigInts are held one by one, since a
 	// sort of the list has some in its buffer alone at times.
-	snapshot := func(rt *Runtime, t *typedArrayData) []Value {
+	snapshot := func(rt *Runtime, t *typedArrayData) ([]Value, error) {
 		vals := make([]Value, t.count())
 		for i := range vals {
 			vals[i] = t.getElem(i)
+			if err := rt.tickAt(i); err != nil {
+				return nil, err
+			}
 		}
 		if n := len(vals); n != 0 && vals[0].IsBigInt() {
 			rt.holdValues(vals)
 		}
-		return vals
+		return vals, nil
 	}
 	// rebuilt is a new view of the same kind holding vals.
 	rebuilt := func(rt *Runtime, t *typedArrayData, vals []Value) (Value, error) {
 		o, nt := rt.newTypedArray(rt.typedArrayProtoFor(t.kind), t.kind, len(vals))
 		for i, el := range vals {
 			if err := rt.setElem(nt, i, el); err != nil {
+				return Undefined, err
+			}
+			if err := rt.tickAt(i); err != nil {
 				return Undefined, err
 			}
 		}
@@ -1557,6 +1568,9 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 			if err := rt.setElem(t, hi, a); err != nil {
 				return Undefined, err
 			}
+			if err := rt.tickAt(lo); err != nil {
+				return Undefined, err
+			}
 		}
 		return this, nil
 	})
@@ -1569,14 +1583,25 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(rt, t)
-		if err := sortValues(rt, vals, cmp); err != nil {
+		if cmp.IsUndefined() {
+			// By number, where an ordinary array sorts by string: [10, 9] is
+			// [9, 10] here.
+			return this, rt.sortInto(t, t)
+		}
+		vals, err := snapshot(rt, t)
+		if err != nil {
+			return Undefined, err
+		}
+		if err := rt.sortValues(vals, cmp); err != nil {
 			return Undefined, err
 		}
 		// The comparator may have shrunk the buffer; what no longer fits is
 		// dropped, as a write past the end of a view is.
 		for i := 0; i < len(vals) && i < t.count(); i++ {
 			if err := rt.setElem(t, i, vals[i]); err != nil {
+				return Undefined, err
+			}
+			if err := rt.tickAt(i); err != nil {
 				return Undefined, err
 			}
 		}
@@ -1587,7 +1612,10 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(rt, t)
+		vals, err := snapshot(rt, t)
+		if err != nil {
+			return Undefined, err
+		}
 		slices.Reverse(vals)
 		return rebuilt(rt, t, vals)
 	})
@@ -1600,8 +1628,15 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
-		vals := snapshot(rt, t)
-		if err := sortValues(rt, vals, cmp); err != nil {
+		if cmp.IsUndefined() {
+			o, nt := rt.newTypedArray(rt.typedArrayProtoFor(t.kind), t.kind, t.count())
+			return Obj(o), rt.sortInto(nt, t)
+		}
+		vals, err := snapshot(rt, t)
+		if err != nil {
+			return Undefined, err
+		}
+		if err := rt.sortValues(vals, cmp); err != nil {
 			return Undefined, err
 		}
 		return rebuilt(rt, t, vals)
@@ -1762,6 +1797,9 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 			if err := put(t, i, el); err != nil {
 				return Undefined, err
 			}
+			if err := rt.tick(); err != nil {
+				return Undefined, err
+			}
 		}
 		return res, nil
 	})
@@ -1854,42 +1892,147 @@ func (r *Runtime) typedArrayResultFor(ctor Value, n int64) (Value, *typedArrayDa
 	return res, t, nil
 }
 
-// compareNumeric orders two elements of a typed array.
+// walkStep is how many elements a walk over a view goes over between two counts of
+// them towards the next check for a host's stop, some microseconds of work.
+const walkStep = 1 << 10
+
+// tickAt is tick for a walk whose turn is at i, a loop's variable that goes up or down
+// by one: it counts walkStep turns at once, as a turn is little more than a count.
+func (r *Runtime) tickAt(i int) error {
+	if i&(walkStep-1) == walkStep-1 {
+		return r.stepWalked()
+	}
+	return nil
+}
+
+// stepWalked is tickAt's count, out of line so that tickAt is inlined.
 //
-// A BigInt array's elements are BigInts, which have no finite float64 form, so
-// they are compared as integers rather than converted.
-func (r *Runtime) compareNumeric(x, y Value) int {
-	if x.isInt64Big() && y.isInt64Big() {
-		return cmp.Compare(x.int64Big(), y.int64Big())
-	}
-	if x.IsBigInt() && y.IsBigInt() {
-		return r.bigValCmp(x, y)
-	}
-	a, b := x.Number(), y.Number()
-	switch {
-	case a != a:
-		// NaN sorts last, and two NaNs are equal for this purpose.
-		if b != b {
-			return 0
+//go:noinline
+func (r *Runtime) stepWalked() error { return r.countWalk(walkStep) }
+
+// countMove is countWalk for bytes that were moved, set or copied at once, of which a
+// machine does 64 KB in the time of some thousand steps of another walk.
+func (r *Runtime) countMove(bytes int) error { return r.countWalk(int64(bytes >> 4)) }
+
+// elemPattern is what an element of kind equal to v, as indexOf compares them, has
+// for its bytes once mask is put over them; or it reports that none is equal: v is
+// not of the kind's type, or is a value that no element can have. The mask leaves
+// out a zero's sign, as 0 and -0 are equal.
+func (r *Runtime) elemPattern(kind elemType, v Value) (want, mask uint64, ok bool) {
+	mask = math.MaxUint64
+	if elemInfos[kind].big {
+		if !v.IsBigInt() {
+			return 0, 0, false
 		}
-		return 1
-	case b != b:
-		return -1
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	case a == 0 && b == 0:
-		// The two zeros are distinct here, negative before positive, which is
-		// the one place a numeric sort can tell them apart.
-		switch {
-		case math.Signbit(a) && !math.Signbit(b):
-			return -1
-		case !math.Signbit(a) && math.Signbit(b):
-			return 1
+		want = r.bigLow64(v)
+		as := r.bigFromUint64(want)
+		if kind == elemBigInt64 {
+			as = r.shortBig(int64(want))
+		}
+		return want, mask, r.StrictEquals(as, v)
+	}
+	if !v.IsNumber() {
+		return 0, 0, false
+	}
+	n := v.Number()
+	switch kind {
+	case elemFloat64:
+		want, ok = math.Float64bits(n), n == n
+	case elemFloat32:
+		f := float32(n)
+		want, ok = uint64(math.Float32bits(f)), float64(f) == n
+	case elemFloat16:
+		h := float16bits(n)
+		want, ok = uint64(h), float16frombits(h) == n
+	default:
+		bits := 8 * elemInfos[kind].size
+		lo, hi := 0.0, float64(uint64(1)<<bits-1)
+		if kind == elemInt8 || kind == elemInt16 || kind == elemInt32 {
+			hi = float64(uint64(1)<<(bits-1) - 1)
+			lo = -hi - 1
+		}
+		if !(n >= lo && n <= hi) || n != math.Trunc(n) {
+			return 0, 0, false
+		}
+		return uint64(int64(n)) & (1<<bits - 1), mask, true
+	}
+	if n == 0 {
+		want, mask = 0, 1<<(8*elemInfos[kind].size-1)-1
+	}
+	return want, mask, ok
+}
+
+// elemIndex is the first index from lo to before hi, or the last where back is set, at
+// which t has an element equal to target, or -1. It compares the elements as they lie:
+// to make a value of each took ten times as long, and for most BigInts an allocation,
+// which a search of a long view had no collection for.
+func (r *Runtime) elemIndex(t *typedArrayData, target Value, lo, hi int, back bool) (int, error) {
+	want, mask, ok := r.elemPattern(t.kind, target)
+	if !ok {
+		return -1, nil
+	}
+	size := elemInfos[t.kind].size
+	for {
+		n := min(hi-lo, walkStep)
+		if n <= 0 {
+			return -1, nil
+		}
+		from := lo
+		if back {
+			from = hi - n
+		}
+		b := t.storage().bytes[t.byteOffset+from*size:][:n*size]
+		if i := elemIn(b, size, want, mask, back); i >= 0 {
+			return from + i, nil
+		}
+		if back {
+			hi = from
+		} else {
+			lo += n
+		}
+		if size == 1 {
+			n >>= 4 // bytes.IndexByte's, as countMove's
+		}
+		if err := r.countWalk(int64(n)); err != nil {
+			return -1, err
 		}
 	}
-	return 0
+}
+
+// elemIn is the index of the first element of size bytes in b, or the last, that is
+// want under mask, or -1.
+func elemIn(b []byte, size int, want, mask uint64, back bool) int {
+	if size == 1 { // integers alone, whose mask is whole
+		if back {
+			return bytes.LastIndexByte(b, byte(want))
+		}
+		return bytes.IndexByte(b, byte(want))
+	}
+	i, step := 0, size
+	if back {
+		i, step = len(b)-size, -size
+	}
+	switch size {
+	case 2:
+		for ; uint(i) < uint(len(b)); i += step {
+			if uint64(binary.LittleEndian.Uint16(b[i:]))&mask == want {
+				return i >> 1
+			}
+		}
+	case 4:
+		for ; uint(i) < uint(len(b)); i += step {
+			if uint64(binary.LittleEndian.Uint32(b[i:]))&mask == want {
+				return i >> 2
+			}
+		}
+	default:
+		for ; uint(i) < uint(len(b)); i += step {
+			if binary.LittleEndian.Uint64(b[i:])&mask == want {
+				return i >> 3
+			}
+		}
+	}
+	return -1
 }
 
 // repeatTypedElement copies the encoded first element over the rest of a

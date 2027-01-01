@@ -196,6 +196,10 @@ func (r *Runtime) initObjectBuiltins() {
 					rt.heap.PinAtom(uint32(k))
 				}
 				for _, k := range keys {
+					if err := rt.tick(); err != nil {
+						rt.heap.CloseHandleScope(asc)
+						return Undefined, err
+					}
 					enumerable, err := rt.isEnumerable(so, k)
 					if err != nil {
 						rt.heap.CloseHandleScope(asc)
@@ -342,6 +346,9 @@ func (r *Runtime) initObjectBuiltins() {
 			_, _ = rt.heap.ObjEnsureElemsCap(heap.Ref(res), uint32(len(keys)))
 		}
 		for _, k := range keys {
+			if err := rt.tick(); err != nil {
+				return Undefined, err
+			}
 			rt.objAppendElem(res, Str(rt.newString(rt.atoms.name(k))))
 		}
 		return Obj(res), nil
@@ -620,6 +627,9 @@ func (r *Runtime) objectKeysLike(v Value, mode keysMode) (Value, error) {
 			if !enumerable {
 				continue
 			}
+		}
+		if err := r.tick(); err != nil {
+			return Undefined, err
 		}
 		switch mode {
 		case keysOnly:
