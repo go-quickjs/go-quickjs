@@ -133,3 +133,41 @@ func TestLoopIndexStep(t *testing.T) {
 	phi.Args[0] = in
 	check(false)
 }
+
+func TestPostIndexStep(t *testing.T) {
+	t.Parallel()
+	entry, loop := &ssa.Block{}, &ssa.Block{LoopHeader: true}
+	start := &ssa.Value{ID: 0, Op: ssa.OpUnboxF64, Block: entry}
+	one := &ssa.Value{Op: ssa.OpConstF64}
+	one.Const.Bits = math.Float64bits(1)
+	first := &ssa.Value{ID: 1, Block: entry, Op: ssa.OpAddF64, Args: []*ssa.Value{start, one}}
+	phi := &ssa.Value{ID: 2, Block: loop, Op: ssa.OpPhi}
+	step := &ssa.Value{ID: 3, Block: loop, Op: ssa.OpSubF64, Args: []*ssa.Value{phi, one}}
+	phi.Args = []*ssa.Value{first, step}
+	check := func(checked, want bool) {
+		t.Helper()
+		c := core{useFlags: make([]byte, 4)}
+		if checked {
+			c.useFlags[start.ID] = readIndex
+		}
+		c.useFlags[phi.ID] = readIndex
+		c.indexStep(phi)
+		for _, v := range []*ssa.Value{phi, step} {
+			if got := c.useFlags[v.ID]&wholeIndex != 0; got != want {
+				t.Fatalf("%v integral = %t, want %t", v, got, want)
+			}
+		}
+	}
+	check(false, false)
+	check(true, true)
+	phi.Args[0], phi.Args[1] = step, first
+	check(true, true)
+	half := &ssa.Value{Op: ssa.OpConstF64}
+	half.Const.Bits = math.Float64bits(0.5)
+	first.Args[1] = half
+	check(true, false)
+	first.Args[1], step.Args[1] = one, half
+	check(true, false)
+	step.Args[1], step.Args[0] = one, start
+	check(true, false)
+}

@@ -134,6 +134,11 @@ func TestJITLoopIndexStep(t *testing.T) {
 			for (let i = 0; i < n; i++) s += a[++p]
 			return s
 		}
+		function post(p, n) {
+			let s = 0
+			for (let i = 0; i < n; i++) s += a[p++]
+			return s
+		}
 		function down(p, n) {
 			let s = 0
 			for (let i = 0; i < n; i++) s += a[--p]
@@ -152,6 +157,7 @@ func TestJITLoopIndexStep(t *testing.T) {
 		function warm() {
 			for (let i = 0; i < 1500; i++) {
 				read(0, 5)
+				post(0, 5)
 				down(5, 5)
 				half(0.5, 1)
 				far(-4294967294)
@@ -160,5 +166,6 @@ func TestJITLoopIndexStep(t *testing.T) {
 		}
 	`
 	jitAgreesForTest(t, setup, "warm()", "read(0, 5)", "down(5, 6)", "half(0.5, 4)",
+		"post(0, 6)", "post(0.5, 3)", "post(-1, 2)", "post(4294967296, 2)",
 		"read(-0.5, 3)", "read(NaN, 2)", "read(Infinity, 2)", "far(-4294967294)")
 }

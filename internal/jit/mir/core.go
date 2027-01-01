@@ -2354,7 +2354,7 @@ func (c *core) findLazy() error {
 					}
 				} else if v.Op == ssa.OpElemRead && v.Known && x.Type == ssa.Float64 && x.Block == b {
 					flags[x.ID] |= readIndex
-					if b.LoopHeader && (x.Op == ssa.OpAddF64 || x.Op == ssa.OpSubF64) {
+					if b.LoopHeader && (x.Op == ssa.OpPhi || x.Op == ssa.OpAddF64 || x.Op == ssa.OpSubF64) {
 						c.indexStep(x)
 					}
 				}
@@ -8283,6 +8283,20 @@ type callRecord struct {
 // preserves integrality, even where the sum rounds. Keep the full
 // unsigned bounds check on the converted index at each access.
 func (c *core) indexStep(step *ssa.Value) {
+	if step.Op == ssa.OpPhi {
+		// a[i++] reads the phi, not its step. Find the back edge.
+		if len(step.Args) != 2 {
+			return
+		}
+		phi := step
+		step = phi.Args[0]
+		if step.Block != phi.Block {
+			step = phi.Args[1]
+		}
+		if (step.Op != ssa.OpAddF64 && step.Op != ssa.OpSubF64) || step.Args[0] != phi {
+			return
+		}
+	}
 	phi := step.Args[0]
 	if phi.Op != ssa.OpPhi || phi.Block != step.Block || len(phi.Args) != 2 {
 		return
@@ -8293,6 +8307,20 @@ func (c *core) indexStep(step *ssa.Value) {
 	for i, a := range phi.Args {
 		if a == step {
 			initial := phi.Args[1-i]
+			if initial.Block == phi.Block {
+				return
+			}
+			if c.useFlags[initial.ID]&readIndex == 0 {
+				// In a peeled post-increment the checked index feeds
+				// the step that reaches the loop, not the phi directly.
+				if initial.Op != ssa.OpAddF64 && initial.Op != ssa.OpSubF64 {
+					return
+				}
+				if _, ok := constIndex(initial.Args[1]); !ok {
+					return
+				}
+				initial = initial.Args[0]
+			}
 			if initial.Block != phi.Block && c.useFlags[initial.ID]&readIndex != 0 {
 				c.useFlags[phi.ID] |= wholeIndex
 				c.useFlags[step.ID] |= wholeIndex

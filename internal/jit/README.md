@@ -2757,7 +2757,9 @@ An index that stays a double can still be integral throughout a
 loop. Where a numeric Array read in the peeled turn checked the
 incoming index in its defining block, and the loop steps that index
 by an integer constant, mir's `indexStep` marks both the phi and
-its step. Both backends convert each to a 64-bit index without
+its step. For a post-increment the peeled read checked the operand
+of the step reaching the phi. That step too must be by an integer
+constant. Both backends convert each to a 64-bit index without
 converting back to check it. The unsigned comparison with the
 array's length still rejects a negative or oversized result.
 
