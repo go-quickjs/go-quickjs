@@ -105,6 +105,14 @@ function runAll() {
 	// Different piece pointers with identical content (hits concatMemo.slots).
 	var alt = ('4' + '2');
 	out.push(splayLeaf(alt));
+	// Cross every word boundary, varying the last byte at the same length.
+	for (var n = 0; n < 33; n++) {
+		var prefix = 'a'.repeat(n);
+		for (var ch of ['x', 'y']) {
+			var piece = prefix + ch;
+			out.push(splayLeaf(piece), splayLeaf(piece));
+		}
+	}
 	// 8 parts mixed ASCII + UTF-16 + ints.
 	var p8 = '';
 	for (var i = 0; i < 40; i++) {

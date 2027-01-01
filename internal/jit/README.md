@@ -6404,7 +6404,10 @@ makes the string in the runtime's pools of strings of 16, 32, 48, 64, 80
 and 128 bytes of room (`jitStringScratch`), which Go refills
 (`jitStrRefillStub`); a rope, a part of `longJoinPart` bytes or more, a
 number that is no int32, a join past 128 bytes and a high surrogate's
-half meeting a low one's are Go's. `RoutineAdd` (`GoStubAdd`) makes a
+half meeting a low one's are Go's. The recent join checks each part's
+bytes even when its reference matches, as the reference may have been
+reused. For eight bytes or more the last comparison covers the last word,
+overlapping the preceding one where necessary. `RoutineAdd` (`GoStubAdd`) makes a
 `+` of two: a new string of a
 string and a string or an int32, from the memo of pairs (`pairMemo`) or
 made in the pools: flat where it is short, a rope of the two, from a

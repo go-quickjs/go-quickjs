@@ -5,7 +5,7 @@
 package stringroutines
 
 // size is the routines' code length in bytes, off each routine's offset.
-const size = 16504
+const size = 16540
 
 var off = [...]uint32{
 	0, 2428, 8368, 9752, 12800, 13560,
