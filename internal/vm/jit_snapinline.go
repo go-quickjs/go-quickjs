@@ -852,12 +852,12 @@ func (q *jitCallCtx) madeCallback(pc int, cl *closure, src jitInlineSrc) *ssa.Ma
 		if in.Op != ir.Closure || in.Dest != call.Left.Slot+2 {
 			continue
 		}
-		k := int(in.Key)
-		if k >= len(q.cl.consts) || k >= len(q.rc.Caps) {
+		k, consts := int(in.Key), q.src.consts()
+		if k >= len(consts) || k >= len(q.rc.Caps) {
 			return nil
 		}
 		kp := q.src.keep()
-		c := jitTemplateCell[struct{}](kp, &q.cl.consts[k])
+		c := jitTemplateCell[struct{}](kp, &consts[k])
 		t := src.templateOf(*c)
 		if t == nil || t.fn != cl.fn || t.fn.ReadsMaker {
 			return nil
@@ -924,12 +924,12 @@ func jitCalledClosureOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.MadeCallba
 	if !ok || op != ir.Closure || w.Op() != bytecode.RClosureW || q.src.learned() == nil || src.callee() || q.cl == nil {
 		return ssa.MadeCallback{}, ssa.InlineSite{}, false
 	}
-	k := int(w.BC())
-	if k >= len(q.cl.consts) || k >= len(q.rc.Caps) {
+	k, consts := int(w.BC()), q.src.consts()
+	if k >= len(consts) || k >= len(q.rc.Caps) {
 		return ssa.MadeCallback{}, ssa.InlineSite{}, false
 	}
 	kp := q.src.keep()
-	c := jitTemplateCell[struct{}](kp, &q.cl.consts[k])
+	c := jitTemplateCell[struct{}](kp, &consts[k])
 	t := src.templateOf(*c)
 	if t == nil || t.fn.ReadsMaker {
 		return ssa.MadeCallback{}, ssa.InlineSite{}, false

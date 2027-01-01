@@ -1190,7 +1190,7 @@ func jitKeyedStoreAt(code *jitPropCode, rpc int, define bool, src jitPropSrc, fb
 		if define || e.cell != nil || e.p1 != 0 || e.idx < 0 || e.idx >= sh.n || sh.loose {
 			return
 		}
-		k := sh.keys[e.idx].key
+		k := src.slotKey(sh, e.idx)
 		fb.keep().shapes = append(fb.keep().shapes, src.keep(sh))
 		ks := keyOf(k)
 		if ks.Shape == 0 {

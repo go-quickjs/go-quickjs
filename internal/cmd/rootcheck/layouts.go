@@ -502,6 +502,7 @@ func vmLayoutRules() layoutRules {
 			"jitRegExpRealm.protoShapeID": "compared with RegExp.prototype's",
 			"jitRegWrite.before":          "compared with what the object has after the write",
 			"jitShared.strShape":          "compared with String.prototype's",
+			"jitSlotKey.shape":            "compared with a cache entry's, whose slot's key was asked for",
 			"jitSnapRoot.protoNow":        "compared, by a compile, with what the prototype has since",
 			"jitStepResult.shape":         "compared with a prototype's",
 			"jsonParser.hints":            "shared: grown from root by transitions",

@@ -16,8 +16,12 @@ package vm
 // goroutine; its derivation (jitSnapDerivers), on the worker, or on the
 // goroutine where it takes the compile back (jitRegTakeBack), reads only
 // the copy and what does not change once made -- the register code, the
-// closure's names, the fields of a shape a cache remembered, or of a
-// shared one -- and writes nothing of the runtime's. Its answers' effects,
+// fields of a shape a cache remembered, or of a shared one -- and writes
+// nothing of the runtime's. A closure's names and constants are of the copy
+// (jitCallSrc's names, consts): the runtime makes them at the function's
+// first run, which may be while the worker derives. So are the keys a keyed
+// store's layouts have in its slots (jitPropSrc's slotKey), whose array an
+// object's next layout shares and writes. Its answers' effects,
 // what the feedback's asking appended to its lists, it appends to the
 // snapshot's sink (sink), a feedback of no runtime's, between begin and
 // end as a question asked of the feedback does: they are effects as the

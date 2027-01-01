@@ -655,6 +655,12 @@ func (c jitCallCopy) data() *jitTargetsData { return &c.s.d.calls.tg }
 
 func (c jitCallCopy) learned() *jitEntry { return c.data().learned }
 
+// names and consts are the closure's as the gathers found them
+// (gatherKeyedStore, gatherConst), none for a function that had not run.
+func (c jitCallCopy) names() []Atom { return c.s.d.kstore.names }
+
+func (c jitCallCopy) consts() []Value { return c.s.d.consts.consts }
+
 func (c jitCallCopy) foundTargets(int) {}
 
 func (c jitCallCopy) calls(site int) []regCallCache {

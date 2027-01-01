@@ -845,7 +845,7 @@ func (q *jitCallCtx) wholeSite(pc int, w bytecode.RInstr) []ssa.CallSite {
 	case op == bytecode.RDefineField:
 		// A literal's field along its shape's first transition by the key
 		// (DefineNext).
-		key, ok := jitRegNameOf(q.rc, q.cl, int(q.p.Origin[pc]), w.C())
+		key, ok := jitRegNameOf(q.rc, q.src.names(), int(q.p.Origin[pc]), w.C())
 		if !ok || key >= 1<<24 {
 			return nil
 		}

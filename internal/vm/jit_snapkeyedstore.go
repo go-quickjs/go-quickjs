@@ -33,10 +33,19 @@ type jitKeyedStoreData struct {
 	sites    []jitKeyedSite
 }
 
-// jitKeyedSite is a keyed store a gather took, by register pc.
+// jitKeyedSite is a keyed store a gather took, by register pc, with the keys
+// of the slots its entries store to.
 type jitKeyedSite struct {
 	rpc   int32
 	bound bool
+	keys  []jitSlotKey
+}
+
+// jitSlotKey is the key of a layout's slot as the gather read it.
+type jitSlotKey struct {
+	shape *shape
+	idx   int32
+	key   Atom
 }
 
 func init() {
@@ -82,6 +91,13 @@ func (g jitKeyedGather) keyName(a Atom) string {
 	return n
 }
 
+func (g jitKeyedGather) slotKey(sh *shape, i int32) Atom {
+	k := g.jitPropLive.slotKey(sh, i)
+	site := &g.d.sites[len(g.d.sites)-1]
+	site.keys = append(site.keys, jitSlotKey{sh, i, k})
+	return k
+}
+
 func (g jitKeyedGather) cellAdd(c *propCache) (jitDeepAdd, bool) {
 	a, ok := g.jitPropLive.cellAdd(c)
 	g.d.cells = append(g.d.cells, jitPropCellAdd{from: c.shape, next: c.next, p1: c.p1, add: a, ok: ok})
@@ -91,10 +107,11 @@ func (g jitKeyedGather) cellAdd(c *propCache) (jitDeepAdd, bool) {
 // jitKeyedSrc is a snapshot's copy of a keyed store's state, as the worker
 // derives its answer from it (jitPropSrc): the methods a keyed store's
 // answer reads, the others answering nothing; root is the compile's
-// root's, whose keyNames are the keys' texts.
+// root's, whose keyNames are the keys' texts; site the store asked of.
 type jitKeyedSrc struct {
 	d    *jitKeyedStoreData
 	root *jitSnapRoot
+	site *jitKeyedSite
 }
 
 func (k jitKeyedSrc) cache(site int) *propCache {
@@ -118,6 +135,17 @@ func (k jitKeyedSrc) ctx() jitPropCtx                                       { re
 func (k jitKeyedSrc) protoCell(Object) *protoCell { return nil }
 func (k jitKeyedSrc) protoNow(Object) *shape      { return nil }
 func (k jitKeyedSrc) inside(*shape) bool          { return false }
+
+func (k jitKeyedSrc) slotKey(sh *shape, i int32) Atom {
+	if k.site != nil {
+		for _, x := range k.site.keys {
+			if x.shape == sh && x.idx == i {
+				return x.key
+			}
+		}
+	}
+	panic("jit: a snapshot's derivation of a keyed store met a slot its gather did not take")
+}
 
 func (k jitKeyedSrc) cellAdd(c *propCache) (jitDeepAdd, bool) {
 	for i := range k.d.cells {
@@ -168,17 +196,18 @@ func deriveKeyedStore(s *jitSnapshot) {
 		return
 	}
 	code := jitPropCode{rc: s.rc, p: s.p, names: d.names, cl: true}
-	src := jitKeyedSrc{d, s.root.jitSnapRoot}
+	src := jitKeyedSrc{d: d, root: s.root.jitSnapRoot}
 	sink := s.sinkOf()
 	for pc, op := range s.ops {
 		if jitSnapAsks[op]&(1<<snapKeyedStore) == 0 {
 			continue
 		}
+		src.site = nil
 		if int(s.p.Origin[pc]) < len(s.rc.Code) {
 			rpc := int32(s.p.Origin[pc])
 			for i := range d.sites {
 				if d.sites[i].rpc == rpc {
-					d.sites[i].bound = true
+					d.sites[i].bound, src.site = true, &d.sites[i]
 				}
 			}
 		}

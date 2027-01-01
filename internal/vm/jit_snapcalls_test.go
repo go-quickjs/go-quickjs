@@ -2,11 +2,18 @@
 
 package vm
 
-import "slices"
+import (
+	"slices"
+	"testing"
+	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+)
 
 // The calls' methods' scribbler (jitSnapScribblers): the closure's call
-// caches emptied in place, as the interpreter writes them, and the realm's
-// built-ins the methods compare with taken away.
+// caches emptied in place, as the interpreter writes them, its names and
+// constants taken away, which the runtime makes as the function first runs,
+// and the realm's built-ins the methods compare with taken away.
 func init() {
 	jitSnapScribblers = append(jitSnapScribblers, func(r *Runtime, s *jitSnapshot) func() {
 		var restores []func()
@@ -14,7 +21,12 @@ func init() {
 			calls := cl.regCalls
 			was := slices.Clone(calls)
 			clear(calls)
-			restores = append(restores, func() { copy(calls, was) })
+			names, consts := cl.names, cl.consts
+			cl.names, cl.consts = nil, nil
+			restores = append(restores, func() {
+				copy(calls, was)
+				cl.names, cl.consts = names, consts
+			})
 		}
 		realm := r.realmCallees()
 		r.callFn, r.jitParseInt, r.jitBigToString = 0, 0, 0
@@ -35,4 +47,113 @@ func init() {
 			}
 		}
 	})
+}
+
+// The keyed stores' scribbler: the keys of the layouts of one object's own
+// that the gathered caches name taken away, as a delete takes one in the
+// object's next layout, which has the same array of keys.
+func init() {
+	jitSnapScribblers = append(jitSnapScribblers, func(r *Runtime, s *jitSnapshot) func() {
+		var shapes []*shape
+		var keys [][]propKey
+		take := func(e *propCache) {
+			if sh := e.shape; sh != nil && sh.unique && e.next == nil && !slices.Contains(shapes, sh) {
+				shapes, keys = append(shapes, sh), append(keys, slices.Clone(sh.keys))
+			}
+		}
+		for i := range s.d.kstore.ic {
+			e := &s.d.kstore.ic[i]
+			take(e)
+			if p := e.poly; p != nil {
+				for k := range p.n {
+					take(&p.entries[k])
+				}
+			}
+		}
+		for _, sh := range shapes {
+			for i := range sh.keys {
+				sh.keys[i] = propKey{key: atomEmpty, flags: propDeleted}
+			}
+		}
+		return func() {
+			for i := len(shapes) - 1; i >= 0; i-- {
+				copy(shapes[i].keys, keys[i])
+			}
+		}
+	})
+}
+
+// TestJITSnapshotTablesAreGathered holds a compile to reading a function's
+// names and constants, and the keys of the slots a keyed store stores to,
+// from its snapshot: a literal's field after a computed one, a callback made
+// where its loop is called, a closure made where it is called and a store by
+// a key are answered as the feedback answers them, the first two in a
+// function inlined too, with all three taken away in the runtime while the
+// worker derives (the scribblers).
+func TestJITSnapshotTablesAreGathered(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	jitTestSwitch(t, func(c *jitTestConfig) { c.snapKeepsFeedback = true })
+	r := jitRuntimeForTest(t, Config{JIT: true})
+	v, err := r.Run(compileForTest(t, `
+		const list = [1, 2, 3];
+		class Kept { static gone = 0; static a = 0; static b = 0 }
+		delete Kept.gone;
+		function keep(k, i) { Kept[k] = i; return 0 }
+		function pair(k, i) { return { [k]: i, c: i } }
+		function each(i) { return list.some((x) => x > 2) ? i : 0 }
+		function call(i) { const f = (x) => x + i; return f(1) }
+		function entry(n) {
+			let s = 0;
+			for (let i = 0; i < n; i++) s += pair(i & 1 ? "a" : "b", i).c + each(i) + call(i) + keep(i & 1 ? "a" : "b", i);
+			return s;
+		}
+		for (let k = 0; k < 20; k++) entry(64);
+		Kept`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := r.objShape(v.Object())
+	if !own.unique {
+		t.Fatal("the class's layout is not its own")
+	}
+	kept := uintptr(unsafe.Pointer(own))
+	// By depth, 0 or 1: how many of each were answered.
+	var fields, callbacks, called, stores [2]int
+	c := jitSnapComparison{r: r, ran: func(s *jitSnapshot) {
+		at := min(s.depth, 1)
+		for _, e := range s.a.NativeCalls.entries() {
+			if e.answered && slices.ContainsFunc(e.v.r0, func(x ssa.CallSite) bool { return x.DefineNext }) {
+				fields[at]++
+			}
+		}
+		for _, e := range s.a.ForEach.entries() {
+			if e.answered && e.v.r0.Made != nil {
+				callbacks[at]++
+			}
+		}
+		for _, e := range s.a.CalledClosure.entries() {
+			if e.answered {
+				called[at]++
+			}
+		}
+		for _, e := range s.a.KeyedStore.entries() {
+			for _, k := range e.v.r0.Keys {
+				if k.Shape == kept {
+					stores[at]++
+				}
+			}
+		}
+	}}
+	for _, name := range []string{"entry", "pair", "each", "call", "keep"} {
+		for _, d := range c.function(jitGlobalClosureForTest(r, name)) {
+			t.Error(d.what)
+		}
+	}
+	t.Logf("%d snapshots, %d questions compared; fields %v, callbacks %v, closures called %v, stores by a key %v", c.snapshots, c.compared, fields, callbacks, called, stores)
+	if fields[0] == 0 || fields[1] == 0 || callbacks[0] == 0 || callbacks[1] == 0 || called[0] == 0 || stores[0] == 0 {
+		t.Errorf("fields %v, callbacks %v, closures called %v, stores by a key %v answered: want some of each", fields, callbacks, called, stores)
+	}
 }

@@ -155,11 +155,12 @@ func jitRegAt(p *ir.Program, rc *bytecode.RegCode, pc int) (bytecode.RInstr, ir.
 // name is the atom of the register instruction w's name operand n, at
 // register pc rpc (bytecode.RNameFar).
 func (f *jitRegFeedback) name(rpc int, n uint16) (Atom, bool) {
-	return jitRegNameOf(f.rc, f.fb.cl, rpc, n)
+	return jitRegNameOf(f.rc, f.fb.cl.names, rpc, n)
 }
 
-// jitRegNameOf is name's of cl's register code rc.
-func jitRegNameOf(rc *bytecode.RegCode, cl *closure, rpc int, n uint16) (Atom, bool) {
+// jitRegNameOf is name's of the register code rc, whose closure's names are
+// names.
+func jitRegNameOf(rc *bytecode.RegCode, names []Atom, rpc int, n uint16) (Atom, bool) {
 	i := uint32(n)
 	if n == bytecode.RNameFar {
 		if rpc >= len(rc.FarNames) {
@@ -167,10 +168,10 @@ func jitRegNameOf(rc *bytecode.RegCode, cl *closure, rpc int, n uint16) (Atom, b
 		}
 		i = rc.FarNames[rpc]
 	}
-	if int(i) >= len(cl.names) {
+	if int(i) >= len(names) {
 		return 0, false
 	}
-	return cl.names[i], true
+	return names[i], true
 }
 
 // propertyAt is the property site the program's instruction pc reads or

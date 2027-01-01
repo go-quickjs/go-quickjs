@@ -547,6 +547,10 @@ type jitCallSrc interface {
 	// derivation reads of it only what no exit writes in place: the
 	// lists, not callSites, settling, regLitReads or an element's exits.
 	learned() *jitEntry
+	// names and consts are the closure's tables, made as the function first
+	// runs: nil until then, and never written after (makeTables).
+	names() []Atom
+	consts() []Value
 	// calls is the closure's call caches, as an ask of site finds them
 	// (regCallsRestored).
 	calls(site int) []regCallCache
@@ -753,6 +757,10 @@ func (q *jitCallCtx) mustLive() *jitRegFeedback {
 type jitCallLive struct{ f *jitRegFeedback }
 
 func (l jitCallLive) learned() *jitEntry { return l.f.fb.e }
+
+func (l jitCallLive) names() []Atom { return l.f.fb.cl.names }
+
+func (l jitCallLive) consts() []Value { return jitConstsOf(l.f.fb.cl) }
 
 func (l jitCallLive) foundTargets(rpc int) {
 	fb := l.f.fb

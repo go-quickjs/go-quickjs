@@ -38,6 +38,10 @@ type jitPropSrc interface {
 	// Names).
 	symbol(a Atom) Symbol
 	keyName(a Atom) string
+	// slotKey is the key of the slot i of sh, a layout a keyed store's cache
+	// holds: of an object's own layout the array of keys is its next one's
+	// too, which a delete writes.
+	slotKey(sh *shape, i int32) Atom
 	// unindexed reports whether next, the shape an addition makes, wants
 	// its table's index built, which native code leaves to Go; cellAdd is
 	// the addition a cache of a chain's cell makes (fb.add).
@@ -123,6 +127,8 @@ func (l jitPropLive) cellAdd(c *propCache) (jitDeepAdd, bool) {
 }
 
 func (l jitPropLive) keep(s *shape) *shape { return remember(s) }
+
+func (l jitPropLive) slotKey(sh *shape, i int32) Atom { return sh.keys[i].key }
 
 func (l jitPropLive) protoCell(p Object) *protoCell { return l.r.jitStableCell(p) }
 
@@ -302,6 +308,9 @@ func (d jitPropDataSrc) protoCell(p Object) *protoCell { return d.root.chains[p]
 func (d jitPropDataSrc) protoNow(p Object) *shape { return d.root.protoNow[p] }
 
 func (d jitPropDataSrc) inside(s *shape) bool { return d.root.inside[s] }
+
+// slotKey is a keyed store's alone (jitKeyedSrc).
+func (d *jitPropData) slotKey(*shape, int32) Atom { return 0 }
 
 func (d *jitPropData) ctx() jitPropCtx { return d.x }
 

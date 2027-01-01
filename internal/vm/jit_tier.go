@@ -1775,7 +1775,7 @@ func (r *Runtime) jitRegPropOp(f *frame, c *regCode, wb, rpc int) (jitPropOp, bo
 	case bytecode.RDefineField:
 		// A class's field, defined through a site of its own.
 		x := regKeyedSite(c, f.cl, rpc)
-		key, ok := jitRegNameOf(c.rc, f.cl, rpc, w.C())
+		key, ok := jitRegNameOf(c.rc, f.cl.names, rpc, w.C())
 		if x == nil || !ok || wb+int(w.A()) >= len(r.stack) {
 			return jitPropOp{}, false
 		}
