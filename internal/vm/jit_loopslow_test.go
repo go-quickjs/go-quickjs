@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 )
@@ -324,5 +325,83 @@ func TestJITSpreadLoopAfterSetupCall(t *testing.T) {
 	e := jitNativeForTest(t, r, "spread")
 	if !e.loopSlow {
 		t.Fatal("the setup call kept the spread loop in compiled code")
+	}
+}
+
+// Code found slow for its loops and tried again (jitRegRetrySlow) is judged
+// by its next jitSSAProbe calls of Go wherever the runs that make them begin
+// (jitEntry's loopRetried): retried at the function's start, or at a loop
+// that ends before so many, the run begun at the start next leaves after the
+// call that finds the loop slow still, as one begun at the loop does.
+// Judged in runs begun at a loop's header alone, that run had made all of
+// its loop's calls from native code, 200,000 here, 1.5 times as dear as the
+// interpreter's. A loop whose work now makes up for its calls stays native.
+// Each answer is the interpreter's.
+func TestJITRetriedLoopJudgedInRunsFromTheStart(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const src = `
+		function arrays(n) { let s = 0; const set = new Set([1, 2, 3]); for (let i = 0; i < n; i++) s += [i, ...set].length + (i & 1); return s }
+		function hosts(n) { let s = 0; for (let i = 0; i < n; i++) s += host(i) + (i & 1); return s }
+		function works(n) {
+			let s = 0
+			for (let i = 0; i < n; i++) { let x = i; for (let k = 0; k < 50; k++) x = (x * 5 + k) | 0; s = (s + host(x & 7)) | 0 }
+			return s
+		}`
+	host := func(r *Runtime) {
+		r.objSetOwnRaw(r.global, r.atoms.intern("host"), r.NewFunction("host", 1, func(_ *Runtime, _ Value, args []Value) (Value, error) {
+			return args[0], nil
+		}), propDefault)
+	}
+	for _, c := range []struct {
+		name string
+		// first is the turns of the loop of the call the retry comes at.
+		first        int
+		call, answer string
+		before       string
+		slow         bool
+	}{
+		{name: "arrays", call: "arrays(200000)", answer: "900000", slow: true},
+		{name: "arrays", first: 10, before: "45", call: "arrays(200000)", answer: "900000", slow: true},
+		{name: "hosts", call: "hosts(200000)", answer: "20000000000", slow: true},
+		{name: "hosts", first: 10, before: "50", call: "hosts(200000)", answer: "20000000000", slow: true},
+		{name: "works", call: "works(2000)", answer: "7000"},
+	} {
+		t.Run(fmt.Sprintf("%s after %d", c.name, c.first), func(t *testing.T) {
+			t.Parallel()
+			jitOSRAtCompileForTest(t)
+			r, want := jitAnswersWithForTest(t, src, host)
+			want(c.call, c.answer)
+			want(c.call, c.answer)
+			life := jitNativeForTest(t, r, c.name)
+			// Found slow for its loops, its next call declined the one that
+			// comes to the retry.
+			life.entrySlow, life.loopSlow = true, true
+			life.slowCalls = life.slowFrom + jitNativeRetry - 1
+			r.jitBridgeWordsForTest()
+			calls, retries := life.ssaStats.goCalls, life.slowBackoff
+			if c.first != 0 {
+				want(fmt.Sprintf("%s(%d)", c.name, c.first), c.before)
+				if life.loopSlow || !life.loopRetried {
+					countErrorf(t, "after %d turns: slow %v, being tried %v; want no verdict yet", c.first, life.loopSlow, life.loopRetried)
+				}
+			}
+			want(c.call, c.answer)
+			made := life.ssaStats.goCalls - calls
+			if life.slowBackoff != retries+1 {
+				countErrorf(t, "retried %d times, want once", life.slowBackoff-retries)
+			}
+			if life.loopSlow != c.slow || life.loopRetried {
+				countErrorf(t, "judged slow %v, want %v; being tried still %v", life.loopSlow, c.slow, life.loopRetried)
+			}
+			if c.slow && made != jitSSAProbe {
+				countErrorf(t, "%d calls of Go from native code until judged, want %d", made, jitSSAProbe)
+			}
+			if !c.slow && made < 2000 {
+				countErrorf(t, "%d calls of Go from native code: the loop that pays not native", made)
+			}
+		})
 	}
 }

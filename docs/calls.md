@@ -1327,7 +1327,16 @@ of a built-in's call and from no inlined frame, the built-in's frame
 level's depth word, `jitInLoopBelow`) and which the caller's header,
 found by the record, names (`jitRegCallerLoop`). The frames made end
 where the room does, which the package's tests check
-(`jitLazyMadeCheck`). A built-in's call
+(`jitLazyMadeCheck`). The built-in's frame has the prototype of the loop's
+kind for its receiver, which a stack trace names it by, here and where an
+unwinding makes it: while the code below runs still, a slot whose value it
+keeps elsewhere -- the loop's among them -- holds what was there before, so
+no frame is made of one. A level's function is the one its caller's call
+names or its window's register 0, its receiver the window's register 1,
+its arguments its argument area's or its context's, its new.target and a
+derived constructor's words its header's, all written by the call; the
+tests write an object of their own to the other slots while Go makes the
+frames and refuse a frame that has it (`jitHeldSlots`). A built-in's call
 whose levels no frame was read of -- and so of no call under way, since
 a read makes them all -- ends by dropping the record and putting the
 depth back as it was before the call, as `jitIn`'s end does, with no walk

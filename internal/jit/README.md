@@ -1305,6 +1305,13 @@ function's too (`jit_tier.go`):
   over a whole run's (`jitRegRunsSince`). The baseline tier's budget
   (`jitBLWork`, eight runs' work) is charged the same work. A run that
   ends in native code, or a throw, counts nothing;
+- an exit of native code made at a call because the callee has no code yet
+  spends `jitTailExitWork` of the callee's budget
+  (`jitRegExitCredited`): only one at a tail call inlining left out a
+  frame for, where the exit counts nothing against the inlining
+  ([inlining](#inlining)). It is no run of the callee's, nor work that
+  feeds its caches; the budget's end sends the callee's next call to the
+  JIT as a run's does;
 - a backward jump spends its function's budget by its distance, as V8's
   `JumpLoop` spends its bytecodes' distance: the feedback dispatcher's
   jumps, the step-and-branches' among them, which jump as their partners
@@ -2271,7 +2278,9 @@ as one begun at the code's start does once its entries are judged slow
 an exit -- and so are the settled calls of Go -- not a call of a function it may come to call
 natively, but an async function's, which native code never calls
 (`jitRegGoSettled`) -- of a run begun at a loop (`jitRegRunGoProfit`), unless the compiled code contains native calls or has learned a native call
-in or after the loop (`jitRegLoopCallsNatively`). A run begun at a loop's
+in or after the loop (`jitRegLoopCallsNatively`), and unless another compile's
+code has replaced the run's, which goes on in it from its next poll
+(`jitRegSuperseded`). A run begun at a loop's
 header for a frame a run begun at the function's start left for the rest
 of its invocation -- a deoptimization's, at a call no run had made say --
 is judged as that run (`jitState`'s `regLeftStart`), as a frame valid code
@@ -2295,7 +2304,13 @@ from a refusal, a compile put off for want of room with none queued
 (`reoptStuck`), or an invalidation on, it counts again. Go
 enters such code again after `jitNativeRetry` calls of it, doubled each
 time (`jitRegRetrySlow`), a loop's checks of code judged slow at loops
-counting as such calls. Native
+counting as such calls. Until the retried code's calls of Go are judged
+anew, at the next `jitSSAProbe` of them, those of every run Go begins are
+judged as they come, wherever the run begins (`jitEntry`'s `loopRetried`,
+`jitRegRun`'s `judges`): a retry at the function's start, or at a loop that
+ends before so many calls, would otherwise have the next run begun at the
+start make every call of its loop natively, as no run begun there is judged
+at its calls. Native
 callers call it again after `jitNativeRetry` of their calls, doubled each
 time it was found not to pay (`jitRegRetryNative`): each call a native
 caller makes of it through Go counts, whether Go enters it or not
@@ -7696,7 +7711,10 @@ the inlined frame left out, which calls an arrow too once it has code.
 Nor does an exit count at a call of a function that has no code yet, is
 not refused and will have code once it has run often enough
 (`jitRegCodeToCome`): the generic call of the inlining code leaves only
-until then; and code parked is put back by the exit's own call. One the
+until then; and code parked is put back by the exit's own call. The exit
+is work done for want of the callee's code, and spends of the callee's
+budget (`jitRegExitCredited`), so that a function that returns early, or
+one called in turn with many, has its code after fewer of them. One the
 JIT's memory has no room for, or whose template names code still that is
 invalid, or parked or let go of and judged slow, is brought none by its
 runs, and the exits at it count.

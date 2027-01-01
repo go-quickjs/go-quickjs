@@ -680,6 +680,35 @@ func CallSlotsOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Point
 	}
 }
 
+// CallSlot is the word that slot past, counted from the frame's operands'
+// first, has in the state of the native call ctx's code is making
+// (CallSlots), or, expanded, in the one it kept (CallLast), whose spill
+// slots the code below leaves as they are; not ok where the state does not
+// say, the frame holding it as it is, or it is an unboxed BigInt's bits.
+func CallSlot(ctx *abi.Context, past int) (word uint64, ok bool) {
+	at := &ctx.CallState
+	if *at == 0 {
+		at = &ctx.CallLast
+	}
+	if *at == 0 {
+		return 0, false
+	}
+	st := (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at))))
+	return CallSlotOf(ctx, st, ctx.Locals, ctx.Stack, past)
+}
+
+// CallSlotOf is CallSlot of the native call whose state is st, as
+// CallSlotsOf is CallSlots.
+func CallSlotOf(run *abi.Context, st *abi.CallState, locals, stack unsafe.Pointer, past int) (word uint64, ok bool) {
+	want := int(st.Frame.Locals) + past
+	CallSlotsOf(run, st, locals, stack, want, func(slot int, w, big uint64) {
+		if slot == want && big == 0 {
+			word, ok = w, true
+		}
+	})
+	return word, ok
+}
+
 // callRecord is the 8-byte NaN-boxed word of native call record rec
 // (abi.CallRecord): where Num says, or of the frame's slot the call wrote it
 // to (At). Of an unboxed BigInt past a ShortBigInt's range it is the BigInt's

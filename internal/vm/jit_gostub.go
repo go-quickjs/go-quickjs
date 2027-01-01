@@ -712,10 +712,9 @@ func (r *Runtime) jitCallLevel(ctx *abi.Context) (int, *jitRegRun) {
 // jitCallBuiltin makes the call jitCallOwn took, from ctx, the context of
 // run idx, of o, a built-in whose function data is fd, as jitRegGoCall and
 // jitRegGoCallMadeOf make it: the frame's this bound where a native
-// super() bound it, the call judged against the run's work where the run
-// began at a loop's header (jitRegRunGoProfit), counted toward its
-// stretches, the frame's pc past the call, and the built-in called
-// directly (jitRegBuiltinMade). w is the call's register instruction.
+// super() bound it, the call judged against the run's work where the run's
+// are (jitRegRunGoProfit), counted toward its stretches, the frame's pc past
+// the call, and the built-in called directly (jitRegBuiltinMade). w is the call's register instruction.
 func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcData, w bytecode.RInstr) bool {
 	s := r.jit
 	run := &s.regRuns[idx]
@@ -725,11 +724,12 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcDa
 	r.jitBindThis(f, ctx)
 	life := e.life
 	learned := life != nil && life.reopt && r.jitRegGoLearned(e, c, ctx, rpc)
-	// Only a run begun at a loop's header is judged at its calls: run.leave
-	// is false in any other.
-	loop, judged := run.osr, false
-	if loop {
-		judged = life != nil && !learned
+	// Only a run begun at a loop's header, or of code whose loops are tried
+	// again, is judged at its calls (judges): run.leave is false in any
+	// other.
+	judges, judged := run.judges, false
+	if judges {
+		judged = life != nil && !learned && !(e.dropped && r.jitRegSuperseded(e))
 		run.leave = judged && r.jitRegRunGoProfit(e, run, rpc)
 		if life != nil && !judged {
 			r.jitRegRunDid(e, run, rpc)
@@ -754,7 +754,7 @@ func (r *Runtime) jitCallBuiltin(ctx *abi.Context, idx int, o Object, fd *funcDa
 	r.reuseQuiet++
 	ok := r.jitRegBuiltinMade(ctx, idx, &at, f.cl, rpc, w, method, o, fd)
 	r.reuseQuiet--
-	if !loop {
+	if !judges {
 		r.jitRegRunOn(idx, false, rpc)
 		return ok
 	}

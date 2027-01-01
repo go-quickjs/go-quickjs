@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"math"
 	"slices"
 	"unsafe"
 
@@ -678,8 +679,14 @@ func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 	}
 	o := r.stack[at].Object()
 	fd := r.objFn(o)
-	if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.closureCode == nil || r.jitRegCodeToCome(fd.closure) ||
-		!r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
+	if fd == nil || fd.closure == nil || fd.closure.reg == nil || fd.closure.closureCode == nil {
+		return false
+	}
+	if life, ok := r.jitRegCodeToCome(fd.closure); ok {
+		r.jitRegExitCredited(fd.closure, life)
+		return false
+	}
+	if !r.jitRegCallable(o, fd.closure, fd.closure.reg, int(w.X())) {
 		return false
 	}
 	n, known, forbids := 0, false, false
@@ -729,19 +736,61 @@ func (r *Runtime) jitRegTailTaken(x *jitRegInlineLevel, l *jitEntry) bool {
 // callers no longer call (notNative) has code, and one refused for its host
 // operations alone (hostOnly) waits for none. One refused outright is
 // jitRegCallable's to say: this is asked first, at every exit until the
-// callee has code.
-func (r *Runtime) jitRegCodeToCome(cl *closure) bool {
+// callee has code. life is the function's state, nil for none.
+func (r *Runtime) jitRegCodeToCome(cl *closure) (life *jitEntry, ok bool) {
 	switch e := cl.closureCode.jitReg; {
 	case e == nil:
 		// None by this template: another's of the function's, or a refusal.
 		if e = r.jit.regCache[r.jitRegKeyOf(cl)]; e != nil && !e.invalid && !e.frameOnly {
-			return false
+			return nil, false
 		}
 	case !e.frameOnly && (e.cached || e.life.entrySlow && !e.life.reopt):
-		return false
+		return nil, false
 	}
-	l := r.jitRegLifeIfAny(cl)
-	return (l == nil || !l.deferred || l.generation != r.jit.generation) && jitCompiles(cl.fn, r.jitBudget())
+	life = r.jitRegLifeIfAny(cl)
+	return life, (life == nil || !life.deferred || life.generation != r.jit.generation) && jitCompiles(cl.fn, r.jitBudget())
+}
+
+// jitTailExitWork is the work of an exit made for want of a callee's code, in
+// the unit budgets count, instructions of register code: an exit takes some
+// 10,800 instructions of amd64's where nothing else follows it, and one of
+// register code some 65 in the interpreter, the median of six programs whose
+// own are 36 to 101. So it is known to a factor of two. Higher, callees are
+// compiled earlier, for a price where they then are not called much:
+// at 600, Web Tooling's postcss takes 0.1% more instructions.
+const jitTailExitWork = 170
+
+// jitRegExitCredited spends jitTailExitWork of the budget of cl's function,
+// life its state, for an exit made for want of its code (jitRegCodeToCome):
+// work done for the function, which its runs' own (regTickRet) say nothing
+// of. A function that returns early, 13 instructions into 60, is called 1,840
+// times before its runs have spent its budget, each call an exit. The budget
+// ends by it as by the function's runs: its next call is sent to Go, which
+// compiles it (jitRegCallTier). It counts as no run (jitRegInvoked), nor
+// toward feeding the function's caches again (life's refeed). A budget not
+// begun, and that of a function with code, refused, or whose compile waits
+// in the background, is left alone.
+func (r *Runtime) jitRegExitCredited(cl *closure, life *jitEntry) {
+	cc := cl.closureCode
+	if life == nil || !life.warming && !life.invalid || cc.jitReg != nil || cc.jitRegRefused || cc.jitRegTickSet == math.MaxInt64 ||
+		r.jit.inFlight() && r.jit.regPendingJobs[r.jitRegKeyOf(cl)] != nil {
+		return
+	}
+	// The runs counted since the count was armed spent first, and the count
+	// armed again with what is left.
+	left := cc.jitRegTick
+	if !life.fedArmed {
+		// Not where it counts the feedback's budget (jitRegArmFed).
+		left -= jitTailExitWork
+	}
+	life.invoked, life.tierBudget = jitRegInvoked(cl, life), life.tierBudget-jitRegTicked(cc)-jitTailExitWork
+	if life.refeed != 0 {
+		life.refeed -= jitTailExitWork
+	}
+	jitRegArmTicks(cc, max(min(left, life.tierBudget), 1))
+	if life.tierBudget <= 0 {
+		cc.jitEnters = true
+	}
 }
 
 // calleeCtxOf is the context the callee of the native call the code in

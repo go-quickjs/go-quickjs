@@ -157,8 +157,8 @@ func TestJITInlinedTailCallCodeToCome(t *testing.T) {
 	}
 	const body = "{ let s = 1; for (let i = 0; i < 3; i++) s += x; return s }, "
 	for _, c := range []struct{ name, fs, site string }{
-		{"functions", strings.Repeat("function(x) "+body, 12), "function site(x) { return fs[x % 12](x); }"},
-		{"methods", strings.Repeat("{ m(x) "+strings.TrimSuffix(body, ", ")+" }, ", 12), "function site(x) { return fs[x % 12].m(x); }"},
+		{"functions", strings.Repeat("function(x) "+body, 60), "function site(x) { return fs[x % 60](x); }"},
+		{"methods", strings.Repeat("{ m(x) "+strings.TrimSuffix(body, ", ")+" }, ", 60), "function site(x) { return fs[x % 60].m(x); }"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -247,7 +247,7 @@ func TestJITCodeToCome(t *testing.T) {
 	r.jitState()
 	check := func(state string, want bool) {
 		t.Helper()
-		if got := r.jitRegCodeToCome(cl); got != want {
+		if _, got := r.jitRegCodeToCome(cl); got != want {
 			t.Errorf("%s: %v, want %v", state, got, want)
 		}
 	}
@@ -333,4 +333,159 @@ func TestJITCodeToCome(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("let go of, judged slow, and run", false)
+}
+
+// TestJITTailExitCredited checks that the exits at calls in tail position of
+// functions without code spend the functions' budgets (jitRegExitCredited):
+// each of twelve called in turn has code after about its budget's share of
+// jitTailExitWork and its run's own work, and one called once a round, which
+// returns early in a long body, after as many rounds as its budget holds
+// jitTailExitWork.
+func TestJITTailExitCredited(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const body = "{ let s = 1; for (let i = 0; i < 3; i++) s += x; return s }, "
+	long := "function(x) { if (x > 0) return x; " + strings.Repeat("s = s * 3 + x | 0; ", 20) + "return s }, "
+	for _, c := range []struct {
+		name, fs, site, cold string
+		n                    int
+	}{
+		{"twelve in turn", strings.Repeat("function(x) "+body, 12), "function site(x) { return fs[x % 12](x); }", "fs[0]", 12},
+		{"once a round", strings.Repeat("function(x) "+body, 12) + long, "function site(x) { return fs[x === 7 ? 12 : x % 12](x); }", "fs[12]", 13},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			setup := `"use strict"; let s = 0; const fs = [` + c.fs + `]; ` + c.site + `
+				function loop(n) { let s = 0; for (let i = 0; i < n; i++) { const v = site(i); s += v; } return s; }
+				function deep(d, n) { const v = d === 0 ? loop(n) : deep(d - 1, n); return v; }
+				function cold() { return ` + c.cold + ` }`
+			r := newTestRuntime(t, Config{JIT: true})
+			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+			jitDefaultsForTest(r)
+			r.SetJITBackground(false)
+			if c.name == "once a round" && !r.runNative {
+				t.Skip("site is not inlined at so many functions by the Go handlers' feedback: its own code leaves, which credits nothing")
+			}
+			if _, err := r.Run(compileForTest(t, setup)); err != nil {
+				t.Fatal(err)
+			}
+			v, err := r.Run(compileForTest(t, "cold()"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cl := r.objFn(v.Object()).closure
+			loop := jitGlobalClosureForTest(r, "loop")
+			exits, rounds := uint64(0), 0
+			for ; cl.closureCode.jitReg == nil; rounds++ {
+				if rounds == 1000 {
+					t.Fatal("no code after 1,000 rounds")
+				}
+				before := r.JITStats().Hosts
+				jitRunRoundsLikeInterpForTest(t, r, setup, "deep(60, 200)")
+				if _, ok := jitViewForTest(r, loop); ok {
+					exits += r.JITStats().Hosts - before
+				}
+			}
+			// The twelve have their code one after the other within a round.
+			jitRunRoundsLikeInterpForTest(t, r, setup, "deep(60, 200)")
+			budget := jitRegBudget(r.jitCallThreshold, cl.reg)
+			if c.n > 12 && rounds > int(budget/jitTailExitWork)+40 {
+				t.Errorf("code after %d rounds of an exit each, want at most %d", rounds, budget/jitTailExitWork+40)
+			}
+			most := uint64(c.n) * uint64(budget/jitTailExitWork+4)
+			t.Logf("length %d, budget %d: code after %d rounds, %d exits, at most %d wanted", regWork(cl.reg), budget, rounds, exits, most)
+			if exits > most {
+				t.Errorf("%d exits before the callees had code, want at most %d", exits, most)
+			}
+		})
+	}
+}
+
+// TestJITExitCreditSpends checks what an exit's credit (jitRegExitCredited)
+// moves of a function's state: its budget and the count of its returns, not
+// its runs, the work that feeds its caches again nor the feedback's budget;
+// nothing of a function whose budget is not begun, that has code, that is
+// refused or whose compile is queued; and that the budget's end sends its next call to Go, which
+// compiles it.
+func TestJITExitCreditSpends(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	r := newTestRuntime(t, Config{JIT: true})
+	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+	jitDefaultsForTest(r)
+	r.SetJITBackground(false)
+	run := func(src string) {
+		t.Helper()
+		if _, err := r.Run(compileForTest(t, src)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("function one(x) { let s = 1; for (let i = 0; i < 3; i++) s += x; return s }")
+	cl := jitGlobalClosureForTest(r, "one")
+	cc := cl.closureCode
+	r.jitState()
+	type state struct {
+		budget, ticked, tick, invoked, refeed int64
+		enters                                bool
+	}
+	life := r.jitRegLifeOf(cl)
+	now := func() state {
+		return state{life.tierBudget, jitRegTicked(cc), cc.jitRegTick, jitRegInvoked(cl, life), life.refeed, cc.jitEnters}
+	}
+	same := func(name string) {
+		t.Helper()
+		was := now()
+		r.jitRegExitCredited(cl, life)
+		if got := now(); got != was {
+			t.Errorf("%s: %+v, was %+v, want no credit", name, got, was)
+		}
+	}
+	same("budget not begun")
+	r.jitRegExitCredited(cl, nil)
+	run("for (let i = 0; i < 20; i++) one(i)")
+	if !life.warming || jitRegTicked(cc) == 0 {
+		t.Fatalf("one is not warming up: %+v", now())
+	}
+	was := now()
+	r.jitRegExitCredited(cl, life)
+	got := now()
+	if got.budget != was.budget-was.ticked-jitTailExitWork || got.ticked != 0 || got.tick != was.tick-jitTailExitWork || got.invoked != was.invoked || got.refeed != 0 || got.enters {
+		t.Errorf("credited: %+v, was %+v", got, was)
+	}
+	life.refeed, was = life.tierBudget+100, now()
+	r.jitRegExitCredited(cl, life)
+	if done := life.refeed - life.tierBudget; done != 100 {
+		t.Errorf("%d of the caches' feeding again after a credit, want the 100 before it", done)
+	}
+	life.refeed, life.fedArmed, was = 0, true, now()
+	r.jitRegExitCredited(cl, life)
+	if got = now(); got.tick != min(was.tick, got.budget) || got.budget != was.budget-jitTailExitWork {
+		t.Errorf("credited while the feedback's budget is counted: %+v, was %+v", got, was)
+	}
+	life.fedArmed = false
+	cc.jitRegRefused = true
+	same("refused")
+	cc.jitRegRefused = false
+	j := &jitRegJob{cl: cl, key: r.jitRegKeyOf(cl)}
+	r.jit.regJobs, r.jit.regPendingJobs = []*jitRegJob{j}, map[jitKey]*jitRegJob{j.key: j}
+	same("compile queued")
+	r.jit.regJobs, r.jit.regPendingJobs = nil, nil
+	for n := 0; !cc.jitEnters; n++ {
+		if n > int(jitRegBudget(r.jitCallThreshold, cl.reg)/jitTailExitWork) {
+			t.Fatalf("the budget is not spent by %d credits: %+v", n, now())
+		}
+		r.jitRegExitCredited(cl, life)
+	}
+	if cc.jitReg != nil {
+		t.Fatal("one has code before its next call")
+	}
+	run("one(1)")
+	if cc.jitReg == nil || cc.jitReg.code == nil {
+		t.Fatalf("one has no code at its call after its budget: %+v", now())
+	}
+	same("with code")
 }

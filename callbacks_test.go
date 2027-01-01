@@ -67,7 +67,7 @@ var callbacks = []callback{
 	{of: "Runtime.SetModuleLoader, its error", install: func(rt *quickjs.Runtime, cb func()) error {
 		rt.SetModuleLoader(func(s, _ string) (string, string, error) { return "", s, hostError{cb} })
 		return nil
-	}, src: `import("m").catch(on); 1`, job: true},
+	}, src: `import("m").catch(on); 1`},
 	{of: "Runtime.SetAsyncModuleLoader", install: func(rt *quickjs.Runtime, cb func()) error {
 		rt.SetAsyncModuleLoader(func(_ context.Context, _ quickjs.ModuleRequest, done func(quickjs.LoadedModule, error)) {
 			cb()

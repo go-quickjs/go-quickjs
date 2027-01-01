@@ -694,6 +694,7 @@ func (r *Runtime) jitBridgeTake(idx int, n *nativeCtx) {
 	run.f, run.c, run.e = f, rc, e
 	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = top.wb, uintptr(unsafe.Pointer(&r.stack[top.wb])), false, edges, -1, edges
 	run.leave, run.gives, run.given = false, true, false
+	run.judges = e.life.loopRetried
 	run.own, run.root, run.ipc = 0, 0, 0
 	if idx >= len(s.regBridge) {
 		s.regBridge = append(s.regBridge, make([]jitStretch, idx+1-len(s.regBridge))...)

@@ -421,10 +421,20 @@ func (r *Runtime) loaderError(specifier string, err error) error {
 		err = r.modfetch.errHook(err)
 	}
 	var t *Thrown
-	if errors.As(err, &t) {
+	var text string
+	// The error's own methods are the host's code, as the loader is.
+	r.hostCall(func() {
+		if !errors.As(err, &t) {
+			text = err.Error()
+		}
+	})
+	if r.stopped != nil {
+		return r.stopped
+	}
+	if t != nil {
 		return t
 	}
-	o := r.newError(errType, fmt.Sprintf("cannot resolve %q: %s", specifier, err.Error()))
+	o := r.newError(errType, fmt.Sprintf("cannot resolve %q: %s", specifier, text))
 	r.objData(o).(*Thrown).cause = err
 	return r.throw(Obj(o))
 }

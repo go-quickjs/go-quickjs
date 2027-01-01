@@ -638,3 +638,55 @@ func TestStackLinesEndAtEveryLineTerminator(t *testing.T) {
 		}
 	}
 }
+
+// A receiver is named by its own Symbol.toStringTag, but not by a
+// constructor property of its own, which says nothing of what made it: the
+// names are Node 26's.
+func TestStackTraceReceiverNames(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval(`
+		class Mine {}
+		class Sub extends Array {}
+		class C {}
+		class D extends C {}
+		function go() { throw new Error("x") }
+		C.prototype.go = go;
+		function own(o) { o.constructor = Mine; if (!o.go) o.go = go; return o }
+		function name(o) {
+			try { o.go() } catch (e) { return e.stack.split("\n")[1].trim().split(" ")[1] }
+		}
+		function each(o) {
+			try { o.forEach(go) } catch (e) { return /at (\S+\.forEach)/.exec(e.stack)[1] }
+		}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ expr, want string }{
+		{"each(own([1]))", "Array.forEach"},
+		{"each(own(Sub.from([1])))", "Sub.forEach"},
+		{"each(own(new Int32Array(1)))", "Int32Array.forEach"},
+		{"each(own(new Map([[1, 1]])))", "Map.forEach"},
+		{"each(own(new Set([1])))", "Set.forEach"},
+		{"each(Object.setPrototypeOf([1], {forEach: [].forEach}))", "Array.forEach"},
+		{"name({go, constructor: Mine})", "Object.go"},
+		{"name({go, [Symbol.toStringTag]: 'T'})", "T.go"},
+		{"name(Object.create({go, constructor: Mine}))", "Mine.go"},
+		{"name(own(new C))", "C.go"},
+		{"name(own(Object.create(C.prototype)))", "C.go"},
+		{"name(own(new D))", "D.go"},
+		{"name(C.prototype)", "Object.go"},
+		{"name(D.prototype)", "C.go"},
+		{"name(own(new TypeError))", "TypeError.go"},
+		{"name(own(new Date))", "Date.go"},
+		{"name(own(new String('a')))", "String.go"},
+		{"name(Object.assign(Array.prototype, {go}))", "Array.go"},
+	} {
+		v, err := rt.Eval(c.expr)
+		if err != nil {
+			t.Errorf("%s: %v", c.expr, err)
+		} else if v.String() != c.want {
+			t.Errorf("%s: %s, want %s", c.expr, v, c.want)
+		}
+	}
+}

@@ -522,7 +522,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 			life.calledIn += l.in
 			l.in = 0
 		}
-		slow, loopSlow := life.entrySlow, life.loopSlow
+		slow, loopSlow, retried := life.entrySlow, life.loopSlow, life.loopRetried
 		life.nativeOut, life.notNative, life.nativeRetry, life.entrySlow = 0, false, 0, false
 		// Judged by what it does from now on (its ssaStats begun afresh),
 		// at its loops too (loopSlow); what it did stays counted for its
@@ -537,7 +537,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 		st.judged = life.judgedStretches()
 		st.workBase, st.stretchBase = life.judgedWork(), st.judged
 		st.runGoCalls, st.runWork, st.osrStretches, st.osrWork = 0, 0, 0, 0
-		life.loopSlow = false
+		life.loopSlow, life.loopRetried = false, false
 		// Its calls of Go as a native callee too, against its native
 		// callers' calls counted afresh (its link's in, above): counted
 		// over its compiles while those were not, code compiled again was
@@ -553,7 +553,7 @@ func (r *Runtime) jitRegCached(cl *closure, key jitKey, e *jitRegEntry) {
 			// json_parse_records' loop, made all of its 262,208 calls of
 			// JSON.parse from native code, each dearer than the
 			// interpreter's. Code from newer learning is judged afresh.
-			life.entrySlow, life.loopSlow = slow, loopSlow
+			life.entrySlow, life.loopSlow, life.loopRetried = slow, loopSlow, retried
 		}
 	}
 	s.regLinkUpdate(key, e)
@@ -3912,6 +3912,7 @@ func (r *Runtime) jitRegStretchBegin(f *frame, c *regCode, e *jitRegEntry, wb, i
 	run.f, run.c, run.e = f, c, e
 	run.wb, run.win, run.osr, run.edges, run.rpc, run.stretch = wb, uintptr(unsafe.Pointer(&r.stack[wb])), osr, at, -1, at
 	run.leave, run.gives, run.given = false, gives && resume == 0, false
+	run.judges = osr || e.life.loopRetried
 	run.own, run.root, run.ipc = 0, 0, ipc
 	s.regPending = jitGoPending{}
 	s.entries++
@@ -4423,14 +4424,16 @@ func (r *Runtime) jitRegRunWork(run *jitRegRun) int64 {
 }
 
 // jitRegRunGoProfit judges a call of Go e's code makes at register pc rpc
-// in run, a run begun at a loop's header: each costs native code what an
-// exit and an entry would (jitSSAMinWork), against the work done natively
-// since the call before -- the back edges taken, at the loops' mean length,
-// or the distance from it -- and every jitSSAProbe such calls, code whose
-// calls do not pay Go no longer enters (entrySlow, loopSlow), unless it
-// calls functions natively (jitRegLoopCallsNatively), whose work the back
-// edges count only in part. It reports whether the code is judged so, for
-// the run to leave once the call is made (jitRegRun's leave).
+// in run, a run begun at a loop's header, or anywhere while code found slow
+// for its loops and tried again is not judged yet (loopRetried): each costs
+// native code what an exit and an entry would (jitSSAMinWork), against the
+// work done natively since the call before -- the back edges taken, at the
+// loops' mean length, or the distance from it -- and every jitSSAProbe such
+// calls, code whose calls do not pay Go no longer enters (entrySlow,
+// loopSlow), unless it calls functions natively (jitRegLoopCallsNatively),
+// whose work the back edges count only in part. It reports whether the code
+// is judged so, for the run to leave once the call is made (jitRegRun's
+// leave).
 func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) bool {
 	life := e.life
 	if life.typed {
@@ -4439,18 +4442,33 @@ func (r *Runtime) jitRegRunGoProfit(e *jitRegEntry, run *jitRegRun, rpc int) boo
 	st := &life.ssaStats
 	r.jitRegRunDid(e, run, rpc)
 	st.runGoCalls++
-	if st.runGoCalls%jitSSAProbe == 0 && st.runWork < st.runGoCalls*jitSSAMinWork && !e.jitRegLoopCallsNatively(rpc) {
-		life.entrySlow, life.loopSlow = true, true
-		r.jit.jitBridgeWordOf(life)
+	if st.runGoCalls%jitSSAProbe == 0 {
+		life.loopRetried = false
+		if st.runWork < st.runGoCalls*jitSSAMinWork && !e.jitRegLoopCallsNatively(rpc) {
+			life.entrySlow, life.loopSlow = true, true
+			r.jit.jitBridgeWordOf(life)
+		}
 	}
 	return life.loopSlow
 }
 
-// jitRegRunDid counts in runWork what run, a run of e's code begun at a
-// loop's header, did since it began or its own code last went on from a
-// call of Go, at a call of Go it makes at register pc rpc: every such call,
-// judged (jitRegRunGoProfit) or not, so that what an unjudged call ran is
-// not counted as the run's at the next.
+// jitRegSuperseded reports whether e, code the cache has let go of, went
+// for code another compile of its function made, which a run still in e
+// goes on in from its next poll. The run's calls of Go are not judged
+// (jitRegRunGoProfit): the verdict is the function's, and what the old code
+// leaves to Go the new one may do natively. Judged, the turns between the
+// install of code compiled in the background and that poll had the loop
+// slow, until it was retried, for what its code no longer did.
+func (r *Runtime) jitRegSuperseded(e *jitRegEntry) bool {
+	now := r.jit.regCache[e.key]
+	return now != nil && now != e && now.code != nil && !now.invalid
+}
+
+// jitRegRunDid counts in runWork what run, a run of e's code whose calls of
+// Go are judged (jitRegRun's judges), did since it began or its own code
+// last went on from a call of Go, at a call of Go it makes at register pc
+// rpc: every such call, judged (jitRegRunGoProfit) or not, so that what an
+// unjudged call ran is not counted as the run's at the next.
 func (r *Runtime) jitRegRunDid(e *jitRegEntry, run *jitRegRun, rpc int) {
 	st, edges := &e.life.ssaStats, r.edgeClock()
 	if back := run.edges - edges; back > 0 {
@@ -4464,15 +4482,15 @@ func (r *Runtime) jitRegRunDid(e *jitRegEntry, run *jitRegRun, rpc int) {
 // jitRegRunOn notes that the native code of the run in context idx goes on
 // after Go ran for it: what its next call of Go is judged against starts
 // here, since what Go ran the interpreter would run alike. The run is the
-// one calls of Go are of (jitState's regRunAt). loop says the run was begun
-// at a loop's header and its own code goes on, from a call of Go at
-// register pc rpc, rather than a native callee's.
-func (r *Runtime) jitRegRunOn(idx int, loop bool, rpc int) {
+// one calls of Go are of (jitState's regRunAt). judges says the run's calls
+// of Go are judged (jitRegRun's judges) and its own code goes on, from a
+// call of Go at register pc rpc, rather than a native callee's.
+func (r *Runtime) jitRegRunOn(idx int, judges bool, rpc int) {
 	if verifyWindows && idx+1 != r.jit.regRunAt {
 		panic("vm: native code goes on in a run other than the one calls of Go are of")
 	}
 	r.jitRunOn()
-	if loop {
+	if judges {
 		run := &r.jit.regRuns[idx]
 		run.edges, run.rpc = r.edgeOn, rpc
 	}
@@ -4702,6 +4720,14 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry, n uint64) bool {
 	// warms up anew, the wait doubled each time so that a function whose
 	// code does not pay is not compiled again at every flush.
 	st := &life.ssaStats
+	// Its loops, found slow, are judged by the next jitSSAProbe calls of Go
+	// of whichever runs make them (loopRetried). Judged in runs begun at a
+	// loop's header alone, a retry at the code's start, or one whose loop
+	// ended before so many calls, left the next invocation, begun at the
+	// start, to make every call of its loop natively, at the price the code
+	// was found slow for: a loop of array spreads, 1.5 times the
+	// interpreter's time however long it ran.
+	life.loopRetried = life.loopRetried || life.loopSlow
 	life.entrySlow, life.loopSlow = false, false
 	if life.notNative && life.slowCalls-life.nativeFrom >= jitNativeRetry<<(life.nativeBackoff-1) {
 		r.jitRegCallNatively(e)
@@ -4775,9 +4801,13 @@ type jitRegRun struct {
 	// on from a call of Go, and rpc the register pc of that call, -1 for
 	// none (jitRegRunGoProfit); leave says the call of Go being made has
 	// the code judged slow, which the run leaves once it is made.
-	osr   bool
-	edges int
-	rpc   int
+	osr bool
+	// judges says the run's calls of Go are judged as they come
+	// (jitRegRunGoProfit): a run begun at a loop's header, or any of code
+	// found slow for its loops and tried again (jitEntry's loopRetried).
+	judges bool
+	edges  int
+	rpc    int
 	// stretch is the clock when the run's stretch began, which its end
 	// counts the work of (jitRegStretchWork), and a call of Go during it
 	// the work so far (jitRegRunWork).
@@ -4823,8 +4853,8 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 		return true
 	}
 	rpc := int(ctx.ExitPC)
-	began := run.osr && run.e != nil && run.e.life != nil
-	judged := began && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
+	began := run.judges && run.e != nil && run.e.life != nil
+	judged := began && !(run.e.dropped && r.jitRegSuperseded(run.e)) && r.jitRegGoSettled(ctx, run.c, rpc) && !r.jitRegGoLearned(run.e, run.c, ctx, rpc)
 	run.leave = judged && r.jitRegRunGoProfit(run.e, run, rpc)
 	if began && !judged {
 		r.jitRegRunDid(run.e, run, rpc)
@@ -4840,7 +4870,7 @@ func (r *Runtime) jitRegGoCall(ctx *abi.Context, idx int) bool {
 		// interpreter from then on.
 		run.e.life.ssaStats.runGoCalls--
 	}
-	r.jitRegRunOn(idx, r.jit.regRuns[idx].osr, rpc)
+	r.jitRegRunOn(idx, r.jit.regRuns[idx].judges, rpc)
 	return ok
 }
 
@@ -7572,7 +7602,7 @@ func (r *Runtime) jitRegTailTo(ctx *abi.Context) bool {
 	wb := run.wb
 	r.jitRunOn()
 	edges := r.edgeOn
-	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, gives: true, given: true}
+	*run = jitRegRun{f: f, c: rc, e: e, by: by, wb: wb, win: uintptr(unsafe.Pointer(&r.stack[wb])), edges: edges, rpc: -1, stretch: edges, judges: e.life.loopRetried, gives: true, given: true}
 	// No calls by the handlers on the loop's top frame for the rest of
 	// the stretch (jitIn), which named it for the code given away from
 	// (jitInNCFor): the next stretch names it for the callee's.

@@ -1564,6 +1564,11 @@ type jitEntry struct {
 	// budget is spent is counted from that change (jitRegWarmUp).
 	tierChange  int64
 	tierChanged bool
+	// loopRetried says the code, found slow for its loops (loopSlow), was
+	// given another try (jitRegRetrySlow) whose calls of Go are not judged
+	// yet (jitRegRunGoProfit): every run Go begins meanwhile is judged at
+	// them, one begun at the code's start too (jitRegRun's judges).
+	loopRetried bool
 	// tierChangeMark is the caches' mark after the change tierChange
 	// notes: a mark that differs from it at the budget's end is of a
 	// change since that no fill noted, and the raise is counted from the

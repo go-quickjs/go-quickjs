@@ -13,7 +13,6 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
-	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
 
@@ -3375,11 +3374,12 @@ func (r *Runtime) jitRegNestedBeginAt(idx, root int, depth uint64, n *jitNestedC
 	}
 	run.f.pc = uint32(rpc) + 1
 	r.jitRegConstructs(&n.l, caller, at)
-	loop := uint64(0)
+	loop, arr := uint64(0), Undefined
 	if s.jitInLoopBelow(idx) != 0 {
 		loop = r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop)
+		arr = r.jitRegLoopArrayIn(ci, loop)
 	}
-	r.jitRegNestedEnter(idx, root, n, depth, loop)
+	r.jitRegNestedEnter(idx, root, n, depth, loop, arr)
 	return true
 }
 
@@ -3387,8 +3387,8 @@ func (r *Runtime) jitRegNestedBeginAt(idx, root int, depth uint64, n *jitNestedC
 // context idx -- its view's, or, at a call of Go made with no view of it,
 // the one its view would take (jitRegNestedBeginRun) -- whose depth word
 // is depth, and, its caller a built-in loop's callback, loop that loop's
-// header word, else 0.
-func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop uint64) {
+// header word and arr its array (jitRegLoopArray), else 0.
+func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop uint64, arr Value) {
 	s := r.jit
 	depthBefore := r.frameDepth
 	below := 0
@@ -3414,7 +3414,7 @@ func (r *Runtime) jitRegNestedEnter(idx, root int, n *jitNestedCall, depth, loop
 	// depth below, which jitIn's native rebinding counts it in by the same
 	// test (jitInLoopBelow), which the level's depth word counts too.
 	if loop != 0 {
-		r.jitRegPushLoopFrame(loop, Undefined)
+		r.jitRegPushLoopFrame(loop, arr)
 	}
 	f := r.jitRegPushLevel(&n.l, 0)
 	if frames != 0 {
@@ -3549,7 +3549,8 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 			}
 		}
 		// The frames of the inlined frames each level's call is made from,
-		// below it (jitRegCallFrames), shownN[k] of them below level k's.
+		// below it (jitRegCallFrames), or of the built-in whose loop calls
+		// it, shownN[k] of them below level k's.
 		var shown []*frame
 		shownN := make([]int, len(levels))
 		for k := range levels {
@@ -3560,6 +3561,13 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 			} else {
 				shown = r.jitRegCallFrames(levels[k-1].ctx, levels[k-1].c, shown)
 			}
+			// A built-in loop's callback, called from no inlined frame: the
+			// built-in's frame below the level's, as native code counted it
+			// in the depths of the levels past it (abi.LevelDepth).
+			if ci := s.callerCtxOf(l.ctx); s.jitInLoopBelow(l.ctx) != 0 {
+				loop := r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop)
+				shown = append(shown, r.jitRegPushLoopFrame(loop, r.jitRegLoopArrayIn(ci, loop)))
+			}
 			shownN[k] = len(shown) - before
 			pc := uint32(0)
 			if k < len(levels)-1 {
@@ -3567,6 +3575,9 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 				pc = uint32(rpc) + 1
 			}
 			s.regNestFrames = append(s.regNestFrames, r.jitRegPushLevel(l, pc))
+		}
+		if jitLevelsMadeCheck != nil {
+			jitLevelsMadeCheck(r, idx, root)
 		}
 		frames := s.regNestFrames[fbase:]
 		ctxTop := s.ctxTop
@@ -3636,6 +3647,10 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 	// levels they make meanwhile (regLevelsIn) takes one of its own rather
 	// than writing over the chain read here.
 	s.chainScratch = nil
+	var held func(jitHeldDone)
+	if h := jitHeldSlots; h != nil {
+		held = h(r, lz.root, chain)
+	}
 	// The call level i makes: the state its callee's record names, made
 	// at i's window and operands' first.
 	var st *abi.CallState
@@ -3722,8 +3737,14 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		// (jitRegNestedEnter, jitInLoopBelow) and as an exit makes it
 		// (jitRegLoopCallee).
 		if loop := r.jitRegCallerLoop(ce, st, stk, i, j); loop != 0 {
+			arr := Undefined
+			if st != nil {
+				arr = r.jitRegLoopArray(runCtx, st, win, stk, loop)
+			} else {
+				arr = r.jitRegLoopArrayIn(i, loop)
+			}
 			s.regLazyLevels = append(s.regLazyLevels, jitRegLevel{})
-			s.regLazyFrames = append(s.regLazyFrames, r.jitRegPushLoopFrame(loop, Undefined))
+			s.regLazyFrames = append(s.regLazyFrames, r.jitRegPushLoopFrame(loop, arr))
 		}
 		f := r.jitRegPushLevel(&l, uint32(p)+1)
 		s.regLazyLevels = append(s.regLazyLevels, l)
@@ -3732,6 +3753,9 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		st, win, stk = next, x.window, x.stack
 	}
 	r.Realm = realm
+	if held != nil {
+		held(jitHeldDone{})
+	}
 	// Back to the scratch, holding no level's entry or state.
 	clear(chain)
 	s.chainScratch = chain[:0]
@@ -3748,6 +3772,26 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 // -- a frame left out or one too many, each frame above it one place off
 // -- fails every test that reaches it.
 var jitLazyMadeCheck func(r *Runtime, lz *jitLazyLevels)
+
+// jitHeldSlots, which internal/vm's tests set (jit_heldslots_test.go) and
+// production code leaves nil, is given a run's context and the levels of its
+// native calls Go is about to make frames of while the code below each runs
+// still (jitRegUnwindLevelsTo, jitRegMakeLazy), and its answer is called
+// once they are made: no frame is made of a slot whose value that code keeps
+// elsewhere (jit.CallSlotsOf).
+var jitHeldSlots func(r *Runtime, root int, chain []jitChainLevel) func(jitHeldDone)
+
+// jitHeldDone is what jitHeldSlots' answer takes: a type of its own, by which
+// internal/cmd/rootcheck, which goes by the types of func values, does not
+// take a call of it for one of any func() of the program, script's among
+// them.
+type jitHeldDone struct{}
+
+// jitLevelsMadeCheck is jitLazyMadeCheck of the frames a call of Go from
+// the level in context idx, of the run in context root, makes at once,
+// where a generator's resumption is among the levels (jitRegGoCallLevels):
+// told as they are made.
+var jitLevelsMadeCheck func(r *Runtime, idx, root int)
 
 // jitRegCallerLoop is the loop word (abi.LevelLoop) of the level in
 // context i, which runs e's code, where it calls the level in context j
@@ -3796,12 +3840,12 @@ func (r *Runtime) jitRegMakeTop(lz *jitLazyLevels) {
 		*f = frame{openUpvalues: f.openUpvalues[:0], handlers: f.handlers[:0]}
 		return
 	}
-	loop := uint64(0)
+	loop, arr := uint64(0), Undefined
 	if rr := &s.regRuns[lz.root]; rr.e != nil && rr.e.code != nil && rr.c != nil {
-		loop, _ = r.jitRegNestedCaller(lz.root, lz.rootWin, &l)
+		loop, arr, _ = r.jitRegNestedCaller(lz.root, lz.rootWin, &l)
 	}
 	if loop != 0 {
-		r.jitRegPushLoopFrame(loop, Undefined)
+		r.jitRegPushLoopFrame(loop, arr)
 	}
 	l.e.levels++
 	f := r.jitRegPushLevel(&l, uint32(lz.pc)+1)
@@ -4149,6 +4193,10 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		}
 		levels = append(levels, l)
 	}
+	var held func(jitHeldDone)
+	if h := jitHeldSlots; h != nil {
+		held = h(r, idx, chain)
+	}
 	clear(chain)
 	s.chainScratch = chain[:0]
 	n := len(levels)
@@ -4262,6 +4310,9 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		if c := s.ssaCtxs[l.ctx]; !jitLevelCompact(c, l.e) {
 			r.jitRegReopenCells(frames[k], l.e, l.wb, c, false)
 		}
+	}
+	if held != nil {
+		held(jitHeldDone{})
 	}
 	u.idx, u.levels, u.frames, u.loopFrames, u.shown, u.shownN, u.ctxTop = idx, levels, frames, loopFrames, shown, shownN, ctxTop
 	return u
@@ -4771,33 +4822,24 @@ func (r *Runtime) jitRegLoopCallee(idx int, levels []jitRegLevel, k int) bool {
 		if idx >= len(s.regRuns) || s.regRuns[idx].e == nil {
 			return false
 		}
-		// The run's own frame, whose loop's slots its native code keeps
-		// in registers during the call.
 		run := &s.regRuns[idx]
 		rpc, _ := jit.CallPC(s.ssaCtxs[idx])
-		return r.jitRegLoopCalleeOf(idx, run.c, int(rpc), nil, 0)
+		return r.jitRegLoopCalleeOf(idx, run.c, int(rpc))
 	}
 	x := &levels[k-1]
-	return r.jitRegLoopCalleeOf(x.ctx, x.c, x.pc, x.e.p, x.wb)
+	return r.jitRegLoopCalleeOf(x.ctx, x.c, x.pc)
 }
 
 // jitRegLoopCalleeOf pushes the frame of the built-in whose loop register
 // code c makes at register pc at, in context ctx, if it makes one there
-// (jitRegLoopCallee): its receiver the loop's array, from the loop's slots
-// of the code p, its window at wb, where the slots are written (p not
-// nil), and else the prototype of the loop's kind, which a stack trace
-// names the frame by all the same. It reports whether it pushed one.
-func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int, p *ir.Program, wb int) bool {
+// (jitRegLoopCallee): its receiver the loop's array (jitRegLoopArrayIn),
+// which a stack trace names the frame by. It reports whether it pushed one.
+func (r *Runtime) jitRegLoopCalleeOf(ctx int, c *regCode, at int) bool {
 	loop := r.jitHeaderWord(r.jit.ssaCtxs[ctx], abi.LevelLoop)
 	if loop == 0 || c == nil || at >= len(c.rc.Code) || regAt(c.code, at).Op() != bytecode.RCallMW {
 		return false
 	}
-	arr := Undefined
-	if p != nil {
-		// Where the level's code keeps it: the level runs still.
-		arr = r.stack[jitRegLiveSlotIndex(r, r.jit.ssaCtxs[ctx], p, wb, p.Locals+int(loop&0xffffffff)-1)]
-	}
-	r.jitRegPushLoopFrame(loop, arr)
+	r.jitRegPushLoopFrame(loop, r.jitRegLoopArrayIn(ctx, loop))
 	return true
 }
 
@@ -5241,7 +5283,7 @@ func (r *Runtime) jitRegGivesUp(root int, rootWin uintptr, l *jitRegLevel) bool 
 	if fn := l.cl.fn; fn.Kind == bytecode.KindDerivedConstructor || fn.Kind == bytecode.KindArrow && fn.UsesThis {
 		return false
 	}
-	loop, ok := r.jitRegNestedCaller(root, rootWin, l)
+	loop, _, ok := r.jitRegNestedCaller(root, rootWin, l)
 	return ok && loop == 0 && !l.construct
 }
 
@@ -5367,13 +5409,13 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 		// makes (jitRegGoCallLevels).
 		return false
 	}
-	loop, ok := r.jitRegNestedCaller(root, rootWin, l)
+	loop, arr, ok := r.jitRegNestedCaller(root, rootWin, l)
 	if !ok {
 		return false
 	}
 	e.levels++
 	s.regLevelsFound++
-	r.jitRegNestedEnter(idx, root, n, depth, loop)
+	r.jitRegNestedEnter(idx, root, n, depth, loop, arr)
 	return true
 }
 
@@ -5384,9 +5426,10 @@ func (r *Runtime) jitRegNestedBeginRunAt(run *abi.Context, root int, rootWin uin
 // callee's record, past the run's frame: the function the call found
 // (l.called), whether it is a construction's (jitRegConstructs), the run's
 // frame's pc past its own call, and, where the level is a built-in loop's
-// callback, the loop's header word, which it returns, else 0. False where
-// a record names no call of code Go knows.
-func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) (uint64, bool) {
+// callback, the loop's header word, which it returns with the loop's array
+// (jitRegLoopArray), else 0. False where a record names no call of code Go
+// knows.
+func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) (uint64, Value, bool) {
 	s := r.jit
 	rr := &s.regRuns[root]
 	vr := &s.viewRuns[root]
@@ -5415,7 +5458,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		we, wst, wwin, wstk = w.e, w.st, w.window, w.stack
 	}
 	if !ok || we == nil || we.code == nil {
-		return 0, false
+		return 0, Undefined, false
 	}
 	// The run's own call, from its callee's record past its frame: the
 	// same record as the level's where the level is the run's callee.
@@ -5426,7 +5469,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		cwSt, cwWin = cw.st, cw.window
 	}
 	if !ok || cwWin != rootWin {
-		return 0, false
+		return 0, Undefined, false
 	}
 	var wi int
 	var caller *regCode
@@ -5435,20 +5478,20 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		if uint(vr.stack) < uint(len(r.stack)) && wstk == uintptr(unsafe.Pointer(&r.stack[vr.stack])) {
 			wi = vr.stack
 		} else if wi, ok = r.jitStackIndex(wstk); !ok {
-			return 0, false
+			return 0, Undefined, false
 		}
 		caller = rr.c
 	} else {
 		if wi, ok = r.jitStackIndex(wstk); !ok {
-			return 0, false
+			return 0, Undefined, false
 		}
 		slot := we.code.Frame().Header[abi.LevelClosure]
 		if slot < 0 || uint(wi+int(slot)) >= uint(len(r.stack)) {
-			return 0, false
+			return 0, Undefined, false
 		}
 		ccl := (*closure)(jitSlotPtr(&r.stack[wi+int(slot)]))
 		if ccl == nil || ccl.reg == nil {
-			return 0, false
+			return 0, Undefined, false
 		}
 		caller = ccl.reg
 		if slot := we.code.Frame().Header[abi.LevelDepth]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
@@ -5469,7 +5512,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		caller, at = r.jitRegCallSiteOf(wst, wstk, caller)
 	}
 	if caller == nil || at >= len(caller.rc.Code) {
-		return 0, false
+		return 0, Undefined, false
 	}
 	if h := r.jitTest.walkCheck; h != nil {
 		h(r, jitWalkLevel)
@@ -5482,13 +5525,15 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 	// A built-in loop's callback, its caller the level just below it, as
 	// jitInLoopBelow reads it: the caller's index in the run one less than
 	// its own, and a loop's header word in the caller's header.
-	loop := uint64(0)
+	loop, arr := uint64(0), Undefined
 	if callerAt == k-1 {
 		if slot := we.code.Frame().Header[abi.LevelLoop]; slot >= 0 && uint(wi+int(slot)) < uint(len(r.stack)) {
-			loop = jitSlotWord(&r.stack[wi+int(slot)])
+			if loop = jitSlotWord(&r.stack[wi+int(slot)]); loop != 0 {
+				arr = r.jitRegLoopArray(s.ssaCtxs[root], wst, wwin, wstk, loop)
+			}
 		}
 	}
-	return loop, true
+	return loop, arr, true
 }
 
 // jitRegRunTop fills l with the native callee whose words the run's

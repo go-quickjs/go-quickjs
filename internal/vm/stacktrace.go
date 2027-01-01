@@ -708,7 +708,10 @@ func (fr *stackFrame) sourceName() string {
 // object for its generator function (g.next), and anything else for the
 // nearest Symbol.toStringTag or constructor data property on its prototype
 // chain, each level's tag before its constructor (JSON.parse, Math.max,
-// Array Iterator.next), a constructor named Object passed over.
+// Array Iterator.next), a constructor named Object passed over. The
+// receiver's own constructor property says nothing of what made it, and is
+// passed over too: a prototype is named for what it inherits from. What has
+// no other name is named for its class, Array or a primitive's wrapper.
 func (r *Runtime) typeName(fr *stackFrame) string {
 	v := fr.this
 	switch {
@@ -743,6 +746,9 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 		if t := r.objGetOwn(p, tag); t.ok() && !t.isAccessor() && t.value().IsString() {
 			return r.strGo(t.value().String())
 		}
+		if p == o {
+			continue
+		}
 		c := r.objGetOwn(p, atomConstructor)
 		if !c.ok() || c.isAccessor() || !c.value().IsObject() {
 			continue
@@ -758,6 +764,16 @@ func (r *Runtime) typeName(fr *stackFrame) string {
 				return name
 			}
 		}
+	}
+	switch r.objClass(o) {
+	case ClassArray:
+		return "Array"
+	case ClassStringWrapper:
+		return "String"
+	case ClassNumberWrapper:
+		return "Number"
+	case ClassBooleanWrapper:
+		return "Boolean"
 	}
 	return "Object"
 }
