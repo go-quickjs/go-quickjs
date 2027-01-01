@@ -67,10 +67,7 @@ function register(a, v) { var s; for (var i = 0; i < 4; i++) s = given.run(a, v)
 					learnRun(t, plain, src)
 					calls := 0
 					jitTestSwitch(t, func(c *jitTestConfig) { c.goCallWork = func() { calls++ } })
-					for j, f := range []string{"captured", "register"} {
-						if verifyShapes && (i+j)%2 == 0 != (before == "nothing") {
-							continue // As builtToCheck says: each has one of what was before.
-						}
+					for _, f := range []string{"captured", "register"} {
 						run := fmt.Sprintf("%s(%s)", f, k.args)
 						want[f] = learnRun(t, plain, run)
 						r := newTestRuntime(t, Config{JIT: true})

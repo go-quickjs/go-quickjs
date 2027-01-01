@@ -41,15 +41,16 @@ concurrency:
 # same Go and runner, not a job of its own -- vet, the loop hoists and the
 # fuzzing one job, the race detector with the portability builds, the 386
 # spec scripts with the newest Go's tests, the WebAssembly spec with the
-# JIT's test262 -- and the run is 46 jobs, those past 20 starting when the
+# JIT's test262 -- and the run is 53 jobs, those past 20 starting when the
 # first end, after 5 to 18 minutes, in no order of the file's: one of 34
 # minutes once began after 12. So the shorter jobs, of less than 18 minutes
 # but on macOS, ask for their machines after the long ones, by needing the
 # formatting, which has ended within half a minute; they run whatever it
 # finds. The long ones then start at once, and the run is as long as the
 # longest of them: 32 minutes, but for macOS. The native boundary, which
-# took longest, is three jobs a runner, its lanes (below) each a job of
-# its own, but two on arm64 Linux; macOS has all five of its jobs then.
+# took longest, is five jobs a runner, its lanes (below) each a job of
+# its own and two of the three two jobs, but three in all on arm64 Linux and
+# on macOS, which has all five of its jobs then.
 # The VM's tests under the JIT's stress are two jobs a runner, but on
 # macOS, and two of the three CPU variants two jobs each.
 jobs:
@@ -574,8 +575,10 @@ jobs:
 
   # Each lane (below) is a job of its own: "execution" native execution,
   # vet and the encodings, "cross-checks" the compiler's cross-checks,
-  # "checkptr" native pointer lifetimes. On arm64 Linux the first and the
-  # last are one job, one after the other.
+  # "checkptr" native pointer lifetimes. The VM's tests of the last two are in
+  # two shards, a job each, as those under stress are; "+" joins what one job
+  # runs, one after the other: both shards on macOS and of arm64 Linux's
+  # cross-checks, and there native execution and one of checkptr's.
   native-boundary:
     name: Native boundary (${{ matrix.os }}, ${{ matrix.lanes }})
     runs-on: ${{ matrix.os }}
@@ -585,16 +588,21 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, lanes: execution }
-          - { os: ubuntu-latest, lanes: cross-checks }
-          - { os: ubuntu-latest, lanes: checkptr }
-          - { os: ubuntu-24.04-arm, lanes: execution+checkptr }
-          - { os: ubuntu-24.04-arm, lanes: cross-checks }
+          - { os: ubuntu-latest, lanes: cross-checks 1/2 }
+          - { os: ubuntu-latest, lanes: cross-checks 2/2 }
+          - { os: ubuntu-latest, lanes: checkptr 1/2 }
+          - { os: ubuntu-latest, lanes: checkptr 2/2 }
+          - { os: ubuntu-24.04-arm, lanes: execution + checkptr 1/2 }
+          - { os: ubuntu-24.04-arm, lanes: checkptr 2/2 }
+          - { os: ubuntu-24.04-arm, lanes: cross-checks 1/2 + cross-checks 2/2 }
           - { os: windows-latest, lanes: execution }
-          - { os: windows-latest, lanes: cross-checks }
-          - { os: windows-latest, lanes: checkptr }
+          - { os: windows-latest, lanes: cross-checks 1/2 }
+          - { os: windows-latest, lanes: cross-checks 2/2 }
+          - { os: windows-latest, lanes: checkptr 1/2 }
+          - { os: windows-latest, lanes: checkptr 2/2 }
           - { os: macos-15, lanes: execution }
-          - { os: macos-15, lanes: cross-checks }
-          - { os: macos-15, lanes: checkptr }
+          - { os: macos-15, lanes: cross-checks 1/2 + cross-checks 2/2 }
+          - { os: macos-15, lanes: checkptr 1/2 + checkptr 2/2 }
     env:
       CGO_ENABLED: "0"
       QUICKJS_REQUIRE_JIT: "1"
@@ -628,7 +636,7 @@ jobs:
           cache: true
 
       - name: Check native code and assembly
-        if: matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks'
+        if: contains(matrix.lanes, 'execution')
         run: go vet -tags quickjs_jit ./internal/jit/... ./internal/vm
 
       # Native execution; the compiler's cross-checks -- liveness against
@@ -682,11 +690,12 @@ jobs:
           # stress jobs run on Linux. BUDGET is the CPU seconds they may take,
           # of the times' file's: 15 % more than they took when it was set, by
           # the largest figure of any machine's, as the same tests' figure
-          # varies by 5 % from run to run (testslow's -budget).
+          # varies by 5 % from run to run (testslow's -budget). A lane in shards
+          # has a budget for each, for its tests alone ($shard).
           vm() {
             local budget=$1 title=$2
             shift 2
-            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -without source -budget "$budget" -title "$title (${{ matrix.os }})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
+            "$testslow" -each -procs -1 -memory ${{ runner.os == 'macOS' && 6 || 14 }} -times .github/vm-stress-times.txt -without source ${shard:+-shard "$shard"} -budget "$budget" -title "$title (${{ matrix.os }}${shard:+, $shard})" -- go test -json -count=1 -timeout=25m ./internal/vm "$@"
           }
           # layout TAGS...: the program that prints the build's layouts, built
           # for each of TAGS as TestRegNativeLinked and its like build it,
@@ -720,7 +729,7 @@ jobs:
           }
           cross_checks() {
             local bad=0 run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
-            go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" || bad=1
+            [ "$shard" != 1/2 ] || go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" || bad=1
             { layout "" ,quickjs_jit ,quickjs_jit,quickjs_verify &&
               vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
             return $bad
@@ -728,19 +737,21 @@ jobs:
           checkptr() {
             local bad=0 run='JIT|Native|Baseline|Program|Validate|Lower|TestMemoryMeterRecordApart'
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
-            go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse || bad=1
+            [ "$shard" != 1/2 ] || go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse || bad=1
             { layout "" ,quickjs_jit &&
               vm 3100 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestNativeCageBase|TestBaselineCompileOffHeap|TestRegNativeGenerated|TestRegNativeLinked|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'; } || bad=1
             return $bad
           }
           failed=0 pid=
           trap 'trap "" INT TERM; [ -z "$pid" ] || kill -INT -- "-$pid"; sleep 3; exit 1' INT TERM
-          for lane in $(tr '+-' ' _' <<<'${{ matrix.lanes }}'); do
-            echo "=== $lane"
+          IFS=+ read -ra lanes <<<'${{ matrix.lanes }}'
+          for lane in "${lanes[@]}"; do
+            read -r lane shard <<<"${lane//-/_}"
+            echo "=== $lane $shard"
             { trap 'exit 130' INT; "$lane"; } & # interrupted, a lane begins no other command
             pid=$! end=0
             wait "$pid" || end=$? failed=1
-            echo "=== $lane: exit $end, ${SECONDS}s from the step's start"
+            echo "=== $lane $shard: exit $end, ${SECONDS}s from the step's start"
           done
           exit $failed
 
@@ -758,7 +769,7 @@ jobs:
       # Both emitters' code, for every target, against golang.org/x/arch's
       # disassemblers: a module of its own, so go-quickjs never depends on it.
       - name: Check encodings
-        if: ${{ !cancelled() && steps.go.outcome == 'success' && matrix.lanes != 'checkptr' && matrix.lanes != 'cross-checks' }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && contains(matrix.lanes, 'execution') }}
         working-directory: internal/jit/verify
         run: go test -tags quickjs_jit -count=1 ./...
 
@@ -766,7 +777,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-events-boundary-${{ matrix.os }}-${{ matrix.lanes }}
+          name: test-events-boundary-${{ matrix.os }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/test-events
           retention-days: 7
 

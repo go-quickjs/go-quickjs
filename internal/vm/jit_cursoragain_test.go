@@ -20,9 +20,6 @@ func TestJITCursorTakenAgain(t *testing.T) {
 			if stress == "" && builtWithCheckptr() {
 				continue // As underCheckptr says.
 			}
-			if verifyShapes && (stress == "") != (name == "plain" || name == "minors" || name == "steps") {
-				continue // As builtToCheck says: each heap has one of the two.
-			}
 			t.Run(name+stress, func(t *testing.T) {
 				t.Parallel()
 				c := c

@@ -171,10 +171,7 @@ func TestJITSpreadCallRandom(t *testing.T) {
 					t.Errorf("seed %d:\n%s\n%s", seed, setup[len(spreadCallSetup):], strings.Join(rounds, "\n"))
 				}
 			}()
-			for i, c := range []jitStressConfig{{threshold: true}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 3, background: true, checks: 3}} {
-				if builtToCheck() && seed%3 != uint64(i) {
-					continue // each has as many seeds that mark as not
-				}
+			for _, c := range []jitStressConfig{{threshold: true}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 3, background: true, checks: 3}} {
 				jitAgreesForTestWith(t, c, setup, rounds...)
 			}
 		})

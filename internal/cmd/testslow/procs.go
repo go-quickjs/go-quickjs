@@ -670,7 +670,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	if err != nil {
 		return 0, err
 	}
-	listed := len(names)
+	all := names
 	if names, err = g.picked(names); err != nil {
 		return 0, err
 	}
@@ -685,7 +685,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		if err != nil {
 			return 0, err
 		}
-		if _, names, err = dealt(stdout, names, times, k, n, o.times); err != nil {
+		if _, names, err = dealt(stdout, names, timesOf(times, all, names), k, n, o.times); err != nil {
 			return 0, err
 		}
 	}
@@ -693,7 +693,7 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		return 0, fmt.Errorf("no test of %s to run", b.pkg)
 	}
 	built := time.Since(start)
-	fmt.Fprintf(stdout, "%d of the %d tests of %s in %d processes at once, built in %.0fs\n", len(names), listed, b.pkg, procs, built.Seconds())
+	fmt.Fprintf(stdout, "%d of the %d tests of %s in %d processes at once, built in %.0fs\n", len(names), len(all), b.pkg, procs, built.Seconds())
 	if model := cpuModel(); model != "" {
 		fmt.Fprintf(stdout, "CPU: %s\n", model)
 	}
@@ -752,6 +752,20 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 		err = errors.Join(err, e)
 	}
 	return code, errors.Join(err, wrong)
+}
+
+// timesOf is times without those of all's tests that are not in names: a run
+// that leaves tests out deals the others alone, and says of none of the former
+// that the build has it not.
+func timesOf(times []timed, all, names []string) []timed {
+	in := map[string]bool{}
+	for _, name := range all {
+		in[name] = false
+	}
+	for _, name := range names {
+		in[name] = true
+	}
+	return slices.DeleteFunc(slices.Clone(times), func(t timed) bool { picked, listed := in[t.name]; return listed && !picked })
 }
 
 // inSpent has the results of the tests spent names, each of which had a process

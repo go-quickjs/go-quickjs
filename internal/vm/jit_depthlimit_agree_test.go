@@ -145,18 +145,13 @@ func jitAgreeDiffer(t *testing.T, want, r *Runtime, back int) {
 
 // TestJITDepthLimitOrdinaryStack has recursions through code that inlines
 // its callees end, on the ordinary value stack, at the depth the
-// interpreter's end at: the frames' limit. Where the build checks
-// (builtToCheck) all code is compiled in the background, where the same code
-// is made.
+// interpreter's end at: the frames' limit.
 func TestJITDepthLimitOrdinaryStack(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, bg := range []bool{false, true} {
-		if builtToCheck() && !bg {
-			continue
-		}
 		t.Run(fmt.Sprintf("bg=%v", bg), func(t *testing.T) {
 			t.Parallel()
 			want, r := jitLimitRuntimesOf(t, Config{MaxCallDepth: 1000}, bg, nil)

@@ -49,14 +49,9 @@ function runs(k) {
 		arrays = append(arrays, k+"Array.from({ length: 100 }, (_, i) => BigInt(i) * 0x123456789abn + 5n)", k+"Array.from({ length: 100 }, (_, i) => BigInt(i) * 0x123456789abcdefn)")
 	}
 	for i, made := range arrays {
-		for j, call := range []string{"a.every(x => x <= last)", "a.some(x => last < x)", "a.find(x => last < x)", "a.findIndex(x => last < x)", "a.findLast(x => x < low)",
+		for _, call := range []string{"a.every(x => x <= last)", "a.some(x => last < x)", "a.find(x => last < x)", "a.findIndex(x => last < x)", "a.findLast(x => x < low)",
 			"a.findLastIndex(x => x < low)", "a.filter(x => x < low).length", "a.map(x => x < last ? x : low).length", "a.forEach(x => { if (x <= last) n++ })",
 			"a.reduce((m, x) => x <= last ? x : m, low)", "a.reduceRight((m, x) => x <= last ? x : m, low)"} {
-			// Where the build checks (builtToCheck) each array has every other
-			// built-in, and each built-in every other array.
-			if builtToCheck() && (i+j)%2 != 0 {
-				continue
-			}
 			t.Run(fmt.Sprintf("%d/%s", i, call[2:strings.IndexByte(call, '(')]), func(t *testing.T) {
 				t.Parallel()
 				const runs = 30
@@ -90,12 +85,8 @@ function runs(k) {
 					return regNativeShow(r, got, nil), calls, uint64(r.jit.guards) - guards
 				}
 				want := ""
-				// Where the build checks, due at the first call and at none.
-				due := []int{50, 730, 4096, 1, dueFar}
-				if builtToCheck() {
-					due = due[3:]
-				}
-				for _, at := range due {
+				// Under checkptr due at the first call and at none.
+				for _, at := range underCheckptr([]int{50, 730, 4096, 1, dueFar}, 2) {
 					got, n, guards := of(at)
 					if want == "" {
 						want = got

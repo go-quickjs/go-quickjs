@@ -110,15 +110,13 @@ for (let i = 0; i < 400; i++) {
 // spills and in the registers it saves for a call of Go. Neither a
 // collection nor the memory meter takes one for a reference, there or in a
 // slot of the stack that a later frame has not written, and no value handed
-// on is a NaN of other bits than the one. Where the build checks
-// (builtToCheck) a read has two of the four uses, one in a loop and one not,
-// one that breaks off and one not.
+// on is a NaN of other bits than the one.
 func TestJITRawNaNsOverACollection(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for u, use := range rawNaNUses {
+	for _, use := range rawNaNUses {
 		t.Run(use.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, Config{JIT: true, MemoryLimit: 1 << 30})
@@ -140,9 +138,6 @@ func TestJITRawNaNsOverACollection(t *testing.T) {
 			stressRun(t, r, rawNaNSetup+"''")
 			r.heap.SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 5})
 			for n, read := range rawNaNReads {
-				if builtToCheck() && n%2 != (u+u/2)%2 {
-					continue
-				}
 				name := fmt.Sprintf("f%d", n)
 				src := strings.ReplaceAll(strings.ReplaceAll(use.src, "@", name), "READ", "("+read+")")
 				src += fmt.Sprintf("\n;for (let i = 0; i < %d; i++) check(%s(i)); for (let q = 0; q < 8; q++) B[q] = S[q]; ''", use.times, name)

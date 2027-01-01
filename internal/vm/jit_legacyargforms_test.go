@@ -9,14 +9,13 @@ import (
 
 // TestJITLegacyArgumentsForms holds native code to the answers
 // TestLegacyArgumentsForms pins, at every one of the calls: before the code is
-// made, in it, and after it is left. Where the build checks (builtToCheck) each form
-// is in one of the three settings, by turns.
+// made, in it, and after it is left.
 func TestJITLegacyArgumentsForms(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	for i, s := range []struct {
+	for _, s := range []struct {
 		name string
 		c    jitStressConfig
 		runs int
@@ -27,10 +26,7 @@ func TestJITLegacyArgumentsForms(t *testing.T) {
 	} {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
-			for j, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall, legacyArgsThroughApply, legacyArgsCallbacks) {
-				if builtToCheck() && j%3 != i {
-					continue
-				}
+			for _, c := range slices.Concat(legacyArgsForms, legacyArgsThroughCall, legacyArgsThroughApply, legacyArgsCallbacks) {
 				r := jitRuntimeForTest(t, Config{JIT: true, NodeQuirks: true})
 				r.jitStress = s.c
 				if got := legacyArgsForTest(t, r, c.src, s.runs); got != c.want {

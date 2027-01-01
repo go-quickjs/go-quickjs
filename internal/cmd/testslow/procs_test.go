@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,7 +167,8 @@ func procsRun(t *testing.T, args []string, shards ...string) (ran map[string]int
 }
 
 // The processes run each of a package's tests once between them, whole and
-// in shards, and those of -run alone where the command has one.
+// in shards, and those of -run alone where the command has one. A test that
+// -skip leaves out is not said to be none of the build.
 func TestProcsRunEveryTestOnce(t *testing.T) {
 	t.Parallel()
 	args := procsModule(t, "")
@@ -182,8 +184,42 @@ func TestProcsRunEveryTestOnce(t *testing.T) {
 		}
 	}
 	args = append(args, "-run", "Long|Clock", "-skip", "Longer")
-	if ran, _, errs := procsRun(t, args, ""); len(ran) != 2 || ran["TestLong"] != 1 || ran["TestClock"] != 1 || len(errs) != 0 {
-		t.Errorf("-run: %v, %v", ran, errs)
+	for _, shards := range [][]string{{""}, {"1/2", "2/2"}} {
+		ran, out, errs := procsRun(t, args, shards...)
+		if len(ran) != 2 || ran["TestLong"] != 1 || ran["TestClock"] != 1 || len(errs) != 0 {
+			t.Errorf("-run, shards %q: %v, %v", shards, ran, errs)
+		}
+		if gone := strings.Count(out, "TestGone has a time in "); strings.Contains(out, "TestLonger has a time") || (gone == 2) != (len(shards) == 2) {
+			t.Errorf("-run, shards %q:\n%s", shards, out)
+		}
+	}
+}
+
+// The native boundary's jobs run each shard of each of its lanes once on every
+// runner: a shard that none has would leave its tests out and fail nothing.
+func TestNativeLanesRunEveryShard(t *testing.T) {
+	t.Parallel()
+	ci, err := os.ReadFile("../../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := map[string]map[string]int{}
+	for _, m := range regexp.MustCompile(`(?m)^ *- \{ os: (\S+), lanes: ([^}]*) \}\r?$`).FindAllStringSubmatch(string(ci), -1) {
+		if ran[m[1]] == nil {
+			ran[m[1]] = map[string]int{}
+		}
+		for lane := range strings.SplitSeq(m[2], "+") {
+			ran[m[1]][strings.TrimSpace(lane)]++
+		}
+	}
+	want := map[string]int{"execution": 1, "cross-checks 1/2": 1, "cross-checks 2/2": 1, "checkptr 1/2": 1, "checkptr 2/2": 1}
+	if len(ran) != 4 {
+		t.Errorf("the native boundary has %d runners, not 4", len(ran))
+	}
+	for runner, lanes := range ran {
+		if !maps.Equal(lanes, want) {
+			t.Errorf("%s runs %v, not %v", runner, lanes, want)
+		}
 	}
 }
 
