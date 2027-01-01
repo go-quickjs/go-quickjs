@@ -176,7 +176,7 @@ func (r *Runtime) readBroke(p any) {
 		prevHeld: len(r.held), prevG: r.scanG, prevEntered: r.entered, prevBelow: r.below, onAbnormal: r.OnUnwound}
 	g.prevHandleValMark, g.prevHandleAtomMark = r.heap.HandleMarks()
 	g.ended(p)
-	g.exit()
+	g.exitEnded()
 	panic(p)
 }
 

@@ -82,6 +82,50 @@ func (c *idleTestClock) run(t *testing.T, r *Runtime, src string) {
 // idleTestGarbage lets go of some 5 MB.
 const idleTestGarbage = `for (let i = 0; i < 5000; i++) globalThis.last = new Array(100).fill(i);`
 
+// TestEntryLeftByAPanicAsksForNoLook: an entry that ends by a panic asks for no look at the
+// runtime, and the heap's wish for one stands until an entry ends normally.
+func TestEntryLeftByAPanicAsksForNoLook(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	c := newIdleTestClock(r)
+	entry := func(panics bool) (asked int) {
+		func() {
+			defer func() {
+				if p := recover(); (p != nil) != panics {
+					t.Errorf("the entry ends with the panic %v", p)
+				}
+			}()
+			g := r.EnterEntry(false, nil)
+			defer g.Exit()
+			if panics {
+				panic("within it")
+			}
+			g.Complete()
+		}()
+		for _, d := range c.asked() {
+			if d != idleDrop { // which a cycle of Go's, that any test may force, asks for
+				asked++
+			}
+		}
+		return asked
+	}
+	entry(false)
+	for _, panics := range []int{0, 1, 3} {
+		r.heap.WantIdle()
+		for range panics {
+			if n := entry(true); n != 0 {
+				t.Errorf("an entry that panicked asked for %d looks", n)
+			}
+		}
+		if n := entry(false); n != 1 {
+			t.Errorf("the entry after %d that panicked asked for %d looks, want one", panics, n)
+		}
+		if n := entry(false); n != 0 {
+			t.Errorf("the next asked for %d more", n)
+		}
+	}
+}
+
 // idleTestFunc has a script call f by name.
 func idleTestFunc(r *Runtime, name string, f NativeFunc) {
 	r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, f)), propDefault)

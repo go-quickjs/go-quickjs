@@ -188,38 +188,24 @@ func (g *EntryGuard) exit() {
 	if r == nil {
 		return
 	}
+	if g.active {
+		g.exitEnded()
+		return
+	}
 	r.entryDepth--
 	r.below = g.prevBelow
 	if g.outermost && r.heap != nil {
 		r.heap.HostLeft() // though a use begun in it goes on
 	}
 	r.scanG = g.prevG
-	if !g.active {
-		if g.foreign {
-			r.LeaveNoGC()
-		}
-		if checkEntryExit != nil && !r.heapClosed {
-			checkEntryExit(*g)
-		}
-		if !g.audited {
-			r.LeaveNoGC()
-		}
-	} else {
-		for r.noGC > g.prevNoGC {
-			r.LeaveNoGC()
-		}
-		if r.heap != nil && !r.heapClosed {
-			r.heap.RestoreHandleMarks(g.prevHandleValMark, g.prevHandleAtomMark)
-		}
-		if g.prevHeld < len(r.held) {
-			r.dropHeld(g.prevHeld)
-		}
-		if g.prevFrameDepth == 0 && r.hostCalls == 0 {
-			r.left = true
-		}
-		if g.onAbnormal != nil {
-			g.onAbnormal()
-		}
+	if g.foreign {
+		r.LeaveNoGC()
+	}
+	if checkEntryExit != nil && !r.heapClosed {
+		checkEntryExit(*g)
+	}
+	if !g.audited {
+		r.LeaveNoGC()
 	}
 	if r.entryDepth != 0 {
 		if r.heap.Waits() {
@@ -232,7 +218,7 @@ func (g *EntryGuard) exit() {
 	// that r.entered stays until the next entry.
 	if r.atEnd != 0 && r.endDue(g) {
 		// The runtime is closed, and has let go of its heap.
-	} else if !g.active && r.frameDepth == 0 && r.hostCalls == 0 {
+	} else if r.frameDepth == 0 && r.hostCalls == 0 {
 		if r.heap == nil || !r.heap.Behind() || !r.catchUp() {
 			r.entrySafepoint()
 		}
@@ -242,6 +228,49 @@ func (g *EntryGuard) exit() {
 		if !r.heapClosed && r.heap.IdleWanted() {
 			r.askIdle()
 		}
+	}
+	r.giveUp()
+}
+
+// exitEnded is exit of an entry that ended abnormally (ended): it puts back what the entry
+// left as it was, and comes to no safepoint.
+//
+//go:noinline
+func (g *EntryGuard) exitEnded() {
+	r := g.r
+	r.entryDepth--
+	r.below = g.prevBelow
+	if g.outermost && r.heap != nil {
+		r.heap.HostLeft()
+	}
+	r.scanG = g.prevG
+	for r.noGC > g.prevNoGC {
+		r.LeaveNoGC()
+	}
+	if r.heap != nil && !r.heapClosed {
+		r.heap.RestoreHandleMarks(g.prevHandleValMark, g.prevHandleAtomMark)
+	}
+	if g.prevHeld < len(r.held) {
+		r.dropHeld(g.prevHeld)
+	}
+	if g.prevFrameDepth == 0 && r.hostCalls == 0 {
+		r.left = true
+	}
+	if g.onAbnormal != nil {
+		g.onAbnormal()
+	}
+	if r.entryDepth != 0 {
+		r.entered = g.prevEntered
+		return
+	}
+	if r.atEnd != 0 {
+		r.endDue(g)
+	}
+	// No look at the runtime at rest is asked for, which would collect nothing of one that
+	// an entry has left so (collectIdle). The next entry that ends normally asks: IdleWanted
+	// stands until then.
+	if r.heap != nil {
+		r.heap.Left()
 	}
 	r.giveUp()
 }
@@ -301,7 +330,7 @@ func (r *Runtime) catchUp() bool {
 //
 //go:noinline
 func (r *Runtime) nestedSafepoint(g *EntryGuard) {
-	if g.active || g.foreign || r.atEnd&dueRelease != 0 || r.heapClosed || r.heap.ScansStack() && g.prevBelow != belowCode && g.prevG != heap.Goroutine() {
+	if g.foreign || r.atEnd&dueRelease != 0 || r.heapClosed || r.heap.ScansStack() && g.prevBelow != belowCode && g.prevG != heap.Goroutine() {
 		return
 	}
 	r.uses++ // for the stack to be read though no frame waits
