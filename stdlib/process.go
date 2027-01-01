@@ -10,7 +10,6 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Process describes what the process object tells a script about the world it
@@ -54,7 +53,7 @@ type Process struct {
 // Processes installs the process object, as a global and as the "process"
 // module, which is where a program looks for it either way.
 func Processes(rt *quickjs.Runtime, cfg *Process) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if cfg == nil {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Console installs the console object, writing to the given streams.
@@ -20,7 +19,7 @@ import (
 // has to reach into objects, follow prototypes and notice cycles, and script is
 // where that is expressed exactly.
 func Console(rt *quickjs.Runtime, out, errOut io.Writer) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	write := func(w io.Writer) func(string) {
@@ -55,11 +54,11 @@ func Console(rt *quickjs.Runtime, out, errOut io.Writer) error {
 // does but compiled as though the runtime had no debugger: one made
 // WithDebugger neither lists it nor stops in it.
 func evalInternal(rt *quickjs.Runtime, name, src string) (quickjs.Value, error) {
-	v, err := hostaccess.EvalInternal(rt, name, src)
+	p, err := rt.Compile(name, src, quickjs.WithoutDebugger())
 	if err != nil {
 		return quickjs.Value{}, err
 	}
-	return v.(quickjs.Value), nil
+	return rt.RunProgram(p)
 }
 
 // evalWithHost evaluates source that is a function of one argument and calls it

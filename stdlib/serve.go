@@ -14,7 +14,6 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 	"github.com/go-quickjs/go-quickjs/internal/wsproto"
 )
 
@@ -64,7 +63,7 @@ type Serve struct {
 // The server keeps the loop running until it is closed, so a program whose last
 // act is to start one does not exit.
 func Servers(rt *quickjs.Runtime, cfg *Serve) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if cfg == nil {
@@ -345,13 +344,11 @@ func (s *servers) handle(dispatch quickjs.Value, ex *exchange) {
 		return
 	}
 	// The body is the script's from here on: nothing else has its memory.
-	r := hostaccess.VM(s.rt)
-	bytes, err := r.NewTypedArrayOf("Uint8Array", r.NewArrayBufferOf(ex.body, false, false))
+	body, err := quickjs.NewTypedArray(s.rt, ex.body, quickjs.TransferMemory)
 	if err != nil {
 		ex.answer <- &reply{err: err}
 		return
 	}
-	body := hostaccess.Wrap(s.rt, bytes)
 	req := s.rt.NewObject()
 	if err := errors.Join(
 		req.Set("method", ex.method),

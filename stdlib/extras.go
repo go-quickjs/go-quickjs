@@ -2,7 +2,6 @@ package stdlib
 
 import (
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Extras installs the smaller node modules that need no capability:
@@ -20,7 +19,7 @@ import (
 //
 // The timer modules are only installed when there is a loop to run them on.
 func Extras(rt *quickjs.Runtime, hasTimers bool) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	make, err := pathMaker(rt)

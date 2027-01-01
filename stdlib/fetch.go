@@ -10,7 +10,6 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Fetch describes the network access a runtime is given.
@@ -62,7 +61,7 @@ type Fetch struct {
 // body is a stream read as the answer arrives. What is missing is the redirect
 // and cache options, which the host's client decides.
 func Network(rt *quickjs.Runtime, cfg *Fetch) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	typesOnly := cfg == nil

@@ -5,7 +5,6 @@ import (
 	"runtime"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // OS installs the "os" module: what the host is, rather than what is on it.
@@ -28,7 +27,7 @@ type OSInfo struct {
 
 // System installs the "os" module.
 func System(rt *quickjs.Runtime, cfg *OSInfo) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if cfg == nil {

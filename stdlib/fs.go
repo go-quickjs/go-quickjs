@@ -12,7 +12,6 @@ import (
 	"time"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // FS describes the filesystem access a runtime is given.
@@ -60,7 +59,7 @@ type FS struct {
 // A path is a string; contents are a string when an encoding is given and a
 // Uint8Array when it is not, which is what node does with Buffer.
 func Files(rt *quickjs.Runtime, cfg *FS) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if cfg == nil {

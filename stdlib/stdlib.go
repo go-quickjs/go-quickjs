@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Config says which capabilities a runtime is given and on what terms.
@@ -95,6 +94,11 @@ type Config struct {
 	running *atomic.Int64
 }
 
+// usable is why rt runs nothing, that it is closed or that New had no memory for
+// it, and nil where it runs: what is installed in it asks this first, as a
+// value of such a runtime only says that it is closed.
+func usable(rt *quickjs.Runtime) error { return rt.ReserveMemory(0) }
+
 // Install gives a runtime everything the configuration asks for.
 //
 // A host that wants one thing calls the one function for it; this is for the
@@ -110,7 +114,7 @@ type Config struct {
 //	    Process: &stdlib.Process{Args: os.Args},
 //	})
 func Install(rt *quickjs.Runtime, cfg Config) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if cfg.Workers != nil {

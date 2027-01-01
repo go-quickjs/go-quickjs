@@ -292,6 +292,50 @@ ProgramBundle at one thread, 31.7 to 31.8 MB with both tiers against
 31.7 MB with the optimizing tier alone -- counts for more than the
 warm-up.
 
+## A standard library of your own
+
+[The `stdlib` package](stdlib.md) is built on the engine like any other host.
+One of your own, in a module of its own, uses the public API: a script of the
+library's makes what is easier said in JavaScript, and is handed the Go functions
+it needs as arguments, so that no program sees them.
+
+```go
+var consoleJS = must(quickjs.Compile("<mylib:console>", `(function (write) {
+    return { log(...args) { write(args.map(String).join(" ")) } }
+})`, quickjs.WithoutDebugger()))
+
+func Install(rt *quickjs.Runtime, out io.Writer) error {
+    make, err := rt.RunProgram(consoleJS)
+    if err != nil {
+        return err
+    }
+    console, err := make.Call(func(line string) { fmt.Fprintln(out, line) })
+    if err != nil {
+        return err
+    }
+    return rt.Set("console", console)
+}
+```
+
+- `Compile` the library's scripts once, for all runtimes of the process, and
+  `WithoutDebugger`: whoever debugs a program sees the program, not the library,
+  which runs at full speed.
+- Ask `ReserveMemory` for the room before making bytes whose number a script or
+  a file chose, so that [the memory
+  limit](sandboxing.md#what-a-host-makes-for-a-script) holds for them, and hand
+  them over with `TransferMemory`, which copies nothing and leaves the script
+  free to send them to a worker.
+- Return a promise for what takes time, and settle it through an
+  [`AsyncWork`](#work-that-finishes-on-other-goroutines) or `rt.Go`.
+- Export what a program is to import with `SetModule`; `Set` makes a global.
+- `ReserveMemory(0)` says whether a runtime is there to be used: `ErrClosed` once
+  it is closed, or what `New` had no memory for.
+- Release what the library holds in an `OnClose` hook.
+
+[examples/hostlib](../examples/hostlib) is such a library, with its tests: a
+console, a function that makes bytes, one that reads a file, a module of both,
+and the event loop, in 150 lines. Copy it and replace what it does.
+
 ## Moving values between runtimes
 
 `Serialize` and `Deserialize` are structured cloning, what `structuredClone`

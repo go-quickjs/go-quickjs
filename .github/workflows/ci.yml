@@ -89,6 +89,12 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
+      # A standard library built outside the module, on the public API alone,
+      # as a user's would be (docs/hosting.md): a module of its own.
+      - name: Check the example library
+        working-directory: examples/hostlib
+        run: go vet ./... && go test -count=1 ./...
+
       # The layout lock (AGENTS.md, "Package vm's code layout"), of every
       # platform with targets, since the builds are cross-compiled. The
       # targets are one toolchain's, the one layoutlock.txt names, which no

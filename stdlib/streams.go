@@ -2,7 +2,6 @@ package stdlib
 
 import (
 	quickjs "github.com/go-quickjs/go-quickjs"
-	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
 )
 
 // Streams installs the web's streams: ReadableStream, WritableStream,
@@ -27,7 +26,7 @@ import (
 // There is no BYOB reader: it exists to let a reader supply the buffer a read
 // fills, and nothing in this runtime can avoid the copy that saves.
 func Streams(rt *quickjs.Runtime) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	api, err := evalWithHost(rt, "<streams>", streamsJS, quickjs.Value{})

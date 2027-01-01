@@ -14,7 +14,6 @@ import (
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
-	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
 // WebAPIs installs the things a browser has that the language does not, as far
@@ -34,7 +33,7 @@ import (
 // way. The engine calls it in the middle of a built-in and promises nothing
 // about script run from it.
 func WebAPIs(rt *quickjs.Runtime, random io.Reader) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	_, err := webAPIs(rt, random, nil)
@@ -102,12 +101,10 @@ func webAPIs(rt *quickjs.Runtime, random io.Reader, loop *Loop) (*messaging, err
 					return quickjs.Value{}, rt.Throw(rt.NewError("RangeError", "the parts are too long"))
 				}
 			}
-			if err := vm.HostChargeMemory(hostaccess.VM(rt), int64(total)); err != nil {
+			if err := rt.ReserveMemory(int64(total)); err != nil {
 				return quickjs.Value{}, err
 			}
-			r := hostaccess.VM(rt)
-			joined, err := r.NewTypedArrayOf("Uint8Array", r.NewArrayBufferOf(bytes.Join(pieces, nil), false, false))
-			return hostaccess.Wrap(rt, joined).(quickjs.Value), err
+			return quickjs.NewTypedArray(rt, bytes.Join(pieces, nil), quickjs.TransferMemory)
 		},
 		// after calls fn in ms milliseconds without keeping the loop running
 		// for it. A host with no loop may have a setTimeout of its own.

@@ -28,7 +28,7 @@ func functionSource(params, body string) string {
 // that function can reach. A runtime made without code generation refuses to
 // compile anything here, as it refuses eval.
 func VM(rt *quickjs.Runtime) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	host := rt.NewObject()

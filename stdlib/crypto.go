@@ -40,7 +40,7 @@ import (
 // The primitives are Go's, so they are the ones Go's own users get: constant
 // time where it matters, and no reimplementation of a cipher in script.
 func Crypto(rt *quickjs.Runtime, random io.Reader) error {
-	if err := hostaccess.Usable(rt); err != nil {
+	if err := usable(rt); err != nil {
 		return err
 	}
 	if random == nil {
