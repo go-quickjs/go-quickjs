@@ -1127,9 +1127,9 @@ func (q *peelInvariant) valueBefore(a *Value) *Value {
 
 // repeatsBefore reports whether a guard g repeats, of its operand a, or of
 // what that is before the loops, or of the same value found again
-// (sameBefore), is in a block every way to the loop comes through, past
-// the loops and the writes before it at which guardedFrom's and
-// eachBefore's looks back end; and whether a guard of another op of the
+// (sameBefore, readAgain), is in a block every way to the loop comes
+// through, past the loops and the writes before it at which guardedFrom's
+// and eachBefore's looks back end; and whether a guard of another op of the
 // same value is (proved): for a build of a test's (PeelAll) alone.
 func (q *peelInvariant) repeatsBefore(g, a *Value) (repeats, proved bool) {
 	if len(q.first.Preds) != 1 {
@@ -1141,7 +1141,10 @@ func (q *peelInvariant) repeatsBefore(g, a *Value) (repeats, proved bool) {
 			return true, proved
 		}
 		for _, v := range x.Values {
-			if len(v.Args) == 0 || !v.Op.isGuard() || v.Args[0] != before && !q.sameBefore(a, v.Args[0], 8) {
+			if len(v.Args) == 0 || !v.Op.isGuard() {
+				continue
+			}
+			if y := v.Args[0]; y != before && !q.sameBefore(a, y, 8) && !q.readAgain(before, y) {
 				continue
 			}
 			if v.Op == g.Op && v.Const == g.Const && v.Index == g.Index && v.Type == g.Type {
@@ -1151,6 +1154,42 @@ func (q *peelInvariant) repeatsBefore(g, a *Value) (repeats, proved bool) {
 		}
 	}
 	return false, proved
+}
+
+// readAgain reports whether y is x's cell read again before the loop, both
+// loads (loadsAgain), with nothing between them that writes the cell or
+// what finds it: load elimination has y be x, and a guard of y is one of x,
+// whatever writes the cell after y. It looks back from y to x through
+// blocks of one way in, and says no at a join.
+func (q *peelInvariant) readAgain(x, y *Value) bool {
+	if !loadsAgain(x) || !loadsAgain(y) || !q.sameBefore(x, y, 8) {
+		return false
+	}
+	var loadsBuf [8]*Value
+	loads := loadsOf(y, loadsBuf[:0], 8)
+	var keys [4][2]uint64
+	var one loopKills
+	past := false
+	for b := y.Block; ; b = b.Preds[0] {
+		for i := len(b.Values) - 1; i >= 0; i-- {
+			v := b.Values[i]
+			if !past {
+				past = v == y
+				continue
+			}
+			if v == x {
+				return true
+			}
+			one.fixed, one.keyed, one.elements = 0, keys[:0], false
+			one.add(v)
+			if slices.ContainsFunc(loads, one.kill) {
+				return false
+			}
+		}
+		if len(b.Preds) != 1 {
+			return false
+		}
+	}
 }
 
 // setOutside records x as the last operand's value before the loop, or

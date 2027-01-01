@@ -527,8 +527,8 @@ go run ./internal/cmd/stepcount -at newRegGenerator -bin /tmp/a,/tmp/b -- \
 
 `opcache`, in internal/jit/verify's module, counts the entries of AMD Zen
 2's op cache that each micro-benchmark's loop takes without the JIT, and
-names the loops with more in one set than it holds (docs/optimizing.md, "The
-order of the native handlers", says when and how to run it). It reads what a
+names the loops that fill one of its sets (docs/optimizing.md, "The order of
+the native handlers", says when and how to run it). It reads what a
 loop runs from the processor's record of taken branches; any processor that
 has one will do, since only the code's addresses count, and those may be a
 Windows build's (`-at`). Checked against the counters of a Ryzen 5 3600, it

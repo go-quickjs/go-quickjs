@@ -1,24 +1,27 @@
 // Command opcache counts, for loops of the micro-benchmarks run without the
 // JIT, the entries of AMD Zen 2's op cache their code takes, and says which
-// loops have more in one of its sets than the set holds. Such a loop is decoded
-// again on every turn: a ninth entry in one set made one of them 21 % slower
-// with the same instructions.
+// loops fill one of its sets. Such a loop is decoded again on every turn, all of
+// it and not the code of that set alone: one with 8 entries in one set and at
+// most 6 in any other had 3 % of its instructions from the op cache, and with
+// two lines of nops that left at most 5 in a set 88 %, in 0.77 of the time.
 //
 // The op cache has 64 sets of 8 entries, the set given by the address's bits 6
 // to 11. An entry is of one 64-byte line, holds at most 8 instructions and 8
 // immediates and displacements of 32 bits (one of 64 bits counts twice), and
 // begins where the line is come into: a line jumped into at two places has
-// entries for both.
+// entries for both. Loops with 8 entries counted in a set were found decoded
+// and loops with 7 not, so a set is full at 8 (fullSet): what more there is of
+// such a loop, of paths it seldom takes or is only guessed to, the count leaves
+// out.
 //
 // What a loop runs is read from the processor's own record of its taken
 // branches, so the command needs Linux, perf and a processor that keeps one
 // (Intel's LBR, AMD's from Zen 4 on). The addresses are those of -at's
 // symbols, which may be a Windows build of the same sources: its pads differ,
-// its code does not. The count tells loops that fit from loops that do not; by
-// how much more a loop decodes it does not say. Nor does a loop that fits take
-// the same time everywhere: generator_next, with the same instructions, was 22
-// and 9 % slower at two placements where sets of its were overfull; at two where
-// none was it was level at one, and still 7 % slower at the other.
+// its code does not. The count does not say all: generator_next, with the same
+// instructions, was 22 and 9 % slower at two placements where sets of its were
+// full; at two where none was it was level at one, and still 7 % slower at the
+// other.
 //
 //	go build -o /tmp/v8bench ./internal/cmd/v8bench
 //	GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
@@ -26,25 +29,31 @@
 //	go run ./cmd/opcache -at /tmp/v8bench.exe /tmp/v8bench > loops.txt
 //
 // -native leaves out the loops that run Go code for more than a tenth of their
-// instructions: those of the native handlers alone, which nativegen lays out.
-// -jitter N lays the handlers out N times with one in twenty of them 64 bytes
-// longer and says how often each loop then has an overfull set, which is how
+// instructions: those of the native handlers alone, which nativegen lays out. Of
+// a loop with little Go code, up to a fifth, the handlers' entries alone count,
+// which are the same in every program: the handlers are one function, and where
+// the linker puts others is each program's own.
+// -sets prints each loop's sets, with what lies in those that have 7 entries or
+// more. -jitter N lays the handlers out N times with one in twenty of them 64
+// bytes longer and says how often each loop then has a full set, which is how
 // likely a change is to leave one so. -pads N looks for the nops before at most
-// N handlers that leave the fewest.
-//
-// -record writes the loops of the native handlers with an overfull set to
-// internal/vm/opcache.txt, with a sum of where the handlers begin: layoutpad
-// says so when they have moved since.
+// N handlers that leave the fewest; it adds to those there are, so that it is
+// given a build without any (nativegen's linesBefore) to begin anew.
+// -record writes the loops with a full set to internal/vm/opcache.txt, with a sum
+// of where the handlers begin: TestOpCacheCounted of internal/cmd/layoutpad fails
+// where they have moved since, or where a loop of the handlers alone has one.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"debug/elf"
 	"debug/pe"
 	"flag"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -62,8 +71,9 @@ import (
 
 const (
 	block   = "github.com/go-quickjs/go-quickjs/internal/vm.regNativeHandlers.abi0"
-	setSize = 8
-	padMost = 16 // lines of nops -pads may put before a handler
+	fullSet = 8   // entries counted in a set that is full
+	goMost  = 0.1 // Go's share of the instructions of a loop of the handlers alone
+	padMost = 16  // lines of nops -pads may put before a handler
 )
 
 func main() {
@@ -75,20 +85,21 @@ func main() {
 	handlers := flag.String("handlers", "../../vm/native_handlers_amd64.s", "the generated handlers, whose head says where each begins")
 	jitter := flag.Int("jitter", 0, "layouts to try with some handlers longer")
 	pads := flag.Int("pads", 0, "look for the best nops before at most this many handlers")
-	record := flag.Bool("record", false, "with -native, write the count to internal/vm/opcache.txt")
+	sets := flag.Bool("sets", false, "print each loop's sets")
+	record := flag.Bool("record", false, "write the count to internal/vm/opcache.txt")
 	flag.Parse()
-	if flag.NArg() != 1 || *record && (!*native || *rows != ".") {
+	if flag.NArg() != 1 || *record && (*native || *rows != ".") {
 		fmt.Fprintln(os.Stderr, "usage: opcache [flags] V8BENCH")
 		flag.PrintDefaults()
 		os.Exit(2)
 	}
-	if err := run(flag.Arg(0), *at, *rows, *handlers, *native, *record, *runs, *procs, *jitter, *pads); err != nil {
+	if err := run(flag.Arg(0), *at, *rows, *handlers, *native, *record, *sets, *runs, *procs, *jitter, *pads); err != nil {
 		fmt.Fprintln(os.Stderr, "opcache:", err)
 		os.Exit(1)
 	}
 }
 
-func run(bin, at, rows, handlers string, native, record bool, runs, procs, jitter, pads int) error {
+func run(bin, at, rows, handlers string, native, record, sets bool, runs, procs, jitter, pads int) error {
 	img, err := readELF(bin)
 	if err != nil {
 		return err
@@ -130,23 +141,29 @@ func run(bin, at, rows, handlers string, native, record bool, runs, procs, jitte
 			return fmt.Errorf("%s: %w", list[i], err)
 		}
 	}
-	loops = slices.DeleteFunc(loops, func(l *loop) bool { return len(l.entries) == 0 || native && l.goShare > 0.1 })
+	keep := goMost
+	if pads > 0 {
+		keep *= 2 // the share is sampled: one near the limit is as well served
+	}
+	loops = slices.DeleteFunc(loops, func(l *loop) bool { return len(l.entries) == 0 || native && l.goShare > keep })
+	if sets {
+		for _, l := range loops {
+			l.print(names)
+		}
+	}
 	shift := make([]int, len(names)+1)
 	n := 0
-	var over strings.Builder
 	for _, l := range loops {
-		sets, share := l.overfull(shift)
+		sets, share := l.full(shift)
 		if len(sets) == 0 {
 			continue
 		}
 		n++
-		fmt.Fprintf(&over, "%s%s\n", l.name, strings.Join(sets, ""))
-		fmt.Printf("%-30s %3.0f%% of its instructions in overfull sets, %3.0f%% Go's:%s\n", l.name, share*100, l.goShare*100, strings.Join(sets, ""))
+		fmt.Printf("%-30s %3.0f%% of its instructions in full sets, %3.0f%% Go's:%s\n", l.name, share*100, l.goShare*100, strings.Join(sets, ""))
 	}
-	fmt.Printf("%d loops, %d with an overfull set\n", len(loops), n)
+	fmt.Printf("%d loops, %d with a full set\n", len(loops), n)
 	if record {
-		text := fmt.Sprintf(recordHead, sum, len(loops), n) + over.String()
-		if err := os.WriteFile("../../vm/opcache.txt", []byte(text), 0o644); err != nil {
+		if err := os.WriteFile("../../vm/opcache.txt", []byte(recordOf(loops, sum)), 0o644); err != nil {
 			return err
 		}
 	}
@@ -159,13 +176,39 @@ func run(bin, at, rows, handlers string, native, record bool, runs, procs, jitte
 	return nil
 }
 
-const recordHead = `# Written by opcache -native -record (docs/optimizing.md, "The order of the
-# native handlers"): a sum of where the native handlers of amd64 begin, and the
-# micro-benchmarks of theirs alone with more entries in a set of Zen 2's op
-# cache than it holds, each such set and its entries.
+const recordHead = `# Written by opcache -record (docs/optimizing.md, "The order of the native
+# handlers"): a sum of amd64's native handlers, and the micro-benchmarks that
+# fill a set of Zen 2's op cache, each such set and its entries: those that run
+# the handlers alone, of which none may, and those that run Go code too, for
+# whom it is a report.
 handlers %s
-loops %d, %d with an overfull set
 `
+
+// recordOf is what -record writes.
+func recordOf(loops []*loop, sum string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, recordHead, sum)
+	for _, inGo := range []bool{false, true} {
+		var full strings.Builder
+		all, n := 0, 0
+		for _, l := range loops {
+			if l.goShare > goMost != inGo {
+				continue
+			}
+			all++
+			if sets, _ := l.full(nil); len(sets) > 0 {
+				n++
+				fmt.Fprintf(&full, "%s%s\n", l.name, strings.Join(sets, ""))
+			}
+		}
+		of := "of the handlers alone"
+		if inGo {
+			of = "with Go code"
+		}
+		fmt.Fprintf(&b, "loops %s %d, %d with a full set\n%s", of, all, n, full.String())
+	}
+	return b.String()
+}
 
 // image is the program run: its code and its functions, by address.
 type image struct {
@@ -241,10 +284,14 @@ func (img *image) in(addr uint64) (function, bool) {
 	return img.funcs[i], true
 }
 
-var handlerLine = regexp.MustCompile(`^//\t\s*(\d+)\s+(\S+)$`)
+var (
+	handlerLine  = regexp.MustCompile(`^//\t\s*(\d+)\s+(\S+)$`)
+	handlersSize = regexp.MustCompile(`^// .* native handlers, \d+$`)
+)
 
 // readHandlers are the handlers' names and where each begins in the block, and
-// a sum of both, which layoutpad's handlersSum makes too.
+// a sum of both and of the block's length, which layoutpad's handlersSum makes
+// too.
 func readHandlers(name string) (names []string, starts []int, sum string, err error) {
 	b, err := os.ReadFile(name)
 	if err != nil {
@@ -255,7 +302,10 @@ func readHandlers(name string) (names []string, starts []int, sum string, err er
 		if strings.HasPrefix(l, "TEXT") {
 			break
 		}
-		if m := handlerLine.FindStringSubmatch(strings.TrimRight(l, "\n")); m != nil {
+		if l = strings.TrimRight(l, "\r\n"); handlersSize.MatchString(l) {
+			fmt.Fprintf(h, "%s\n", l)
+		}
+		if m := handlerLine.FindStringSubmatch(l); m != nil {
 			at, _ := strconv.Atoi(m[1])
 			names, starts = append(names, m[2]), append(starts, at)
 			fmt.Fprintf(h, "// %s %s\n", m[1], m[2])
@@ -304,6 +354,7 @@ type loop struct {
 type entry struct {
 	line, handler int
 	share         float64
+	name          string // the function's, where it is no handler's
 }
 
 // trace runs a benchmark and makes its loop of the branches it takes.
@@ -369,7 +420,10 @@ func makeLoop(img *image, place map[string]uint64, starts []int, name string, r 
 	for _, n := range r {
 		most = max(most, n)
 	}
-	type key struct{ addr, handler int }
+	type key struct {
+		addr, handler int
+		name          string
+	}
 	seen := map[key]float64{}
 	total, inGo := 0.0, 0.0
 	for s, n := range r {
@@ -388,7 +442,9 @@ func makeLoop(img *image, place map[string]uint64, starts []int, name string, r 
 			addr := int(to + pc - f.addr)
 			if ops == 0 || addr>>6 != line || ops == 8 || words+imm > 8 {
 				k, ops, words, line = key{addr: addr}, 0, 0, addr>>6
-				if f.name == block {
+				if f.name != block {
+					k.name = f.name
+				} else {
 					k.handler = sort.SearchInts(starts, int(pc-f.addr)+1)
 				}
 			}
@@ -402,7 +458,7 @@ func makeLoop(img *image, place map[string]uint64, starts []int, name string, r 
 		}
 	}
 	for k, n := range seen {
-		l.entries = append(l.entries, entry{k.addr >> 6, k.handler, n / total})
+		l.entries = append(l.entries, entry{k.addr >> 6, k.handler, n / total, k.name})
 	}
 	if total > 0 {
 		l.goShare = inGo / total
@@ -439,13 +495,13 @@ func decode(img *image, pc uint64) (size, words int) {
 	return in.Len, words
 }
 
-// overfull are the sets a loop has more entries in than they hold, with shift
-// how many lines the code of each handler lies further on, and the share of the
-// loop's instructions in them.
-func (l *loop) overfull(shift []int) (sets []string, share float64) {
+// full are the sets a loop fills, with shift how many lines the code of each
+// handler lies further on (nil for none), and the share of the loop's
+// instructions in them.
+func (l *loop) full(shift []int) (sets []string, share float64) {
 	n, in := l.count(shift)
 	for i := range n {
-		if n[i] > setSize {
+		if n[i] >= fullSet {
 			sets = append(sets, fmt.Sprintf(" %d:%d", i, n[i]))
 			share += in[i]
 		}
@@ -453,28 +509,78 @@ func (l *loop) overfull(shift []int) (sets []string, share float64) {
 	return sets, share
 }
 
+// count is how many entries each set has, and their share. Of a loop with little
+// Go code the handlers' alone count: where the rest lies is each program's own.
 func (l *loop) count(shift []int) (n [64]int, share [64]float64) {
 	for _, e := range l.entries {
-		s := (e.line + shift[e.handler]) & 63
+		if e.handler == 0 && l.goShare <= 2*goMost {
+			continue
+		}
+		s := e.line & 63
+		if shift != nil {
+			s = (e.line + shift[e.handler]) & 63
+		}
 		n[s]++
 		share[s] += e.share
 	}
 	return n, share
 }
 
-// cost is the loops' shares in overfull sets, summed, and how many have any.
+// print prints how many of the loop's sets have how many entries, and what is
+// in those with fullSet-1 or more.
+func (l *loop) print(names []string) {
+	by := map[int][]entry{}
+	most := 0
+	for _, e := range l.entries {
+		by[e.line&63] = append(by[e.line&63], e)
+		most = max(most, len(by[e.line&63]))
+	}
+	fmt.Printf("%s: %d entries in %d sets, at most %d in one, %.0f%% Go's\n", l.name, len(l.entries), len(by), most, l.goShare*100)
+	for s := range 64 {
+		if len(by[s]) < fullSet-1 {
+			continue
+		}
+		slices.SortFunc(by[s], func(a, b entry) int { return a.line - b.line })
+		fmt.Printf("  set %d:", s)
+		for i, e := range by[s] {
+			if i > 0 && by[s][i-1].line == e.line {
+				fmt.Print("+")
+				continue
+			}
+			name := e.name
+			if e.handler > 0 {
+				name = names[e.handler-1]
+			}
+			fmt.Printf(" %#x %s", e.line<<6, name)
+		}
+		fmt.Println()
+	}
+}
+
+// cost says how bad a layout is, and how many loops have a full set in it: a
+// loop with one is decoded whole, one with an entry less in some set is one
+// change away from it, and of two such layouts the one with less code in full
+// sets is better. A loop with Go code counts a tenth: its other sets are often
+// full whatever the handlers do.
 func cost(loops []*loop, shift []int) (sum float64, with int) {
 	for _, l := range loops {
 		n, in := l.count(shift)
-		had := false
+		most, weight := 0, 1.0
+		if l.goShare > 2*goMost {
+			weight = 0.1
+		}
 		for i := range n {
-			if n[i] > setSize {
-				sum += in[i]
-				had = true
+			most = max(most, n[i])
+			if n[i] >= fullSet {
+				sum += in[i] / 100 * weight
 			}
 		}
-		if had {
+		switch {
+		case most >= fullSet:
 			with++
+			sum += weight
+		case most == fullSet-1:
+			sum += 0.05 * weight
 		}
 	}
 	return sum, with
@@ -505,7 +611,7 @@ func tryLayouts(loops []*loop, handlers, layouts int) {
 		}
 		shift := shiftOf(pads)
 		for _, l := range loops {
-			if sets, _ := l.overfull(shift); len(sets) > 0 {
+			if sets, _ := l.full(shift); len(sets) > 0 {
 				bad[l.name]++
 				all++
 			}
@@ -524,55 +630,131 @@ func tryLayouts(loops []*loop, handlers, layouts int) {
 		}
 		return names[i] < names[j]
 	})
-	fmt.Printf("%d layouts with some handlers longer: %.1f loops with an overfull set in each\n", layouts, float64(all)/float64(layouts))
+	fmt.Printf("%d layouts with some handlers longer: %.1f loops with a full set in each\n", layouts, float64(all)/float64(layouts))
 	for _, n := range names[:min(len(names), 20)] {
 		fmt.Printf("  %-30s in %3.0f%%\n", n, float64(bad[n])*100/float64(layouts))
 	}
 }
 
+// findPads looks for the lines of nops before at most most handlers that cost
+// least: from each of the best first places, one after another, each time the
+// best that can be added, and then each in turn again with the rest as they are.
 func findPads(loops []*loop, names []string, most int) {
-	pads := make([]int, len(names)+1)
-	now, _ := cost(loops, shiftOf(pads))
-	for range most {
-		type try struct {
-			cost   float64
-			at, by int
-		}
-		best := try{cost: now}
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		next := make(chan [2]int)
-		for range runtime.GOMAXPROCS(0) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				p := make([]int, len(pads))
-				for c := range next {
-					copy(p, pads)
-					p[c[0]] = c[1]
-					sum, _ := cost(loops, shiftOf(p))
-					mu.Lock()
-					// The first of equals, whatever order they come in.
-					if t := (try{sum, c[0], c[1]}); t.cost < best.cost-1e-9 || t.cost < best.cost+1e-9 && best.at != 0 && (t.by < best.by || t.by == best.by && t.at < best.at) {
-						best = t
-					}
-					mu.Unlock()
-				}
-			}()
-		}
-		for i := 2; i < len(pads); i++ {
-			for by := 1; by <= padMost; by++ {
-				next <- [2]int{i, by}
-			}
-		}
-		close(next)
-		wg.Wait()
-		if best.cost > now-0.002 {
-			break
-		}
-		now = best.cost
-		pads[best.at] = best.by
-		_, with := cost(loops, shiftOf(pads))
-		fmt.Printf("%d bytes before %s: %d loops with an overfull set\n", best.by*64, names[best.at-1], with)
+	none := make([]int, len(names)+1)
+	was, with := cost(loops, shiftOf(none))
+	fmt.Printf("as built: %d loops with a full set\n", with)
+	all := make([]int, 0, len(none))
+	for i := 2; i < len(none); i++ {
+		all = append(all, i)
 	}
+	firsts := tryPads(loops, none, all)
+	found := make([]padding, min(len(firsts), 32))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				found[i] = fillPads(loops, firsts[i], all, most)
+				// Where that ends with a loop full, from there once more, two of
+				// the lines drawn anew.
+				rng := rand.New(rand.NewPCG(uint64(i), 3))
+				for range 24 {
+					if found[i].cost < 1 {
+						break
+					}
+					p := slices.Clone(found[i].lines)
+					used := usedPads(p)
+					for _, at := range rng.Perm(len(used))[:max(0, len(used)-most+2)] {
+						p[used[at]] = 0
+					}
+					for range 2 {
+						p[all[rng.IntN(len(all))]] = rng.IntN(padMost + 1)
+					}
+					if p := fillPads(loops, padding{p, math.Inf(1)}, all, most); p.cost < found[i].cost-1e-9 {
+						found[i] = p
+					}
+				}
+			}
+		}()
+	}
+	for i := range found {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	best := padding{none, was}
+	for _, p := range found {
+		if p.cost < best.cost-1e-9 {
+			best = p
+		}
+	}
+	_, with = cost(loops, shiftOf(best.lines))
+	fmt.Printf("%d loops with a full set, with lines before", with)
+	for i, n := range best.lines {
+		if n != 0 {
+			fmt.Printf(" %s:%d", names[i-1], n)
+		}
+	}
+	fmt.Println()
+}
+
+// padding is the lines of nops before each handler and their cost.
+type padding struct {
+	lines []int
+	cost  float64
+}
+
+// tryPads are what lines become with another count before one of the handlers
+// at, the cheapest first. A line more is a small cost by itself.
+func tryPads(loops []*loop, lines, at []int) []padding {
+	var out []padding
+	for _, i := range at {
+		for n := 0; n <= padMost; n++ {
+			if n == lines[i] {
+				continue
+			}
+			p := slices.Clone(lines)
+			p[i] = n
+			sum, _ := cost(loops, shiftOf(p))
+			for _, n := range p {
+				sum += float64(n) * 0.005
+			}
+			out = append(out, padding{p, sum})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b padding) int { return cmp.Compare(a.cost, b.cost) })
+	return out
+}
+
+// fillPads goes on from p until no line more or less before one handler is
+// better, with lines before most handlers at the most.
+func fillPads(loops []*loop, p padding, all []int, most int) padding {
+	for {
+		used := usedPads(p.lines)
+		if t := tryPads(loops, p.lines, used); len(t) > 0 && t[0].cost < p.cost-1e-6 {
+			p = t[0]
+			continue
+		}
+		if len(used) >= most {
+			return p
+		}
+		t := tryPads(loops, p.lines, all)
+		if t[0].cost > p.cost-0.01 {
+			return p
+		}
+		p = t[0]
+	}
+}
+
+// usedPads are the handlers with lines before them.
+func usedPads(lines []int) []int {
+	var used []int
+	for i, n := range lines {
+		if n != 0 {
+			used = append(used, i)
+		}
+	}
+	return used
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/compiler"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/parser"
@@ -236,12 +237,19 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	var mu sync.Mutex
 	seen := map[*bytecode.Function]bool{}
 	var cls []*closure
+	var roots []*heap.RootCell // cls' templates, while roots is held
+	defer func() { runtime.KeepAlive(roots) }()
 	jitTestSwitch(t, func(jc *jitTestConfig) {
-		jc.compileNote = func(_ *Runtime, cl *closure, _ int) {
+		jc.compileNote = func(r *Runtime, cl *closure, _ int) {
 			mu.Lock()
 			defer mu.Unlock()
 			if !seen[cl.fn] {
 				seen[cl.fn] = true
+				// Judged once the scripts have run, when nothing of the
+				// heap's may have what the function learned any more.
+				if cl.recordID != 0 {
+					roots = append(roots, r.heap.NewHostRoot(heap.RecordValue(heap.RecordTemplate, cl.recordID)))
+				}
 				cls = append(cls, cl)
 			}
 		}
@@ -276,7 +284,10 @@ func jitPeelContract(t *testing.T, corpus string, run jitPeelRun, between func()
 	loops, guarded, removing := 0, 0, 0
 	var unbuilt []string
 	names, judged := crc32.NewIEEE(), 0
-	for _, cl := range cls {
+	for i, cl := range cls {
+		if cl.recordDead {
+			t.Fatalf("%s:%d: its template died before it was judged", corpus, i)
+		}
 		c := r.regOf(cl)
 		if c == nil {
 			continue

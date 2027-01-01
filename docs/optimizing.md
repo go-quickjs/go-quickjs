@@ -788,41 +788,72 @@ tooling").
 Zen 2's op cache has 64 sets of 8 entries, and the address's bits 6 to 11
 say which set a line of code is in. An entry is of one line and at most 8
 instructions, and a line that is jumped into at two places has entries for
-both. So a loop of a dozen handlers that lie anywhere in a block of 100 KB
-can have nine entries in one set though the cache is a tenth full, and is
-then decoded again on every turn. A change that made some handlers shorter
-did that to one micro-benchmark: 21 % more time with level instructions on a
-Ryzen 5 3600, all of it gone with one stretch of code moved by 64 bytes.
+both. So a loop of a dozen handlers that lie anywhere in a block of 115 KB
+can fill one set though the cache is a tenth full, and is then decoded again
+on every turn: all of it, not the code of that set alone. `opcache`
+(docs/tools.md) counts the entries, and a set is full where it counts 8. On a
+Ryzen 5 3600, of the loops with 8 or more in a set `upvalue_sum` had 3 % of
+its instructions from the op cache, `array_forEach_user` 4 %, `args_read` 4 %
+and `method_forEach` 12 %; with at most 7 `call_mutual` had 77 % and
+`tail_self` 83 %. Two lines of nops, 128 bytes that nothing runs, that left
+`upvalue_sum` at most 5 in a set gave it 88 % and 26.5 ns for 34.5, and
+`array_forEach_user` 33.2 for 40.9.
 
 So `handlerOps` names first the operations programs spend their time in, by
 their share of the native handlers' instructions, in which Web Tooling
 counts half and the V8 suite, Octane and Are We Fast Yet a sixth each:
-handlers that run together then lie within a few KB. That makes such a set
-rarer; it does not rule it out. `opcache` (docs/tools.md) counts the sets of
-the micro-benchmarks' loops, and `internal/vm/opcache.txt` keeps the last
-count with a sum of where the handlers began, by which `layoutpad` knows
-that they have moved. Before a release, and after a change to the handlers
-that is compared with a build before it:
+handlers that run together then lie within a few KB. That makes a full set
+rarer; it does not rule it out. nativegen's `linesBefore` has the nops that
+do, and `internal/vm/opcache.txt` the last count, of the micro-benchmarks'
+loops, with a sum of where the handlers began. `TestOpCacheCounted`
+(internal/cmd/layoutpad) fails where the handlers have moved since or a loop
+of theirs has a full set. Once a change to the handlers is final:
 
 ```sh
 go build -o /tmp/v8bench ./internal/cmd/v8bench
 GOOS=windows go build -o /tmp/v8bench.exe ./internal/cmd/v8bench
-(cd internal/jit/verify && go run ./cmd/opcache -native -record -jitter 1000 -at /tmp/v8bench.exe /tmp/v8bench)
+(cd internal/jit/verify && go run ./cmd/opcache -native -at /tmp/v8bench.exe /tmp/v8bench)
 ```
 
 It needs Linux, `perf` and a processor that records its taken branches,
-which CI's machines do not give. Its `-jitter` says how likely the next
-change is to overfill a set; its `-pads`, which nops would empty the ones
-there are, worth putting in only for code that is final. nativegen's
-`linesBefore` has those in use.
+which CI's machines do not give. Where it names a loop, empty `linesBefore`,
+generate the handlers, build again and run it with `-pads 8` added: it says
+which lines of nops before which handlers leave no set full, for
+`linesBefore` to have. What little Go code such a loop runs is not counted, for
+the reason below. `-jitter` says how likely the next change is to fill a
+set, and `-sets` what lies in the fullest. Then make the layout pads, build once
+more and run it with `-record` in place of `-native`.
 
-`-native` leaves out a loop that runs Go code for more than a tenth of its
-instructions, and such a loop can suffer as much. Ask for it by name (`-rows`)
-when it is slower with no more instructions, at the addresses of the files that
-were timed. generator_next was 22 and 9 % slower at two placements where its
-loop had overfull sets, and with nops that emptied them level at one and 7 %
-slower at the other: the sets were the larger part of it, and what the rest is
-they do not say.
+The nops are for Zen 2 -- Ryzen 3000 and 4000, EPYC 7002. Zen 3's op cache is
+of the same size, and was not measured; Zen 4's and later ones are larger, and
+Intel's are laid out otherwise. Nothing runs the nops there either: what they
+may cost is the space they take.
+
+What no pad gives a user is a loop that runs Go functions too. The handlers
+are one function, whose inside is the same in every program, so that their
+nops reach all; between two functions the distance is the linker's, which
+keeps others in each program. From `regLeafRun`, modulo 4 KB, on
+windows/amd64 at one commit:
+
+| program | `regCallback.call` | `storeUpval` | the handlers | `nativeBuiltin` |
+|---|---:|---:|---:|---:|
+| v8bench, by the lock | 3264 | 1088 | 1856 | 256 |
+| qjs | 2240 | 3712 | 1952 | 2592 |
+| a server that embeds the engine | 3520 | 2176 | 96 | 2816 |
+
+Such a loop can suffer as much: `typed_f64_forEach`, whose callback goes
+through all three functions, had 41 % of its instructions from the op cache
+at one placement and 1.5 % at the other, 30 % slower, where the three had a
+line each in one set. A program that embeds the engine has such a loop or
+not by its own layout, and what helps it is less code, or a loop that stays
+in the handlers, not an anchor moved. The record names the loops with Go code
+that have a full set at the lock's addresses only as a help to read a timing:
+a full set there says that the placement may be why the row is slow. It is
+no more than a hint, since the parts of a loop may run one after the other:
+`string_trim` had 12 % from the op cache, `json_parse_escapes`, with 10
+entries in a set, 70 %. Ask for a loop by name (`-rows`) at the addresses of
+the files that were timed: the placements move the lock's anchors against
+each other.
 
 ## Builds and the machine
 

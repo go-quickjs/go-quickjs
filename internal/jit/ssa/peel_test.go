@@ -650,3 +650,53 @@ func TestPeelSharesLiterals(t *testing.T) {
 		}
 	}
 }
+
+// TestPeelReadAgain holds what a loop's guard is said to repeat before the
+// loop to a guard of the same value: a binding read twice is, one written
+// or another's between or besides is not.
+func TestPeelReadAgain(t *testing.T) {
+	t.Parallel()
+	read := func(b *Block, index int) *Value {
+		c := &Value{Op: OpUpvalueCell, Index: index, Block: b}
+		v := &Value{Op: OpLoadCell, Args: []*Value{c}, Block: b}
+		b.Values = append(b.Values, c, v)
+		return v
+	}
+	write := func(b *Block) {
+		b.Values = append(b.Values, &Value{Op: OpPropWrite, Upvalue: true, Block: b})
+	}
+	for _, c := range []struct {
+		name   string
+		second int
+		apart  bool
+		before func(b *Block)
+		join   bool
+		want   bool
+	}{
+		{name: "twice", want: true},
+		{name: "twice, a block apart", apart: true, want: true},
+		{name: "another binding's", second: 1},
+		{name: "written between", before: write},
+		{name: "written between, a block apart", apart: true, before: write},
+		{name: "past a join", apart: true, join: true},
+	} {
+		first := &Block{}
+		x := read(first, 0)
+		if c.before != nil {
+			c.before(first)
+		}
+		last := first
+		if c.apart {
+			last = &Block{Preds: []*Block{first}}
+			if c.join {
+				last.Preds = append(last.Preds, first)
+			}
+		}
+		y := read(last, c.second)
+		write(last) // after both: it takes nothing back
+		q := &peelInvariant{}
+		if got := q.readAgain(x, y); got != c.want {
+			t.Errorf("%s: read again %v, want %v", c.name, got, c.want)
+		}
+	}
+}
