@@ -684,7 +684,7 @@ func (h *Heap) settle() bool {
 	}
 	if due && !marks {
 		if began = begin(gc, nil); began == nil && marked {
-			began = second(gc)
+			began = second(gc, nil)
 		}
 	}
 	pace.waits = due && began == nil
@@ -833,6 +833,25 @@ func rests(since int64) bool {
 	return true
 }
 
+// Next is Collect for a heap that may ask for the cycle after the one under way, once that
+// has marked. Go's collector sweeps with one goroutine of the caller's (runtime.GC), which
+// lets others run after each span: with one CPU each time for a whole turn of theirs, 10 ms,
+// so that a cycle was under way for a quarter of a second after its mark. There are two at
+// the most, the one that sweeps and the next.
+func (h *Heap) Next(gc, done func()) bool {
+	if h.Collect(gc, done) {
+		return true
+	}
+	pace.mu.Lock()
+	began := Marks == nil || !Marks()
+	began = began && second(gc, done) != nil
+	pace.mu.Unlock()
+	if began {
+		h.asked = true
+	}
+	return began
+}
+
 // Collect has gc, which runs a cycle of Go's collector, called on a goroutine
 // of its own, and then done, if it is not nil. It reports false where a cycle
 // so asked for is under way.
@@ -879,14 +898,19 @@ func Hold() (release func()) {
 	return func() { once.Do(func() { held.Add(-1) }) }
 }
 
-// second is begin though a cycle asked for is under way, which has marked: this one's
-// start sweeps what that one has not swept yet.
-func second(gc func()) (began <-chan struct{}) {
-	if held.Load() != 0 {
+// second is begin though a cycle asked for is under way, if one alone is and it has marked:
+// this one's start sweeps what that one has not swept yet.
+func second(gc, done func()) (began <-chan struct{}) {
+	if held.Load() != 0 || Marking() || collecting.Load() != 1 {
 		return nil
 	}
+	return another(gc, done)
+}
+
+// another runs gc for second, whatever is under way.
+func another(gc, done func()) <-chan struct{} {
 	collecting.Add(1)
-	return start(gc, nil)
+	return start(gc, done)
 }
 
 // start runs gc for begin.

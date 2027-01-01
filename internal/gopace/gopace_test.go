@@ -696,10 +696,55 @@ func TestCollectOneAtATime(t *testing.T) {
 	<-ended
 }
 
+// TestNextWhileTheLastSweeps: the next cycle may be asked for once the one under way has
+// marked, and no third before the first of the two is over.
+func TestNextWhileTheLastSweeps(t *testing.T) {
+	// Serial: Go's collections
+	quiet(t)
+	h := NewHeap()
+	defer h.Close()
+	mark, marked, swept := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	never := func() { t.Error("a cycle too many was run") }
+	if !h.Next(func() { <-mark; runtime.GC(); close(marked); <-swept }, nil) {
+		t.Fatal("none is begun though none is under way")
+	}
+	if h.Next(never, nil) {
+		t.Error("a second is begun before the first has marked")
+	}
+	close(mark)
+	<-marked
+	marks.Store(true)
+	if h.Next(never, nil) {
+		t.Error("a second is begun while another of Go's marks")
+	}
+	marks.Store(false)
+	release := Hold()
+	if h.Next(never, nil) {
+		t.Error("a second is begun while cycles are held off")
+	}
+	release()
+	second, told := make(chan struct{}), make(chan struct{})
+	for !h.Next(func() { runtime.GC(); <-second }, func() { close(told) }) {
+		runtime.Gosched() // one of Go's own may mark
+	}
+	for Marking() {
+		runtime.Gosched()
+	}
+	if h.Next(never, nil) {
+		t.Error("a third is begun while the first two sweep")
+	}
+	close(second)
+	<-told
+	close(swept)
+	quiet(t)
+}
+
 // TestHoldBeginsNone has no cycle begun that is asked for while one hold is left, one
 // beside the last among them.
 func TestHoldBeginsNone(t *testing.T) {
 	// Serial: the cycles asked for are the process's
+	h := NewHeap()
+	defer h.Close()
 	for Collecting() {
 		time.Sleep(time.Millisecond)
 	}
@@ -707,7 +752,7 @@ func TestHoldBeginsNone(t *testing.T) {
 	one, other := Hold(), Hold()
 	one()
 	one()
-	if Collect(ran, nil) || second(ran) != nil || Collecting() {
+	if Collect(ran, nil) || second(ran, nil) != nil || h.Next(ran, nil) || Collecting() {
 		t.Error("a cycle began while one was held off")
 	}
 	other()
@@ -1045,7 +1090,7 @@ func TestLetBeginWaitsForItsOwn(t *testing.T) {
 				runtime.Gosched() // the last one's end
 			}
 		}
-		other := second(func() {})
+		other := another(func() {}, nil) // second asks that the first has marked
 		letBegin(began)
 		if !ran.Load() {
 			t.Fatal("the cycle asked for had not begun")

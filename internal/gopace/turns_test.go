@@ -214,6 +214,7 @@ func TestHostCyclesWithTwoOfOurs(t *testing.T) {
 		}
 	}
 	first := func(gc func()) <-chan struct{} { return begin(gc, nil) }
+	next := func(gc func()) <-chan struct{} { return second(gc, nil) }
 	for _, firstEndsFirst := range []bool{true, false} {
 		was, want := HostCycles(), uint64(0)
 		look := func(when string) {
@@ -228,7 +229,7 @@ func TestHostCyclesWithTwoOfOurs(t *testing.T) {
 		markA()
 		look("as ours has marked")
 		host("while ours sweeps")
-		markB, endB := ours(second, true)
+		markB, endB := ours(next, true)
 		look("as a second is asked for")
 		markB()
 		look("as the second has marked")
@@ -249,7 +250,8 @@ func TestHostCyclesWithTwoOfOurs(t *testing.T) {
 		host("after both")
 
 		markA, endA = ours(first, true)
-		markB, endB = ours(second, false)
+		// Begun before the first has marked, which one of Go's own had ended for (second).
+		markB, endB = ours(func(gc func()) <-chan struct{} { return another(gc, nil) }, false)
 		markA()
 		markB()
 		look("as one cycle was run for two of ours")

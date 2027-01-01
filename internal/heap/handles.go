@@ -960,7 +960,7 @@ func (h *Heap) SnapshotHostRoots(fn func(cell *RootCell, val Value)) {
 // own (Rule 2 of "Values a host has dropped"), and reports false where one so
 // asked for is under way.
 func (h *Heap) triggerBackgroundGoGC() bool {
-	if !h.goPace.Collect(h.goGC, h.LookSoon) {
+	if !h.goPace.Next(h.goGC, h.LookSoon) {
 		return false
 	}
 	h.hostRoots.madeSinceGoGC = 0
