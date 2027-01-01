@@ -73,6 +73,12 @@ func TestValuesCountFromTheLastMark(t *testing.T) {
 		s.cycle()
 		s.tell(a, 5, false)
 		s.since("and after it", 25)
+		if n := s.v.Gave(a); n != 5 && !s.own() {
+			t.Errorf("one heap has given %d since the second, want 5", n)
+		}
+		if n := s.v.Gave(b); n != 0 && !s.own() {
+			t.Errorf("the other has given %d since, want 0", n)
+		}
 
 		// The third runs from its beginning to its end as a heap asks whether Go marks.
 		s.v.Tell(b, 7, 7, ValuesHeld{}, func() bool { s.cycle(); return false })

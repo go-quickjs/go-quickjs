@@ -3764,7 +3764,9 @@ longer drives. Some things go by its cycles all the same, and package
   way yet, and what may have been dropped comes to a quarter more than the distance, and to
   24 MB, the host sleeps as its outermost call ends until it has marked, or swept if it had
   marked before, for 10 ms at the most and no longer than the call's context lasts
-  (`TestLateCycleIsGivenTheCPU`, `TestLateByHowMuch`, `TestNoWaitOutlastsTheContext`). A
+  (`TestLateCycleIsGivenTheCPU`, `TestLateByHowMuch`, `TestNoWaitOutlastsTheContext`).
+  What all hosts may have dropped counts for that, but one that was given less than 32 KB of
+  values itself since the last cycle waits for none (`TestHostGivenFewDoesNotWait`). A
   call waits once, for this or as above, and the next for this only once a cycle is late
   again, so that of 24 MB of values one call waits. Where a collection is due as that call
   ends, what the mark has found dropped goes before it, though Go tells of a cycle some

@@ -56,6 +56,8 @@ func (v *ValuesHeld) take(o ValuesHeld) {
 type valuesShare struct {
 	of   atomic.Pointer[Values] // once it has told of any
 	held ValuesHeld
+	gave uint64 // how many values it has told of since a cycle was last known to have ended
+	in   uint64 // (Gave), which was the one of this number
 	gone bool
 }
 
@@ -87,6 +89,10 @@ func (v *Values) Tell(h *Heap, values, bytes uint64, held ValuesHeld, marks func
 		}
 		v.before = v.given
 	}
+	if s.in != v.cycles {
+		s.in, s.gave = v.cycles, 0
+	}
+	s.gave += values
 }
 
 // Since is how many bytes have been given since the last mark began, and whether the
@@ -108,6 +114,16 @@ func (v *Values) Held() ValuesHeld {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.held
+}
+
+// Gave is how many values h has told of since a cycle was last known to have ended.
+func (v *Values) Gave(h *Heap) uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if s := &h.values; s.in == v.cycles {
+		return s.gave
+	}
+	return 0
 }
 
 // SetDistance notes the distance as it was reckoned.

@@ -1311,15 +1311,19 @@ func (h *Heap) askForValues() {
 // cycle takes for alive. What it then finds dead is used again once it is swept, by a
 // goroutine that lets the host run after each span. Where there are more CPUs the cycle has
 // one of them. In a bubble of synctest's the clock stands while others run.
+//
+// What may have been dropped is all hosts', since the cycle is late for all. But one waits
+// only if it has been given askEvery of values itself since the last ended: not one that is
+// given few, for what the others are.
 func (h *Heap) noteLate() {
 	a := &h.hostRoots.asks
 	if a.late || h.cfg.NoWaits || !gopace.Collecting() {
 		return
 	}
-	t := &h.hostRoots
-	unknown, distance := t.unknownBytes()+objectLeast*uint64(max(0, t.liveCount-t.sure)), h.values().Distance()
-	a.late = distance != 0 && unknown >= max(lateLeast, distance+distance/4) &&
-		runtime.GOMAXPROCS(0) == 1 && !gopace.InBubble()
+	v := h.values()
+	all, distance := v.Held(), v.Distance()
+	a.late = distance != 0 && all.Unknown+all.Objects >= max(lateLeast, distance+distance/4) &&
+		v.Gave(h.goPace)*cellBytes >= askEvery && runtime.GOMAXPROCS(0) == 1 && !gopace.InBubble()
 }
 
 // LateUntil is that the call of the host's under way is over, or as good as, and for that

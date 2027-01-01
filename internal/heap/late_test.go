@@ -191,6 +191,33 @@ func TestLateByHowMuch(t *testing.T) {
 	}
 }
 
+// TestHostGivenFewDoesNotWait: a host waits for a cycle that is late for what others were
+// given only if it has been given values itself since the last, and not few.
+func TestHostGivenFewDoesNotWait(t *testing.T) {
+	// Serial: sets GOMAXPROCS, and forces collections (runtime.GC).
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	a, _, _ := behindGate(t, false)
+	few, some := newAskingOf(t, a.h.values()), newAskingOf(t, a.h.values())
+	a.cycle()
+	if !a.readUntilLate(1 << 20) {
+		t.Fatal("no cycle was late")
+	}
+	late := func(b *asking, n uint64) bool {
+		for range n {
+			b.h.NewHostRoot(b.v)
+		}
+		b.h.tellValues()
+		b.h.noteLate()
+		return b.h.Behind()
+	}
+	if late(few, 0) || late(few, askEvery/cellBytes-1) {
+		t.Error("a host that was given few values waits for what another was given")
+	}
+	if !late(some, askEvery/cellBytes+1) {
+		t.Error("a host that was given many values does not wait for the cycle that is late for all")
+	}
+}
+
 // TestNoCycleIsLate: with more CPUs than one a cycle has one of them, and the host never
 // waits; nor does it where it is not to, in a bubble of synctest's, whose clock stands while
 // it runs, or for a cycle that is not under way.
