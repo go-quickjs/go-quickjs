@@ -102,6 +102,10 @@ type idleState struct {
 	// asked for before that does nothing.
 	after func(d time.Duration, f func())
 	clock uint32
+	// asks is held as a look is asked for, and asked is the number of the last that was.
+	// Who found dropped values may ask for one only after a newer has been (lookAfter).
+	asks  sync.Mutex
+	asked uint32
 	// timer is the last look's, which the runtime's end stops: a host may make and
 	// close thousands in the time it would wait. It is not here where a goroutine of a
 	// synctest bubble has set it, which only another of the bubble's may stop.
@@ -524,7 +528,9 @@ func lookAgain(w weak.Pointer[Runtime], after func(d time.Duration, f func()), d
 	}
 }
 
-// lookAfter has the look numbered clock made at r, which w names, once d has gone by.
+// lookAfter has the look numbered clock made at r, which w names, once d has gone by, in
+// place of the one that waits, if that is no newer: one that took a newer's place would
+// do nothing as it is made, and no other would be asked for.
 func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, f func()), d time.Duration, clock uint32) {
 	look := func() {
 		if r := w.Value(); r != nil {
@@ -536,6 +542,12 @@ func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, 
 			}
 		}
 	}
+	r.idle.asks.Lock()
+	defer r.idle.asks.Unlock()
+	if int32(clock-r.idle.asked) < 0 {
+		return
+	}
+	r.idle.asked = clock
 	if after != nil {
 		after(d, look)
 		return
@@ -549,9 +561,14 @@ func lookAfter(r *Runtime, w weak.Pointer[Runtime], after func(d time.Duration, 
 	}
 }
 
-// stopLooks is as the runtime is closed.
+// stopLooks is as the runtime is closed. No look asked for before is made or set a timer
+// for any more.
 func (r *Runtime) stopLooks() {
 	r.idle.rest.Store(nil)
+	r.idle.asks.Lock()
+	defer r.idle.asks.Unlock()
+	r.idle.clock++
+	r.idle.asked = r.idle.clock
 	if t := r.idle.timer.Swap(nil); t != nil {
 		t.Stop()
 	}

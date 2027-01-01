@@ -203,6 +203,33 @@ func (c *idleTestClock) alone(t *testing.T) (waits []time.Duration) {
 	}
 }
 
+// A look asked for because the host dropped values, by who found them as a look or a call
+// ended and asked for another, is older than that one and does not take its place: nobody
+// would look at the runtime again.
+func TestIdleLateLookReplacesNone(t *testing.T) {
+	t.Parallel()
+	// The first look is to leave the runtime to a later one. One that finds a mark open as
+	// the call has ended, which a small nursery or a collection at each safepoint leaves
+	// so, goes on with it and is the collection that the test counts.
+	collectWhenDue(t)
+	r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{}}})
+	noGoCycles(t, r)
+	c := newIdleTestClock(r)
+	r.idle.listed = true // the test finds the values
+	c.run(t, r, `globalThis.n = 0`)
+	late := r.idle.rest.Swap(nil) // as droppedAtRest has it, which calls it next
+	had := r.heap.MemoryStats().GivenBack
+	c.pass()
+	if n := r.heap.MemoryStats().GivenBack - had; n != 0 {
+		t.Fatalf("the first look collects %d times, and leaves the test none to wait for", n)
+	}
+	(*late)()
+	c.alone(t)
+	if n := r.heap.MemoryStats().GivenBack - had; n != 1 {
+		t.Errorf("%d collections of a runtime left alone, want one", n)
+	}
+}
+
 // A call that allocates next to nothing may let go of much. What it let go of goes in
 // one collection, once nobody has called for two minutes, and none follows it until
 // the next call. A host that calls more often has none for that.
@@ -211,6 +238,7 @@ func TestIdleAfterLittle(t *testing.T) {
 	idleTestModes(t, func(t *testing.T, r *Runtime) {
 		noGoCycles(t, r) // one that finds what the tests beside this made asks for a collection
 		c := newIdleTestClock(r)
+		r.idle.listed = true // nor does one have the runtime looked at sooner
 		c.run(t, r, `globalThis.big = new Array(1500000).fill(1); globalThis.n = 0;`)
 		c.alone(t)
 		large := func() uint64 { return r.heap.MemoryStats().LargeObjectBytes }
@@ -278,10 +306,12 @@ func TestIdleTimerStopsAtTheEnd(t *testing.T) {
 	if timer == nil {
 		t.Fatal("the first call set no timer")
 	}
+	clock := r.idle.clock
 	r.BeginClose()
 	r.Close()
 	r.ReleaseClosed()
 	r.EndUse()
+	lookAgain(weak.Make(r), nil, idleDrop, clock) // as who finds what the host dropped asks, late
 	if r.idle.timer.Load() != nil || timer.Stop() {
 		t.Error("the timer of a closed runtime still runs")
 	}
