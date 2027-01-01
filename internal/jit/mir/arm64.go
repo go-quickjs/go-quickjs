@@ -12906,13 +12906,38 @@ func (c *a64Compiler) holder(v *ssa.Value, index int32, guard a64Guard) {
 	p := c.gpr(v.Args[0], a64A)
 	c.refToPtr(a64D, p)
 	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
+	var prevSlot uint64
 	for i := 0; i <= len(cases); i++ {
 		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
 		if i > 0 {
 			k = cases[i-1]
 		}
+		id := c.constShapeID(k.Shape)
+		if id != 0 && c.useFlags[v.ID]&indexedTable != 0 {
+			// Every case has a protected slot. Put its Ref in A
+			// before the comparison so a match branches straight
+			// to the common load. A miss just replaces the Ref.
+			c.chainDep(k.Holders[0])
+			// A miss leaves the last slot in A. A nearby slot
+			// then takes one add or subtract instead of two moves.
+			slot := uint64(k.Table) + uint64(k.Index)
+			if delta := int64(slot) - int64(prevSlot); prevSlot != 0 && delta > -4096 && delta < 4096 {
+				c.a.AddImm(a64A, a64A, delta, true)
+			} else {
+				c.movImm(a64A, slot)
+			}
+			prevSlot = slot
+			c.a.CmpImm(a64B, int64(id), false)
+			if i == len(cases) {
+				guard.jump(arm64.NE)
+			} else {
+				c.a.BCond(arm64.EQ, done)
+			}
+			continue
+		}
+		prevSlot = 0
 		next := c.a.NewLabel()
-		if id := c.constShapeID(k.Shape); id != 0 {
+		if id != 0 {
 			c.a.CmpImm(a64B, int64(id), false)
 			if i == len(cases) {
 				miss(scan)

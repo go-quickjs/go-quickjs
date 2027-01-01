@@ -8542,6 +8542,15 @@ holder keeps the table alive. On arm64 the code takes the slot by Ref,
 on amd64 by displacement from the holder, keeping only the holder's
 address in the code even if a move makes a pending compile stale. Where
 the displacement does not fit, amd64 loads the table through the holder.
+Where each of several shapes selects a protected table, the code
+can instead choose a slot Ref and share one indexed load. On arm64
+a case with a fixed shape ID puts the Ref in a register before
+comparing the ID. A match branches to the load, a miss replaces
+the Ref, and the final comparison guards the load. After a miss
+the next case can reach a nearby slot by adding or subtracting
+the distance in slots. On amd64 the shape check reads through
+the receiver's register.
+
 Growing the table for an addition breaks the cell with the change of
 layout, as does compacting it. A reservation can move the table at the
 same layout, so `reserveTable` breaks the cell itself. A write can still replace a method in
