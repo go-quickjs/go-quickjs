@@ -56,13 +56,13 @@ alone, and `fresh` needs a runtime kept from Go. These suites reach far
 more of the JIT than the V8 suite does.
 
 The fixed mode prints, beside each benchmark's time, the CPU time the
-process spent on it (`cpu`), the collector's on other threads included;
-the external runner prints its engine's whole CPU time. On a machine with
-cores to spare, the time does not show what collecting costs, which an
-embedder running a runtime on each core pays. At `GOMAXPROCS=1` the
-collector shares the thread, a cycle marks about eight times as long, and
-the script runs under the write barrier for much of it. QuickJS has no
-helper threads, so one thread is the fair comparison with it.
+process spent on it (`cpu`), that of Go's collector and of background
+compiles on other threads included; the external runner prints its engine's
+whole CPU time. The engine heap's collections run on the script's thread
+and are in both. On a machine with cores to spare, the time does not show
+what the other threads cost, which an embedder running a runtime on each
+core pays. QuickJS has no helper threads, so `GOMAXPROCS=1` is the fair
+comparison with it.
 
 Each Go runner ends with the live heap after a collection, the runtime
 still alive: one that grows with `-n` is a leak.
@@ -155,6 +155,19 @@ What it takes, on a Threadripper PRO 9985WX, each process of 4 processors
 for one process of each tool and tier, 19 of CPU time. A process peaks at
 0.9 to 2.1 GB, coffeescript's at 7: `-p` bounds how many run at once, by
 default as many as the machine has processors for.
+
+### Pauses
+
+`go run -tags quickjs_jit ./internal/cmd/v8bench/pauses` measures how long a
+script stands still for a collection with 10, 50 and 200 MB alive (`-live`):
+it times each of 200,000 turns of a small piece of work from outside (`-n`), in
+five processes a size (`-procs`), and prints the medians over them of a turn's
+time at the middle, at the 99th and 99.9th percentile, of the longest three,
+and of how many turns took 1, 5 and 16 ms more than the middle one. What lives
+hangs on one array, or with `-shape tree` on a tree. `-jit` runs it with the
+JIT. A process goes on past `-n` until it has seen a full collection, ten times
+as many turns at most, and a line with one that saw none gives no pauses; the
+line says how many there were. It needs the machine idle.
 
 ### Building Web Tooling
 
@@ -483,6 +496,75 @@ register backend's refusals by reason.
 in two builds, instruction by instruction, the native handlers' block
 included; its package comment gives its use.
 
+## rootcheck
+
+`internal/cmd/rootcheck` finds references package vm's Go code holds in
+memory of Go's own over a call that may collect the engine's heap, where
+nothing tells the collector of them: a slice, a map, a structure, a captured
+variable, a literal made for a call, an exception on its way out. It
+type-checks the package with the standard library alone, asks the compiler
+what of it goes to Go's heap (`-gcflags=-m`), follows the calls, function
+values included, to a safepoint, and asks of every variable live over one
+whether it is rooted (docs/engine-heap-design.md, "What Go's memory
+holds"). Its test holds the list empty, plain and with the JIT.
+
+```sh
+go run ./internal/cmd/rootcheck -tags quickjs_jit
+go run ./internal/cmd/rootcheck -words=false                 # words of the goroutine's stack too
+go run ./internal/cmd/rootcheck -why Runtime.toPrimitive     # by which calls it reaches a collection
+go run ./internal/cmd/rootcheck -held Runtime.callObject     # over which call it holds its parameters
+```
+
+A finding is mended by holding what it names (`openHeld`, `hold`,
+`holdValues`, `heap.PinValue`) or by keeping it on the value stack. Where
+something the check cannot see keeps it, `// gcroot: reason` at the end of
+its line says what does. `vmRules` in its main.go has what it knows of the
+engine's names; its `testdata/sample` has each kind of finding beside what
+is like it and in order.
+
+```sh
+go run ./internal/cmd/rootcheck -barriers -tags quickjs_jit
+go run ./internal/cmd/rootcheck -barriers -dir wasm/wasmjs -tags quickjs_wasm
+```
+
+With `-barriers` it lists instead each write of a reference, an atom, a
+`TracedRef` or a pointer to a record into a payload or a record of Go's of which no barrier is told, or only after a call that may
+collect, or only under a condition that the write is not under
+(docs/engine-heap-design.md, "Writes into Go payloads"), but for one that says
+there is something to tell of (`sure`: the value is a reference, the payload
+has an owner, the record a number). The fields
+are those the tracers read, `TracePayload` and `TraceRecord` with what they
+call. A finding is mended by the barrier. `vmBarrierRules` in barrier.go names
+the barriers, the functions whose callers tell of what they write, and those
+that need none, each with its reason; `testdata/barriers` is its sample.
+
+```sh
+go run ./internal/cmd/rootcheck -shares -tags quickjs_jit
+```
+
+With `-shares` it lists instead what goes against the functions of a template
+sharing their data (docs/engine-heap-design.md, "Functions"): each write into a
+`funcData` or a `funcExtra` that may be shared, and each comparison of two
+functions' data or closures, which are the same for all of them. A write is in
+order into what the function made itself or `ownFn` gave it. `vmShareRules` in
+shares.go names the functions that may do either, each with its reason;
+`testdata/shares` is its sample, with a fault of each kind.
+
+```sh
+go run ./internal/cmd/rootcheck -views -tags quickjs_jit
+```
+
+With `-views` it lists instead where a view of a string -- its text or code
+units read where they lie, as `strFlatView` gives them -- goes to memory that
+outlives the function's variables: a field behind a pointer, a map, a slice's
+elements, a package variable, a channel, an interface, a closure or literal on
+Go's heap, or a call that keeps it. No collection finds the string from there.
+It follows views through variables, calls and results; of another package's
+functions it asks the compiler ("leaking param"). A finding is mended by a
+copy (`strGo`, `internCopy`). `vmViewRules` in views.go names the functions
+that give a view, and what is in order all the same, each with its reason;
+`testdata/views` is its sample.
+
 ## compilediff
 
 `internal/cmd/compilediff` compares what the front end makes at two
@@ -521,9 +603,11 @@ table), of concurrency, of what the output keeps alive, or of time.
 
 `compilediff native` does the same for the JIT, over two builds' runs
 of a suite with `-jitheld`. `-jitheld` holds the clocks the JIT's cache
-ages code by and turns the collector off, so that a program's compiles
+ages code by and turns Go's collector off, so that a program's compiles
 are the same from one build to the next; it runs at a memory limit of 3
-GiB, where the collector does run, unless `GOMEMLIMIT` gives one. It
+GiB, where the collector does run, unless `GOMEMLIMIT` gives one. The
+engine's heap collects after 1 GiB of allocation, not 4 MiB: what a
+collection finds dead leaves the feedback too. It
 also makes each of the optimizing tier's compiles a second time, for
 arm64 with `-jitcode` and for the machine's own architecture without,
 and throws the second away: a `-jitheld` run's time, instructions and
@@ -747,8 +831,7 @@ memory limit), since what a runtime visits also depends on when the collector
 runs; where the fault needs a collection, `gc=M` runs one at every Mth visit.
 
 A `quickjs_verify` build runs register code on the Go table, where its
-checks of shapes are; with `QJS_NONATIVE=0` it runs the native handlers,
-for its checks of what native code writes (`checkHalves`).
+checks of shapes are; with `QJS_NONATIVE=0` it runs the native handlers.
 
 **Tests of many cases.** `QUICKJS_JIT_FULL=1` runs every case of the JIT's
 largest tests in every mode, which otherwise run each case in some
@@ -886,8 +969,11 @@ seed, `QJS_STRFUZZ` the random string programs'.
 
 **The process's modes, which tests ask about.** `QJS_JIT_STRESS`
 (above); `WASM_JIT`, how the WebAssembly engine compiles
-(docs/wasm.md); `QUICKJS_REQUIRE_JIT=1` fails where the JIT does not run,
-and `QUICKJS_EXPECT_JIT_DENIED=1` where the system lets it;
+(docs/wasm.md); `QUICKJS_REQUIRE_JIT=1` fails where the JIT does not
+run -- the platform has no backend, or a runtime made with it has none,
+which the tests of internal/vm, the root package and conformance ask at
+their end --, and
+`QUICKJS_EXPECT_JIT_DENIED=1` where the system lets it;
 `QUICKJS_VM_HEAVY` and `QUICKJS_VM_MEMORY` size the heavy tests.
 `QUICKJS_VM_DEADNAMES=1` looks through every runtime of internal/vm's tests
 whose heap poisons (as every stress has it do) as its test ends, for words

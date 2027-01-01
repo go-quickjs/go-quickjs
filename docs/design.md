@@ -2,23 +2,28 @@
 
 A few decisions worth knowing about if you read the source.
 
-**Values are NaN-boxed into 16 bytes.** A `Value` is a `float64` plus an
-untyped pointer. Real numbers live in the float; every other kind is a quiet
-NaN whose payload encodes the type, and the pointer is what that type refers to.
-A BigInt in the int64 range refers to nothing: its low 50 bits are the NaN's,
-and its high 14 are which byte of a static array the pointer points at, a
-pointer outside the heap that the collector passes over. QuickJS holds a
-BigInt that fits in a word in its value the same way. Nothing allocates, and a
-type check is a shift or a mask and a compare. The invariant this rests on is
-that a genuine NaN must never collide with a tag, so every number is
-normalized on the way in.
+**Values are NaN-boxed into 8 bytes.** A `Value` is one word. Real numbers are
+their float64's bits; every other kind is a quiet NaN whose top bits encode the
+type and whose low bits hold the payload: a boolean, an int32, a BigInt of up
+to 50 bits, or the 32-bit offset of what the value refers to in the engine's
+heap. A larger BigInt is an object there. A type check is a shift or a mask
+and a compare. The invariant this rests on is that a genuine NaN must never
+collide with a tag, so every number is normalized on the way in.
 
-**The interpreter allocates nothing per call.** One contiguous slice backs
-every frame's registers; a frame is a window into it. Neither that slice nor
-the frame stack is ever grown, which is what makes it safe for a closure to
-hold a pointer into a live frame and for the interpreter to hold a `*frame`
-across nested calls. Exhausting either is the stack limit, reported as the same
-"maximum call stack size exceeded" a browser gives.
+**The engine has a heap of its own.** A script's objects, strings, symbols and
+captured variables lie in memory the runtime maps for itself, outside Go's
+heap, and a collector of the engine's own, which never moves an object, frees
+them. Go's collector sees none of them, however large a script's heap is. What
+only Go code can hold -- a compiled function, a host's value, a map's index --
+stays in Go's heap and is let go when the object that names it dies. See
+[the engine heap](engine-heap-design.md).
+
+**The interpreter allocates nothing per call.** One contiguous region backs
+every frame's registers; a frame is a window into it. Neither that region nor
+the frame stack ever moves, which is what makes it safe for a closure's
+captured variable to name a slot of a live frame and for the interpreter to
+hold a `*frame` across nested calls. Exhausting either is the stack limit,
+reported as the same "maximum call stack size exceeded" a browser gives.
 
 **Strings are UTF-8 with an ASCII fast path, and concatenation builds a rope.**
 Repeated `s += x` is how scripts build large strings, and copying each time is
@@ -85,7 +90,8 @@ compiles lazily.
 
 **An object is allocated the size it is about to be.** An object literal says
 how many properties it will be given, a constructor's body is walked for the
-ones it assigns to `this`, and an array literal knows its length -- so the
-table or the element storage travels in the object's own allocation rather than
-being a second one. A closure is one allocation too: the function object, its
-function data, the closure and the bindings it captures are laid out together.
+ones it assigns to `this` -- so the properties' slots travel in the object's
+own allocation rather than being a second one -- and an array literal knows its
+length, so its element storage is made once, at that size. A closure is the
+function object in the engine's heap and one allocation of Go's, its function
+data, the closure and the bindings it captures laid out together.

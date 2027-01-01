@@ -33,25 +33,24 @@ document is the design of the calls they share.
 ## The frame record
 
 Every call a native handler, the Go table or Go itself makes writes a
-frame record in the value stack, in the two registers register code
+frame record in the value stack, in the four registers register code
 reserves below every call window (`bytecode.RFrameRecRegs`, regcomp's
-`gen.window`): four words. The first register's number word is the
-continuation the return goes to, a code address, and its pointer word
-the caller's closure; the second's are the address of the caller's call
-instruction and the caller's window. As V8's frames hold the return
+`gen.window`), a word each: the continuation the return goes to, a code
+address; the caller's closure; the address of the caller's call
+instruction; and the caller's window. As V8's frames hold the return
 address and the caller's frame pointer in the machine stack, the record
 is part of the stack the frames are in, not a structure of the
 interpreter's. An optimized level's record is written by the level's own
 call entry, below its window, as V8's prologue writes its frame's
 linkage, in the handlers' shape: the continuation (window - 32), the
 call (window - 16), for an optimized caller its operands' first, its
-call being the state its continuation names, and the caller's window in
-its pointer word
-(window - 8), written with Go's write barrier while the collector marks
-and not at all where the word is already the window, as a recursion's
-calls from one depth find it. The record lies in its caller's frame's
-last two slots, past every value of it (internal/jit/README.md, "The
-frame record"); a call whose callee Go runs writes it in the routine that makes the callee's frame.
+call being the state its continuation names, and the caller's window
+(window - 8). The caller's closure (window - 24) it leaves as it was.
+The value stack lies outside Go's heap and is a root of the engine's, so
+a record is written with plain stores, with no barrier. It lies in its
+caller's frame's last four slots, past every value of it
+(internal/jit/README.md, "The frame record"); a call whose callee Go runs
+writes it in the routine that makes the callee's frame.
 The record of a callee the handlers run for a level of optimized code
 (nativegen's `jitIn`, `jitCall`, `linkIn`) has for its call the start of
 the code of the frame it names, not the call's place: the call may be a
@@ -63,7 +62,7 @@ alone, its operands, its registers' homes and its record past them
 (internal/jit/README.md, "A frame a native call enters"), its native
 callee's window past the record: the stack's top while it runs is that
 frame's end, where a window Go makes for a call from it starts, the
-callee's record in the frame's last two slots, which are its record's
+callee's record in the frame's last four slots, which are its record's
 and hold nothing live of its own. The callee's entry raises the stack's
 high water past the frame it makes; a call that gives more arguments
 than its callee has parameters, whose window may reach past that frame,
@@ -89,7 +88,9 @@ no other (`releaseLeft`, `TestUnwoundRuntimeGivesItsMemoryBack`).
 A sweep of the stale slots while frames run -- at an interpreted back
 edge's check or a native poll -- leaves the high water where it is: a
 caller's registers past its callee's frame are written again once the
-callee returns (`TestSweepLeavesTheHighWater`). Where a
+callee returns (`TestSweepLeavesTheHighWater`). A collection of the
+engine's heap, which clears the stack past its top, lowers the high water
+to the end of the furthest window a running frame has. Where a
 recursion is bound by the stack's slots rather than the frame count, its
 depth is what each tier's
 frames' sizes give, an optimized frame's its own
@@ -109,11 +110,11 @@ record's words (internal/jit/README.md, "The frame record" and
 An optimized level's frame, from its window:
 
 ```
-registers | scratch | operands ... | homes | spill slots | keep cells | calls' records | header | core [Loop|Closure] | record (2) | callee's window
+registers | scratch | operands ... | homes | spill slots | keep cells | calls' records | header | core [Depth|Closure] | record (4) | callee's window
 ```
 
-The core, three slots below the frame's end, is where the handlers read a
-level's closure and loop without its code (internal/jit/README.md, "The
+The core, the two slots below the record's four, is where the handlers read
+a level's closure without its code (internal/jit/README.md, "The
 level's header and the frame's layout"), and its depth word
 (`abi.LevelDepth`):
 
@@ -184,8 +185,8 @@ closure and call words only where the handlers wrote it. Every return
 is one return, the handlers' and optimized code's alike: the record
 popped -- the continuation and the caller's window read from it, the
 window into optimized code's window register (RSI on amd64, X1 on
-arm64), the window that ended in R8 (X4) -- and the value in two
-registers (RAX and RCX on amd64, X15 and X17 on arm64), on at the
+arm64), the window that ended in R8 (X4) -- and the value in one
+register (RAX on amd64, X15 on arm64), on at the
 continuation, whichever tier's it is. A continuation that needs the
 record's call reads it itself, below the window that ended: an optimized
 one needs none of it. A generator's level a step resumed, whose
@@ -206,24 +207,28 @@ comes with that entry:
   for an interpreted caller, the code past the call site for a baseline
   caller, the code past the call for an optimized caller. A return pops
   the record -- the caller's window and call -- and jumps to the
-  continuation with the value in its two registers; the handlers'
+  continuation with the value in its register; the handlers'
   continuations keep it in the scratch, take the caller's window and read
   the call (`contIn`), make the caller's state again from the closure the record holds (its code by the
   context's `rcOff`, a typed entry's typed code), store the value in the
   call's register and go on; optimized code's takes it from the
-  registers. There is no check of the caller's tier at the return.
+  register. There is no check of the caller's tier at the return.
 - **The stack top given back** is the caller's window past its
   registers, which is at least every live register of a frame below:
   register code takes a call's window above every register live across
   the call, and nothing between the window's set-up and the call writes
-  the record's two registers.
-- **Addresses in number words.** The continuation and the call's address
-  are in number words, which the collector does not read as pointers;
-  the closure and the window are pointer words, stored as any Value is,
-  through the barrier while the collector marks, in every tier.
+  the record's four registers.
+- **No reference in a record.** Its four words are addresses of code, of
+  Go's memory and of the stack itself, none a reference into the engine's
+  heap: a collection, which reads the value stack's words, takes them for
+  the numbers their bits are. Nor does Go's collector read them: the
+  closure a record names is the one the functions of its template share,
+  kept by the template, which the caller's function, register 0 of its
+  window, keeps in turn. So the closure says whose code the caller runs,
+  and register 0 which function it is, with what it captured.
 
 A window Go makes at the stack's top -- `apply`'s, `super()`'s,
-`Reflect.construct`'s, a generator's step -- leaves the record's two
+`Reflect.construct`'s, a generator's step -- leaves the record's four
 registers below it too, and the Go table's `rhCallW` writes the same
 record, with no continuation.
 
@@ -268,10 +273,13 @@ this (`jitRegUnmade`).
 
 ## What a returned call leaves
 
-A call that returns clears nothing: each slot would cost a write barrier.
-What it left stays reachable until something is written over it, a sweep
-comes, or the turn ends and clears it all (`endTurn`). A sweep runs once
-each time the collector has run, where an interpreted back edge's budget is
+A call that returns clears nothing: each slot would cost a store.
+What it left stays until something is written over it, a sweep
+comes, or the turn ends and clears it all (`endTurn`). A collection of the
+engine's heap reads the value stack up to its top and the frames that run,
+and clears the stack past it, so that no window of a returned call keeps an
+object from it. A sweep runs once each time a collector has run, the
+engine's or Go's, where an interpreted back edge's budget is
 spent (`sweepStaleSlots`) or native code polls (`jitPollSweep`). So a
 program that loops keeps what a returned call left for one collection more.
 A turn that comes to neither, a recursion that never loops, keeps it to
@@ -452,7 +460,7 @@ so code installed during the poll can run in the same callback window.
 A record's continuation may be an address in a template's baseline code
 while a callee runs. The JIT's flush, the cache's victims when it makes
 room and the memory limit's settle keep code a live record returns into
-(`blOnStack`): Go scans the value stack's number words up to its high
+(`blOnStack`): Go scans the value stack's words up to its high
 water for addresses in the code's range, and keeps what one falls in. A
 look at all the code reads the stack twice at most, whatever code there
 is (`blLookBegin`).
@@ -544,19 +552,17 @@ clear those slots first -- from past the parameters, or past the stack
 where a frame of arguments lies there, up to the expanded frame's
 operands or the snapshot, whichever is further (`clearCompact`) --
 after reading every value and before writing any, so that no stale word
-is read as a register (a header's pointer word beside a stale
-template's tag had been read as a template).
+is read as a register.
 
-An optimized callee returning a monomorphic own property reads its
-number and reference words from the property table into the return
-registers. On a return to Go it writes the number word to `Ret` and
-the source slot's address to `RetFrom`. Go reads the reference there.
+An optimized callee returning a monomorphic own property reads the value
+from the property's slot into the return register, or, on a return to Go,
+writes it to `Ret`.
 
 ## The lazy exit
 
 Optimized code that makes a native call ends in a routine, the lazy
 exit (`mir`'s `lazyExit`), that a callee's return may go to instead of
-the code past the call: the answer's words in the return registers, the
+the code past the call: the answer in the return register, the
 context the callee returned to the level's own, a call made from inlined
 frames' too -- it stores the answer in the callee's context, and the
 address the return went to in `ExitSite`, and leaves with
@@ -585,8 +591,7 @@ the function at the callee's pc. Three ways come there:
   from cells live across the call, which the call may write, which the
   code would otherwise keep on every path (`ssa`'s `OpJoinCheck`). One
   whose cell the callee wrote leaves: the check puts the answer in the
-  return registers -- its number word the call's, its pointer word in
-  the call's keep cell -- walks the context forward to the one the
+  return register, walks the context forward to the one the
   callee returned to, and jumps into the routine, which leaves with
   `abi.ExitJoinLeft`, Go going on as at `ExitLazy`, the code still
   valid. The check gives the routine the call's continuation as the
@@ -603,7 +608,7 @@ meanwhile has its continuation rewritten like any other and returns to
 the routine directly, the check skipped -- past the call nothing of the
 invalid code runs, and Go needs no cell the check would read; a call
 that returns to its path is checked, and leaves, if it does, by the
-routine with the registers and the context a rewritten return would
+routine with the register and the context a rewritten return would
 have given it. Where the level was unwound meanwhile (above), its caller
 goes on at the call's continuation in its code as before, the check
 included, and Go takes either exit kind from the unwound level as from
@@ -747,7 +752,8 @@ leaves 0 -- one test a return, the native context then the level's
 contexts' top, the bridged count, the arguments kept given back, a
 construction's result made, the stack's top the caller's, and the
 registers the handlers keep that the code does not (the table, the tag
-base and the barrier's flag, the budget), as V8's interpreter reloads its
+base with the flag of Go's marking in its low bit, the budget), as V8's
+interpreter reloads its
 registers after a call. The caller's state is the top frame's still, so
 the continuation goes on past its `callerState`. The level counts as one
 frame in its bounds -- how many levels its inlined frames and calls in
@@ -768,7 +774,8 @@ from the record where it reads it (`regFrameCall`). A construction's
 than a record holds -- the construction's new.target, the kept arguments
 on the argument stack and the parameters' window -- so `levelFrame`
 writes the frame whole (`regFrameConstruct`, `regFrameEnter`), each
-pointer word through the barrier's routine while the collector marks,
+pointer of Go's through Go's write barrier while its collector marks, a
+Go frame being Go's memory,
 where every frame below it is made already (the native context's
 `framed` at its depth), and counts it made; where one is not, the call
 is Go's. Go's take-over of the level -- at a call of Go, an exit, a
@@ -803,8 +810,10 @@ made that function's. Who gives a frame says so:
   `Function.prototype.call` (mir's `windowTailJump`), or to any register
   function through its link (`genericWindowTailJump`). Both go on at the
   callee's tail entry (`tailEntry`, `Code.TailEntry`), which sets the
-  context's `Given`. A call of the level's own closure goes on at the
-  code's start (`tailSelf`), the state's function the same.
+  context's `Given`. A call of the level's own function goes on at the
+  code's start (`tailSelf`), the state's function the same: its own by
+  register 0, for a sibling of its template has the same closure and
+  captures of its own, and is entered as any other function.
 - Go gives one by `regGive` (`regTailTo`, `jitRegTailTo`), which makes
   the state itself (`nativeGiven`); the levels the bridge entered it has
   taken over before. `TestFrameGivesGoThroughRegGive` holds that there is
@@ -969,8 +978,8 @@ context for any call they do not make on the window.
   block Go has made, no interrupt due.
 
 It then writes the callee's window past the stack's top from the call's
-operands (each pointer word through the barrier while the collector
-marks), makes the callee's frame past the level's as a call handler's
+operands, with plain stores, makes the callee's frame past the level's as
+a call handler's
 `enter` makes it -- its record's continuation `jitBack` -- marks the
 level (`abi.ExitNative`) and runs the callee in its tier: its baseline
 code, entered at its entry word (`closureCode`'s `jitBLEntry`) with the
@@ -1006,8 +1015,8 @@ call's continuation and a description of the call (a `GoCallState`: its
 kind and arguments' count, its PC, the functions Go has made the call of
 there), as V8's `Call` builtin jumps to a function's baseline code or the
 interpreter's trampoline. The window is the native call's own, past the
-VM's stack's top, its record's two registers the level's frame's last
-two: nothing is copied from the context's operands, and no register is
+VM's stack's top, its record's four registers the level's frame's last
+four: nothing is copied from the context's operands, and no register is
 saved past the frame (`savingCall`), the native call having saved what
 lives across it. `linkIn` keeps the allocatable registers in the In
 words (`InSave`), where the barrier's routine, a call of Go, and its
@@ -1020,7 +1029,7 @@ callee's frame record returns to `linkBack`. A level the bridge entered is
 the call of Go's, which takes it over; anything refused is the call of Go,
 every register as the call left it. `linkBack` puts back what `jitBack`
 puts back and returns as every native callee returns (mir's
-`returnTail`): the value in the two registers, the window that ended in
+`returnTail`): the value in its register, the window that ended in
 R8 (X4), the level's window and operands' first, the stack's top the
 window's start, on at `InLinkRet`. A frame of the callee Go ends
 (`nativeEndFrame`, its record's continuation `linkBack`) ends the call as
@@ -1409,8 +1418,7 @@ entry of a function.
 - **The frame.** As jitIn makes a call's: on the level's loop's native
   context (`jitLevel`'s, as jitIn takes it), past the loop's top frame,
   the callee's window at the stack's top past its record, its this
-  the builtin's operand, each pointer word through the barrier while the
-  collector marks, and its frame made by a copy of the call handlers'
+  the builtin's operand, and its frame made by a copy of the call handlers'
   `enter`, its record returning to `jitBack`. `jitBack` writes the answer
   to the builtin's call's keep cell and goes on where the builtin said
   (the context's `GoResume`): past its call, in the builtin.
@@ -1461,10 +1469,6 @@ each operand's position):
 
 The method is called by the native Call, or, a leaf -- a constant, a
 parameter, an own property of `this` -- answered from its code with no frame.
-Before it, a string on the left that an append grows in place (`String`'s
-`building`) is taken from the append, as `Runtime.add` takes it: the method
-may append to the binding the string was read from, and what was read shows
-nothing of that.
 A frame not made is still counted against the frame limit, so that the
 RangeError comes where the interpreter's does. A level's depth is one while it
 lives, so the code asks once, at its start, for every conversion it may make

@@ -1,33 +1,35 @@
-# Engine heap design (stage 10)
+# The engine heap
 
-This is the design for stage 10 of [jit-design.md](jit-design.md): a heap of
-the engine's own, in pure Go, with its own collector, for the JavaScript VM
-and later (D13) for the WebAssembly engine. It says how things will work. It
-is written for the spike and for decision D1, which says whether the heap is
-built in full. Today's engine works otherwise.
+The JavaScript engine keeps what scripts make in a heap of its own
+([internal/heap](../internal/heap)), in pure Go, with its own collector. This
+document says how it works. [writing-vm-code.md](writing-vm-code.md)
+has the rules in the form in which one writes code by them;
+[jit-design.md](jit-design.md#the-engine-heap-and-its-collector) says why this
+collector was chosen and what it gained. The WebAssembly engine's objects are
+Go's still, and a collection here [walks through them](#webassembly).
 
 ## Contents
 
-- [Overview](#overview): the idea, a figure, the goals, the words used
+- [Overview](#overview): the idea, a figure, the words used
 - [Values and references](#values-and-references)
 - [The cage](#the-cage)
 - [Layouts](#layouts)
 - [Allocation](#allocation)
+- [What native code may assume](#what-native-code-may-assume)
 - [References outside the heap](#references-outside-the-heap)
-- [Roots](#roots)
+- [Roots](#roots): the value stack, native frames, Go's stack and memory
 - [The write barrier](#the-write-barrier)
 - [Collection](#collection)
 - [Public values](#public-values)
 - [Shapes, atoms, caches and compiled
   code](#shapes-atoms-caches-and-compiled-code)
+- [WebAssembly](#webassembly)
+- [Closing a runtime](#closing-a-runtime)
+- [Buffers](#buffers)
+- [Statistics](#statistics)
+- [The memory limit](#the-memory-limit)
 - [Checking the collector](#checking-the-collector)
-- [The spike and the decision](#the-spike-and-the-decision)
-- [After the decision](#after-the-decision): closing, strings, buffers,
-  limits, profiling, WebAssembly
-- [Acceptance tests](#acceptance-tests)
-- [Appendix: inventory of references outside the
-  heap](#appendix-inventory-of-references-outside-the-heap)
-- [Findings and their sections](#findings-and-their-sections)
+- [What is not built](#what-is-not-built)
 
 ---
 
@@ -35,14 +37,12 @@ built in full. Today's engine works otherwise.
 
 ### The idea
 
-Every JavaScript object is a Go object today. Go's allocator, its write
-barrier and its marking set a floor under what an allocation can cost, and a
-`Value` needs 16 bytes, because Go must see the pointer in it.
-
-The engine heap takes the objects out of Go's sight. They lie in memory the
-engine maps from the operating system. A value is 8 bytes. An allocation is
-an addition and a compare. The engine's collector finds what is alive; Go's
-collector never looks there.
+Go's allocator, its write barrier and its marking set a floor under what an
+object of Go's costs, and a value that refers to one takes 16 bytes, because Go
+has to see the pointer in it. So the engine's objects lie out of Go's sight, in
+memory the engine maps from the operating system. A value is 8 bytes. An
+allocation is an addition and a compare. The engine's collector finds what is
+alive; Go's never looks there.
 
 Two things follow, and most of this document is about them:
 
@@ -50,8 +50,22 @@ Two things follow, and most of this document is about them:
    Go, a field, a local, a captured variable, must be known to the engine's
    collector or be gone when it runs.
 2. **The heap does not keep a Go object alive.** Whatever Go data an engine
-   object needs is kept in a table on the Go side, and the object holds its
-   number.
+   object needs is kept in a table on the Go side, and the object names its
+   place there.
+
+The collector is StickyImmix: a generational mark-region collector that moves
+nothing. Memory is freed by lines of 128 bytes. The mark an object got stays,
+and says that it is old. The program stops for a collection, which is one
+goroutine, the one that runs the runtime's JavaScript: a pause grows with one
+runtime's heap, and no other runtime notices. Background compiles go on; they
+read no object.
+
+`internal/heap` owns the mapped memory, blocks, marking, sweeping, the
+remembered set and the table of Go payloads. It knows nothing of the VM, which
+registers how its structures are traced; `internal/vm` imports it in
+`aa_imports.go`, for the layout lock. It has memory files of its own for every
+target the project builds (`TestHeapBuildsEverywhere`), since those of
+`internal/jit` are built only with the JIT.
 
 ### The figure
 
@@ -59,21 +73,22 @@ Two things follow, and most of this document is about them:
       Go's heap                                the cage (mapped memory)
 +------------------------------+        +-------------------------------------+
 | public values                |        | immortal pages, read-only           |
-|   RootCell, slot table       |--Ref-->|   "" "a" "b" ... names              |
+|   RootCell, slot table       |--Ref-->|   "" "a" "b" ... "undefined" ...    |
 |                              |        +-------------------------------------+
 | records                      |        | blocks of 32 KB, lines of 128 B     |
 |   shapes, templates, realms, |--Ref-->|   objects, arrays, functions,       |
-|   modules, compiled code     |<--no.--|   cells, element stores, strings    |
+|   modules, code              |<--no.--|   cells, element stores, strings    |
 |                              |        +-------------------------------------+
 | externTable                  |        | large objects, more than 8 KB,      |
-|   Go payloads: promise state,|<--no.--|   on pages of their own             |
-|   buffers, formatters        |--Ref-->|                                     |
-|                              |        +-------------------------------------+
-| job queue, compile jobs      |--Ref-->| value stack, argument stack         |
+|   Go payloads: what the      |<-addr--|   on pages of their own             |
+|   functions share, promise   |--Ref-->|                                     |
+|   state, buffers             |        |                                     |
+| job queue, compile jobs      |--Ref-->| value stack                         |
 +------------------------------+        +-------------------------------------+
 
 --Ref-->  a reference; the engine's collector must know of it
-<--no.--  a number: a record's, or a handle of externTable
+<--no.--  a record's number
+<-addr--  the address of a slot of externTable, which never moves
 ```
 
 ### A value's life
@@ -81,49 +96,13 @@ Two things follow, and most of this document is about them:
 1. Code asks for 32 bytes. `cursor` moves up by 32; the object is *young*.
 2. It is stored in an older object. The [write barrier](#the-write-barrier)
    puts the older one on a list, the *remembered set*.
-3. After 4 MiB of allocation a *minor collection* starts at a safepoint. It
-   marks from the [roots](#roots) and from the remembered objects, and stops
-   at every old object. What it reaches becomes old, where it lies.
+3. After 4 MiB of allocation a *minor collection* is due, and runs at the next
+   safepoint. It marks from the [roots](#roots) and from the remembered
+   objects, and stops at every old object. What it reaches becomes old, where
+   it lies.
 4. Lines with nothing marked in them are free for new objects.
 5. When the bytes in use have doubled, a *major collection* marks everything
    from the roots, old objects too.
-
-Nothing is ever moved.
-
-### Goals
-
-1. **Remove what Go's memory model costs.** No `mallocgc` on the hot paths of
-   allocation; 8-byte values, which also allow int32 fields; an inline
-   generational barrier in place of Go's. Once the new way is verified, the
-   JIT drops its marking rule: `storeRef`'s calls of Go and the shading
-   paths, the doubled code of `byMarking`, `genMakeMarking`,
-   `TestJITSameWorkWhileMarking`, and the stores and reloads of `keep` cells
-   on every path that has an exact map.
-2. **Pure Go.** Memory comes from `mmap` on Unix and `VirtualAlloc` on
-   Windows. `internal/heap` has memory files of its own for every target the
-   project builds: windows and linux on amd64 and arm64, darwin on arm64,
-   freebsd on amd64, linux on 386 and arm. Those of `internal/jit`
-   ([memory_unix.go](../internal/jit/memory_unix.go),
-   [memory_windows.go](../internal/jit/memory_windows.go)) show the calls,
-   but are built only with the JIT's tag, on amd64 and arm64
-   (`TestHeapBuildsEverywhere`).
-3. **No scan of Go's stacks.** Go moves them and offers no scanner. A
-   collection waits for Go code that has not been
-   [audited](#go-code-and-the-collector).
-4. **The program stops for a collection.** One goroutine runs the JavaScript
-   of a `Runtime`, so a pause stops that goroutine alone and grows with one
-   runtime's heap. Background compiles go on; they read no object.
-5. **Nothing moves.** Moving objects out of sparse blocks waits until the
-   collector has passed every check of correctness, retention and
-   fragmentation ([Moving objects](#moving-objects)).
-6. **Every address width.** amd64 with 48 and 57 bits, arm64 with 48 and 52
-   and with tagged pointers, 386 and arm; clean under `-d=checkptr=2` and
-   Go 1.27's `hoistcheck` ([AGENTS.md](../AGENTS.md)).
-7. **A package of its own,** `internal/heap`. It owns the mapped memory,
-   blocks, lines, large objects, marking, sweeping, remembered set and
-   `externTable`. `internal/vm` imports it (in `aa_imports.go`, for the
-   layout lock) and registers how each kind of object is traced; `wasm` does
-   so later. `TestEnginesApart` holds.
 
 ### Glossary
 
@@ -133,7 +112,7 @@ Nothing is ever moved.
 | **`Ref`** | A 32-bit reference: the offset from the cage's base, in units of 8 bytes. |
 | **block, line** | 32 KB and 128 bytes. Memory is freed by the line. |
 | **young, old** | Made since the last collection; survived one. |
-| **bytes in use** | What the marked lines, the large objects and the external data take. |
+| **bytes in use** | What the marked lines, the large objects, the payloads and the records take. |
 | **live bytes** | The bytes of the objects that the last major collection marked. |
 | **minor, major** | A collection that takes old objects for alive; one that marks everything. |
 | **live color** | The mark that old objects carry now. It alternates at each major collection. |
@@ -142,16 +121,14 @@ Nothing is ever moved.
 | **card** | 64 slots of a large element store, with one bit that says "written". |
 | **`ValueArray`** | The object that holds an array's elements. |
 | **`PropStore`** | The object that holds properties which outgrew their object. |
-| **payload** | Go data that belongs to an object, reached by a handle of `externTable`. |
-| **record** | A Go structure the heap names by number: shape, template, realm, module, compiled code. |
+| **payload** | Go data that belongs to an object, in a slot of `externTable`. |
+| **record** | A Go structure the heap names by number: shape, template, realm, module, code. |
 | **template** | What the closures made from one function expression share: code, constants, inline caches. |
 | **cell** | The home of a captured variable. |
 | **safepoint** | A place where a collection may run. |
 | **`noGC`** | A count; above zero no collection runs. |
 | **value stack** | The registers of all running frames, in one array. |
 | **high water** | The highest slot of the value stack used since it was last lowered. |
-| **replay** | Running a recording of a program's allocations and stores against the collector alone. |
-| **10A, 10B, 10C, D1** | The [spike](#the-spike-and-the-decision)'s milestones and its decision. |
 
 ---
 
@@ -166,45 +143,37 @@ read as 0 is therefore written with `Undefined` or `Uninitialized`.
 | Bits | Kind | Notes |
 |---|---|---|
 | `0x0000_0000_0000_0000 .. 0xFFF7_FFFF_FFFF_FFFF` | float64 | `v < 0xFFF8_0000_0000_0000`, one compare. The one NaN is `0x7FF8_0000_0000_0000`. |
-| `0xFFF8_0000_0000_0000` | reserved | Never made; a debug build so catches an x86 NaN nobody canonicalized. |
+| `0xFFF8_0000_0000_0000` | reserved | Never made: the NaN x86 gives, which nobody made canonical. |
 | `0xFFF8_0001_0000_0000` | `Undefined` | |
 | `0xFFF8_0002_0000_0000` | `Null` | |
 | `0xFFF8_0003_0000_000{0,1}` | `Bool` | false, true |
 | `0xFFF8_0004_0000_0000` | `Uninitialized` | a binding not yet initialized |
-| `0xFFF8_0005_xxxx_xxxx` | `Int32` | signed, in bits 0..31 |
-| `0xFFF8_0006_0000_0000` | `DeletedKey` | a deleted entry of a `Map` or `Set` ([builtins_map.go](../internal/vm/builtins_map.go)) |
-| `0xFFF8_0007_xxxx_xxxx` | `RecordNumber` | internal: a [record](#records), such as the template a closure is made from. 3 bits name its table, 29 are its number. Not a heap reference: the collector marks the record. |
-| `0xFFF8_0008_0000_0000` | `Hole` | a hole of a dense array ([elemHole](../internal/vm/vm_object.go#L2040)) |
+| `0xFFF8_0005_xxxx_xxxx` | reserved | Never made. |
+| `0xFFF8_0006_0000_0000` | `DeletedKey` | a deleted entry of a `Map`, `Set` or `WeakMap` |
+| `0xFFF8_0007_xxxx_xxxx` | `RecordNumber` | internal: a [record](#records). 3 bits name its table, 29 are its number. Not a heap reference: the collector marks the record. |
+| `0xFFF8_0008_0000_0000` | `Hole` | a hole of a dense array |
 | `0xFFF9_0100_xxxx_xxxx` | `Object` | Every heap reference has `v >> 48 == 0xFFF9`, one check. The low half is the `Ref`. |
 | `0xFFF9_0200_xxxx_xxxx` | `String` | of any kind |
 | `0xFFF9_0300_xxxx_xxxx` | `Symbol` | |
 | `0xFFF9_0400_xxxx_xxxx` | `HeapBigInt` | a BigInt outside the short range |
 | `0xFFF9_0500_xxxx_xxxx` | `Accessor` | internal: a getter and a setter |
-| `0xFFF9_0600_xxxx_xxxx` | `Cell` | internal: a cell, in a capture slot |
-| `0xFFF9_0700_xxxx_xxxx` | free | traps in debug builds |
-| `0xFFF9_0800_xxxx_xxxx` | `ElemsRecordSlot` | internal: values under a few index keys, in a `RecordWord` object of an 8 B header, an 8 B bitmask and the values |
-| `0xFFF9_0900_xxxx_xxxx` | `WasmRef` | D13: a WebAssembly struct or array |
-| `0xFFFA_0000_xxxx_xxxx` | `VirtualWord` | internal: an object that native code left unmade, by its home and its number of fields. Only in the description of an [exit](#maps-of-native-frames) and in the words an exit is given; never in a slot a collection scans. Traps elsewhere in debug builds. Today's pattern, `0xFFF9_0000...` ([abi.go](../internal/jit/abi/abi.go#L105)), would read as a heap reference. |
+| `0xFFF9_0600_xxxx_xxxx` | `Cell` | internal: a cell |
+| `0xFFF9_0800_xxxx_xxxx` | `ElemsRecordSlot` | internal: an object's values under a few index keys, in a `RecordWord` object |
+| `0xFFFA_0000_xxxx_xxxx` | `VirtualWord` | internal: an object that native code left unmade, by its home and its number of fields. Only in the description of an [exit](#maps-of-native-frames) and in the words an exit is given; never in a slot a collection scans. |
 | `0xFFFC_0000_0000_0000 .. 0xFFFF_FFFF_FFFF_FFFF` | `ShortBigInt` | 50 bits, signed: -2^49 to 2^49 - 1 |
 
 Pointers cannot be kept in the 48 or so bits a NaN leaves: an address may
 have 57. Hence offsets.
 
-**Numbers have two forms.** JavaScript's "is a number" accepts a float and an
-`Int32` (`v>>32 == 0xFFF8_0005`). `===`, `Object.is`, the hash of a `Map` or
-`Set` key and the conversion to a property key treat equal numbers of both
-forms alike. `-0` is always a float.
+**Numbers have one form**, the float64: "is a number" is the one compare, and
+a number's bits are its float's. An integer has no form of its own, which every
+reader of a number would have to tell apart. `===`, `Object.is` and the hash of
+a `Map` or `Set` key still treat `0` and `-0` as each asks.
 
-**NaN is made canonical where a float becomes a value:** reads of a
-[DataView](../internal/vm/builtins_dataview.go) and a
-[TypedArray](../internal/vm/builtins_typedarray.go), WebAssembly results,
-values a host encodes, results of native code, and what a deoptimization
-rebuilds. A copy from buffer to buffer keeps the bytes
-(`TestHeapNaNBoxIngress`).
-
-**A cost to measure.** Today's `Value` holds BigInts of 65 bits, and packs a
-bitmask and a pointer for index keys. With 8 bytes, a BigInt outside 50 bits
-and a `RecordWord` are allocations of 16 bytes and up.
+**NaN is made canonical where a float becomes a value:** reads of a `DataView`
+and a typed array, WebAssembly results, values a host encodes, results of
+native code, and what a deoptimization rebuilds. A copy from buffer to buffer
+keeps the bytes (`TestHeapNaNBoxIngress`).
 
 ### References
 
@@ -213,46 +182,46 @@ const refShift = 3 * is64Bit // 3 on 64-bit: 2^32 * 8 B = 32 GiB; 0 on 32-bit
 // addr = heapBase + (uint64(ref) << refShift)
 ```
 
-`Ref(0)` is null. `heapBase` is a full `uintptr` and may lie anywhere; no
-value holds upper address bits. Addresses of memory outside the cage, a
-buffer's bytes or a host's string, are full `uintptr` fields of their objects
-and never go into a value.
+`Ref(0)` is null. `heapBase` is a full `uintptr` and may lie anywhere; no value
+holds upper address bits. Addresses of memory outside the cage, a buffer's
+bytes or a payload's slot, are full words in their objects and never go into a
+value.
 
-What it costs native code:
-
-- **amd64:** base, index and displacement are one operand
-  (`MOV rax, [rBase + rIdx*8 + fieldOff]`). The JIT has seven general
-  registers to allocate ([amd64.go](../internal/jit/mir/amd64.go#L556)), and
-  `heapBase` would take one for good. The spike measures that against loading
-  it from `abi.Context` where registers are short.
-- **arm64:** an `ADD` with a shift and a load, with the base in a register of
-  its own.
-- **The interpreter's handlers** keep the base in `R14`, and in `R15` on
-  arm64, which no handler uses
-  ([register-interpreter.md](register-interpreter.md#L805)).
+In this document a system is 64-bit or 32-bit by its addresses. WebAssembly's
+have 32 bits, though a word of Go's has 64 there: its heap is laid out as on 386.
 
 ### How Go code reaches the heap
 
 Go code never turns a computed integer into an `unsafe.Pointer` (`go vet`'s
 `unsafeptr`), and never does arithmetic on a `uintptr` into Go's heap.
 
-- **64-bit:** by index into the cage's `[]byte`, made once from the mapping,
-  or by `unsafe.Add(cageBase, off)`.
+- **64-bit:** by `unsafe.Add(cageBase, off)`.
 - **32-bit:** `heapBase` is 0, `refShift` is 0, and a `Ref` is the address.
-  The heap is many chunks that do not adjoin. Go reaches each from the first:
+  The heap is many chunks that do not adjoin. Go reaches each from the first
+  mapping, a page the runtime keeps until it closes:
 
   ```go
-  unsafe.Add(firstChunk, int(int32(ref-firstChunkAddr)))
+  unsafe.Add(firstChunk, int(ref-firstChunkAddr))
   ```
 
   `checkptr` accepts it: a result outside Go's heap, stacks and data has no
   Go object to stay within. It goes past the letter of the `unsafe` rules,
-  which speak of one allocation, so the function says so in a comment and has
-  a test (`TestHeap32BitSingleBase`). It costs one addition a field. A search
-  in a table at each access would make the Go handler table, the only
-  interpreter on 386 and arm, several times slower.
-- **A Go payload's bytes** are read from `rt.externTable[handle]`, never from
-  the address an object caches for native code.
+  which speak of one allocation, so it has a test (`TestHeap32BitSingleBase`).
+  It costs one addition a field. A search in a table at each access would make
+  the Go handler table, the only interpreter on 386 and arm, several times
+  slower.
+
+`Heap.Ptr` does this for a `Ref`. Package vm's hot paths keep a copy of the
+base beside the runtime (`heap.Refs`), which saves the loads of the heap and
+its cage at each object: a header is read once and handed on
+([heap_ops.go](../internal/vm/heap_ops.go)). A payload's bytes are read through
+the object's slot of `externTable`, never from an address an object caches for
+native code.
+
+On 32-bit a sorted directory of the mappings (`mappingDir`) serves the
+verifiers, which check each `Ref` they meet: it refuses an address below an
+entry's base before it subtracts, and compares sizes so that no sum can wrap
+(`TestHeap32BitMappingDir`). Ordinary access does not use it.
 
 ---
 
@@ -260,78 +229,132 @@ Go code never turns a computed integer into an `unsafe.Pointer` (`go vet`'s
 
 ### Reserving and committing
 
-Each runtime on a 64-bit system reserves one range of addresses, which costs
-no memory until it is used. On 32-bit there is no reservation: chunks of 1 to
-2 MB are mapped as they are needed, aligned so that their blocks of 32 KB
-waste nothing.
+Each runtime on a 64-bit system reserves one range of addresses, which costs no
+memory until it is used: 32 GiB, all a `Ref` can reach. A runtime made while
+more than 512 are alive reserves 16 TiB divided by their number, so that
+thousands fit 47 bits (`TestHeapDefaultReservation`). On 32-bit there is no
+reservation: chunks of 2 MB are mapped as they are needed, aligned so that
+their blocks of 32 KB waste nothing.
 
-| Runtime | Reserves |
-|---|---|
-| no limit | 32 GiB, all a `Ref` can reach. A smaller cage would be a limit nobody asked for. |
-| made while more than 512 are alive | 16 TiB divided by their number, so that thousands fit 47 bits |
-| `WithMemoryLimit(L)` | `min(32 GiB, max(256 MiB, 2*L))` |
+32 GiB are the most one runtime's engine heap can have; buffers lie outside. A
+wider `Ref` would not fit the 4-byte fields of the [layouts](#layouts).
 
-32 GiB are the most one runtime's engine heap can have, and the documentation
-says so; external buffers lie outside. A wider `Ref` would not fit the 4-byte
-fields of the [layouts](#layouts).
+A cage of 8 GiB or more reserves 4 GiB beyond its size, for [the place it
+begins at](#the-goroutines-stack) (`cageBase`): 36 GiB for a runtime without a
+limit, 18 TiB for 512 of them, and for thousands at most 24 TiB of the 128 that
+47 bits have.
 
-- `heapBase` is aligned to 32 KB (64 KB on Windows), so `addr &^ 0x7FFF` is
-  the block's header.
-- Memory is committed and given back in chunks of 1 to 2 MB, never by the
+- `heapBase` is aligned to 64 KB, so `addr &^ 0x7FFF` is the block's header.
+- Blocks are taken from the cage's low end, large objects from its high end.
+  No object lies past reference 0xFFF0_0000 (`objectsEnd`), which are the high
+  halves of all values that are no numbers: a scan of [the goroutine's
+  stack](#the-goroutines-stack) would take these for references.
+- Memory is committed and given back in chunks of 2 MB, never by the
   block: on Linux that would use up `vm.max_map_count` at about 1 GiB, and
-  Windows reserves by 64 KB. An idle chunk is given back with `MADV_DONTNEED`
-  on Linux, `MADV_FREE_REUSABLE` and `MADV_FREE_REUSE` on macOS, where
-  `MADV_DONTNEED` frees nothing at once, and `MEM_DECOMMIT` on Windows, where
-  `MEM_RESET` keeps the commit charge.
+  Windows reserves by 64 KB. An idle chunk, like a large object's span, is
+  given back with `MADV_DONTNEED` on Linux, which leaves it accessible, since
+  memory of other rights would be a mapping of its own; by mapping it anew on
+  macOS and the BSDs, where `madvise` frees pages at the system's leisure and
+  the old contents may be read again; and with `MEM_DECOMMIT` on Windows,
+  where `MEM_RESET` keeps the commit charge. Where the system refuses, the
+  memory stays the heap's: a chunk's blocks are free blocks still, and a span
+  is kept warm, to be cleared as it is taken again.
+- What a collection finds idle is not all given back, since the system clears
+  each page it gives anew. A major one keeps free blocks for the nursery, or
+  for twice what lives if that is more; either kind keeps as much memory of
+  dead large objects as was allocated of them since the one before
+  (`Heap.warmLOS`), so that a script that makes a string of 16 MB again and
+  again has it in one place. Each is 128 MB at most. Under a memory limit, near
+  the host's `GOMEMLIMIT` and where the heap collects to be left alone
+  (`Heap.CollectAll`), it keeps the first nursery's 4 MB at most, and in the
+  last case the tables' spare room on Go's heap goes too
+  (`TestCollectAllGivesBack`, `TestLargeObjectsMemoryIsUsedAgain`,
+  `TestRuntimeGCAfterAPeak`).
+- A chunk's blocks are made one by one as they are first used, the lowest
+  first (`Heap.makeBlock`), so that a heap of a few blocks writes no header
+  of the others, sweeps none and takes no memory for them
+  (`TestUnusedBlocksAreNotTouched`).
+- A closed runtime's cage serves the next runtime where its heap was small:
+  one chunk, 16 blocks of it used at most, no large object left. The blocks
+  are cleared and the value stack's pages given back first. The process keeps
+  eight such cages at most, 4 MB, and releases one that two cycles of Go's
+  collector have found unused ([cagestore.go](../internal/heap/cagestore.go)).
+  A heap with [checks](../internal/heap/gc_checks.go) on releases its cage, so
+  that a reference used past its runtime's end faults.
+- Where there are no such calls, a heap's memory is Go's. On WebAssembly, whose
+  memory only grows and is used though nothing touches it, a heap takes chunks
+  of 512 KiB there as it needs them, and lets go of an empty one, which Go's
+  collector then frees: an idle runtime takes 5.2 MB, of which the value stack
+  is 4. On AIX and Plan 9 the cage is one block of 256 MiB, all allocated at
+  once.
 
 ### When memory runs out
 
-- **The reservation fails** (a tight `RLIMIT_AS`, strict overcommit): ask for
-  half, down to 64 MiB. A cage smaller than asked for is a limit of that
-  runtime, and `rt.MemoryStats().ReservedAddressBytes` shows it.
+- **The address space is small** (a tight `RLIMIT_AS`) or the reservation
+  fails: the cage takes at most half of what the process may still map, or half
+  of the first size the system gives, down to 64 MiB, since Go's heap and other
+  runtimes need the rest. A cage smaller than asked for is a limit of that
+  runtime, and `Heap.MemoryStats().ReservedAddressBytes` shows it.
 - **Every try fails,** or the runtime's setup fails after it: release all that
   was mapped. [`quickjs.New`](../quickjs.go) and
   [`vm.New`](../internal/vm/init.go) return no error, so they return a
-  runtime that holds `initErr`, which wraps `ErrMemoryLimit` or the system's
-  error. Each of its methods that returns an error returns that one;
-  constructors of values return the zero `Value`, as those of a closed
-  runtime do; `Close` does nothing and returns nil. A `TryNew` that returns
-  the error may be added (`TestHeapInitReservationFailure`).
+  runtime that holds `initErr` (`noHeapError`), which is `ErrMemoryLimit` to
+  `errors.Is` and wraps the system's error, if there is one. Each of its
+  methods that returns an error returns that one, but those that only read
+  source; constructors of values return the zero `Value`, as those of a closed
+  runtime do; `Close` returns nil (`TestNoMemoryForARuntime` calls them all).
+  What the standard library installs asks first (`hostaccess.Usable`).
 - **A running cage is full,** or too broken up for a request, or a 32-bit
-  chunk cannot be had: run a major collection and give back empty chunks. If
-  that is not enough, look for [values the host has
-  dropped](#values-a-host-has-dropped). If that is not enough either, or if
-  `noGC` is above 0 and nothing can be collected, return `ErrMemoryLimit`;
+  chunk cannot be had. The code that allocates may hold what no root names,
+  and much of it has no way to fail, so that an error returned to it would be
+  lost. There is one path instead (`Heap.spaceSpent`). An eighth of the cage,
+  64 MiB at most, is its *reserve*. The first allocation that finds no room
+  beside the reserve opens it and is served from it, and a safepoint is due
+  (`TestReserveOpensOnce`). There the VM releases [values the host has
+  dropped](#values-a-host-has-dropped) and runs a major collection, which gives
+  back every empty chunk. The reserve closes if twice its size is free then,
+  and the script goes on; if not, or if `noGC` is above 0 and nothing can be
+  collected, the script is stopped with `ErrMemoryLimit`, and the runtime
+  serves the next one (`TestHeapSpentEndsTheScript`), before which it collects:
+  once that one runs, its frames on Go's stack, which is scanned word by word,
+  lie where those of the script before did and still name what it had.
+- **The reserve is spent too,** or the system refuses to commit a page: the
+  allocation panics with `ErrMemoryLimit`, which the guard of the host's call
+  recovers (`EntryGuard.ExitTo`). The call returns `ErrMemoryLimit`, the
+  runtime is closed, since its invariants may not hold, and the process goes on
+  (`TestHeapCommitRefused`). A heap without the VM's hook returns the error;
   existing objects are unharmed (`TestHeapCageExhaustion`).
+- **An allocation of a size the script chose** (`reserveMemory`,
+  `reserveElems`) that the cage cannot hold stops the script before it is made.
+- **On 32-bit** there is no cage, but the chunks and large objects a runtime
+  maps come to 1 GiB at most (2 GiB on WebAssembly), or to half of the address
+  space where that is less: the rest is Go's, whose allocator ends the process where it finds none.
 
 ### Runtimes stay apart
 
 A `Ref` says nothing about its runtime, and the system may give an unmapped
 address to another. So every value from outside is checked for its runtime
-(`v.foreign(rt)`, by `runtimeID`) and for that runtime being open
-(`v.closed()`), as now. That would hold for a cage shared by runtimes too.
+and for that runtime being open.
 
 ### Immortal pages
 
-`""`, the 256 single-character strings, the strings `typeof` answers, the
-names of static atoms, the engine's two process-wide symbols and the empty
-object that caches use for "absent" never die. They have their hash filled in,
-and their UTF-16 units where they are not ASCII, the color *immortal*,
-`logged = 1`, `building = 0`, and lie on read-only pages.
+`""`, the 256 single-character strings, the strings `typeof` answers, two
+symbols the engine keeps things under on host objects, and the empty object
+that caches use for "absent" never die. They have their hash filled in, the
+color *immortal* and `logged = 1`, and lie on read-only pages.
 
 **Every 64-bit cage has its own copy, at the same fixed offset.** A `Ref`
 counts from its own cage's base, so one copy for the process could not be
 named from two cages. With a copy in each, an immortal's `Ref` is the same
 constant everywhere, and comparisons, native code and the generated handlers
 need no special case. The process builds the image once. It holds only
-offsets, so a new runtime copies it, less than 16 KB, and protects the pages;
-nobody writes to them again. D1's footprint of 100 runtimes includes them.
-One memory object mapped into every cage would save them and need different
-code on three systems, so it is left out.
+offsets, so a new runtime copies it and protects the pages; nobody writes to
+them again. One memory object mapped into every cage would save the copy and
+need different code on three systems.
 
 **On 32-bit one copy serves the process,** since a `Ref` is an address there.
-Its `Ref`s are package variables set once at start: a fixed low address
-cannot be relied on (`TestHeapImmortalAcrossRuntimes`).
+Its `Ref`s are set once at start: a fixed low address cannot be relied on
+(`TestHeapImmortalAcrossRuntimes`).
 
 ### Who keeps the mapping
 
@@ -340,16 +363,15 @@ drops its runtime during the last native call or borrowed read, Go could run
 the cleanup that unmaps the cage under it; `noGC` does not hold Go's
 collector. So:
 
-1. A runtime owns a `*mappingOwner` in Go's heap, with a `mappingSet` that
-   lists every mapping of the runtime: the cage, large objects, 32-bit
-   chunks. The set does not refer to the runtime.
+1. A heap owns a `*mappingOwner` in Go's heap, with a `mappingSet` that lists
+   every mapping: the cage, large objects, 32-bit chunks. The set does not
+   refer to the heap or the runtime.
 2. `runtime.AddCleanup` on the owner releases the set. So does closing. Both
-   call `mappingSet.releaseAll()`, which takes a mutex and does its work once.
-   Closing keeps the owner alive until it has stopped the cleanup.
+   call `mappingSet.releaseAll()`, which does its work once.
 3. Whatever touches mapped memory, entries to the VM and native code, borrowed
-   strings, helpers of the heap, reads of a `RootCell` before unmapping, holds
-   the owner and calls `runtime.KeepAlive(owner)` after the last access or the
-   native return (`TestHeapMappingOwnerLiveness`).
+   strings, helpers of the heap, holds the owner and calls
+   `Heap.KeepAlive` after the last access or the native return
+   (`TestHeapMappingOwnerLiveness`).
 
 ---
 
@@ -357,56 +379,55 @@ collector. So:
 
 ### Blocks, lines and large objects
 
-- **Blocks** are 32 KB, aligned to 32 KB. After the header with its line map
-  at most 32,512 bytes are left for objects, 32,256 with a header of 512
-  bytes: `maxBlockPayload`. A block is free, recyclable (it has holes), full
-  or pinned.
+- **Blocks** are 32 KB, aligned to 32 KB. The header takes 512 bytes and leaves
+  32,256 for objects: `MaxBlockPayload`. A block is free, recyclable (it has
+  holes) or full.
 - **Lines** are 128 bytes, 256 in a block. The block's header has one byte for
   each, so that marking is a plain store. An object marks every line that its
   allocated size touches, first to last. The Immix paper marks only the first
-  line of a small object, skips one line at each hole, and marks lines when it
-  scans an object rather than when it marks it, which is cheaper and wastes
-  lines. The retention gate asks for no waste, so exact marking it is; 10A
-  measures it against the paper's way, and 128 bytes against 256.
+  line of a small object and skips one line at each hole, which is cheaper and
+  wastes lines.
 - **An overflow block** takes objects of 256 bytes to 8 KB that do not fit the
   present hole, so that they do not use up small holes.
-- **Large objects,** more than `maxImmixObjSize` = 8,192 bytes, have pages of
+- **Large objects,** more than `MaxImmixObjSize` = 8,192 bytes, have pages of
   their own and are listed in `youngLOS` or `oldLOS`, so that one which dies
   young goes at a minor collection. On 64-bit they lie in the cage and have
   ordinary `Ref`s; on 32-bit each is a mapping. They have the header bit
   `largeObj`, by which allocation, marking and accounting know them, and no
-  line map. Their bytes count as `LargeObjectBytes`, never as lines.
+  line map.
 
 ### The object header
 
-The first word of every object:
+The first word of every object ([layout.go](../internal/heap/layout.go)):
 
 ```
-bits  0..7   kind      0..63: an object, and its class (object, array, function, Map, ...)
-                       64 on: ValueArray, PropStore, EphemeronTable, RawArray, Cell,
-                       FuncExtra, RecordWord, HeapBigInt, Accessor, Symbol,
+bits  0..7   kind      0..63: an object, and its class (0 object, 1 array,
+                       2 function, 3 on the exotic ones);
+                       64 on: ValueArray, PropStore, EphemeronTable, RawArray,
+                       Cell, RecordWord, HeapBigInt, Accessor, Symbol,
                        FlatASCIIString, FlatUTF8String, ConsString, ThinString,
-                       ExternString, SliceString, BuilderString, PrefixString,
-                       WasmStruct, WasmArray, ...
+                       ExternString, SliceString
 bits  8..15  gcFlags   bits 0..1  markColor: 00 young, 01 oldA, 10 oldB, 11 immortal
                        bit 2      logged
-                       bit 3      pinned
-                       bit 4      hasExtern: it owns a handle of externTable
+                       bit 4      hasExtern: it owns a slot of externTable
                        bit 5      largeObj
                        bit 6      carded: a card table follows the slots; fixed when made
                        bit 7      shared: a copy-on-write ValueArray
-bits 16..31  by kind: object flags, a cell's state, string flags and rope count
-bits 32..63  by kind: shape number, a cell's slot, a string's hash, a Wasm type,
+bits 16..31  by kind: object flags, a cell's state, string flags
+bits 32..63  by kind: shape number, a cell's slot, a string's hash,
              the literal site of a shared ValueArray
 ```
 
-No object holds a Go pointer, and each Go type laid over one has a
-`_ [0]func()` field where it is needed to keep the compiler from making an
-equality function (`internal/vm/layouteq.txt`).
+No object holds a Go pointer the heap is asked for: the one address of Go's
+memory in an object is its payload's slot, which the table keeps. Each Go type
+laid over an object has a `_ [0]func()` field where it is needed to keep the
+compiler from making an equality function (`internal/vm/layouteq.txt`).
+`TestHeapLayoutOffsets` holds every offset to the constants the emitters use.
 
 ### Element stores
 
-A `ValueArray` holds an array's elements:
+A `ValueArray` holds an array's elements, a `Map`'s entries, or many
+properties:
 
 ```
 +0   header
@@ -422,11 +443,11 @@ cardBytes = carded ? ceil(allocCap / 512) : 0
 allocSize = alignUp(16 + 8*uint64(allocCap) + cardBytes, 8)
 ```
 
-This is the only computation of the size. Allocation, the choice of space,
-line marking and accounting use it. It is done in 64 bits and checked against
-`maxValueArrayCap` and the address width before it is narrowed. 1,021 slots
-take 8,192 bytes and lie in a block; 1,022 take 8,200 and are a large object
-(`TestHeapValueArrayBoundsAndCards`).
+`ValueArraySize` is the only computation of the size. Allocation, the choice of
+space, line marking and accounting use it. It is done in 64 bits and checked
+against `MaxValueArrayCap` and the address width before it is narrowed. 1,021
+slots take 8,192 bytes and lie in a block; 1,022 take 8,200 and are a large
+object (`TestHeapValueArrayBoundsAndCards`).
 
 - **`allocCap` decides what it occupies.** All its lines are marked, also when
   one element is left, so no neighbor is put into its unused room. To give
@@ -439,45 +460,41 @@ take 8,192 bytes and lie in a block; 1,022 take 8,200 and are a large object
 
 **Shared stores.** Constant array literals and whole-array `slice()`s share
 one store until somebody writes
-([reg_sharedlit.go](../internal/vm/reg_sharedlit.go#L80-L123),
-[vm_object.go](../internal/vm/vm_object.go#L2185-L2199)). It has `shared`
+([reg_sharedlit.go](../internal/vm/reg_sharedlit.go)). It has `shared`
 set, and each array that uses it has the flag `objSharedElems`.
 
 1. Its slots and its `initLen` never change.
 2. Any write, push, pop, splice or truncation, in Go or native code, first
-   gives the array a store of its own (`ownElems`), a shorter one for a
+   gives the array a store of its own (`OwnArrayElems`), a shorter one for a
    truncation.
-3. While that is allocated, the array and the shared store are rooted. The new
-   store is filled, then published through the barrier, then the flag is
-   cleared. If the allocation fails, the array keeps the shared store as it
+3. The new store is filled, then published through the barrier, then the flag
+   is cleared. If the allocation fails, the array keeps the shared store as it
    was.
 4. The count of copies, which the sharing policy reads, lives in Go, in the
    literal site whose number the store's header has. A store can outlive its
-   site, so a site's number is never given again. No Go pointer lies before
-   the slots, as one does today (`TestHeapSharedStoreDetachOnTruncate`).
+   site, so a site's number is never given again
+   (`TestHeapSharedStoreDetachOnTruncate`).
 
 ### Objects, arrays, functions and cells
 
 Offsets are in bytes. The class is the `kind` byte, so a class test compares
-one byte, as now. Object flags are today's
-[`objFlags`](../internal/vm/vm_object.go#L146), without those that describe
-the room of a Go allocation, but `objHasExt` stays. Every class but the
-ordinary object's has one of the longer headers. An ordinary object has one
-when it is made for internal slots, as `Intl`'s formatters and a host's
-objects are, and then it has the flag `objHasExt`, which never changes. So the
-class and that flag give the length of the header, to the collector and to
-everyone else (`TestHeapOrdinaryWithPayload`).
+one byte. Object flags are [`objFlags`](../internal/vm/vm_object.go). Every
+class but the ordinary object's has one of the longer headers. An ordinary
+object has one when it is made for internal slots, as `Intl`'s formatters and a
+host's objects are, and then it has the flag `objHasExt`, which never changes.
+So the class and that flag give the length of the header, to the collector and
+to everyone else (`TestHeapOrdinaryWithPayload`).
 
 ```
 Object (16 B header)
   +0   kind      u8    the class, 0..63
   +1   gcFlags   u8
   +2   objFlags  u16
-  +4   shapeID   u32   0: none yet
+  +4   shape     u32   its layout's number; 0: none
   +8   vals      u32   Ref of the first property slot, inline or in a PropStore
   +12  inlineCap u8    property slots in this allocation
   +13  valn      u8    slots in use, while they are inline; 255: see the PropStore
-  +14            u16   zero
+  +14            u16   room of its record of index keys
   +16  slots     [inlineCap]Value
 
 Array (32 B header)
@@ -485,27 +502,25 @@ Array (32 B header)
   +16  elems     u32   Ref of element 0, in a ValueArray; 0: none
   +20  length    u32   dense elements; the store's initLen, repeated here
   +24  arrayLen  u32   the length property, once the array is sparse
-  +28  densifyAt u32
+  +28  densifyAt u32   when a sparse array is next measured for a dense store
   +32  slots     [inlineCap]Value
 
 Exotic object: Map, Date, RegExp, Promise, generator, arguments, ...; also an
 ordinary object with internal slots, marked objHasExt (32 B header)
   +0..23               as an array's
-  +24  extern    u32   externTable handle of its payload; 0: none
-  +28            u32   zero
+  +24  extern    u64   address of its payload's slot of externTable; 0: none
   +32  slots     [inlineCap]Value
 
 Function (48 B header)
-  +0..23               as an array's; elems is 0
-  +24  template  u32   template number; 0 for a built-in
-  +28  extern    u32   externTable handle of a built-in's Go side; 0 for others
-  +32  ctorRoot  u32   shape number objects it constructs start from; 0: none yet
-  +36  funcFlags u32   constructor kind, arrow, bound, pending prototype,
-                       made properties, iterNext, elemOp, mathOp, callOp
-  +40  extra     u32   Ref of a FuncExtra; 0: none
+  +0..23               as an array's
+  +14  captures  u16   how many; by the 1,024 where bit 2 of funcFlags is set
+  +24  extern    u64   address of the slot of its Go side: its template's, or,
+                       where the header has hasExtern, its own
+  +32  template  u32   template number; 0 for a built-in
+  +36  funcFlags u32   bit 0: arrow
   +44  realm     u32   realm number
-  +48  captures        see below, padded to 8
-  ...  slots     [inlineCap]Value
+  +48  captures  [n]u32   Refs of the cells of its captured bindings
+       this      Value    an arrow's, at the next multiple of 8
 
 Cell (16 B)
   +0   kind      u8
@@ -522,39 +537,106 @@ PropStore, EphemeronTable: as a ValueArray
 inline and of an outgrown property is the same two loads: `vals`, then
 `heapBase + vals<<3 + 8*idx`. Properties that fit lie behind the header; once
 they do not, all move to a `PropStore`. The collector tells the two apart
-without a search: `vals` that equals the object's own first slot (behind the
-captures, in a function) is inline, any other is a store that starts 16 bytes
-before it. `elems` works the same way and is always in a `ValueArray`. These
-two fields and a cell's `slot` are the only references in the heap that do
-not name the start of an object.
+without a search: `vals` that equals the object's own first slot is inline, any
+other is a store that starts 16 bytes before it. `elems` works the same way and
+is always in a `ValueArray`. These two fields and a cell's `slot` are the only
+references in the heap that do not name the start of an object. The number of
+an object's values is that of its layout's keys: `valn`, or the store's
+`initLen`.
 
-**A `PropStore` belongs to one object.** It is marked, but only its owner's
-scan reads it, its first `initLen` slots. So a write to a named property logs
-the object, whose header the code has at hand, wherever the slot lies. An
-object with more than 512 outgrown properties keeps them in a carded
-`ValueArray` instead. Its writes go through the slow path, those of the global
-object through operations of their own, and both use the
+**A `PropStore` belongs to one object.** Only its owner's scan leads to it. So
+a write to a named property logs the object, whose header the code has at hand,
+wherever the slot lies. A store of more than 512 slots is carded and takes the
 [element barrier](#the-write-barrier).
 
-**Functions.** A script function's captures are the `Ref`s of cells, 4 bytes
-each. The `this` of a derived constructor is a cell that holds `Uninitialized`
-until `super()` returns. An arrow has one word before its captures: the `this`
-it captured, or, tagged `Cell`, the cell of a derived constructor's, which its
-code reads through and checks. A built-in's captures are tagged words too, a
-`Value` or a `Cell`, as many as its Go side says (`TestHeapCaptureWords`).
-Captures never change once the function is published. A variable captured by
-value has a closed cell of its own, folded into the function's allocation.
-`FuncExtra` has what few functions need: home object, parent class, field
-initializer, captured `new.target`, `with` and `eval` scopes, and a bound
-function's target, `this` and arguments. Name and length come from the
-template or the Go side until they become properties.
+**The `extern` word means a payload's slot only where the object is a function
+or an exotic one, or has the header's `hasExtern`.** An arguments object has no
+payload, and native code writes its length property there.
+
+**Functions.** What makes an object callable is Go's: its payload is a
+`funcData`, with the template's code, a bound function's target and a built-in's
+Go function. Of a script's function, what it captured lies in the object: the
+cells, and an arrow's `this`. Captures never change once the function is
+published. The rest is the same for every function of a template, but for the
+few that a script gives a name, a prototype or a home object.
+
+- **The functions of a template share one payload** (`sharedFunc`,
+  internal/vm/vm_funcshare.go): their `funcData`, their `closure` and an arrow's
+  extra. So making one allocates its 48 bytes and its captures, and nothing on
+  Go's heap. The slot is the template's. Its record frees it as it dies; each
+  function has the record's number, by which a major collection keeps the record
+  for as long as one lives. A minor collection need not look: no record dies in
+  one.
+- **What writes a function's data takes a payload of its own first** (`ownFn`),
+  a copy, whose slot is the function's like any other object's: a name or a
+  length made a property, `.prototype`, the root its constructions start from, a
+  home object, a class's part, `caller`. A function whose maker gives it what
+  its siblings have not is made with one (`makesOwn`): the scopes of a `with` or
+  of an eval's variables, a derived constructor's binding of `this`,
+  `new.target`, the class part of an arrow that reads `super`; and a class's
+  constructor. A function with typed code has a closure of its own too, as that
+  code is linked to its captures. In Web Tooling's programs 65 of the 4.8
+  million functions that uglify-js makes in ten runs had data of their own as
+  they died, 145 of typescript's 1.1 million, and 2.4% of prepack's million.
+- **A function is its `Ref`.** The address of its data or its closure says at
+  most which template it is of. The code that a frame or a level runs is known
+  by the closure; the function, by the frame's callee or register 0 of the
+  window, by which native code finds the captures as well.
+- `rootcheck -shares` ([tools](tools.md#rootcheck)) lists every write into such
+  data that is not to a function's own, and every comparison of two of their
+  addresses; its test holds the lists to those that are in order, each with its
+  reason. A heap that checks itself compares every template's shared data, at
+  each collection, with what a new function has (`verifyShared`).
+  `TestSharedFunctions` and `TestJITSharedFunctions` tell two functions of a
+  template apart in each way a script can, in every tier.
+
+**What each compare means.** The emitters write their compares where no check
+of Go's source sees them. A place asks one of two questions, and each has its
+word:
+
+- *The same function?* The object's `Ref`: a call cache's `callee`, register 0
+  of a window, a level's `CallCallee`, a site's constant. Needed where the place
+  keeps something of the one function: its captures, an arrow's `this`, a
+  construction's prototype and root, a home object.
+- *The same code?* The closure, or its `closureCode`, environment and realm.
+  Enough only where all that the place keeps is the template's, and the captures
+  are read through the function that the call was given.
+
+None may ask "the same captures" of a payload, closure or template, which do not
+know them. No emitted compare reads the header's template word: only the
+collector does.
+
+| Where | The compare | Question | What a sibling gets |
+| --- | --- | --- | --- |
+| Handlers' `call`, `call_method`, `through`, `tailTo`, `new_w` (`offECallee`) | the cache's `callee` | function | the miss path |
+| The miss path of a call (`offClCode`, `offClRealm`, `offERC`) | `closureCode`, realm, register code | code | the entry made its own: `callee` and closure written; an arrow, a bound function and one with an `extra`, whose `this` the entry would keep, go to Go |
+| Handlers' `apply`, the JIT's links in, a built-in's callback (`offClRealm`) | the realm | neither | its own code, from its own payload |
+| Handlers' generator step (`offClRealm`) | the realm, and the realm's `next` | function, of a built-in | the level is the generator's own |
+| Handlers' and baseline code's built-ins (`elemOp`, `charCodeAt`) | a mark or code | a built-in, which no function shares | nothing |
+| Baseline code's captures | none | - | read through register 0 |
+| `OpSameObject`, `OpObjectIs`, `tableCheck` | the `Ref` | function | an exit, or the next callee; the captures are a constant's |
+| `OpSameCode`, `OpCodeIs`, `byCode`, `genericCheck` | `closureCode`, environment, realm | code | the same code; captures through the window's register 0 or `CallCallee` (`OpUpvalueCell`'s `Aux` 3), an arrow's `this` from its object |
+| A call in tail position of the frame's own function (`tailDeep`) | the closure, then register 0 against `CallCallee` | function | the jump to its template's tail entry, with its window |
+| Tail calls and calls through `call` and `apply` (a site's `Via`) | the `Ref` | function, of a built-in | the ordinary call |
+| `super`'s guards | the level's function against the active one | function | an exit: the home object is one function's |
+| `genStep`, `genNext` | closure, environment, realm | code | the generator's level has its own window |
+| `compile.LowerReg` | none | - | - |
+| The inliner, of two sites (`ByCode`, `Callee`) | the code where checked so, else the `Ref` | as the site's check | as the site's check |
+| Entry in a loop, and the frame an exit makes | none emitted | - | the frame's register 0 names the function |
+
+`TestSiblingFunctions` and `TestJITSiblingFunctions` have two functions of one
+template with other captures meet at each: calls in tail position, calls of
+itself and recursion, an inlined callee, a call site, what hands a call on,
+constructors, accessors, the built-ins' loops of a callback, entries in loops
+and exits, generators and `super`. First comes one of them alone, then the
+other, then both by turns.
 
 **Cells.**
 
 - An open cell names a slot of the [value stack](#the-value-stack), which lies
   in the cage. The collector does not follow an open cell to its variable: the
-  slot is a root by itself, in every kind of [frame](#the-value-stack). The
-  frame's list of its open cells is strong.
+  slot is a root by itself, in every kind of frame. The frame's list of its
+  open cells is strong.
 - Closing a cell is a store, and the cell may be old. The code copies the
   variable to `value`, points `slot` at it, clears the open bit and runs the
   object barrier on the cell. That happens at `close_regs`, a return, a tail
@@ -567,48 +649,24 @@ template or the Go side until they become properties.
   variable back to its register and opens the cell again
   (`TestHeapGeneratorCells`).
 
-**Sizes.** `{x, y}` takes 32 bytes; today it is 64. An empty array takes 32,
-its elements 16 and 8 each; a function without captures 48; one captured
-variable 4 in the function and 16 for its cell.
-
-What handlers and native code read, and where it will be:
-
-| Today | Then |
-|---|---|
-| `Object.class`, `flags` | `kind` at +0, `objFlags` at +2 |
-| `Object.shape`, a pointer compared with a cache's | `shapeID` at +4, compared as 4 bytes |
-| `shape.proto`, `keys`, `index`, `n`, `unique`, `loose` | the same fields of the Go structure, through `shapeTable[shapeID]` |
-| `Object.valp`, `valn`, `valc` | `vals` at +8, `valn` at +13, `inlineCap` at +12 |
-| `arrayExt.elems`, `arrayLen` | `elems` at +16, `length` at +20, `arrayLen` at +24 |
-| `objectExt.data` of a typed array, `Map`, generator | `extern` at +24, then the payload's Go structure |
-| `funcData.closure`, `closure.fn`, `closureCode` | `template` at +24, then `templateTable` |
-| `closure.upvalues[i]`, `upvalue.slot` | the capture's `Ref` at +48+4*i, in an arrow at +56+4*i, then the cell's `slot` at +4. The compiler knows which it compiles and adds 2 to an arrow's index, so handlers and native code have one form. |
-| `closure.realm`, `funcData.realm` | `realm` at +44, compared with the running realm's number |
-| `funcData.arrow`, `bound`, `elemOp`, `callOp`, `iterNext` | bits of `funcFlags` at +36 |
-| `funcExtra.lexThis`, `lexThisRef` | the word before an arrow's captures |
-| `thisBinding.value`, `init` | a cell; `Uninitialized` means not bound |
-
-`shapeTable` and `templateTable` are Go slices of pointers. Their addresses
-are in the native context, which is updated when one grows. A hot path that
-has compared a shape number needs neither. `TestHeapLayoutOffsets` holds every
-offset to the constants the emitters use.
+**Sizes.** `{x, y}` takes 32 bytes; an empty array 32, its elements 16 and 8
+each; a function 48 and its Go side; a captured variable 16.
 
 ### Strings
 
-A string keeps the encoding it has: ASCII, or canonical WTF-8 with UTF-16
-units made when they are asked for. Most strings of the benchmark suites are
-ASCII (the recorder counts them), which is the same bytes in every encoding;
-Go and go-intl take UTF-8, so nothing is converted at their border and a large
-Go string can be used as it is; and the regexp matchers and
-`string_units.go` work on these forms already.
+A string keeps the encoding it has: ASCII, or canonical WTF-8 with UTF-16 units
+made when they are asked for. Most strings of programs are ASCII, which is the
+same bytes in every encoding; Go and go-intl take UTF-8, so nothing is
+converted at their border; and the regexp matchers work on these forms.
 
 All kinds share 16 bytes:
 
 ```
 +0   kind      u8
 +1   gcFlags   u8
-+2   strFlags  u8    ascii, endsHigh, startsLow, building, isAtom, tailed, prefix
-+3   ropes     u8    how many ropes in a row; nearPoint, keptCut
++2   strFlags  u16   ascii, endsHigh, startsLow; building: native code may
+                     still write it, tailed at its end, prefix before its
+                     start; nearRead: units read without units16
 +4   hash      u32   0: not computed
 +8   length    u32   UTF-16 units, at most 2^29 - 24
 +12  byteLen   u32   bytes of WTF-8; right for ropes too
@@ -616,251 +674,386 @@ All kinds share 16 bytes:
 
 | Kind | After the 16 bytes | Total |
 |---|---|---|
-| `FlatASCIIString` | the bytes | 24 up to 8 bytes, 32 up to 16; today 64 |
+| `FlatASCIIString` | the bytes | 24 up to 8 bytes, 32 up to 16 |
 | `FlatUTF8String` | +16 `units16` `Ref`, 0 until built; +24 the bytes, on 8 for the word scanner | 24 and the bytes |
 | `ConsString`, a rope | +16 `left`, +20 `right` `Ref` | 24 |
 | `ThinString`, a rope made flat | +16 `Ref` of the flat string; `right` is 0 | 24 |
-| `ExternString`, bytes in Go's heap | +16 `dataPtr`, for native code; +24 `externTable` handle, 0 for a static string; +28 `units16` | 32 |
+| `SliceString` | +16 `parent`, +20 `units16` `Ref`, +24 the offset in bytes, +28 in units | 32 |
+| `ExternString`, bytes in Go's heap | +16 `dataPtr`, for native code; +24 the number of its slot of `externTable`; +28 `units16` | 32 |
 
 - The units are a `RawArray` of `uint16` in the heap, which the collector marks
-  and does not scan. The string that names it is scanned. Storing `units16`
-  runs the object barrier, since an old string gets young units
-  (`TestHeapUnitsKept`).
-- Flattening a rope turns it in place into a `ThinString`, through the
-  barrier.
+  and does not scan. Storing `units16` runs the object barrier, since an old
+  string gets young units (`TestHeapUnitsKept`).
+- Flattening a rope turns it in place into a `ThinString`, through the barrier.
 - **Half pairs join.** When the left part ends with a high surrogate and the
   right one starts with a low one, the two of 3 bytes become one code point of
   4: `byteLen = left + right - 2`, while `length` is the plain sum. The
-  concatenation joins them, as [string.go](../internal/vm/string.go#L257-L265)
-  does, so every leaf stays canonical (`TestHeapRopeSurrogateBoundary`).
-
-These are the spike's kinds. Every other string stays a Go string behind an
-`ExternString` until [after the decision](#the-other-strings).
+  concatenation joins them, so every leaf stays canonical
+  (`TestConcatAcrossSurrogatesAgreesWithUnits`).
+- **A slice** is made only of 64 bytes or more and of a parent at most four
+  times as large; else the bytes are copied, or a short slice would keep a
+  parent of 100 MB (`TestHeapSliceRetentionRatio`). The parent is flat or
+  external, never a slice. A cut inside a code point of 4 bytes leaves a half
+  pair of 3, which the parent does not have, so that slice is a string of its
+  own.
+- **A string of the host's** is copied into a flat one. An `ExternString` is
+  what native code grows in place, and nothing else: the tail of a loop's string
+  builder, and the head of a string that a binding is prepended to
+  (`prependString`), whose text ends its buffer and grows down into the room
+  before it, `Aux32` bytes. Either is the right or the left part of a rope, and
+  only the rope's flag says that it may be written: a string whose `building`
+  is cleared -- as something else may hold it now (`str_freeze`) -- is never
+  written again, and the next prepend makes a head of its own. What a buffer
+  grows by is charged to the heap (`externGrew`).
 
 ---
 
 ## Allocation
 
-`cursor` and `limit` are in `abi.Context`, with `cursor <= limit` always.
-Sizes are rounded up to 8 before.
+`cursor` and `limit` are words of the heap, whose addresses the handlers and
+native code have, with `cursor <= limit` always. Sizes are rounded up to 8
+before.
 
 ```go
-func allocDynamic(size uintptr) uintptr {
-    if size > maxImmixObjSize { // 8,192
-        return allocLOS(size) // sets largeObj; never uses a hole
+func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
+    if uintptr(size) <= h.limit-h.cursor { // cannot overflow, as an addition could
+        ptr := h.cursor
+        h.cursor += uintptr(size)
+        ...
     }
-    return allocImmix(size)
-}
-
-func allocImmix(size uintptr) uintptr {
-    if size > limit-cursor { // cannot overflow, as an addition could
-        return slowAlloc(size)
-    }
-    ptr := cursor
-    cursor += size
-    return ptr
+    return h.slowAlloc(size, kind)
 }
 ```
 
-- The size decides the space before anything asks whether it fits: 12 KB never
-  go into a hole of 20 (`TestHeapLOSRoutingAndMarking`).
-- `slowAlloc` owns `cursor` and `limit` whenever it runs; the fast path does
-  not write them after it. It finds the next hole, which need not adjoin,
-  takes an exact fit, a free block or the overflow block, and honors a `limit`
-  lowered for a memory limit or for sampling.
-- A due collection runs in `slowAlloc` if `noGC` is 0, else at the first
-  safepoint where it is.
+- The size decides the space before anything asks whether it fits: more than
+  8,192 bytes go to the large objects, whatever hole there is
+  (`TestHeapLOSRoutingAndMarking`).
+- `slowAlloc` finds the next hole, which need not adjoin, in the present block,
+  a recyclable one or a free one, or takes the overflow block.
+- **An allocation never collects.** It notes that a collection is due
+  (`setDue`), which makes the runtime's next poll come at once, and the
+  collection runs at that safepoint. So Go code that allocates and calls no
+  script may hold references in variables without a word to anyone.
+- The JIT also has pools: a call of Go makes many objects of one site at once
+  (`AllocObjectBatch` and its like), and native code takes them one by one. A
+  collection lets go of what is left in most pools.
 
-**Folding.** The JIT may make several objects in one bump. Each must be at
-most `maxImmixObjSize` and their sum, computed with a check, at most
-`maxBlockPayload`; else the group is split. All are ordinary objects in lines,
-also when their sum is above 8 KB. Where no hole is long enough, the code
-makes smaller groups or single objects, and roots those it has initialized
-before anything that may collect. Each object is charged by itself. No
-safepoint lies between the bump and the last initialization. Folding is off
-while allocations are sampled (`TestHeapFoldedBlockBound`).
+**Filling the gaps.** No object is moved, and a line stays while one object
+on it lives. A script that keeps one small object of the many it makes has
+each of them keep a line, 128 bytes for 32, and the blocks take several times
+what is alive. Where a major collection leaves the blocks' marked lines at
+more than twice the bytes of the live objects in them, and at 8 MiB or more
+(`gapsWanted`), they are filled between their objects until the next major
+one, not only where whole lines are free
+([gaps.go](../internal/heap/gaps.go)):
+
+- `refillBump` takes any block in use. Its holes are then the gaps of 64 bytes
+  and more from the end of one object to the beginning of the next, by the
+  bits the marks have set where objects begin (`goStack.starts`, which the
+  scan of [the goroutine's stack](#the-goroutines-stack) finds objects by).
+  They are looked for as the block is taken, not in the collection: it only
+  joins two lists.
+- The fast path is the same: a gap is a hole, `cursor` to `limit`. An object
+  above 64 bytes, which most gaps are too small for, goes to the overflow
+  block.
+- A line then has old objects and young ones. Age is the object's, its color,
+  and never the line's. A line's mark is set for any object on it and cleared
+  by no minor collection, so that it stays for the old ones whether the young
+  live or die. Nor does a minor collection count more bytes in use for a
+  young one that lives in a gap. What died in a gap is found again when the
+  block is next taken, which a minor collection allows for each block
+  allocated from since the last.
+- Since the lines in use do not grow by what a gap takes, the next major
+  collection comes once they have grown by as much as is alive, or 4 MiB, and
+  not at twice what they were.
+- `MemoryStats.GapMajors` counts the major collections after which gaps are
+  filled. `Checks.Gaps` (`QJS_GC_GAPS=1`) has them filled from the first
+  collection on, whatever is alive; a heap that poisons finds an object that
+  lies in a gap (`checkGaps`), and `TestStressedPrograms` runs each program
+  so. Where no stack is scanned, the beginnings are not known and no gap is
+  filled.
 
 **Memory is not clean.** A hole holds what its last owners left.
 
-1. Bytes a script or a host can see, as an inline buffer's, are zeroed before
-   the object is published.
+1. Bytes that code may read before it has written them, a `RawArray`'s, are
+   zeroed (`AllocRawArray`).
 2. Every field the collector reads is set to a valid `Value` or `Ref` before
    the object is published or a safepoint is reached. All-zero bits are the
    number 0, so a slot gets `Undefined`, `Uninitialized` or `Hole`, or lies
    past the count of slots in use (`valn`, `initLen`), which the collector
    does not pass. A card table starts at zero.
-3. This holds for a plain bump, a folded group, the overflow block, the
-   handlers and native code alike (`TestHeapRecycledInit`).
+3. This holds for a plain bump, the overflow block, the handlers and native
+   code alike (`TestHeapRecycledInit`).
+
+---
+
+## What native code may assume
+
+Native code -- the handlers, both compilers' code, the RegExp and string
+routines -- reads objects with nothing between it and the memory. What follows
+is what it may rely on, and what it may not.
+
+1. **A word whose high half is the tag of an object names an object that is
+   there.** No value has the tag with reference 0, and none names a dead object
+   while it is reachable, so after the tag nothing is asked. The tag comes
+   first: the low half of any other word may be anything. A register that
+   nothing has written yet is no value, and may have the word of a call that is
+   over; code may copy it but never reads through it.
+2. **Then one sum makes its address:** the cage's base, from a register or from
+   the context, and the low half times 8. On amd64 the sum may be the
+   instruction's own operand, base and index at once; so an element is read
+   from the base and `elems + i` without an address being made. On arm64 the
+   base has a register, and the same read is an add and a load.
+3. **The address stays right as long as the object is alive,** since nothing
+   moves, neither objects nor the base. Whether it is alive across a call or a
+   poll is what the [map](#maps-of-native-frames) of that place says: a
+   register or slot that holds an object without its tag, its `Ref` or, on
+   amd64, its address, is marked so, and the object is a root.
+4. **Addresses inside an object are not kept.** `vals` and `elems` change when
+   an object outgrows its store, an array takes a store of its own, or script
+   runs. So a store's address, a bound checked against `length` and an
+   element's address are good up to the next call, poll or growth, and are made
+   again after it; a buffer's address and length are good as long as
+   `typedEpoch` is the same.
+5. **`length` of an array is the bound of its elements,** and every slot below
+   it holds a value, `Hole` among them. So the bound is checked before the
+   store is reached, and what is read is a value to be told apart by its tag.
+6. **Equal layout numbers are the same layout** while the code holds the record
+   of the one it compares with ([compiled code](#compiled-code)). A cache that
+   is empty has number 0, which no object has: one without a layout, as
+   `Object.create(null)` makes it, has `heap.NoLayout`, which no cache has
+   (`layoutNumber`). So two equal numbers need no test for 0. The table of
+   layouts has nil for both. `checkApart` finds an object of number 0, and
+   `TestNoLayoutAtAnEmptySite` runs every operation where the two meet.
+7. **A payload** is reached by the `extern` word where the class says that the
+   object has one: a test for 0, then a compare of the slot's type word, which
+   also fails for a slot given up.
+8. **What the code has allocated is young and logged,** so that its first
+   stores need no barrier, until the next call or poll. An object from a pool
+   may be older and has the barrier.
+9. **A store of a reference is followed by [its barrier](#the-write-barrier),**
+   with no poll between. The barrier wants the address of the object's header;
+   a value that is no reference needs neither.
+
+`QJS_HEAP_VERIFY` and `QJS_HEAP_POISON` compile a check into native code
+(`Encoding.CheckRefs`): a word that is to be a `Ref` alone and has a tag traps.
 
 ---
 
 ## References outside the heap
 
 Shapes, closure templates and their caches, realms, compiled code, the job
-queue and much of the state of exotic objects stay in Go. This section says
-how the collector finds the references in them. Each Go structure has exactly
-one of nine rules, and the
-[inventory](#appendix-inventory-of-references-outside-the-heap) says which.
+queue, a function's code and captures, and the state of exotic objects are in
+Go. This section says how the collector finds the references in them. Each Go
+structure that can hold one follows exactly one of these rules:
 
 | Rule | Meaning |
 |---|---|
-| **heap** | It becomes an object of the heap, with the barrier of its kind. |
-| **payload** | Go data behind an object's `externTable` handle ([below](#payloads)). |
+| **payload** | Go data behind an object's slot of `externTable` ([below](#payloads)). |
 | **record** | A Go structure the heap names by number ([below](#records)). |
-| **root** | Scanned at every collection. Of a list that only grows between two collections, a minor one scans the part added since the last (*new part*). |
+| **root** | Visited at every collection (`Runtime.traceHeapRoots`, `traceJITRoots`). |
 | **swept** | Weak. After marking, an entry that names a dead object, shape or record is removed. |
 | **cleared** | Emptied at every collection, minor ones included. |
 | **job** | The references of a [background compile](#background-compiles), listed when it is handed over. |
-| **scoped** | Lives within one Go call: in a `HandleScope`, or in a [critical section](#go-code-and-the-collector). |
-| **handle** | A [public value](#public-values) or `vm.Root`: a slot of `rt.hostRoots`. |
+| **scoped** | Lives within one Go call: on [the goroutine's stack](#the-goroutines-stack), or [held](#what-gos-memory-holds). |
+| **handle** | A [public value](#public-values): a slot of `hostRoots`. |
 
 **What a minor collection may skip.** A collection makes every survivor old.
-So whatever it scanned holds only old references when it ends, until somebody
+So whatever it visited holds only old references when it ends, until somebody
 writes there. A minor collection therefore skips every holder that was not
 written since the last collection. The remembered set rests on this fact, and
-so do the *touched* records and the *new parts* here.
+so do the *touched* records and the lists of caches and code that took a young
+object. Each write that these would miss says so:
+
+| Written | Told by |
+|---|---|
+| an object, its layout, a cell, an element store | [the write barrier](#the-write-barrier) |
+| a payload | the barrier of the object that has it |
+| a record | `TouchRecord` |
+| an inline cache | its place on `youngCaches` |
+| compiled code and what it learned | its place on `jitYoung` |
+| a root | nobody: every collection visits it |
 
 ### Payloads
 
-Each runtime has a Go slice `externTable []any` with a free list. An entry
-keeps its Go data alive, but Go cannot read a `Ref` in it, such as the
-callbacks a pending promise holds in
-[`promiseData.reactions`](../internal/vm/promise.go). The engine's collector
-must. There are five kinds:
+Each heap has an `externTable` of slots
+([extern.go](../internal/heap/extern.go)): the data, its owner, what it is
+charged for. They are made in chunks that never move, with a free list. An
+object's header has its slot's address, so that code reaches a payload with one
+load, a test for none, and a compare of the data's type; `setExtern` alone
+writes it, and what gives the slot up clears it. A string has room for the
+slot's number only. `QJS_HEAP_VERIFY` checks that each such address is of a
+slot in use that the object owns.
 
-| Kind of payload | Rule |
-|---|---|
-| Go data without references: a buffer's bytes, a Go string, a compiled RegExp, a formatter, a func value that captured none | Kept while its object lives. |
-| Go data with references or atoms: reactions, a suspended generator, an iterator's state, a list of keys | Has `TracePayload(v Visitor)`, which calls `VisitValue`, `VisitRef`, `VisitAtom` and `VisitRecord`. It runs when its object is scanned. **Whoever writes a reference into it, also by appending to a slice, logs the object: `rt.rememberOwner(owner)`.** |
-| Weak or mixed: `WeakRef`, `WeakSet`, `WeakMap`, `FinalizationRegistry` | The strong fields are traced and logged as above: a registry's callback, async context, and every registration's held value. The weak ones wait for [weak processing](#weak-references): targets, tokens, keys. |
-| Values a host holds by itself: public values, `HostPromise` | Slots of `rt.hostRoots`, not payloads of an object. |
-| Values that WebAssembly holds | Slots of `rt.tracedRefs`, which are visited only through the [objects and calls](#webassembly-before-d13) that lead to them. |
+A slot keeps its Go data alive while its object lives, but Go cannot read a
+`Ref` in it: the callbacks a pending promise holds, say. So a payload that has
+references, atoms or records has a method `TracePayload(v *heap.Visitor)`
+([heap_trace.go](../internal/vm/heap_trace.go)), which visits them and runs
+when its object is scanned. Whoever writes a reference into it logs the object
+([Writes into Go payloads](#writes-into-go-payloads)).
 
-[memory.go's walk](../internal/vm/memory.go#L394) over a runtime cannot serve
-as the tracer: it does not visit func values, inline caches or compiled code.
+A payload that is weak in part, as a `WeakRef`'s and a
+`FinalizationRegistry`'s, visits its strong fields alone: a registry's
+callback, its async context, and every registration's held value. The rest
+waits for [weak processing](#weak-references).
+
+Data that several objects share, as the source of a RegExp program that many
+RegExp objects have, belongs to no one object whose barrier could be run. It
+holds a `heap.TracedRef` instead ([traced.go](../internal/heap/traced.go)): a
+slot of a table, by number and generation, which is visited only through what
+names it. A minor collection visits every slot made since the last one.
 
 ### Records
 
-A record has a number, an entry in a table of the runtime (`shapeTable`,
-`templateTable`, `realmTable`, `moduleTable`, `codeTable`), a `touched` flag
-and a mark for the major collection.
+A record has a number, an entry in one of the heap's five tables, a `touched`
+flag and a mark for the major collection
+([records.go](../internal/heap/records.go),
+[heap_records.go](../internal/vm/heap_records.go)).
 
 1. Go code that writes a reference into a record, strong or weak, calls
-   `touch(record)`. That puts it on the runtime's list of touched records,
-   once. A new record starts on the list. **No safepoint lies between the touch
-   and the write,** as with a barrier. A record that is filled in several steps
-   is touched at each (`TestHeapTouchAndWrite`).
+   `TouchRecord`. That puts it on the list of touched records, once. A new
+   record starts on the list. **No safepoint lies between the touch and the
+   write,** as with a barrier. A record that is filled in several steps is
+   touched at each (`TestHeapTouchAndWrite`).
 2. A minor collection visits the strong references of the touched records as
    roots, sweeps their weak entries after marking, and empties the list. It
    looks at no other record.
 3. A major collection visits a record when something reaches its number: an
-   object its shape; a function its template, its realm and the shape its
-   `ctorRoot` names; a record the records it names, as a shape its parent and
-   a template its compiled code and the templates among its constants; and the
-   roots listed below. After marking it sweeps the weak entries of the records
-   it reached. One it did not reach leaves its table: its references are
-   zeroed, `dead` is set, and only then may its number be given again. The Go
-   structure may live on for a while, since a Go pointer or weak pointer can
-   still name it; such code tests `dead`.
-4. Storing a record's number in an object needs no barrier: only a major
-   collection drops records, and it visits every live object.
-5. The running realm is visited at every collection, minor ones too, and
-   needs no `touch`: native code writes its fields. One function changes
-   `rt.Realm`, for a call, a return, an exception and a host's entry alike. It
-   touches the realm it leaves, so what native code wrote there is seen after
-   (`TestHeapRealmSwitch`). Native code never changes the realm.
-6. **A number held over a safepoint is a root.** A cache that names a shape does
-   not keep it, so code that takes a number from one and then allocates could
-   store the number of another shape. Go code pins it: `HandleScope.PinRecord`
-   pushes it as a `RecordNumber` value. The allocation functions pin the shape
-   they are given, also when a handler calls the slow path. A
-   [map](#maps-of-native-frames) names the registers and slots of native code
-   that hold one, and the list of a [compile job](#background-compiles) has
-   them. Go code that holds a pointer to a record's structure pins it too, or
-   tests `dead` (`TestHeapNumberOverAllocation`).
+   object its shape; a function its template and its realm; a record the
+   records it names, as a shape its parent and a template its code and the
+   templates among its constants; and the roots listed below. After marking it
+   sweeps the weak entries of the records it reached. One it did not reach
+   leaves its table (`KillRecord`): its references are zeroed, `recordDead` is
+   set, and only then may its number be given again. The Go structure may live
+   on for a while, since a Go pointer can still name it; such code tests
+   `recordDead`.
+4. **Storing a record's number in an object is owed the object barrier,** as a
+   reference is, and giving a record another's number, or a name, `TouchRecord`.
+   No minor collection drops a record or an atom, and so none needs to be told;
+   but a major collection finds a layout by the objects of it alone, and one
+   that marks in steps may have been at the object already. An object just made
+   needs none, its `logged` bit being set. A cache needs none either: the sweep
+   that ends a major collection clears what it names of the dead.
+5. The running realm, the runtime's first one and those a call will return to
+   are visited at every collection, minor ones too. The first of them needs no
+   touch: native code writes its fields. `pushRealm` and `popRealm` alone
+   change the running realm. They touch the one they leave, so what native code
+   wrote there is seen after (`TestHeapRealmSwitch`).
+6. **A number held over a safepoint is a root.** A cache that names a shape
+   does not keep it, so code that takes a number from one and then runs script
+   could store the number of another shape. Where a pointer to a record's
+   structure is on the goroutine's stack, the scan finds the record
+   (`GoSides`); native code's [map](#maps-of-native-frames) names the registers
+   and slots that hold one, and the list of a [compile
+   job](#background-compiles) has them (`TestHeapNumberOverAllocation`).
+7. **What a record keeps in Go's heap counts as in use.** Only a major
+   collection frees a record, and Go's collector cannot free its tables
+   before. So the runtime tells the heap what a shape, a template with its
+   names, constants, sites and call caches, and a code record take as they
+   are made (`RecordGrew`), and gives it back when the record dies
+   (`RecordFreed`). A host that evaluates one small script again and again
+   makes templates at each run and next to nothing else. Uncounted, they
+   brought on no major collection for good (`TestDeadTemplatesAreCollected`).
+8. **A Program's templates are kept from run to run.** From its second run in
+   a realm on, a Program runs on the templates the last run left
+   ([rerun.go](../internal/vm/rerun.go)), as V8 runs a bound script's one
+   function again, and so makes none for a major collection to free. A major
+   collection that finds the Program has not run since the one before lets
+   go of them: they hold its code, which a host may have dropped
+   (`TestProgramKeepsItsTemplates`, `TestProgramLetsGoOfItsTemplates`).
 
 **The records that are roots:**
 
 - the runtime's own realm, the running one, and those a call of Go will return
-  to. A Go function that changes the realm puts the one before on the stack
-  `rt.realms`, not in a local;
+  to (`realmStack`);
 - the realms, templates and code of running frames and native levels. The code
   of a level is found from where the level goes on, which is the continuation
   in its frame record or its context, and never through the template: that may
-  have newer code by now, or none. A level counts until its exit has been
-  [applied](#maps-of-native-frames);
+  have newer code by now, or none;
 - the realms of queued jobs;
 - a record that something outside package vm holds, as a public
-  `quickjs.Realm` does: it has a slot of `rt.hostRoots` with the
+  `quickjs.Realm` does: it has a slot of `hostRoots` with the
   `RecordNumber`, released like a [public value's](#public-values).
 
 Any other realm lives only while something reaches a function of it, or a
-payload that names it. So a
-dropped ShadowRealm goes, and so does compiled code that names its own caller
-(`TestHeapHeldRealm`, `TestHeapConstructorRoot`, `TestHeapDroppedRealm`,
-`TestHeapCodeCycleDropped`, `TestHeapRecordReuse`).
-
-**Other numbers.** An atom held over a safepoint is [pinned](#shapes-and-atoms).
-A handle of `externTable` is not: whoever uses one holds its object. Until an
-object has the handle, the code that made the handle frees it if it fails.
+payload that names it. So a dropped ShadowRealm goes, and so does compiled code
+that names its own caller (`TestHeapHeldRealm`, `TestHeapConstructorRoot`,
+`TestHeapDroppedRealm`, `TestHeapCodeCycleDropped`, `TestHeapRecordReuse`).
 
 ### Caches
 
 **Inline caches are swept, not emptied.** An entry is weak in all it names:
-shapes, holders, a callee, a `this`. A collection comes every few MiB of
-allocation, and emptying would send every site through its slow path many
-times a second. Sweeping costs a minor collection only the templates whose
-caches were filled since the last one. A table of more than 64 entries keeps a
-bitmap of those written, and a minor collection sweeps them alone.
-
+shapes, holders, a callee, a `this`, and so is the initializer's cache. The
+one object a site holds is the array an array literal's arrays share
+(`isSharedLiteral`). A collection comes every few MiB of allocation, and
+emptying would send every site through its slow path many times a second.
 Without the sweep a site would compare a dead callee's `Ref` with that of a
 new function in the same hole, and run the wrong code
 (`TestHeapCallCacheReuse`).
 
-**A memo that compares raw addresses is cleared:** `joinRecent` and
-`pairRecent` ([concatmemo.go](../internal/vm/concatmemo.go#L50)) remember
-strings nobody roots, and a new string in an old one's place would match.
+A minor collection frees young objects alone, so it looks only at the caches
+that took one since the last: the store lists them in `youngCaches`
+([weak_caches.go](../internal/vm/weak_caches.go)). A major one looks through
+every cache of the templates that live. A heap that poisons makes the full
+search before each minor too, and panics where a cache names a young object and
+is not listed (`checkCachesListed`).
+
+**A shape such a cache knows an object by lives as long as its prototype does
+without it** (`askCachedShapes`, `keepCachedShapes`), as does what the JIT's
+learning has of a site, but for one that is a single object's own: no other
+object will have it, so that it goes with its object
+(`TestLastStepKeepsNoObjectsOwnLayout`). At most moments a collection comes at,
+a constructor whose objects are dropped has none alive; its sites would lose all
+they learned at each one, and the next construction would make the shapes anew.
+The rule keeps no object alive. V8 keeps such maps for some collections.
+(`TestCachedShapesOutliveObjects`)
+
+**Compiled code and what it learned are looked at by lists.** They are kept by
+the function's key (`regCache`, `regParked`, `regLearned`) and are no old
+object's field, so no barrier sees what is stored there. A minor collection
+frees young objects alone, so it needs what took one since the last collection:
+the store lists it in `jitYoung`
+([jit_young.go](../internal/vm/jit_young.go)) -- code as it is installed or
+parked, a function's learning as it takes a reference, a pool as it is filled
+or given an object back -- and the minor marks and sweeps what is listed. Its
+work so does not grow with the functions compiled
+(`TestJITMinorLooksAtYoungAlone`). A heap that poisons walks all of it before
+each minor and panics where a young object is in what is not listed, and the
+verifying walk of `VerifyMinor` visits all of it (`TestJITUnlistedIsFound`).
+
+The runtime's other tables of shapes and holders (`sharedCache`, `megaOwn`,
+`hasCache`, `abi.MegaCache`) are swept as well, so that none keeps a dropped
+realm. Its memos of strings, which find a string by its `Ref` or its bytes,
+keep what they have: a bounded number of strings.
 
 ### Func values
 
 The collector cannot see what a func value captured. So **no func value that
 lives on after the call that made it may capture a `Value`, a `Ref`, or a Go
-structure whose rule is *heap*, *payload* or *swept*.** What it needs is kept
-where the collector looks:
+structure that holds one.** What it needs is kept where the collector looks:
 
-- **A built-in's function object holds its captured values** in
-  [capture slots](#objects-arrays-functions-and-cells).
-  `newNativeFuncWith(name, length, fn, captures...)` makes one. `fn` has the
-  signature `func(rt *Runtime, self vm.Handle, this Value, args []Value)` and
-  reads a capture with `self.Capture(i)`. State that two functions share, as a
-  promise's resolving functions do, is one heap object both capture
+- **A built-in's function object holds its captured values** in its payload.
+  `newNativeFuncWith(name, length, fn, captures...)` makes one, and `fn` reads
+  them through the running callee (`capture(i)`). State that two functions
+  share, as a promise's resolving functions do, is one structure both have
   (`TestHeapResolverKeepsPromise`).
-- **A job is a struct** with a kind, a realm, an async context and up to four
-  values. [`job`](../internal/vm/promise.go#L435) has this form for awaits
-  today; its field `run func()` goes (`TestHeapThenableJob`).
-- **An await inside a built-in** takes a state object with two methods, not two
-  funcs. The state is the payload of the two functions the await makes.
+- **A job is a struct** ([`job`](../internal/vm/promise.go)) with a kind, a
+  realm, an async context and its values (`TestHeapThenableJob`). Only a host's
+  job is a func, which captures public values.
 - **What belongs to the realm is read from the realm** the function runs in:
   prototypes and constructors above all.
 - **A function given to another goroutine** captures a number. For
   `Atomics.waitAsync` it is a slot of a table in the runtime, which holds the
   promise and is a root (`TestHeapWaitAsync`).
-- **Host code** and the inspector capture `quickjs.Value`s or `vm.Root`s.
-- **The WebAssembly bridge** keeps its values where the [walk over
-  WebAssembly's objects](#webassembly-before-d13) finds them.
+- **Host code** and the inspector capture `quickjs.Value`s.
 - **Go code that can outlive an object captures no payload of it** whose
   references are traced: they are freed with the object, and the code would
   read a dead `Ref`.
 
-`TestNoReferenceInFuncValues` holds this. It type-checks all packages and fails
-for a func literal or method value that escapes and captures a type that can
-hold a reference. The compiler says which escape. It is asked with inlining off
-(`-gcflags='-m -l'`), and then says it of each literal at the literal's own
-place. With inlining on, a literal made by a function that is inlined is
-reported where that function is called, or not at all; the one in
-`Promise.prototype.finally` is such a case. A literal the compiler says nothing
-about fails the test. A captured func value needs no rule of its own: it escapes
-with what captures it, and is examined itself.
+`TestNoReferenceInFuncValues` holds this. It type-checks package vm and fails
+for a func literal that escapes, as the compiler says, and captures a type that
+can hold a reference. The files with one that needs none of this are listed
+with their number (`knownRemainingClosureFiles`), a list that only shrinks.
 
 ---
 
@@ -868,42 +1061,47 @@ with what captures it, and is examined itself.
 
 The roots are:
 
-- the [value stack](#the-value-stack) and the records of running frames;
-- the stack of `HandleScope`s and `rt.hostRoots`;
+- the [value stack](#the-value-stack), the records of running frames, and the
+  contexts of native code;
+- the arguments of calls Go makes (`argStack`);
+- the handles, and what Go's memory [says it holds](#what-gos-memory-holds);
+- the [goroutine's stack](#the-goroutines-stack), word by word;
+- the slots of `hostRoots`, for [public values](#public-values);
 - the runtime's fields whose rule is *root*, the job queue among them;
 - the [records that are roots](#records);
 - the save slots of a RegExp or string routine that is running;
 - the references of [compile jobs](#background-compiles) under way;
-- the targets of `WeakRef`s kept alive for this turn (`keptAlive`,
-  [weak.go](../internal/vm/weak.go));
+- the targets of `WeakRef`s kept alive for this turn (`keptAlive`);
 - for a minor collection, the strong references of
-  [touched records](#records), the running realm, and the remembered set.
+  [touched records](#records), and the remembered set.
 
 No other realm, template or compiled code is a root. WebAssembly's calls that
-are running or suspended are roots as well; its tables, globals and instances
-are [traced](#webassembly-before-d13).
+are running or suspended lead to [what they hold](#webassembly).
 
 ### The value stack
 
-The value stack, and `argStack` for arguments kept apart, are regions of the
-cage. They are reserved at their largest size when the runtime is made, and
-never swept, so an open cell can name a slot by `Ref`. On 32-bit they are
-mappings of their own.
+The value stack is a region of the cage, reserved at its largest size when the
+runtime is made and never swept, so an open cell can name a slot by `Ref`. On
+32-bit it is a mapping of its own. It is committed whole then too, but nothing
+is written to it, so that it takes the memory of the frames a script
+has had (`TestCommittedStackIsNotTouched`): a slot no frame has written is
+zero bits, the number +0.
 
-A call that returns clears nothing ([calls.md](calls.md#L207)), a frame finds
-its temporaries as the last user left them, and the interpreter does not clear
+A call that returns clears nothing
+([calls.md](calls.md#what-a-returned-call-leaves)), a frame finds its
+temporaries as the last user left them, and the interpreter does not clear
 bindings that are written before they are read
-([register-interpreter.md](register-interpreter.md#L444)). So a frame's window
-can show references of a frame that is gone. Go tolerates that, since a stale
-slot keeps its object. A collector that frees the object and meets the slot
-again later would mark whatever lies there now. Two invariants exclude it:
+([register-interpreter.md](register-interpreter.md#the-frame)). So a frame's
+window can show references of a frame that is gone. Go tolerates that, since a
+stale slot keeps its object. A collector that frees the object and meets the
+slot again later would mark whatever lies there now. Two invariants exclude it:
 
 > **S1.** When a collection ends, no slot below the high water, no frame
 > record and no native context holds a reference or a record number that was not
 > a root of that collection.
 >
-> **S2.** No raw word that decodes as a heap reference or a record number is ever
-> written to the value stack.
+> **S2.** A raw word on the value stack that decodes as a heap reference is not
+> taken for one.
 
 By S1, a stale slot was written after the last collection or named a root of
 it; either way its object has not been freed. By S2, a number that native code
@@ -914,276 +1112,510 @@ spilled cannot pass for a reference in the frame that gets its slot next.
 | Place | What happens |
 |---|---|
 | From the stack's top to the high water | Cleared, first of all. The top is past all that is in use: the running frame, and what native code has put behind it for a call of Go. A caller's registers above the top are dead: it writes them again before it reads them. |
-| Window of an interpreter or baseline frame | Every slot is a root, unwritten ones too. A stale one keeps its object a while longer, as today. |
-| Frame of an optimized level | By its [map](#maps-of-native-frames): references are visited, live scalars left, dead slots cleared. A slot that an open cell of the frame may name is a reference in every map. |
+| Window of an interpreter or baseline frame | Every slot is a root, unwritten ones too. A stale one keeps its object a while longer. |
+| Frame of an optimized level | By its [map](#maps-of-native-frames): references are visited, live scalars left, dead slots that look like a reference cleared. A slot that an open cell of the frame may name is a reference in every map. |
 | Registers saved behind an optimized frame, for a call of Go | By the map of that call: references are visited, the rest left. |
-| Operands written behind them, for Go or a callee | Every slot up to the top is a root; they are `Value`s. |
-| Header words and keep cells of an optimized frame | By the map as well. |
-| Native contexts | By a table that gives each field a kind ([below](#maps-of-native-frames)); fields not in use are cleared. |
-| Frame records | The closure is visited; the other words are addresses. |
-| `Runtime.frames`, native states and contexts of levels that ended | Cleared past the depth in use. |
-| `argStack` | Visited up to its top, cleared from there to the highest it has reached. |
+| Operands written behind them, for Go or a callee | Every slot up to the top is a root. |
+| Native contexts | By kind, field by field ([below](#maps-of-native-frames)); what names a dead object is cleared after marking. |
+| Handles | The slots past those in use are cleared. |
 
 Then the high water is set to the stack's top or to the highest end of any
 running frame's window, **whichever is higher**. Neither alone is enough:
 
 - *The top,* because what an optimized frame has put behind itself for a call
-  lies past the end of its window. Those slots were roots of this collection and
-  are cleared by none, so they must stay below the mark.
+  lies past the end of its window. Those slots were roots of this collection
+  and are cleared by none, so they must stay below the mark.
 - *The windows,* because a caller's registers can reach past its callee's
   frame, and the caller writes them again without raising the mark
-  ([calls.md](calls.md#L73)).
+  ([calls.md](calls.md#the-frame-record)).
 
-Code that writes a tagged word at or past the mark raises it first: the entry of
-a frame past the frame, a call past the operands it writes behind its own
+Code that writes a tagged word at or past the mark raises it first: the entry
+of a frame past the frame, a call past the operands it writes behind its own
 frame. Native code keeps a copy of the mark in its context (`HighSeen`,
-[abi.go](../internal/jit/abi/abi.go#L890-L895)) so as not to ask each time. The
-copy may be too low but never too high, so a collection that sets the mark
-also sets every context's copy to 0
-(`TestHeapStackHighWater`, `TestHeapStaleStackSlot`,
-`TestHeapOpenCellInNativeFrame`).
-
-**The other marks follow one rule:** what lies between the depth in use and the
-mark is cleared, and only then does the mark come down, to the depth in use and
-no lower. They are the highest depth reached of `argStack`, of `Runtime.frames`,
-of each native context's states, of the two stacks of `HandleScope`s and of
-`rt.realms`, and the room past the length of each running frame's list of open
-cells.
+[abi.go](../internal/jit/abi/abi.go)) so as not to ask each time. The
+copy may be too low but never too high, so a collection that sets the mark also
+sets every context's copy to 0 (`TestHeapStackHighWater`,
+`TestHeapStaleStackSlot`, `TestHeapOpenCellInNativeFrame`).
 
 **S2: how raw words are stored** in a spill slot, a register's home or a raw
 register of typed code:
 
 | Word | Stored as |
 |---|---|
-| float64 | with NaN canonical. Only a load from a `Float64Array`, a `DataView` or WebAssembly memory can give another NaN; if the value may be spilled, code canonicalizes there, once. |
+| float64, in typed code's register | with NaN canonical: only a load from the module's heap can give another NaN, and it is made canonical there |
+| float64, spilled by optimized code | as it is. A load from a `Float64Array` or a `DataView` gives a NaN of any bits, which is made canonical where the number becomes a value or leaves the code. |
 | int32, bool | zero-extended |
-| int64, uint64, of a BigInt out of its box | two slots, half each, zero-extended |
+| int64, uint64, of a BigInt out of its box | as it is |
 | `Ref`, record number | zero-extended |
 | address | as it is: below 2^57 it reads as a float |
-| a register saved for a call of Go | two slots, half each, zero-extended, whatever it holds |
+| a register saved for a call of Go | as it is, whatever it holds, for the call's length alone: cleared once the register has it back |
 
 The last row is for the routine that all of a compile's slow paths share. It
 saves the registers the code uses [behind the
-frame](../internal/jit/README.md#L4698-L4714) and does not know what they hold;
-the map of the call does. Today it takes one slot a register. Halves cost it one
-more store each, on slow paths alone, and leave nothing behind that a later
-frame could take for a reference (`TestHeapSavedRegisters`).
+frame](../internal/jit/README.md#the-backend) and does not know what they hold;
+the map of the call does, and a collection reads the words the map names and no
+other. They are the one place where a collection may leave a dead object's
+reference (S1), so the routine clears them before the code goes on: a later
+frame laid over them would have it in a slot it has not written
+(`TestHeapSavedRegisters`, `TestHeapSavedRegistersLeaveNoWord`). A context's
+`GoArgs` are the like: a collection reads the operands of the call of Go being
+made and clears the rest (`jitGoArgsHeld`).
+
+So a slot of the stack may hold any bits: a script chooses a NaN's, and a
+BigInt's. Once a runtime has a JIT (`Heap.HoldsRawWords`), a word of the
+stack with a reference's tag keeps an object only if one begins where it says
+(`Visitor.VisitLoose`, which asks what the scan of the goroutine's stack knows
+of where objects begin), and the memory meter asks the same (`Heap.Begins`;
+`TestJITRawNaNsOverACollection`). So it is with a copy of such a word: a
+generator that suspends takes its frame's registers with it, unwritten ones
+among them (`TestJITRawWordsInASuspendedFrame`).
+[A table below](#what-a-collection-takes-from-native-code) has every place.
+
+Go that takes a word off the value stack to put it back later keeps it as a
+root meanwhile, whatever it is: a slot its frame has not written holds an
+earlier frame's, which the collection between would leave dead in Go's hands
+(`jitUnwind`'s records, `jitRegWhole`'s registers).
 
 (`TestHeapRawWordsNeverDecode`)
 
 **What it costs a program that calls much.** A collection clears the slots
 reached since the last one: a hundred frames of twenty slots are 16 KB, less
-than a microsecond; 1 MB takes some 30 (*estimates*). A deep recursion that
-allocates pays more, since each collection scans the whole live stack, though
-the lower frames have not run: 8 MB each time at 50,000 frames of twenty
-slots. The spike accepts and measures that (`deep_alloc`, a micro-benchmark).
-The remedy, if one is needed, is a mark in the frame record that tells which
-frames ran since the last collection; it waits until after D1.
+than a microsecond. A deep recursion that allocates pays more, since each
+collection visits the whole live stack, though the lower frames have not run:
+8 MB each time at 50,000 frames of twenty slots.
 
-**The frame record** stays 32 bytes, so with 8-byte values it takes four
-registers instead of two
-([`RFrameRecRegs`](../internal/bytecode/reg.go#L988),
-[calls.md](calls.md#L35)). Register code reserves four below every call
-window, so window numbers move, and all generated handlers with them.
+**The frame record** is four words, a register each
+([`RFrameRecRegs`](../internal/bytecode/reg.go),
+[calls.md](calls.md#the-frame-record)):
 
 | Register | Word | For the collector |
 |---|---|---|
 | 0 | continuation, a code address | reads as a float |
-| 1 | the caller's function, a tagged `Value` | reference |
+| 1 | the caller's function | a reference |
 | 2 | address of the caller's call instruction | reads as a float |
 | 3 | address of the caller's window | reads as a float |
 
 ### Maps of native frames
 
-Optimized code describes its frame at each safepoint: a compact bitmap, made
-by the liveness pass `ssa` has, says of each register and each spill slot
-(`abi.ExitFrame.SpillBase`) that it holds a **reference** (a tagged `Value`, a
-raw `Ref` or a [record number](#records)), a **live scalar**, or is **dead**.
-For a call of Go it describes the saved registers as well, since a reference may
-then be in a register alone.
+Optimized code describes its frame at each safepoint (`abi.SafepointMap`): a
+compact bitmap, made by the liveness the allocator has, says of each register
+and each spill slot that it holds a **tagged value**, an **object without its
+tag** or a **record number**, a **live scalar**, or is **dead**. For a call of
+Go it describes the saved registers as well, since a reference may then be in a
+register alone.
 
-- **Interior addresses.** Code that computes `base = elements(arr);
-  p = base + i*8` and uses `p` after a call may have dropped the last use of
-  the store before it. The rule is: the store's `Ref` is in the map across the
-  safepoint, or the address is computed again after it from a rooted owner
-  (`TestHeapDerivedPointerSafepoint`).
+- **Addresses into a store.** Code that computes `p = elements(arr) + i*8` and
+  uses `p` after a call may have dropped the last use of the store before it.
+  The rule is: the address is computed again after the safepoint from an owner
+  the map names (`TestHeapDerivedPointerSafepoint`).
 - **Every frame is seen:** suspended native callers, baseline and interpreter
-  frames, the state of inlined functions that a deoptimization would rebuild,
-  and folded groups, which no safepoint may split.
+  frames, and the state of inlined functions that a deoptimization would
+  rebuild.
 - **Constants are in no map.** A state that an exit rebuilds also names
   references the code has as constants, such as the closure of an inlined
-  function. The [code's record](#compiled-code) keeps them.
+  function. The [code](#compiled-code) keeps them.
 - **After script has run,** whether or not a collection did, code loads
   backing addresses again (`elems`, and a buffer's `data` by `typedEpoch`),
   since script may have grown, detached or moved the store.
 - **Open cells.** The state for a deoptimization leaves out a register that a
   closure captured, since its cell has the value. On the run's own frame that
-  cell is open on the [frame's slot](../internal/jit/README.md#L3911-L3920).
-  So a slot that a cell may be open on is a reference in every map of the
-  frame.
+  cell is open on the [frame's
+  slot](../internal/jit/README.md#closures-and-cells). So a slot that a cell
+  may be open on is a reference in every map of the frame.
 - **The native context** also carries values between native code and Go. It is
   two structures: `abi.Context`, with operands (`GoArgs`, `Args`) and an exit's
-  registers and records, and [`abi.InWords`](../internal/jit/abi/abi.go#L1048),
-  which the context reaches through `In`, with header words kept apart (`Kept`),
-  the arguments of the root level (`RootArgs`) and the registers that a few
-  routines save (`InSave`, `InSaveF`). A table beside each declaration gives
-  every field a kind: a `Value`, a word some map describes, an address or a
-  scalar. A field without a kind fails a test (`TestHeapContextFields`).
-- **Applying an exit** is a [critical section](#go-code-and-the-collector).
-  The frames are half written, and objects that escape analysis left unmade
-  are now made; the room for them is reserved first. A description says of
+  registers and records, and `abi.InWords`, which the context reaches through
+  `In`, with header words kept apart (`Kept`), the arguments of the root level
+  (`RootArgs`) and the registers that a few routines save (`InSave`,
+  `InSaveF`). A table gives every field a kind: a `Value`, a word some map
+  describes, an address or a scalar. A field without a kind fails a test
+  (`TestHeapContextFields`).
+- **Applying an exit** is a critical section. The frames are half written, and
+  objects that escape analysis left unmade are now made. A description says of
   each word whether it is a slot's number, an address, a constant or an unmade
-  object. Today a small number is a slot and any other an address
-  ([abi.go](../internal/jit/abi/abi.go#L83-L89)), which a `Ref` breaks: it may
-  be as small as a slot's number. The test is also in native code, which asks
-  it of the words of a `Record` as it runs, with the end of the code's slots
-  as the bound ([core.go](../internal/jit/mir/core.go#L7888), `sourceAddr` for
-  [amd64](../internal/jit/mir/amd64.go#L13704) and
-  [arm64](../internal/jit/mir/arm64.go#L4291)). There a `Record` says it in
-  its flags, as `RecordVirtual` does today
-  ([abi.go](../internal/jit/abi/abi.go#L161-L169)), and the test goes
-  (`TestHeapExitMakesObjects`).
-- **Step by step.** A path without a verified map keeps its `keep` cells.
+  object (`TestHeapExitMakesObjects`).
+- **Every call has a map.** Code calls Go or other code at no place without
+  one, made of the allocator's own intervals there: a poll at a function's entry
+  or on a loop's edge as much as a call (`safepointAt`; on an edge, what lives
+  into the header). A compile that lays a call without one is refused
+  (`finishCalls`), and a collection that meets one panics rather than guess. In
+  the tests' builds the code writes a word that is no reference into its first
+  256 spill slots at each way in (`PoisonSpills`), and a collection fails where
+  a map names a slot that still has it (`TestJITPollsHaveMaps`).
+- **Calls at which the same lives share a map** (`keepMap`), as those of a
+  stretch do that makes and ends no value.
+
+### What a collection takes from native code
+
+These are all the places where a word that native code wrote, or left, is read
+by a collection, and what makes that right. A **strict** word is a reference by
+construction and is followed as it is. In a heap that poisons, the visit checks
+that an object is there (`CheckRef`). A **loose** word may be none, and keeps
+an object only if one begins there: at worst an object that is dead, or one
+that a number names by chance, lives until the word is written over.
+
+| Place | Taken | Why that is right |
+|---|---|---|
+| Spill slot that its call's map names, tagged | loose | The allocator's intervals say it is live and written. It is not strict, because the value may be a copy of a register of the frame that nothing has written: code entered in a loop loads the registers, and may spill what it loaded. |
+| Spill slot that its call's map names, untagged | strict | Only a guard makes an untagged object (`isRawHeapRef`), of a value it has found to be one. |
+| Spill slot that its call's map does not name | not taken | It is dead, or holds a number, an address or half of a BigInt. A word with a tag is cleared (S1). |
+| Register saved for a call of Go | as a spill slot | The map of that call names the registers too, and no other is read. A tagged one that names a place where no object begins is a fault though, as a collection leaves no such word behind; the heap that poisons says so (`checkMapped`). |
+| Register kept by the routines that link a native call (`InSave`, `InSaveF`) | not taken | What lives across the call is in the slots it is saved in, which the call's map names. The registers are kept for going back to the code if the call is not made. |
+| Operands, values and registers' homes of an optimized frame | loose | An exit, a call's state or Go writes them, which makes an inlined callee's frame there. Before that they hold what the stack held. |
+| Keep cells, and the call records that hold references | loose | Code writes only values and references there, but one not in use may be old. |
+| Call records of numbers alone, or not in use | not taken | A word with a tag is cleared. |
+| Header words: closure, cells, `new.target`, function, generator | strict | Read by kind and not by tag (`traceJITActiveLevels`). The code writes them at its entry. |
+| Rest of the header, and the frame record | loose | Addresses and small integers. Where the code runs in its caller's window, the caller's registers may lie there. |
+| Window of an interpreter's or a baseline frame, and operands past any frame | loose | A register not written yet holds what the stack held. Baseline code keeps a value in no machine register across a call. |
+| Raw registers of typed (asm.js) code, in such a window | loose | They are doubles whose NaN is canonical, integers, and values. |
+| `This`, `Instance`, `RetValue`, `GenSent`, `Args`, `RootArgs` of a context, and `Ret` at a return | strict | Each is a value that an instruction has read or made, never a copy of an unwritten register. A number is canonical once it is a value. |
+| `GoArgs` of a context | strict | By the operation: only where Go makes a call or an instruction whole are they held across a collection (`jitGoArgsHeld`). Every other operation is done with them before anything collects, which a stressed heap checks. |
+| `NewTarget`, `Function` and the kept header (`Kept`) of a context | strict | By kind, as the header words. |
+| Registers and slots that an exit names | not taken | Go makes values of them, in the frame, before anything collects: applying an exit is a critical section. |
+| Registers of a suspended generator or async function (`generator.vals`) | loose | The window as it was, unwritten registers too. |
+| Words that an unwinding takes off the stack and puts back (`jitUnwind`) | loose | They are the stack's. |
+| Values that Go reads off a frame to finish an instruction, and keeps in variables while it runs script (`jitRegLeftOn`'s callee and receiver, the function `jitRegArrowSeen` learns) | loose | They are on the goroutine's stack. Where no stack is scanned there is no JIT. |
+| Words read by a look for code in use (`blReadHeld`, `blHolds`) | not taken | Compared with the addresses of code alone. A number among them keeps code a while longer, and no object. |
+| What a RegExp or string routine keeps over a call of Go | strict | It lies in fields of its type (`saveOut` and the like). The routine's raw registers (`pollRegs`) are not taken: they hold offsets, counts and addresses, and the operands and keep cells of the code that called it hold the objects. |
+| `argStack` | strict | Arguments that an instruction has read. |
+| `leafArgs` of the JIT's state | not taken | The arguments of a leaf, side by side while it runs. A leaf calls no script, so nothing collects before it returns, and none reads them after. |
+| The goroutine's stack and registers | loose | [Their scan](#the-goroutines-stack) trusts no word. |
+| WebAssembly's frames and stacks | not taken | They lie outside this heap. What names an object of it is a `TracedRef`, by number and generation ([below](#webassembly)). |
+
+A runtime that has no JIT takes the loose words as they are: there only typed
+code writes a raw word to a slot, and its NaNs are canonical. A process that
+cannot read the goroutine's stack [has none](#where-the-stack-cannot-be-read).
 
 ### Go code and the collector
 
-A Go function that has a `Value` in a local variable is safe only while no
-collection runs, or if the value is rooted. Three Go types keep the cases
-apart at compile time:
+No collection comes while Go code runs that calls no script: an allocation only
+asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
+the start of a function, the end of a job or of a host's entry, wherever the
+runtime polls for an interrupt. A built-in that calls script, by `toString`, a
+getter, a `Proxy` trap or a callback, may so find that a collection has run
+when the call returns. What it holds meanwhile is found in one of these ways:
 
-| Type | Where | Kept alive by |
+| A reference in | is found |
+|---|---|
+| the value stack, a frame, a handle, a traced field, a record, a payload | always |
+| a variable or an argument of a Go function | by reading [the goroutine's stack](#the-goroutines-stack); where that cannot be, [no collection runs meanwhile](#where-the-stack-cannot-be-read) |
+| memory of Go's own: a slice, a struct, a map, a func value's captures | [only if the code says it holds it](#what-gos-memory-holds) |
+
+`noGC` counts what forbids a collection (`EnterNoGC`, `LeaveNoGC`). While it is
+above 0, the heap grows, and a collection that is due waits. It is for:
+
+- **a critical section:** a stretch that runs no script and holds a view of a
+  [string's bytes](#borrowed-strings), or leaves structures half made, as the
+  making of a realm and the applying of an exit do;
+- **an entry from outside that is not audited.** Each exported method of the
+  root package that can touch the heap or run script opens an `EntryGuard`
+  ([entry.go](../internal/vm/entry.go)). Those under which whole programs run
+  -- `Eval` and its like, `Call`, `New`, `RunJobs` -- are audited, and leave
+  `noGC` alone. The others raise it for the time of the call: `Set` runs a
+  setter with values in locals, and the conversions of Go maps, slices and
+  iterators hold half-built objects (`TestHeapHostEntryLocals`,
+  `TestHeapAuditedHostEntries`);
+- **an entry from another goroutine** while a frame waits ([one
+  goroutine](#the-goroutines-stack)).
+
+No function lowers the count for another's frame. A host function is audited:
+it holds public values, which are roots, so that the handlers of a server run
+with `noGC` at 0. `Safepoint` with `noGC` above 0 panics.
+
+### The goroutine's stack
+
+A built-in keeps references in variables while it calls script. A collection
+made below it reads the stack of the goroutine it runs on
+([gostack.go](../internal/heap/gostack.go)). There is one rule, on every
+architecture and version of Go: each word between the frame that asked for the
+collection and the end of the stack is read, aligned to a word, as every form
+a reference takes in Go code. What a word may refer to is kept. Nothing is
+moved and nothing is written, so that a word which is a number and only looks
+like a reference costs memory, not correctness. Every word is read in all of
+these ways, whatever it looks like (`scanWord`, `TestStackScanForms`):
+
+- as a reference, in either half of a word of 64 bits. A value has its
+  reference in the lower half. A word may have two, and a variable of 32 bits
+  may lie beside a half that nothing has written, with the upper half of a
+  value or of an address that was there before: what the word as a whole looks
+  like says nothing. Any part of an object counts, but of a large one the
+  first 4 KB alone (`largeHead`): half of any address of the process would look
+  like a reference into an object of hundreds of megabytes. Go code reaches the
+  rest by an address; the references it makes by arithmetic or of an address
+  are a list that `internal/cmd/rootcheck` keeps, and none is further in. No
+  object lies past reference 0xFFF0_0000 (`objectsEnd`), which are the high
+  halves of all values that are no numbers;
+- as a place in the heap, in bytes from its beginning, and as an address in it:
+  of an object, inside one, or at its end. A number of 32 bits beside the upper
+  half of an address that was there before is an address too: the cage begins
+  half way between two multiples of 4 GiB (`cageBase`), so that beside an
+  address of the value stack or of the first chunks, which a frame has most, no
+  small number of either sign leads to an object
+  (`TestStackScanNumberBesideAddress`);
+- as an address in the Go structure of an object or a record;
+- as an atom, in either half, in a major collection.
+
+On a system of 32 bits a reference is an address, and so is each word looked
+up, and, since `ptrAt` adds to the first chunk's address, a distance from
+there, which is what the compiler keeps of a reference it reads twice. A
+value's halves are two words, which the compiler may lay anywhere, or keep one
+of, and the one with the reference tells by itself.
+
+A value that is held only as something made of it -- an index, a length, a
+slice of bytes in Go's memory -- is none of these. The audit finds that and not
+the scan: such code holds the value itself too, or a handle, or copies.
+
+- **When.** Only while a frame runs (`Heap.InFrame`): a job loop at rest has
+  nothing in variables.
+- **A minor collection** looks for young objects alone. The part of the stack
+  that is, word for word, what the last collection read has only old ones,
+  and is compared and not looked up. A place where no object was is looked at
+  again, since one may be allocated there.
+- **A deep stack.** The first collection on it reads all of it. The next minor
+  one waits until the script has allocated enough that reading stacks stays
+  about a twentieth of its work, 32 MB at most (`goStack.floor`); not with a
+  [memory limit](#the-memory-limit).
+- **Not its own frames.** The words are read from the frame that asked for the
+  collection up (`goStack.enter`): the frames of a collection hold no
+  reference for another, and what is not yet written of them, some kilobytes,
+  has what earlier calls left.
+- **Not what is no frame's.** Go leaves four words above a goroutine's
+  outermost frame, on arm64 five, and writes none of them, so that they have
+  what the last one on that memory left (`stackSpare`).
+- **What earlier calls left.** A frame has slots its function does not write,
+  and a call laid where a deeper one was has that one's words there. The
+  safepoint a collection was asked for at, or the next where script asked for
+  it itself, clears the stack below its own frame, 64 KB at most
+  (`Heap.ClearStack`), so that a word of the kind keeps what it refers to for
+  one collection and not for as long as a loop makes the same call.
+- **At the memory limit.** What stopped a script there is collected with no
+  frame running, before the next call (`Runtime.forgetStop`), and so without
+  the stack.
+- **One goroutine.** The stack read is that of the goroutine that collects. An
+  entry from another one while a frame waits -- a host function that hands the
+  runtime to a goroutine and waits, `iter.Pull` -- raises `noGC` until it is
+  back, since Go may move the waiting one's stack or make it smaller
+  (`Runtime.enterGoroutine`, `TestStackScanOneGoroutine`).
+- **Chance.** An object may outlive its last use for as long as a frame is
+  there with a word that looks like it: a number or an address that would be
+  one of a reference's forms, also inside the object, or what an earlier call
+  left in a slot the frame's function does not write -- a variable of a branch
+  not taken, or the home of a register argument, which a callee writes only
+  where it spills it (that of `regCall`'s arguments in `regCallSlow`'s frame is
+  one). Such a word keeps one object and all that the object reaches: **no
+  number of bytes bounds it**, and it lasts until the frame returns or writes
+  the slot. `ClearStack` clears the stack below a safepoint after each
+  collection, so that the calls a script's loop makes keep nothing so from the
+  second collection on (`TestClearStack`, `TestSweepLetsEndedStatesGo`). The
+  frames above the safepoint it does not reach. Those that run the script itself
+  have a few such slots, the homes of `nativeLoop`'s and `regCallMiss`'s
+  arguments among them, with what Go's allocator or the heap's left there,
+  often an address where a payload came to lie later: in some 7 of 100 runs one
+  of 301 dropped objects stayed so while the script waited in a loop, another
+  each time (`TestWaitingFramesKeepNothing`). The others are those of a built-in that waits for its callback, of an operator that
+  waits for a conversion or a getter, and the host's. In 28 of 420 combinations
+  of what a script did before and what it then waited in, one or two of the
+  hundreds of objects it had dropped stayed for as long as one of these waited.
+  Clearing 2 KB of stack before each built-in that is given a function left 6
+  of the 28, and cost 60 to 110 cycles a call, a third more for `f.apply`; so
+  it is not done. A `WeakRef` may then still answer, and a finalization
+  callback come later; neither comes too early. A test of what is let go of
+  collects on a goroutine of its own (`collectApart`), whose stack has none of
+  these words, and fails for what is still alive.
+
+#### The forms the compiler makes
+
+What Go's compiler keeps of a reference was read out of the compiler: a copy
+of it that reports, after register allocation, each value made of a `Ref`, a
+`Value` or an atom that is spilled, passed on the stack or stored there. It
+compiled the engine for amd64, arm64 and 386, plain and with the JIT, with Go
+1.25.14, 1.26.0, 1.27.4 and the development tree of December 2026. What it
+named, and what might have been:
+
+| Form | Is it made | What meets it |
 |---|---|---|
-| `vm.Value` | frames, heap fields, critical sections | tracing, or `noGC > 0` |
-| `vm.Handle`, `vm.AtomHandle` | rooted Go code | a `HandleScope`: a stack of values and one of atoms, both restored to their marks at its end |
-| `quickjs.Value`, `vm.Root` | hosts, `*vm.Thrown`, `*vm.HostPromise`, the inspector's object table | a slot of `rt.hostRoots` ([public values](#public-values)) |
+| A value or a reference as it is | Always | Either half of a word |
+| Two of 32 bits in one word, a reference and a length or another reference | Yes: batches (`refOf` beside a count), structures of two references | Either half |
+| A reference beside a half nobody wrote | Yes: a variable of 32 bits in a slot of 64 | Either half, whatever the other says; `localeCompare`'s was once read as an address and its string freed |
+| The tag alone, the reference shifted out or masked | Yes | Nothing has to: code that needs the reference again has kept the value, since nothing gives it back |
+| A reference as a place, times 8, with or without a field's offset or an index | Yes, on 64-bit systems | A place in the heap |
+| An address, base plus place, plus offset, plus index times 8, only the sum kept | Yes, most of all in loops | An address in the heap |
+| A pointer at an object's end | Yes: a loop's, a slice's of no length | The word less one too |
+| A pointer past its end, or before its beginning | Not kept over a call: Go code reaches objects by `ptrAt` and `unsafe.Slice` of their own length | `rootcheck`'s list of references made by arithmetic is what may lead away from a beginning; `checkptr` runs hold the pointers to it |
+| A distance from the first chunk's address | Yes, on 386: `ptrAt`'s subtraction, once for the reads on both sides of a call. arm and mips take the same generic rules and so the same subtraction. On 64-bit systems the sum is with the cage's base, and the distance is the place | The word plus that address, on 32-bit systems and WebAssembly |
+| One moved out of its branch, before the loop | Yes, Go 1.27: the address is of the same object, or of offset plus nil | An address; nil plus an offset names nothing, and only Go's own collector minds it (`hoistcheck`) |
+| Vector registers of a copy | In them only between two instructions: a copy of 16 or 32 bytes calls nothing | Its source and its result are words in memory |
+| In a register as the collection starts | No: [below](#no-register-keeps-a-value-over-a-call) | The caller's frame |
+| An atom shifted with flags, or less a base | Yes, to look a shape's edge or a key up | Nothing has to: no function that holds one reaches a collection |
+| A number that a hash, a comparison or the index into a cache (an atom's low bits) made | Yes | Nothing: none is made back into a reference |
 
-`rt.noGC` counts the frames that forbid a collection. Each piece of Go code is
-in one of four modes. The first is what every function is in until it has been
-audited:
+No form is left that the rule does not meet, so that there is no check of the
+built program. A new version of Go is judged by what it does:
+`TestStackScanForms` holds a string in each form over a collection, and
+`TestStackScanRandom` values in forms and beside words chosen by chance, over
+minor and major collections under poison. CI runs them with each version of Go
+it has, on amd64, arm64 and 386, and without optimizations too, where every
+variable is in memory.
 
-| Mode | `noGC` | May call script | When a collection may run | Allocation |
-|---|---|---|---|---|
-| **Unaudited frame** | above 0 | yes | Not before the frame returns, nor in anything it calls. | The heap grows. The [memory limit](#the-memory-limit) is judged when the frame has returned; [three things](#the-memory-limit) give `ErrMemoryLimit` at once. |
-| **Rooted shell** | 0 | yes | At each allocation, and in what it calls. | As usual. Every live value is in a `HandleScope` across calls and allocations. |
-| **Critical section** | above 0 | no | Before it and after it. | Reserves what it needs before (`reserveBlocks`, `reserveBytes`), or returns `ErrNeedGC` without having changed anything. Its caller then ends the section, with all borrows and interior pointers, collects, and tries again; if still over the limit, `ErrMemoryLimit` (`TestHeapNoGCAtMemoryLimit`). |
-| **Rooted loop** | 0 | at declared places | At each allocation, and at each `rt.safepoint()`. | Inputs, accumulators and temporaries are rooted, and it calls `rt.safepoint()` after a bounded amount of work, also when it allocates nothing. |
+#### What is relied on of Go
 
-1. Every way into Go code of the engine that runs **on the runtime's
-   goroutine** raises `noGC` by one for the time of the call. From script: a
-   handler's exit, a Go handler of the table, a slow path called from native
-   code, a built-in, a job. From outside, the *entries*: each exported method
-   of the root package, and each function of package vm that the root package,
-   the WebAssembly bridge or the inspector calls, if it can touch the heap or
-   run script. Such code holds unrooted values too: `CallWithThis` encodes its
-   arguments into a Go slice ([value.go](../value.go#L311-L318)), `Set` runs a
-   setter with values in locals, and the conversions of Go maps, slices and
-   iterators ([marshal.go](../marshal.go#L80), [seq.go](../seq.go#L71)) hold
-   half-built objects (`TestHeapHostEntryLocals`).
-2. An entry on the **audited list** does not. The list is a flag in the table
-   the entry is called through: the handlers' exit table, the JIT's table of
-   Go calls, the built-in's registration. An entry from outside says it to the
-   guard it opens with. The polls and the slow path of allocation are on the
-   list from the start. The list has a third kind, *any goroutine*
-   ([below](#calls-from-other-goroutines)).
-3. No function lowers the count for another's frame. An audited function
-   below an unaudited one cannot collect, and `rt.call` never drops the count.
-4. A host function counts as audited: it holds public values, which are roots.
-   The engine's wrapper that calls it is audited code, and roots the result
-   while it encodes it. So the handlers of a server run with `noGC` at 0.
-5. `ErrNeedGC` belongs to critical sections. If an unaudited frame lies below
-   one, the section still ends, and its second try grows the heap, as an
-   allocation of that frame would.
-6. `safepoint()` with `noGC` above 0 is a fault, and panics in a debug build.
+No version of Go is listed. The first heap of a process checks the thing itself
+(`goStackError` in [gostack_check.go](../internal/heap/gostack_check.go)),
+once, on goroutines of its own. That takes 51 microseconds on an AMD
+Threadripper PRO 9985WX, and 37 in a 386 build there (`BenchmarkGoStackCheck`).
+It looks for:
 
-A built-in that can call script, by `toString`, a getter, a `Proxy` trap or a
-callback, is converted to a rooted shell, which coerces its arguments, around
-a critical section, which works on the results.
+| Relied on | Where Go has it | What notices a change |
+|---|---|---|
+| The assembler can name the goroutine's record: `g`, or `(TLS)` on 386 and amd64 | `cmd/internal/obj`, each architecture's register or `TLS` | The build fails, or the bounds are not found. |
+| The record has the stack's two bounds side by side, low and high, among its first 32 words | `runtime.g.stack`, `runtime.stack`; `struct G` of `runtime/cgo/libcgo.h` has the same two words first, and the prologues of `cmd/internal/obj` load the guard after them | `findBounds` looks for them and takes the pair that has a local variable between and the goroutine's first call at its end. |
+| Go writes both as it moves a stack | `copystack` in `runtime/stack.go` | `checkGoStack` grows a stack by 500 calls, finds the first call at the new end, and each call's word between. |
+| Frames lie one below the other in one piece, under four words that are no frame's | `newproc1` in `runtime/proc.go`: `totalSize := uintptr(4*goarch.PtrSize + sys.MinFrameSize)` | The same check; `TestStackScanSpare` for the four words. |
+| No register keeps a value over a call, so that what a function still needs is in its frame | [Below](#no-register-keeps-a-value-over-a-call) | `keepOverCall` has 32 whole numbers and 32 floats live over a call, more than any architecture has registers, and looks for each on the stack. |
+| A stack is moved, or made smaller, only where its goroutine calls a function, and not where it is stopped between two instructions | `newstack` and `isShrinkStackSafe` in `runtime/stack.go` | Nothing looks for it. The words of the stack are copied by a function that calls none (`copyStack`), and no address of one is kept after that. |
 
-**What deferring costs.** `items.forEach(main)` with an unaudited `forEach`
-runs all of `main` without a collection. By a static call graph of package vm,
-333 of the 502 built-ins registered with a Go function can reach
-`Runtime.call`, and so can the slow paths behind a property read or an
-addition. They cannot all be audited before 10B, and need not be. 10B audits
-first: `Eval`, `Call`, `RunProgram`, `RunJobs` and the wrapper of host
-functions, since under them whole programs run; the slow paths of property
-access, calls, construction and coercion; the job loop; and each built-in that
-calls script in the four benchmarks, which the [recorder](#the-steps) lists.
-The rest follow by measurement: `rt.MemoryStats()` has the bytes allocated
-while a collection was due and deferred, by the built-in that deferred it
-(`TestHeapUnauditedReentry`). All of them must be audited before a runtime with
-a memory limit [uses the new heap](#the-memory-limit).
+`TestGoStack` fails where the check does, and says which of these it was. A
+workflow of its own ([next-go.yml](../.github/workflows/next-go.yml)) runs it,
+and the tests of the collector, with Go's development tree every week.
 
-A static call graph proves that no critical section reaches script. It cannot
-prove that all roots are there; [stress and poisoning](#checking-the-collector)
-look for that.
+#### No register keeps a value over a call
+
+If a register were the callee's to preserve, a value could be in no frame while
+a collection reads them. None is:
+
+- `src/cmd/compile/abi-internal.md`, for the architectures that pass arguments
+  in registers (amd64, arm64, loong64, ppc64, riscv64, s390x): "There are no
+  callee-save registers, so a call may overwrite any register that doesn't have
+  a fixed meaning, including argument registers."
+- `src/cmd/compile/internal/ssa/regalloc.go`, for all: "Function call clobbers
+  all the registers but SP and SB." It is made so by the operation tables: in
+  each `_gen/*Ops.go` the calls (`CALLstatic`, `CALLclosure`, `CALLinter`) have
+  `clobbers: callerSave`, and `callerSave` is every register the allocator uses.
+  On 386 (`386Ops.go`) that is `gp.union(fp)`, with `AX CX DX BX BP SI DI` and
+  `X0` to `X7`; on arm (`ARMOps.go`) `gp.union(fp).union(buildReg("g"))`, with
+  `R0` to `R9`, `R12`, `R14` and `F0` to `F15`. These two pass arguments on the
+  stack, in the caller's frame, which is read too.
+- Assembly has to follow the same rule. The engine's own has no reference in a
+  register that no frame, map or context has, where it calls Go back:
+  - the interpreter's handlers (`nativeCallH`): their registers are the value
+    stack, and what they have beside it is written to the context first;
+  - JIT code (`callGo`, and the stubs `jitGoDirect`, `jitAppendGo`,
+    `jitAddGo`, `jitCallBuiltinGo`): a site writes its live registers to its
+    frame, which is read [by its map](#maps-of-native-frames). `callGoClobber`
+    fills every register after a call in a test build, so that code which
+    trusted one would be wrong at once;
+  - those that no collection is reached from (`rootcheck -why`): `jitBigLeaf`,
+    `jitLeafGo`, the stubs of the math functions, `jitRegExpRefillGo`,
+    `jitStrRefillGo`, `jitCharCodeGo`, and the barrier's (`jitRememberObjGo`,
+    `jitElemBarrierGo`, `nativeStoreRefGo`, `nativeRememberObjGo`,
+    `nativeElemBarrierGo`), which save what they take on the stack;
+  - none changes the goroutine's stack pointer or runs on another stack, so
+    that the frames above it are where the scan looks.
+  Go's own that calls back (`reflect.call`, `runtime.morestack`) keeps the
+  arguments in its frame.
+- A goroutine stopped between two instructions (`runtime.asyncPreempt`) does
+  not collect the engine's heap. Its own collections begin in a call it makes.
+
+#### Where the stack cannot be read
+
+Where the check finds that one of these does not hold, no stack is read:
+`Heap.ScansStack` is false for the whole process. Scripts run right, and
+slower.
+
+- **No JIT** (`initJIT`): its raw words on the [value stack](#the-value-stack)
+  could not be told from references (`TestNoJITWithoutTheScan`).
+- **No collection where a function that may hold a reference waits.** When one
+  is due, `Runtime.mayCollect` lists the calls under way (`runtime.Callers`),
+  down to the host's entry. Each function of the engine among them must be on a
+  list of those that keep nothing over a call that the frames, the value stack
+  or a handle do not have too (`holdsNothing` in
+  [heap_noscan.go](../internal/vm/heap_noscan.go)): the interpreter's loop, its
+  calls and constructors, async functions, jobs and modules. A function that
+  nobody has read is not on it, so that a new one is safe from the start: it
+  holds collections off until it returns. Built-ins that call back, getters,
+  generators, `super()`, spread calls and `eval` do.
+- **An entry of the host's inside a running script** holds them off in the same
+  way for what called the host, and always from another goroutine.
+
+What it costs is memory: a program that spends its life in one `forEach`
+collects nothing until that returns. A loop, calls, methods and promises
+collect as often as ever (`TestCollectsWithoutTheScan`). Runtimes that read the
+stack pay nothing for any of this, not even a count.
+
+`QJS_NOSTACKSCAN=1` has a process run so. The tests make single runtimes so
+(`testConfig.noStackScan`): `TestHandlersHoldWhatTheyRead` and
+`TestGoCodeHoldsWhatItReads` run what makes Go call script -- operators,
+property access, calls, iteration, classes, built-ins -- with a collection at
+every safepoint both ways, and
+`TestUnknownFunctionHoldsCollections` has a function that is not on the list
+hold an object in a variable.
+
+### What Go's memory holds
+
+A list a built-in gathers, a structure it fills, a func value's captures and
+an exception on its way out are in memory of Go's own, which no collection
+reads. What holds a reference there over a call that may run script, or
+reaches a safepoint, says so (internal/vm/heldrefs.go): `hold` a structure
+that visits its own references (`traceHeld`), `holdValues` a list whose
+length is settled, `newHeldList` one that grows, `holdPayload` the state of
+an object not made yet, `holdThrown` an exception's value, `heap.PinValue`
+one value. What is held is read at each collection until the scope it was
+held in is closed. A built-in's scope is that of its call: every call of one,
+from any tier, goes through `Runtime.callNative`
+(`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
+every way out (`openHeld`, `closeHeld`); a host package does so by
+`OpenHeld` and `CloseHeld`.
+
+Arguments are kept by who makes the call, on the value stack or the argument
+stack, never in a slice made for it.
+
+`internal/cmd/rootcheck` finds what holds a reference and does not say so
+([tools.md](tools.md#rootcheck)), and its test fails on any. What the tool
+takes for granted is in its rules: which types are reached from the roots,
+and which functions run no script though their code names one that does.
+`testdata/held.js` in package vm has a case for each kind of holder, run
+with a full collection at every safepoint
+(`TestGoCodeHoldsWhatItReads`).
 
 ### Calls from other goroutines
 
 `noGC` is a plain field of the runtime. Two goroutines that raise it at once
-could lose one of the two, and a collection would then run in an unaudited
-frame. So **an entry that may be called from any goroutine touches neither the
-count nor the heap.** It sets an atomic flag, or puts numbers, Go data and
-public values on a queue with a lock, which the runtime's goroutine empties.
-It neither takes a `vm.Value` out of a public value nor frees a slot. It is on
-the audited list as *any goroutine*. One that is wrongly left off is found by
-the race detector, since `noGC` is a plain field. These are the entries today:
+could lose one of the two, and a collection would then run where none may. So
+**an entry that may be called from any goroutine touches neither the count nor
+the heap.** It sets an atomic flag, or puts numbers, Go data and public values
+on a queue with a lock, which the runtime's goroutine empties. It neither takes
+a `vm.Value` out of a public value nor frees a slot. These are the entries:
 
 | Entry | Does |
 |---|---|
-| [`AsyncWork`](../asyncwork.go#L51-L94)'s `Post`, `Done`, `Complete`, `Ref`, `Unref`, and what they call of [`HostWork`](../internal/vm/hostjobs.go#L237-L280); `PostFromElsewhere`, `HostJobsReady` | queue a function, count work |
-| the `done` of an asynchronous [module loader](../quickjs.go#L1137) | queues the source or the error |
-| [`Runtime.Context`](../quickjs.go#L687-L697) | reads an atomic |
-| the [watcher](../stopwatch.go#L36-L91) that stops a script | writes 0 into the counters of back edges and interrupts, and reads two depths, all without synchronization, on purpose |
-| [`HostSharedMemoryGrown`](../internal/vm/host_hooks_shared.go#L48-L50) | stores a shared memory's length, one atomic; it knows no runtime |
-| `DebugPost`, [`RequestPause`](../internal/vm/debug.go#L365), a debugger target's `Detach` | queue a function, set a flag |
-| `Serialized` and its `Copy` ([clone.go](../clone.go#L18-L27)) | hold bytes and tokens, no reference of a heap |
-| `Atomics.notify` in another runtime, the timeout of a `waitAsync` ([sharedmem.go](../internal/vm/sharedmem.go#L329)) | queue the number of the waiter's slot |
-| the cleanup of a `RootCell`, those of [weak.go](../internal/vm/weak.go) | queue the slot's number and generation |
+| [`AsyncWork`](../asyncwork.go)'s `Post`, `Done`, `Complete`, `Ref`, `Unref`, and what they call of [`HostWork`](../internal/vm/hostjobs.go) | queue a function, count work |
+| the `done` of an asynchronous module loader | queues the source or the error |
+| `Runtime.Context` | reads an atomic |
+| the [watcher](../stopwatch.go) that stops a script | writes 0 into the counters of back edges and interrupts, and reads two depths, all without synchronization, on purpose |
+| [`HostSharedMemoryGrown`](../internal/vm/host_hooks_shared.go) | stores a shared memory's length, one atomic; it knows no runtime |
+| `DebugPost`, `RequestPause`, a debugger target's `Detach` | queue a function, set a flag |
+| `Serialized` and its `Copy` ([clone.go](../clone.go)) | hold bytes and tokens, no reference of a heap |
+| `Atomics.notify` in another runtime, the timeout of a `waitAsync` | queue the number of the waiter's slot |
+| the cleanup of a `RootCell` | queues the slot's number and generation |
 | a compile's worker | reads and writes [its job](#background-compiles) alone |
 
 A `Post` to a closed runtime calls the host's function with `ErrClosed` on the
 caller's goroutine; the engine touches no heap there. The goroutine of a
-suspended WebAssembly stack ([jspi.go](../wasm/wasmjs/jspi.go#L111)) counts as
-the runtime's: one of the two always waits for the other over a channel
-(`TestHeapEntriesFromAnyGoroutine`). The watcher is switched off in builds
-with the race detector, so a second run of the test, without it, stops scripts
-by a context.
-
-`vm.Runtime.Close` says today that it may be called from any goroutine
-([runtime.go](../internal/vm/runtime.go#L1479-L1481)). It loses that promise,
-since it will close the heap. Its only caller outside tests, the public
-`Close`, is for the runtime's own goroutine already.
+suspended WebAssembly stack counts as the runtime's: one of the two always
+waits for the other over a channel (`TestHeapEntriesFromAnyGoroutine`).
 
 ### Borrowed strings
 
-Go code reads a heap string in one of two ways:
+Go code reads a heap string in one of two ways
+([heap_strings.go](../internal/vm/heap_strings.go)):
 
-- **`s.BorrowGo()`** gives a view without a copy: for an `ExternString`, or a
-  slice of one, the Go string itself; for any other, flattened first, a
-  string over the cage's bytes. `s.BorrowUnits16()` does so for the UTF-16
+- **`strBorrowGo(s)`** gives a view without a copy: a Go string over the cage's
+  bytes, of `s` flattened first. `strBorrowUnits16` does so for the UTF-16
   units. A view lives inside a critical section: no script, no collection, no
-  mutation, no other goroutine while it does. Debug builds check that `noGC` is
-  above 0, and the borrower keeps the [mapping's
-  owner](#who-keeps-the-mapping). A result that is only a number proves
-  nothing; every function given a view is audited for keeping it in a cache, a
-  receiver, an error or a callback. One that is not audited gets a copy.
-- **`s.CopyGo()`** gives a string that may go anywhere. It copies only what
-  lies in the heap; an `ExternString`, a slice of one or a static string gives
-  its Go string.
-
-**A callee that calls back needs a poll of its own.** The regexp matchers call
-[`checkInterruptNow`](../internal/vm/runtime.go#L1662) during a match, which
-can run script, through work a debugger posted, and collect at the memory
-limit. During a borrow they get `borrowPoll`, which reads the stop flag and the
-context and nothing else, as
-[`bigInterrupt`](../internal/vm/biglong.go#L36) leaves out the debugger. The
-rest waits for the first poll after the borrow. The places are
-[builtins_regexp.go](../internal/vm/builtins_regexp.go#L586) (586, 723, 790),
-[jit_regexpglue.go](../internal/vm/jit_regexpglue.go#L832) (478, 832, 932,
-1027) and
-[jit_regexpreplaceleaf.go](../internal/vm/jit_regexpreplaceleaf.go#L85)
-(`TestHeapMatcherPoll`). In the spike the matchers get copies (`CopyGo`)
-instead, and keep today's poll.
+  other goroutine while it does; both panic where `noGC` is 0. A function that
+  is given a view keeps it in no cache, receiver, error or callback.
+- **`strCopyGo(s)`** gives a string that may go anywhere: to go-intl, whose
+  results keep parts of their input, into an error, to the host.
 
 ---
 
@@ -1196,26 +1628,33 @@ The barrier records an old object at its first write after a collection.
 |---|---|---:|---|
 | allocated | young | 1 | no |
 | survives a minor collection | live color | 0 | no |
-| first write of a reference to an old object | live color | 1 | yes, or the set has overflowed |
+| first write of a reference to an old object | live color | 1 | yes |
 | further writes | live color | 1 | as before |
 | scanned by the minor collection | live color | 0 | no |
 | a major collection starts, the live color flips | the other old color | 0 | no |
 | survives it | live color | 0 | no |
 
-There are two barriers. The **object barrier** is for a store into a fixed
-slot: a property, a cell, a field. `obj` is the object that owns the slot, also
-when the slot is in its `PropStore`:
+There are two barriers. Both are for a store of a reference; a number, a
+boolean or `undefined` needs none, but for the layout that comes with it
+([Records](#records)): a property that is added, whatever its value, a deletion
+and a new prototype log the object. Optimized code leaves the test out where
+its block has made the object, or told of it, with nothing since that may
+collect (mir's `isTold`; the code of a checked heap traps where that is wrong).
+
+The **object barrier** is for a store into a
+fixed slot: a property, a cell, a field. `obj` is the object that owns the
+slot, also when the slot is in its `PropStore`:
 
 ```asm
 TEST byte [obj + 1], LOGGED_BIT   ; bit 2 of gcFlags
 JNZ  done                         ; young, or logged already
-CALL rememberObjStub              ; sets the bit, appends obj; never collects
+CALL rememberObj                  ; sets the bit, appends obj; never collects
 done:
 ```
 
-The **element barrier** is for a store into slot `i` of a `ValueArray` or an
-`EphemeronTable`. It asks for cards first, since in a store that is logged the
-card of each new slot must still be marked:
+The **element barrier** is for a store into slot `i` of a `ValueArray`, a
+`PropStore` or an `EphemeronTable`. It asks for cards first, since in a store
+that is logged the card of each new slot must still be marked:
 
 ```asm
 MOVZX f, byte [store + 1]
@@ -1240,28 +1679,71 @@ CALL rememberObjStub
 JMP  done
 ```
 
-The emitters and Go's `rt.storeSlot` and `rt.storeElem` follow these listings,
-and there are no others (`TestHeapElementBarrierCards`).
+Go's `ObjectBarrier` and `ElementBarrier`
+([barrier.go](../internal/heap/barrier.go)), the handlers' and the compilers'
+follow these listings, and there are no others (`TestHeapElementBarrierCards`).
 
 1. **No safepoint lies between a store and its barrier.**
 2. **The object that holds the slot is logged.** A named or symbol property, a
    new `vals` or `elems`, a prototype or a payload: the object. An indexed
    element, or a range of them: the `ValueArray`.
 3. A bulk write to a carded store (`copyWithin`, `splice`, `unshift`, `fill`)
-   marks its range of cards; to another it logs the store.
+   marks its range of cards; to another it logs the store
+   (`StoreElemRange`).
 4. **A new store** in place of an old one, a private copy of a shared one too,
-   starts young. It is filled while the old one is rooted, then published into
-   `elems` through the array's barrier, and scanned in full when it is first
-   reached. If its allocation fails, the array is as before.
-5. **A full remembered set loses nothing.** Neither the stub nor Go's
-   `rememberOwner` ever collects, so both can run anywhere. When one cannot
-   append, it sets `rt.remSetOverflow` before it
-   returns. While that is set, every minor collection asked for, by a trigger
-   or by stress, is a major one, counted in `RemSetOverflowMajors`. Only the
-   end of a complete major collection clears it (`TestHeapRemSetOverflow`).
+   starts young. It is filled, then published into `elems` through the array's
+   barrier, and scanned in full when it is first reached. If its allocation
+   fails, the array is as before.
+5. **The barrier never collects,** so it can run anywhere. The remembered set
+   grows as it must.
 
-A store of up to 512 slots pays one test more than a fixed slot. A larger old
-one pays a load, a shift and a read-modify-write each time, which D1 measures.
+### Writes into Go payloads
+
+An object's payload and a record are Go's memory, and a store of a `Value` or
+a `Ref` into them is a plain store, which tells nobody. A minor collection
+calls the `TracePayload` of an old object only if the object is logged, and
+the `TraceRecord` of a record only if the record is touched. So:
+
+1. **A write of a reference into a payload is owed the object barrier of the
+   object that has it**, `Heap.ObjectBarrier(owner)`; one into a record,
+   `Heap.TouchRecord` (`touchRealm`, `touchModule`). A write is a store to a
+   field, an element, a map or an `append`, through whatever pointer or slice,
+   to anything the tracer reads. The payload keeps its owner where the code
+   that writes it does not have the object. Entries of a store on the heap
+   that a payload names, a `Map`'s, take the element barrier instead.
+2. **Nothing that may collect lies between the write and the barrier**, in
+   whichever order they come. A call into script, a safepoint and an entry's
+   end may collect; an allocation does not.
+3. **It is owed for an atom, a record's number or pointer and a `TracedRef`
+   too** ([Records](#records)). **None is owed** for what is no reference (a
+   number, `Undefined`), for a `TracedRef` just made, which has a list of its
+   own, for a cache's pointer to a layout, which the sweep clears, for a payload that is not
+   attached yet (`objSetData` tells of the object itself), for a
+   root that every collection visits whole (the runtime's fields, a payload
+   that `HoldUntil` or `holdPayload` holds). What several objects share, none
+   of them known where it is written, goes on a list that a major collection
+   visits (`groupsTold`).
+4. **The current realm is a root, and another is not.** So what is written
+   through `r.Realm` needs no barrier, and who makes another realm current
+   does it by `pushRealm` and `popRealm`, which touch both.
+5. A function that writes into a payload it is given may leave the barrier to
+   its callers, and each of them is held to it.
+6. **A payload is one object's.** One that two had would owe word of both. A
+   built-in's await gives its state up to what it awaits next
+   (`settleAwaitState`), and what one payload reaches through another is the
+   other's to tell of.
+
+`internal/cmd/rootcheck -barriers` finds a write that is told of nowhere, too
+late or only under a condition of the barrier's own, with the fields taken from the tracers themselves
+([tools.md](tools.md#rootcheck)). `TestEveryPayloadWriteTellsABarrier` holds
+package vm, plain and with the JIT, `wasm/wasmjs`, `inspector`, `stdlib` and
+the root package to no finding. The functions that need no barrier for another
+reason are listed with it in `vmBarrierRules`, a list that only shrinks. What
+the check does not see is what native code and the generated handlers store;
+the look at what is remembered ([Checking the
+collector](#checking-the-collector)) is for those, and for a barrier told of
+another object. What the JIT keeps of a function `jitYoung` lists, and
+`checkJITListed` checks.
 
 ---
 
@@ -1269,63 +1751,100 @@ one pays a load, a shift and a read-modify-write each time, which D1 measures.
 
 ### When a collection starts
 
-| Collection | Starts when |
+| Collection | Is due when |
 |---|---|
-| minor | 4 MiB have been allocated since the last collection: small and large objects, and external bytes charged, together |
-| major | at the end of a minor one, when the bytes in use have reached twice what the last major one left, and at least 16 MiB; or before `ErrMemoryLimit`; or when the remembered set overflowed |
+| minor | 4 MiB have been allocated since the last collection: small and large objects, payloads and records, together; bytes on Go's heap count twice |
+| major | at the end of a minor one, when as much is taken to be dead as the last major one left in use, and at least 4 MiB are in use, or, where [gaps are filled](#allocation), have grown by as much as is alive; or when records keep 2 MiB more than it left, and as much more as it left in use; or [before a cycle of Go's](#what-goes-by-gos-collector) to which what died here matters; or when the cage's [reserve](#when-memory-runs-out) was opened; or after a [cycle of Go's](#values-a-host-has-dropped) that calls for one; or [two minutes after the last one](#when-a-collection-starts); or when a host asks (`Runtime.GC`) |
 
+- As much of what is made is taken to die as died of what the heap had grown by
+  before the last major collection (`keptOf`): it is due at twice the bytes in
+  use that one left, where all did, and at three times, the most, where half or
+  less did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what
+  it makes, and a collection at each doubling marked all of it for little.
+  Records and payloads on Go's heap are left out of the growth, for Go's
+  collector gives them room of its own, but for the half of it that a heap of
+  hardly anything else has, and for the first 64 MiB of it (`smallGrowth`): in
+  a heap of 30 MB, half of it records, they cost half as many collections more and
+  saved nothing that the process's peak shows.
 - The bytes in use are the sum of `OccupiedLineBytes`, `LargeObjectBytes`,
-  `GoExternalBytes` and `NonGoExternalBytes` ([what these are](#statistics)).
-  *Live bytes* is always something else: the bytes of the objects that the
-  last major collection marked. External bytes count one for one, so a program
-  that makes only 1 MiB `ArrayBuffer`s has a collection every four of them.
-- Twice is `GOGC=100`'s factor, so that memory is compared on equal terms with
-  today's engine.
-- `slowAlloc` and a rise of the external charge set `gcDue`; the collection
-  runs at the next place where it may.
-- Every figure of D1 is reported with the minor trigger at 1, 4 and 16 MiB. A
-  small one makes Splay keep nodes that die soon, a large one hides cost in
-  the resident set, and one number alone could be tuned to either answer.
+  `GoExternalBytes` and `RecordBytes`
+  ([what these are](#statistics)). *Live bytes* is always something else: the
+  bytes of the objects that the last major collection marked. External bytes
+  count one for one.
+- Bytes on Go's heap count twice for the minor trigger, since a payload that a
+  collection lets go of stays until Go's collector has run too, which first
+  lets as much again be allocated. A function with data of its own has 120 bytes
+  there to 48 here.
+- 4 MiB, the least a major collection waits for, is the least Go's heap grows
+  by between its cycles.
+- **The minor trigger adapts.** A minor collection in which half or more of
+  what was allocated lives has marked it for nothing: it is doubled then, up to
+  what the last major one left in use and 8 MiB (`maxAdaptiveMinor`), and goes
+  back to 4 MiB once less than a quarter lives. That gives the nodes of a tree
+  time to die; beyond 8 MiB it saves next to nothing, and makes the longest
+  pause longer by as much as survives (`TestMinorTriggerGrowsToItsBound`). While it is raised, a minor collection that would
+  end with a major one is left out, and the major one made at once.
+- Records have a trigger of their own (`Heap.recordsDue`) since no minor
+  collection frees one, and what it keeps is Go's memory, which Go's collector
+  lets grow by as much again. A host that runs a small script of new text each
+  time, whose every run leaves its templates, otherwise has 4 MiB of them
+  before the first major collection. What records keep besides is counted
+  apart (`RecordSideBytes`) and makes no collection due by itself: the syntax
+  trees that functions of evaluated code keep until they are first called, and
+  the indexes and keys of layouts. Counted with the rest, the part that lives
+  had put every major collection off, and the peaks of tools with none of it to
+  free rose by a tenth.
+- **A quiet heap is collected too** (`Heap.Polled`). One that is only called
+  now and then, or whose script is a loop that allocates little and does not
+  end, may never allocate enough for a major collection, and would keep for good
+  what its script let go of. Every 16th turn that ends, or interrupt check of a
+  script that runs, looks at the clock; two minutes after the last major
+  collection the heap is collected, at the next safepoint, and its idle memory
+  given back, as for `Runtime.GC`. Each such collection that frees less than a
+  sixteenth has the next wait twice as long, up to 32 minutes. A host function
+  that runs for minutes is not interrupted, and nothing is collected meanwhile
+  (`TestStaleStackSlotsAreSwept`, `TestCollectedInATurnThatRunsOn`,
+  `TestCollectedWhereQuiet`).
+- Twice is `GOGC=100`'s factor.
+- Empty blocks of about one cycle's allocation stay committed over a
+  collection, so that a program that allocates steadily does not have the
+  system take pages and give them back.
 
 (`TestHeapCollectionTriggers`)
 
 ### Marking
 
-The heap has a **live color**, `oldA` or `oldB`. An object is alive, for
-ordinary objects, weak entries, large objects, handles and allocation samples
-alike, when
+The heap has a **live color**, `oldA` or `oldB`. A minor collection gives the
+young objects it reaches the live color. A major one clears the line maps of
+all blocks, swaps the two colors, and marks from the roots; so every old object
+is unmarked at once. A walk over the headers to clear them would be impossible:
+a dead object may begin in a line that has been used again and end in one that
+a live neighbor keeps, with arbitrary bytes where a header would be sought
+(`TestHeapMajorColorReset`).
 
-```text
-isLive(hdr) = hdr.markColor == liveColor || hdr.markColor == immortal
-```
-
-A minor collection gives the young objects it reaches the live color. A major
-one clears the line maps of all blocks, swaps the two colors, and marks from
-the roots; so every old object is unmarked at once. A walk over the headers to
-clear them would be impossible: a dead object may begin in a line that has
-been used again and end in one that a live neighbor keeps, with arbitrary
-bytes where a header would be sought (`TestHeapMajorColorReset`). A bitmap
-beside the block, 512 bytes for each, would also do. It would save the write
-to the header and cost its own cache traffic and clearing.
+**An object is alive if its color is the live one or immortal** -- and, for
+what asks it of a `Ref` that may be dead after a major collection, if the line
+it begins on is marked too (`isLiveMajor`): an object dead for two major
+collections on a line a neighbor keeps has the live color again. What sweeps a
+weak table asks the `isLive` it is given and never the header.
 
 ```text
 visit(ref):
     if ref == 0: return
     hdr = header(ref)                           // of vals and elems: the store's
-    if isLive(hdr): return                      // old, remembered or not, or immortal
+    if hdr.markColor is live or immortal: return
     hdr.markColor = liveColor
     hdr.logged = 0
     if not hdr.largeObj: markLines(ref, allocSize(ref))
     if hdr.kind == EphemeronTable: ephemerons.push(ref)
     else if hdr.kind is no leaf: worklist.push(ref)
-        // leaves: FlatASCIIString, HeapBigInt, RawArray;
-        // and PropStore, which its owner scans
+        // leaves: FlatASCIIString, HeapBigInt, RawArray
 
 visitValue(v):                                  // a tagged word
     if v is a heap reference: visit(its Ref)
     else if v is a RecordNumber: mark that record
 
-scan(ref): visit every strong reference of the object, its PropStore's slots
+scan(ref): visit every strong reference of the object, its stores
            and its payload's among them
 
 scanRemembered(owner):
@@ -1344,74 +1863,254 @@ function or a payload's owner is scanned whole
 
 ### A minor collection
 
-0. If the remembered set overflowed, run a major collection instead.
 1. **Strong marking.** Clear stale slots ([S1](#the-value-stack)). `visit` the
    [roots](#roots). `scanRemembered` each object of the remembered set. Drain
-   the worklist: pop, `scan`.
+   the worklist: pop, `scan`. Then do the same for what may be no reference: the
+   words of the value stack (`visitLoose`), those a map says are live too, and
+   the goroutine's stack. Most of them name what is marked by now, and need no
+   search for where the objects of their block begin.
 2. **Ephemerons.** For each [table](#weak-references) on the list, `visit` the
    value of every entry whose key is alive; of an old carded table, the entries
    of its dirty cards.
 3. **Repeat** draining and step 2 until nothing new is marked, so that chains
    over several maps hold in any order (`TestHeapEphemeronFixedPoint`).
-4. **Weak references.** The debug verifier runs here, before anything is
-   cleared. Then clear dead targets, keys and tokens, queue the
-   `FinalizationRegistry` callbacks that are due, and sweep the weak entries of
-   touched records and of the runtime's *swept* fields.
-5. **Release and sweep.** Go through `youngExterns`: a dead object's handle is
-   set to nil once, recycled, and its bytes taken off the charge; a live one
-   moves to `oldExterns`. Free the dead of `youngLOS`, move the others to
-   `oldLOS`. Empty the remembered set, clear the cards scanned, and set
-   `logged = 0` on its objects: only now, after step 3, so that the next write
-   logs them again (`TestHeapRememberedRearm`). Sweep by line the blocks used
-   since the last collection, and return empty chunks to the pool.
+4. **Weak references.** The [verifier](#checking-the-collector) runs here,
+   before anything is cleared. Then clear dead targets and entries, queue the
+   `FinalizationRegistry` callbacks that are due, and sweep the touched
+   records, the listed caches and code, and the runtime's *swept* tables.
+   A minor collection has nothing to do for an old object, and the runtime's
+   tables name thousands. It tells one by its block and does not read it: a
+   young object is in a block that was taken to allocate in since the last
+   collection, or is a large one (`inOldBlock`, `TestInOldBlock`).
+5. **Release and sweep.** Go through the payloads of young objects: a dead
+   one's slot is given up, and its bytes taken off the charge. Free the dead of
+   `youngLOS`, move the others to `oldLOS`. Empty the remembered set, clear the
+   cards scanned, and set `logged = 0` on its objects: only now, after step 3,
+   so that the next write logs them again (`TestHeapRememberedRearm`). Sweep by
+   line the blocks used since the last collection, and return empty chunks to
+   the pool.
 
 ### A major collection
 
 The same marking, from the roots alone, with these differences:
 
-- It clears all line maps, the remembered set and all cards, and flips the
+- It clears all line maps, the remembered set and its cards, and flips the
   live color, before it marks. There is no remembered set to scan.
 - It visits [records](#records) by their numbers, not by the touched list, and
   drops those it did not reach.
+- After all else is marked, the shapes that [caches know](#caches), and the
+  code of functions that the JIT's learning names, are visited where their
+  prototype or realm lives (`TraceLast`).
 - Weak processing covers every weak entry. Dead dynamic
   [atoms](#shapes-and-atoms) go last, since shapes and templates name them.
-- It handles `youngExterns` and `oldExterns`, `youngLOS` and `oldLOS`: what
-  lives is in the old lists afterwards and the young ones are empty. Each dead
-  handle is released once, and the charge lowered, before the owner's memory is
-  used again (`TestHeapExternDirectMajor`).
-- It sweeps all blocks and gives back idle chunks.
-- Only at its end is `remSetOverflow` cleared.
+- It goes through all payloads and large objects, old ones too
+  (`TestHeapExternDirectMajor`), sweeps all blocks and gives back idle chunks.
+- It decides whether [gaps are filled](#allocation) until the next one.
 
 Callbacks of a host or of script never run while marking or sweeping.
+
+### Marking in steps
+
+A major collection's marking may be made in steps
+([steps.go](../internal/heap/steps.go)), each right after a minor collection, so
+that the pause is that of the two together and not of the whole heap. It is off
+unless `heap.Config`'s `Steps` says so (`QJS_GC_STEPS=1`); everything else of a
+major collection, the sweep among it, is made at once at the end.
+
+**Two colors while a mark is open.** `openMark` leaves the live color as it is:
+minor collections go on giving it to what survives, and it now means *old, and
+not reached yet*. The other color, `alsoLive`, is the mark's. A step swaps the
+two for its duration (`beginStep`), and its lists of work for the collector's
+own, so that `visit` and `scan` are the same code in both; `isLive` takes either.
+The last step swaps the colors for good. Until then nothing is dead that was
+alive when the mark was opened.
+
+**A line has two bits,** in the byte it has had for one: 1 for the minor
+collections, by which lines are in use as before, and 2, `lineReached`, set by a
+step for an object it reaches. The last step has the reached ones be the marked
+ones (`reachedLines`), and the sweep frees the rest. Between two collections
+every line's byte is 0 or 1 again, or, with a mark open, up to 3: what reads
+one tests it for 0.
+
+**Steps come right after a minor collection only,** when no object is young. So
+a step never meets a young object, and every write since the last step is one
+the minor collection was told of: the remembered set, the touched records, and
+what it found by lists of its own. `handOn` gives them to the mark before the
+minor collection forgets them:
+
+- an old object that was written is scanned again if the mark has reached it; if
+  it has not, it will be scanned as it is then. Of a large store the dirty cards
+  are enough;
+- where such an object is not reached but its table of properties is, which only
+  a word on the stack leads to, the table is scanned again;
+- a touched record that the mark has been at is traced again;
+- what the minor collection reached from its own roots (the generators that run,
+  cursors, the realms that are current, new traced references) is noted as
+  references, records and atoms (`noteRoot`), not as the holders: they are no
+  objects of the heap's, and all the mark needs is what they had. What a minor
+  collection holds only for want of asking, as every symbol that is a key, is
+  not (`VisitPassing`).
+
+Nothing is needed for a reference that is taken away or overwritten. The mark
+keeps what it has reached, so that an object that dies meanwhile stays until the
+next major collection.
+
+**What is made while a mark is open** is born young, and is found by its holder's
+barrier or by the last step; so is a record, by whatever is given its number: the
+records of code that is evaluated keep its syntax tree, on Go's heap, and die
+soon. A traced reference is born marked, and what it names visited, and so is an
+atom as its number is given out, past the end of the marks too. An atom that is *found*
+by its name needs nothing, since it is on the stack until something told of it
+holds it.
+
+| Written | Told by |
+|---|---|
+| a property, a captured variable, a rope made flat, a string's UTF-16 copy | the object's barrier |
+| a layout given to an object, whatever value goes with it | the object's barrier ([why](#the-write-barrier)) |
+| a table of properties that is grown or replaced | the object's barrier; the slots of a table are read with its object, whatever color it has |
+| an element | the store's barrier or card |
+| elements moved inside their array | the same, for the slots written |
+| a payload | its object's barrier, or a list that every minor collection reads |
+| a record | `touch` |
+| a record, atom or traced reference named by any of these | the holder's barrier (`rootcheck -barriers`, `Remembered`) |
+| frames, registers, handles, a runtime's fields, the value of a cell that is open | nothing: roots, read in the last step |
+| inline caches, feedback, what compiled code names | lists of the runtime's: what was filled since the mark was opened, which the last step visits (below) |
+| weak tables, caches of strings | nothing: asked at the end, and what they give out is on the stack |
+| an immortal object | never written: its page is read-only |
+
+**The end.** Once the lists are empty, the roots, the goroutine's stack and the
+ephemeron tables are read and followed, in steps again (`stepOn`), until that
+gives little: a stale word on the stack may lead to much. A card of an ephemeron
+table whose keys are all reached is *settled* (`scanPairs`): their values are
+reached, and nothing changes that but a write into the card. No later round reads
+it, nor does the end. The last step then
+reads all of them once more, WebAssembly's walks and what the caches took too,
+follows what is new, and goes on as a major collection does after marking. The
+caches that name layouts and atoms by number are swept in it, before a number
+is given out again.
+
+**The look ahead.** Nearly nothing that lives names anything that dies: of the
+templates of a bundle's thousands of functions, one to three in a hundred. Yet
+the sweep asks each cache of each function, each layout's transitions and all
+that the JIT learned. So that is asked before the last step, in parts of a
+step's length (`lookAhead`), once the lists are empty and the roots have been
+read again: of each record that is reached, whether it names anything that is
+not. What does not is *clean*, and stays so, since marks only grow, until
+something is written into it. The last step passes by the clean ones and sweeps
+the rest.
+
+The question is the sweep itself. `SweepRecordWeak` is given an `isLive` and an
+`isRecordLive` that say yes to everything and note where the answer was no
+(`recordLook`): what the sweep asks of, the look has asked of, and the two cannot
+come apart. It holds a sweep to two rules: it writes nothing where nothing is
+dead (`Heap.Looking`, for what it does besides), and it asks also of what it
+could tell is dead by itself, a layout whose record is gone, by the number 0,
+which no record has (`shape.dead`, `recordGone`). The JIT's code, what each
+function learned and its parked pools are looked at each by itself in the same way
+(`jitLookPart`), with the number of the major collection as the mark of a clean one.
+
+What makes one that is clean unclean again:
+
+| Written | Told by |
+|---|---|
+| a reference, a layout, an atom | `touch`, as ever: the record is traced again too |
+| a layout's transition, or the layouts of a spread | `NamesLayout`, where the layout named is not reached |
+| the function a template was last run by, its code, its key | `NamesWeakly` |
+| a property site's cache, a call's, a construction's | the lists a minor collection goes by (`youngCaches`), on which, while a mark is open, a cache is put whatever it was filled with; each minor collection hands them on (`filledCaches`) |
+| what the JIT learned, its code as it is installed or put back, its pools | `jitYoung`'s lists, handed on alike |
+
+What is on the lists the last step visits as the template would have
+(`TraceFilled`), and sweeps (`SweepFilled`). Whose a listed site is, is not known,
+so that a layout that a dead function's cache was given may live until the next
+major collection. A layout's tables are counted at the look (`Counted`), with
+what they grow by until the last step left to the next count.
+
+A heap that knows its objects asks the clean ones once more in the last step, and
+panics, with the record's name, where one names what is dead: a write of a kind
+above that told of nothing.
+
+**Pace** ([steppace.go](../internal/heap/steppace.go)). What a mark in steps
+costs is not its steps but what dies behind it: the longer it is open, the more
+of what it has reached is let go of, and stays. So an open mark has an
+*allowance*: an eighth of what the last major collection left in use, 16 MiB at
+the least, may be allocated until it is at its end. Each step makes the part of
+the work left that was allocated, since the step before, of the allowance left. A
+program that allocates fast has long steps, one at rest short ones. A step takes,
+with the minor collection before it, 3 ms at most in a heap that was left with up
+to 20 MiB in use, and up to 8 ms in one with 100 MiB and more, where it may take
+12 once the allowance is overrun. Then a step may also be as long as the minor
+collection before it, in any heap: on a slow machine that alone may take most of
+the 3 ms, and the mark would stay open until the heap has grown by its bound. The
+first step is made in the pause that opens the mark, where there is time left.
+
+- Every byte allocated counts, also what the next minor collection frees. What
+  makes the heap grow would say too little: a program may drop much of its old
+  data and make as much anew, in a heap that stays as large.
+- How much is alive is an estimate, the last major collection's figure and half
+  of what the heap has grown by since. Once more than that is marked, it is taken
+  to be a quarter more than is marked, for as long as so much is in use.
+- The nursery is a quarter as large while a mark is open: four times the steps
+  for what is allocated, each with a shorter minor collection before it.
+- A round of the roots counts as short under 1 ms, and is the last then.
+- The mark is opened where a major collection is due, and not before: one for the
+  sake of Go's next cycle too, though the cycle may begin while it is open.
+  Opened when the cycle was half of the way off, not a quarter, there were more
+  of both.
+- What came to be old while the mark was open is taken for what died behind it,
+  as far as an eighth of the heap, and does not put the next one off.
+- Between two turns, where nothing need be allocated, a step is made once four
+  times as long has passed as the last took. A mark that Go's cycles ask for
+  (`AfterGoCycle`) has a step as long as may be after each of them, whatever the
+  clock says, or as long as the minor collection before it if that is longer
+  (`stepPace.afterCycle`), and is ended at once where what is alive on Go's heap has grown by
+  half since it was opened, or 32 MiB if that is more.
+
+A small heap is marked at a stroke all the same (`stepsWorth`). A mark in steps
+costs more than one at a stroke: the smaller nursery, rounds of the roots, a look
+ahead, and what dies behind it. It is made where a stroke would take more than 3 ms,
+the minor collection before it included. How long a stroke takes goes by what
+the last major collections of this heap took a byte, marking and the rest, times
+what is in use now: a heap of many templates and layouts takes several times as
+long as one of large arrays. After a mark in steps a stroke has to take a quarter
+less, so that a heap about as large as that does not go back and forth. Before
+its first major collection a heap is large with 6 MiB in use (`TestStepsWorth`,
+`TestStepsOfLargeHeapsOnly`).
+
+Where the heap has grown by half, or 32 MiB if that is more, the rest is marked
+at once. `Runtime.GC`, a heap whose reserve is open and one near its memory limit
+do not wait for steps: an open mark is finished, and they mark at a stroke.
+Who asks for a major collection because a table is full (`RequestMark`) is
+content with the end of the mark that is open.
 
 ### Weak references
 
 - **`WeakMap` and `WeakSet`** keep their entries in an `EphemeronTable`, a
-  store of keys and values the map's payload names. Marking does not scan it;
-  it puts it on a list. An old table that was not written since the last
-  collection has no young key or value and is not looked at. `map.set` uses the
-  element barrier, so an old map and an old key with a young value are found
+  store of keys and values the map's payload names
+  ([weakmap.go](../internal/vm/weakmap.go)). Marking does not scan it; it puts
+  it on a list. An old table that was not written since the last collection has
+  no young key or value and is not looked at. `map.set` uses the element
+  barrier, so an old map and an old key with a young value are found
   (`TestHeapWeakMapOldKeyYoungValue`). A key holds nothing of the maps it is
-  in, so the values die with the map (`TestHeapWeakMapDropped`).
+  in, so the values die with the map (`TestHeapWeakMapDropped`). A dead entry
+  becomes a deleted one, so that the probes of the others still pass.
 - **`FinalizationRegistry`:** callback, async context and the held values are
   strong, so a held value that reaches its target keeps it. When a target
-  dies, the callback is queued and runs later, outside the collection; until
-  it has run, registry, callback, context and held value stay. Cancelling
-  works as [weak.go](../internal/vm/weak.go) has it
+  dies, the callback is queued and runs between jobs, outside the collection;
+  until it has run, registry, callback, context and held value stay
   (`TestHeapFinalizationStrongHolding`).
 - **`WeakRef`** targets, unregistered symbols among them, are cleared when
   dead, but not in the turn that made or read them (`keptAlive`).
-- **Weak tables in Go** ([swept](#references-outside-the-heap): caches,
-  `protoInfo.users`, string memos) lose their dead entries at every
-  collection, minor ones too, or a `Ref` would name whatever fills the hole.
+- **Weak tables in Go** ([swept](#references-outside-the-heap)) lose their dead
+  entries at every collection, minor ones too, or a `Ref` would name whatever
+  fills the hole.
 
 ### Maps and sets
 
 A payload that is scanned whole costs a minor collection its full size for one
 write: a cache of a million entries that gains one for each request would have
 16 MB read each time. So the entries of a `Map` or `Set` are a `ValueArray`
-that its payload names, written with the element barrier. The hash index is a
-`RawArray` without references. Entries hash by `Ref` or by content, which no
+that its payload names, written with the element barrier. The hash index is
+Go's and has no reference. Entries hash by `Ref` or by content, which no
 collection changes (`TestHeapLargeMapOneInsert`).
 
 Scanned whole are a generator's registers, a promise's reactions, an
@@ -1420,44 +2119,46 @@ or one list the program walks itself.
 
 ### When a call ends abnormally
 
-A Go panic, or `runtime.Goexit`, can unwind script that is running. A runtime to
-which that happened runs no more script, whoever recovers, and a panic keeps its
-own value.
+A Go panic, or `runtime.Goexit`, can unwind script that is running. A runtime
+to which that happened runs no more script, whoever recovers, and a panic keeps
+its own value.
 
-- **How it is noticed.** Each entry from outside sets a flag of its own when it
-  starts and clears it as the last thing before it returns normally. If its
-  deferred exit finds the flag set, the call ended abnormally. It does not ask
-  `recover`, which returns nil for `Goexit` and would stop the panic.
-- **Which entries.** The [entries](#go-code-and-the-collector) that raise
-  `noGC`: every public method that can touch the heap or run script, and the
-  functions of package vm that the bridge and the inspector call. "Can run
-  script" alone would be too few: `Value.String()` of a rope allocates and may
-  collect. Without the bridge's, a panic with an `error` in a host function
-  under a WebAssembly import would pass unseen, since the WebAssembly engine
-  [recovers it](../wasm/internal/engine/exec.go#L306) and makes it an error
-  that the script outside can catch.
-- **What the entry does.** It closes the runtime, restores the depths it found
-  (frames, stack top, native levels, handle stacks, `rt.realms`, `noGC`), and
-  lets the panic go on.
-- **Only the outermost entry releases memory.** Around a nested one lie frames
-  and native code of the cage, and the host function that called it may recover
-  and return into them.
-- **The return from a Go function into script asks whether the runtime is
-  closed,** and if so ends the script with `ErrClosed`. The depths are right
-  again by then, so comparing them would show nothing.
+- **How it is noticed.** Each exported function of package vm that may run
+  script defers `hostLeave` ([unwound.go](../internal/vm/unwound.go)), which
+  finds the depth of frames changed. Each [entry](#go-code-and-the-collector)
+  from outside has a flag of its own that it clears as the last thing before
+  it returns normally: a deferred exit that finds it set ends an abnormal
+  call, though no frame was left. `Value.String()` of a rope, say, allocates
+  and runs no script. `recover` alone would not tell, for it returns nil for
+  `Goexit`; a panic it stopped goes on with its value.
+- **What is recorded.** The first panic, with its stack (`Runtime.unwound`).
+  The public runtime is closed at once: a later call gives `ErrClosed`, and
+  the call that ran the script `ErrInternal`, naming the panic.
+- **The return from a Go function into script asks for the record,** so that
+  a host function that recovered the panic of a call of its own does not
+  return into frames that are gone.
+- **The frames stay as they were left.** An entry puts back only what it
+  raised: `noGC`, the marks of the two handle stacks and the values held.
+  Frames, stack, native levels and the heap are let go of at the host's
+  `Close()` (`releaseLeft`), which also runs the `OnClose` hooks; a `Close()`
+  inside the call waits for the outermost entry to end.
 
 For the heap:
 
-- **No collection runs after the abnormal end.** `safepoint()` returns at once
-  in a closed runtime. Until the nearest entry notices, only the engine's own
-  deferred functions run. There `noGC` and the marks of the two handle stacks
-  may be too high, which keeps too much and never too little, so no critical
-  section needs a `defer`.
+- **No collection runs after the abnormal end.** The frames left name native
+  levels that are gone, so what is alive can no longer be told: the record
+  ends the heap's collections (`heap.EndCollections`), whoever asks for one.
+  Until the nearest entry notices, only the engine's own deferred functions
+  run. There `noGC` and the marks may be too high, which keeps too much and
+  never too little, so no critical section needs a `defer`.
 - **A `recover` in the engine that lets the runtime go on puts them back.**
   There are five, all around the compiler
-  ([jit_crash.go](../internal/vm/jit_crash.go#L60),
-  [jit_bg.go](../internal/vm/jit_bg.go#L428)). Each reads `noGC` and both marks
+  ([jit_crash.go](../internal/vm/jit_crash.go),
+  [jit_bg.go](../internal/vm/jit_bg.go)). Each reads `noGC` and both marks
   at its start and restores them.
+- **An allocation the heap has no memory for at all** ends its call the same
+  way, by a panic of `ErrMemoryLimit`. It is the script's fault and not the
+  program's: the entry returns it as its error.
 - **A panic in the collector or the allocator breaks the heap.**
   `internal/heap` sets `busy` when it begins to change its structures and
   clears it at the end, without a `defer`. A close that finds it set skips the
@@ -1465,8 +2166,9 @@ For the heap:
   kind and identity, which their Go side has; `String()` of a string or a large
   BigInt gives `""`, and two of them are equal only if they are the same value.
 
-(`TestHeapPanicBelowScript`, `TestHeapPanicBelowWasm`,
-`TestHeapBrokenHeapClose`)
+(`TestRecoveredPanicUnderScript`, `TestUnwoundUnderEveryCall`,
+`TestHeapPanicBelowScript`, `TestHeapBridgeAbnormalUnwind`,
+`TestImportPanicClosesTheRuntime`, `TestHeapBrokenHeapClose`)
 
 ---
 
@@ -1474,18 +2176,17 @@ For the heap:
 
 ```go
 type Value struct {
-    prim vm.Value     // when root is nil: a number, a boolean, null, undefined
-    root *vm.RootCell // an object, string, symbol or BigInt of the heap
+    v    vm.Value       // when root is nil: a number, a boolean, null, undefined
+    root *heap.RootCell // an object, string, symbol or BigInt of the heap
     rt   *vm.Runtime
 }
 ```
 
 A primitive costs no Go allocation. A heap value has a `RootCell`, which names
-a slot of `rt.hostRoots`.
+a slot of the heap's `hostRoots` ([handles.go](../internal/heap/handles.go)).
 
-- **The slot** has the value and a generation. The runtime holds no strong
-  pointer to the cell, only a `weak.Pointer` in `rt.hostRootWeak`, so Go can
-  find that the host dropped it.
+- **The slot** has the value and a generation. The heap holds no strong pointer
+  to the cell, only a `weak.Pointer`, so Go can find that the host dropped it.
 - **The cell** has the slot, the generation and the handle of its cleanup. The
   cleanup (`runtime.AddCleanup`) has a small queue as its target, not the
   runtime, which it would keep alive.
@@ -1497,73 +2198,143 @@ a slot of `rt.hostRoots`.
 - **`Release()`** stops the cleanup, frees the slot, and marks the cell: every
   copy of the value now answers that it is released and does not touch the
   slot.
-- **Unwrapping.** Go code that takes the `vm.Value` out puts it in a
-  `HandleScope`, or uses it in a critical section, before it calls
-  `runtime.KeepAlive(v.root)`. So a callback may release a value its caller
+- A `vm.Value` taken out is on the goroutine's stack or pinned before
+  `runtime.KeepAlive` of the cell. So a callback may release a value its caller
   still works with.
 
 **Cycles through a host.** A Go closure given to `NewFunction` that captures a
 public value which reaches its own function is a cycle neither collector can
 see through. It lives until `Release()` or `Close()`. The documentation says
 so. The engine's own callbacks and payloads never use a `RootCell`; they are
-[traced](#payloads), and so is what [WebAssembly](#webassembly-before-d13)
-holds (`TestHeapHostRootCycle`).
+[traced](#payloads), and so is what [WebAssembly](#webassembly) holds
+(`TestHeapHostRootCycle`).
 
 ### Values a host has dropped
 
 A slot is freed when Go finds its cell unreachable, and that takes a Go
 collection. With the objects gone from Go's heap little causes one: with cells
 alone the first comes after some 19,000. A host that evaluates in a loop and
-drops each result would meet its memory limit with nothing in use. So the
-engine asks for Go collections itself:
+drops each result would keep them all. So the engine looks after it:
 
-1. **Before giving up.** With `noGC` at 0, a major collection was run because
-   the runtime met its limit, or its cage was full; it has left less than 1/32
-   of the limit (or cage) free, or no room for the request; and slots are in
-   use, or released payloads own memory that is not given back yet. Call
-   `runtime.GC()`, free every slot whose weak pointer reads nil, and run a
-   major collection again. `ErrMemoryLimit` is returned only straight after
-   that, never on the word of an earlier Go collection: the host may have
-   dropped values since. (With `noGC` above 0 none of this can run, and the
-   [memory limit](#the-memory-limit) says what gives the error then.)
-2. **Before it comes to that.** A major collection finds 4,096 slots or more
-   made since the last Go collection, or that objects reached from slots alone
-   hold more than half the live bytes; and the runtime has allocated an eighth
-   of its limit, or 16 MiB without one, since it last asked. It starts a Go
-   collection on a goroutine of its own, one at a time in the process, and
-   frees what that found at the next safepoint. It does so too when major
-   collections have released payloads whose memory outside Go's heap comes to
-   that much and is not given back yet: a WebAssembly memory is unmapped only
-   when Go finds it unreachable. This bounds a runtime without a limit too.
+1. **It asks Go to collect.** A collection that finds 4,096 slots or more made
+   since the last of Go's, or as much memory outside Go's heap released and not
+   given back yet, once the runtime has allocated 16 MiB since it last asked,
+   starts a Go collection on a goroutine of its own, one at a time in the
+   process, and what that found is freed at the next safepoint. A WebAssembly
+   memory is such memory: it is unmapped only when Go finds it unreachable.
+2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
+   in again (`PollGoGC`). The slots are looked through, and what they alone
+   held is garbage as any other. Whether that is collected at once goes by the
+   heap (`AfterGoCycle`):
+   - *A small one is:* 4 MiB in use or less. It costs about what Go's cycle
+     has, and a host that has Go collect finds realms, a `WeakRef`'s target and
+     iterators gone (`TestRealmsPerRequestAreCollected`,
+     `TestFinalizationRegistryIsCalled`). The realms the host has dropped since
+     the last major collection do not count, at the bytes each was made of:
+     they cost a collection next to nothing (`TestDroppedRealmsAreCollected`).
+   - *A larger one is* once dropped realms are half of it, or where what Go's
+     cycle found live and this heap's use have together come to twice what they
+     were at the last major collection, and to 16 MiB: the rule for this heap's
+     own growth, over both. For dead records keep programs' code and syntax
+     trees on Go's heap, which this heap counts in part or not at all
+     (`TestGoGrowthMakesAMajorCollection`). The process's other runtimes and
+     its host count in it too, whose growth has a runtime collect once for each
+     doubling.
+   - *Else not.* That a cycle has run is no reason by itself: how often they do
+     is by what the host allocates, and a major collection for each would mark
+     the whole heap on the script's thread
+     (`TestGoCyclesMakeNoMajorCollection`). A host that wants what it dropped
+     gone from a large heap at once calls `Runtime.GC` after `runtime.GC`.
+
+   Making a realm for the host brings no collection about (`Heap.EndBuilt`).
+   What a realm is made of, 200 KB, lives until the host drops it, so that a
+   collection before would free nothing of it. It is made old as it is finished
+   (`tenure`), as a minor collection would leave it, and counts as in use at the
+   last major one while the host holds it. That costs one walk over its 940
+   objects, whose lines are marked by the stretch: two of three are built-in
+   functions, which have their payload looked at and nothing else, and share one
+   layout until they are given a property
+   (`TestBuiltinFunctionsShareALayout`).
 3. **The weak pointers are read; cleanups are not waited for.** `runtime.GC()`
-   returns with the weak pointers cleared and only some cleanups run.
-4. **The work at the limit is bounded.** The next collection at the limit
-   comes when the memory this one left free is used up. If that is little, a
-   script that lives just below its limit would collect at every allocation.
-   So a collection at the limit, with what rule 1 adds, is *fruitless* if it
-   leaves less than 1/32 of the limit free, and the fourth fruitless one in a
-   row returns `ErrMemoryLimit`, though the request would fit. *Any* major
-   collection that leaves 1/32 free, whatever it was run for, sets the count
-   back to 0, so that peaks far apart do not add up. So there are at most four
-   fruitless ones for each 1/32 of the limit that is allocated: 128 of Go's
-   collections for each limit's worth, and 256 of the engine's own major ones,
-   since rule 1 runs a second. The price is that a runtime can hold 31/32 of
-   its limit for long, and no more. After an error the count stays, so each
-   further try costs one. A script cannot catch the error and try again. The
-   count is kept only under a limit; a runtime without one has no such 1/32,
-   and on 32-bit not even a cage (`TestHeapLimitWorkBound`).
+   returns with the weak pointers cleared and only some cleanups run. They are
+   not read while Go marks, which would keep what they name for another cycle.
+4. **Before a script is stopped** for its [memory limit](#the-memory-limit), Go
+   collects once more, since the host may have dropped values since.
 
-What a host still holds counts against `WithMemoryLimit`. Today's documentation
-says it does not ([quickjs.go](../quickjs.go#L384-L395)), so the text there
-changes (`TestHeapDroppedHostValues`).
+### What goes by Go's collector
 
-**Arguments of a callback.** A handle costs five to six Go allocations; today
-an object crosses to a host without any. So the arguments of one callback share
-one Go block: `this` and up to seven arguments are its cells, with one cleanup
-and one weak pointer, and their slots go when none of the cells is reachable.
-The block cannot be freed when the callback returns, since a host may keep an
-argument. D1 measures a callback with no, one and three objects
-(`TestHeapCallbackArgumentBlock`).
+Go paces its collector by what is allocated on its own heap, which a script no
+longer drives. Three things go by its cycles all the same, and package
+`gopace`, the process's, tells each what it needs (`TestPacer`,
+`TestDroppedIsCollected`, `TestGrownHeapsAskForACycle`,
+`TestASTsGoWithTheEnginesCycles`):
+
+- **What ages by them.** A compile's functions not called let go of their
+  syntax trees after two cycles. The cycles are the memory's as a whole: one
+  is over when Go's runs, or when both kinds of heap together have
+  allocated what is live on both (by `GOGC`). Nothing is collected for it.
+- **Go's goal for what has died since.** Go starts its next cycle at a goal set
+  by what the last one found live, a load's trees among it. Once they are let
+  go of, the goal is reckoned anew without them, and a cycle is asked for if
+  Go's heap is past it: on a goroutine of its own, one at a time in the
+  process. The bytes are reckoned low, so that the goal is never under Go's
+  own rule for what really lives.
+  What a collection after one of Go's cycles lets go of (`AfterGoCycle`) is
+  told so too: a realm the host has dropped was alive to that cycle, for the
+  engine heap held it until it had seen the host's hold dead, and goes with the
+  next (`TestDroppedAfterGoCycleFreed`).
+- **A major collection before Go's cycle** (`Heap.goCycleNear`). What the dead
+  objects of an engine heap keep on Go's is alive to Go's collector, which lets
+  its heap grow to twice of that. The two growths multiply: uglify-js makes its
+  functions of a text, each with a tree of a megabyte or more, and Go's cycles
+  found 350 to 440 MB alive where 220 were. So a heap has a major collection
+  once Go's heap is five eighths of the way to its goal, before Go may begin a
+  cycle of its own at seven tenths, if what it has on
+  Go's has grown since its last one by an eighth of what that left in use, by a
+  sixteenth of what Go's last cycle found alive in the process, and by 4 MiB.
+  It asks for the cycle as it ends, before more dies. So one heap collects for
+  a cycle, of however many; an idle or a small one never does, and with
+  `GOGC=off` none (`TestMajorBeforeGoCycle`, `TestMajorsForGo`).
+- **Runtimes dropped without `Close`.** One has a few hundred KB on Go's heap,
+  however much its own holds, so that Go's goal may be hundreds of them away.
+  What the engine heaps have come to hold since Go's last cycle -- blocks that
+  have been used, large objects, and WebAssembly memories that a script
+  holds -- counts as allocated since, and what they held then as live, beside
+  Go's own figures; once that is a growth of `GOGC` percent, a cycle is asked
+  for. A heap counts only where a cycle might free it: not the one that is
+  growing, nor another that has grown in a host's call that is not over. One
+  that is kept counts for its growth once
+  (`TestDroppedRuntimesOfALargeHost`). The goroutine whose heap grows lets
+  others run as it asks, and for a millisecond at most while the cycle has
+  marked and still sweeps: on one CPU the cycle would take a goroutine's ten
+  milliseconds for each span.
+- **Where the heaps lie on Go's** ([above](#reserving-and-committing)), Go's
+  collector is paced by them as by the rest, and is told nothing of them. On
+  WebAssembly a script waits for a cycle it asked for: no other goroutine runs
+  while it does, and the cycle would mark until its end.
+
+What a runtime allocates asks for no cycle of Go's, however much it is; what is
+garbage in its heap brings one forward that was near; and with `GOGC=off` nothing does but a
+limit. A host of many small scripts pays nothing: trees of less than the 4 MB
+Go's heap grows to in any case are not asked for, and each byte dropped is
+counted once.
+
+**`GOMEMLIMIT`** has a rule of its own, since Go's does not see the engine
+heaps; it holds with `GOGC=off`, as Go's does. While Go's memory and what the
+engine heaps hold come within a sixteenth of the limit, a cycle is asked for
+each time a sixteenth of the limit has been allocated on Go's heap or has come
+to be held by heaps that may have been dropped. The engine heaps go by it too:
+near the limit a major collection is due once a heap has grown by a quarter,
+not once it has doubled, and leaves no free blocks committed
+(`Heap.nearLimit`). Either kind comes for the limit's sake only once as long
+has passed since the last as that one took, as Go gives its own collector half
+the time at most: a host may live near its limit
+(`TestRuntimeNearTheGoLimit`). A cycle of Go's comes before that where as much
+has come to be as was alive after the last, the distance of an ordinary one at
+`GOGC=100`; a heap's major collection, where the heap has doubled. The clock
+alone let dropped runtimes far past the limit on a machine whose CPUs were
+taken, where a cycle is long because it waits. What is alive may pass the limit,
+as it may Go's.
 
 ---
 
@@ -1572,43 +2343,22 @@ argument. D1 measures a callback with no, one and three objects
 ### Shapes and atoms
 
 - **A shape** is a [record](#records). Its prototype and its parent are
-  strong; a parent holds its transitions weakly, and `protoInfo.users` is
-  weak. Filling the for-in keys of a shape that only old objects have touches
-  the shape, which no object's `logged` bit would show
+  strong; a parent holds its transitions weakly, and the list of a prototype's
+  users is weak. Filling the for-in keys of a shape that only old objects have
+  touches the shape, which no object's `logged` bit would show
   (`TestHeapShapeSideYoung`). A major collection marks the shapes that live
-  objects and live compiled code name, and drops the others
-  (`shape_drop_test.go`, `realm_collect_test.go`).
-- **An atom** is a number for a property key. Static atoms never die. The
-  strings and symbols of atoms made since the last collection are roots of a
-  minor one; a major one sweeps the dead (`TestHeapWeakAtomReuse`). In the
-  spike an atom's text is a Go string, as now.
+  objects, live caches and live code name, and drops the others.
+- **An atom** is a number for a property key. Its text is a Go string, and the
+  names the built-ins have are shared by all runtimes and never die. The
+  symbols of a runtime's atoms are roots of a minor collection; a major one
+  sweeps the dead atoms (`TestHeapWeakAtomReuse`).
 - **What keeps a dynamic atom,** for a major collection:
   1. live shapes' keys, live constant tables, live caches, live symbols;
-  2. `HandleScope.PinAtom` and `PinAtoms`, for Go code that holds atoms in
-     locals while script may run: JSON's `writeKeys`
-     ([builtins_json_elements.go](../internal/vm/builtins_json_elements.go#L142-L184)),
-     where a getter can delete the property, and a [proxy's
-     `ownKeys`](../internal/vm/builtins_proxy.go#L273-L300), whose keys are in
-     no shape;
-  3. `VisitAtom`, for key lists that a suspended iterator, a `for-in` cursor, a
-     JSON key list or a proxy trap keeps. Such code may instead hold the string
-     or symbol itself, rooted, and intern it again.
-
-  Only when all three are marked are dead atoms swept
-  (`TestHeapTempAtomRoot`).
-
-### Inline caches and memos
-
-- Inline caches and call caches (`propCache`, `regCallCache` and what hangs off
-  them) are part of their template's record and [swept](#caches) with it. The
-  slow path that fills one touches the template;
-  [`regCallsHold`](../internal/vm/reg_caches.go#L136) keeps such a list for
-  call caches today.
-- `sharedCache`, `deepAdds`, `hasCache`, `megaOwn`, the megamorphic cache native
-  code reads (`abi.MegaCache`), the string memos and the
-  runtime's other *swept* tables lose their dead entries at every collection.
-  So none keeps a dropped realm, and `turnCaches` with its Go weak pointer
-  goes.
+  2. `VisitAtom`, for key lists that a suspended iterator, a `for-in` cursor or
+     a proxy trap keeps;
+  3. a word of the goroutine's stack that is its number, and `PinAtom` for Go
+     code that holds atoms in a list while script may run, as JSON's does,
+     where a getter can delete the property (`TestHeapTempAtomRoot`).
 
 ### Background compiles
 
@@ -1616,1167 +2366,385 @@ Stopping the runtime's goroutine does not stop a compiler's worker, which goes
 on writing its job. So the collector reads nothing a worker writes, and a
 worker reads no object: it works on an immutable copy (`jitRegSnapshot`).
 
-- When a job is handed over, the runtime's goroutine puts every reference its
-  snapshot names into the job's list `refs []Value`, which never changes
-  after: objects, and the shapes, templates and realms as `RecordNumber`s. The
-  collector visits that list until the code is installed or dropped, so no
-  number in a guard is given to another record meanwhile. A worker compares
-  references and puts them into code, no more.
-- Answers of a snapshot that are bare addresses today
-  ([jit_snap.go](../internal/vm/jit_snap.go#L21)) become `Ref`s of that list.
-- At the install a debug build checks that every reference in the code is on
-  the list (`TestHeapCompileJobRoots`).
+When a job is handed over, the runtime's goroutine puts every reference its
+snapshot names into the job's list, which never changes after: objects, and the
+shapes, templates and realms as `RecordNumber`s (`jitRegJob.list`). The
+collector visits that list until the code is installed or dropped, so no number
+in a guard is given to another record meanwhile. A worker compares references
+and puts them into code, no more (`TestHeapCompileJobRoots`).
 
 ### Compiled code
 
-Installed code is a [record](#records), reached from its template. It names
-references and record numbers as constants, each strong or weak.
+An address in code -- a constant of its instructions, a word of its
+descriptions of exits and calls -- is no reference to either collector, Go's or
+the engine heap's; an object's `Ref` in it is none either. So the code's entry
+holds, strongly, every object and record that the code or a description of it
+names: were one collected, its number could be another's, which the code's next
+comparison would take for it ([what code
+holds](../internal/jit/README.md#the-code-cache-budgets-and-memory)). That is
+also what an exit makes the frame of an inlined callee from
+(`TestHeapInlinedCalleeInExit`).
 
-- **Strong** is every one that the code *or a description* uses as a value: it
-  is loaded, called, stored, passed or returned, or it is named by a frame or
-  an object that Go can rebuild. The descriptions are those of its exits, its
-  calls of Go and its frames. So these are strong although the code itself
-  only compares them, or does not name them at all:
-  - the closure and the function of an inlined call, from which an exit makes
-    the callee's frame ([`ExitInline`](../internal/jit/abi/abi.go#L2003-L2016),
-    [`InlineState`](../internal/jit/ssa/ssa.go#L1301), `GoCallState.Inline`);
-  - the function object of a leaf's call (`GoCallState.Leaf`), a constant
-    operand (`GoCallArg`), a constant among an exit's words;
-  - the shape and the prototype of an object that escape analysis left unmade;
-  - each function, closure and capture in the table of a typed call
-    (`TableEntry`).
+- **The code itself lives by its template.** A major collection visits the code
+  of the templates it reaches, and what a running frame or a native level still
+  goes on in, retired code included (`TestHeapRunningCodeGuards`,
+  `TestHeapRetiredCodeExit`). Code no live template leads to goes, with what it
+  held. So a cycle of code and its callers can be collected.
+- **What a function learned** is weak as its caches are.
+- **Parked code** holds its objects weakly, and is let go of where one of them
+  died.
 
-  (`TestHeapInlinedCalleeInExit`)
-- **Weak** is one that is used in a comparison alone. When it dies, the code is
-  invalidated, since its number may come back. Today's sets of functions a call
-  site has seen (`JITInSeen`) are such, and are swept like a cache.
-- **While a frame runs the code, or waits in it for a call, all are strong.**
-  A call of Go without a frame of its own goes on in its caller's code without
-  asking whether that is still valid
-  ([README.md](../internal/jit/README.md#L7247-L7253)). Were a collection in
-  such a call to drop a shape the code only compares, the code's next
-  comparison could meet its number on another shape. So a collection visits
-  the weak ones of the code of every frame and native level under way as well,
-  each code once; a minor collection only those of code whose record is
-  touched, since what the others name is old. Code that was invalidated or
-  replaced meanwhile is held in the same way, by the [levels](#records) that
-  still go on in it or have left it by an exit not yet applied
-  (`TestHeapRunningCodeGuards`, `TestHeapRetiredCodeExit`).
+A constant global's value is strong, held by the shape of the global object.
 
-A constant global's `globalCell.value` is strong, and
-its `same` is compared only while the cell is valid.
+---
 
-### WebAssembly before D13
+## WebAssembly
 
-`wasm/internal/engine` stays in Go's heap and does not know the VM. A JavaScript
-value gets into it in four ways: as an `externref` or `anyref` (`Host.V`), as a
-thrown value (`Exception.Host`), as a function given as an import, and in the
-func that refreshes a memory's buffer (`Memory.OnGrow`). The
-[appendix](#values-of-the-vm-in-the-webassembly-engine) lists the fields.
+`wasm/internal/engine` stays in Go's heap and does not know the VM. A
+JavaScript value gets into it in four ways: as an `externref` or `anyref`, as a
+thrown value, as a function given as an import, and in the func that refreshes
+a memory's buffer.
 
-Were these `vm.Root`s, no cycle through them would end before `Close()`.
-Almost all glue code makes one:
+Were these roots, no cycle through them would end before `Close()`. Almost all
+glue code makes one:
 
 ```js
 const inst = new WebAssembly.Instance(m, {env: {log: p => read(inst.exports.memory, p)}})
 ```
 
 The import holds the closure, the closure the instance, and the instance the
-import. A host that makes many instances would keep the whole memory of each,
-where Go collects them today. So the collector **traces through WebAssembly's
-objects.**
+import. So the collector **traces through WebAssembly's objects**
+([heap_trace.go](../wasm/wasmjs/heap_trace.go)).
 
-**A value in WebAssembly is a slot of `rt.tracedRefs`.** `Host` holds a
-`vm.TracedRef`, the slot's number and generation, in place of the value; a
-number needs no slot. A slot is no root. It is visited when the walk below
-reaches a `Host` that names it. A major collection frees the slots it did not
-visit and raises their generation. So a reference that WebAssembly left in a
-dead place of its stack does no harm, and an edge that the walk forgets is
-found at the next use of the slot, as an internal error and not as a wild
-`Ref`.
+**A value in WebAssembly is a slot of the heap's
+([traced.go](../internal/heap/traced.go)).** `Host` holds a `TracedRef`, the
+slot's number and generation, in place of the value; a number needs no slot. A
+slot is no root. It is visited when the walk below reaches a `Host` that names
+it. A major collection frees the slots it did not visit and raises their
+generation. So a reference that WebAssembly left in a dead place of its stack
+does no harm, and an edge that the walk forgets is found at the next use of the
+slot, as an internal error and not as a wild `Ref`. Slots are freed by major
+collections alone, and may name few objects, all of them old; so their number
+asks for one, at twice what the last left and 65,536 at least.
 
-**The walk, in a major collection.** It is the one that measures WebAssembly's
-objects for the memory limit today
-([footprint.go](../wasm/internal/engine/footprint.go#L44-L163)), with a visitor
-for `Host`s:
+**The walk, in a major collection**
+([walk.go](../wasm/internal/engine/walk.go)):
 
 | From | To |
 |---|---|
 | the payload of an `Instance`, an exported function, a `Memory`, `Table`, `Global`, `Exception`, or of the object that stands for a struct or array | its WebAssembly object, and the VM's objects it names itself (the exports object, a memory's present buffer) |
 | instance | its functions, tables, globals and element segments |
-| function | its instance; of a host function `Function.Held`, a new field with the slot of the JavaScript function |
+| function | its instance; of a host function `Function.Held`, the slot of the JavaScript function |
 | table, global, struct, array, exception | the references in them, and an exception's thrown value |
-| each call that runs or is suspended | its frames' reference slots, arguments, caught exceptions ([`visitFrames`](../wasm/internal/engine/budget.go#L426-L446)), and the instances of its frames |
+| each call that runs or is suspended | its frames' reference slots, arguments, caught exceptions, and the instances of its frames |
 
 Each WebAssembly object is walked once. Its mark is the number of the major
-collection, in bytes of its header that are free now
-([ref.go](../wasm/internal/engine/ref.go#L32-L36)); instances, tables and
-globals get a field. The engine calls a func the bridge gives it, so
+collection, in bytes of its header that native code does not read; instances
+and tables have a field. The engine calls a func the bridge gives it, so
 `TestEnginesApart` holds.
 
 **A minor collection does not walk.** WebAssembly code writes references
 without a barrier of the VM, and needs none. Every slot made since the last
-collection is visited as a root (the *new part* of the list), and what an
-older slot names is old. The price: what is passed to WebAssembly lives until
-a major collection.
+collection is visited as a root, and what an older slot names is old. The
+price: what is passed to WebAssembly lives until a major collection.
 
-**Roots are the calls alone.** The list of running calls exists today for
-runtimes with a memory limit
-([budget.go](../wasm/internal/engine/budget.go#L363-L387)); every bridge now
-keeps it. A value in a local variable of the bridge is held like any other, in
-a `HandleScope`. But no scope holds a *slot*. So the bridge converts all
-arguments of a call, or all results of an import, to `Value`s first, which may
-run script. Then it makes their slots and hands them to WebAssembly with no
-safepoint in between; the way out is the same.
+**The roots are the calls that run or wait** (`Calls`), with the functions
+of their frames, and the instances that are being made, whose start function
+may run script while nothing has them. A value in a local variable of the
+bridge is held like any other of Go's. A *slot* there is not: where the bridge
+converts several values, and one's conversion runs script, it holds the
+references made so far in a list the walk begins at too (`hold`).
+
+A call that waits on a suspended stack is cancelled once nothing can resume
+it, and then ends on its own goroutine. It leaves the list first, so that no
+walk reads frames that are being given back.
+
+**The walk is checked** in a heap that overwrites what dies, which the tests
+and the stress modes have. Before a major collection frees slots, each slot
+that a frame of a running or waiting call names must be among those that stay.
+And each reference slot past the frames, which the walk leaves out, is given a
+value that says where it was; a frame that reads it, because the walk stopped
+short of its end, stops with that.
 
 **What the bridge's Go code captures:**
 
 - The func of an import, a suspending one too, shares `Function.Held` with its
   function: it captures the JavaScript function's slot and not the payload of
-  the `WebAssembly.Suspending`, which may be freed long before the last call
-  (`TestHeapWasmSuspendingFunction`).
+  the `WebAssembly.Suspending`, which may be freed long before the last call.
 - `OnGrow`, and the `resize` of a memory's buffer, capture the memory alone.
-  They find its present buffer, and whether it is resizable, in a
-  `vm.WeakTable`, a table of weak entries that package vm sweeps with its own.
-  A buffer that is gone needs no refresh (`TestHeapWasmMemoryDropped`).
-  `wrapperCache` must not keep its wrappers and is such a table too.
+  They find its present buffer in a table of weak entries. A buffer that is
+  gone needs no refresh (`TestHeapWasmMemoryDropped`).
 - `api`, with its prototypes, is the payload of one object. The bridge's
   built-ins have that object in a capture slot, and each payload above names
-  it. So a dropped realm goes with its namespace. `esmInstances` is traced
-  with `api`; it keeps its instances as long as the realm lives, as today.
+  it. So a dropped realm goes with its namespace.
 - The two functions that resume a suspended call, and those of a streamed
-  compile, have the promises they settle in capture slots, not in a
-  `HostPromise`.
+  compile, have the promises they settle in capture slots.
 
-**What it costs.**
+**The walk is part of a major collection's pause.** Modules from C, C++ or Rust
+have only tables, globals and a few imports to walk. A program whose language
+uses WebAssembly's own structs and arrays has its whole heap walked each time.
+A struct or array type without reference fields is skipped.
 
-- *Crossing:* one Go object for each reference, as today, and a slot of 16
-  bytes. A `vm.Root` would take five or six Go objects and a cleanup.
-- *A call into WebAssembly:* one entry in the list of calls.
-- *Major pauses:* the walk is part of them. Modules from C, C++ or Rust have
-  only tables, globals and a few imports to walk. A program whose language
-  uses WebAssembly's own structs and arrays has its whole heap walked each
-  time, some 20 to 100 ms for 100 MB (*estimate, not verified*), where Go
-  marks beside the program today. A struct or array type without reference
-  fields is skipped.
-- *Work:* the walk, the header mark and `Function.Held` in the engine; in the
-  bridge, the 52 func values that the appendix counts, each looked at.
-
-**What stays until `Close()`:**
-
-- A suspended call is a root. If nobody settles the promise it waits for, and
-  something in its own instance holds that promise, neither goes. So it is
-  today, since its goroutine's stack is a root for Go. If nothing else holds
-  the promise, the call ends, as today.
-- A cycle through a Go function of the host that captured a public value
-  ([above](#public-values)).
-
-An instance that is dropped goes at the next *major* collection, and its
-memory is unmapped at Go's next collection after that, which the engine [asks
+**What stays until `Close()`:** a cycle through a Go function of the host that
+captured a public value ([above](#public-values)), and a suspended call that
+nothing settles while something in its own instance holds the promise it waits
+for. A dropped instance goes at the next *major* collection, and its memory is
+unmapped at Go's next collection after that, which the engine [asks
 for](#values-a-host-has-dropped).
 
-**The gate.** No build with `quickjs_wasm` is released on the new heap before
-these pass: `TestHeapWasmInstanceCycle`, which holds the level of memory over
-1,000 dropped instances; `TestHeapWasmRefsTraced`, which collects in every
-host call with both of the WebAssembly engine's tiers; and a measurement of
-major pauses with 10, 50 and 200 MB of WebAssembly structs.
+`TestHeapWasmInstanceCycle` counts what is left of cycles through each place
+WebAssembly has for a value; `TestHeapWasmRefsTraced` collects in every host
+call, with values only a frame has.
 
 ---
 
-## Checking the collector
-
-These are built from the first day. Each switch is a field of the
-configuration a test gives `newTestRuntime(t, cfg)`; `QJS_GC_STRESS`,
-`QJS_GC_VERIFY_MINOR` and `QJS_HEAP_VERIFY` only set the process's defaults,
-read once.
-
-1. **Stress and poison** (`QJS_GC_STRESS`): collect at every safepoint where
-   `noGC` is 0, and overwrite freed lines with `0xDEAD...`.
-2. **The minor verifier** (`QJS_GC_VERIFY_MINOR`): after a minor collection has
-   marked, and before it clears a weak entry or frees anything, trace
-   everything from the roots with a visited set of its own, ignoring marks and
-   remembered set. Each object found must be among the survivors; the minor
-   collection may keep more. That finds a missing barrier or a missing rearm.
-   It treats every record as touched, which finds a missing `touch`. Its roots
-   are the collector's list, so it cannot find a root nobody listed.
-3. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
-   line maps agree; no old object with `logged = 0` refers to a young one; no
-   old weak table holds a dead `Ref`; every handle in use is live; no slice of
-   a slice; S1 holds for every slot under the high water. Then it walks the Go
-   structures of the
-   [inventory](#appendix-inventory-of-references-outside-the-heap) by
-   reflection: no `Ref` in them names a free line. That finds the root nobody
-   listed.
-4. **Assertions of debug builds:** `noGC` above 0 in `BorrowGo` and
-   `BorrowUnits16`, 0 in `safepoint()`.
-5. **Static tests:** no type laid out in `internal/heap` has a Go pointer (a
-   pointer, string, slice, map, func, interface or `unsafe.Pointer`); no
-   critical section reaches script, by a call graph; `TestHeapInventory`; and
-   `TestNoReferenceInFuncValues`.
-
----
-
-## The spike and the decision
-
-### The steps
-
-There is a cheap first gate, and two costly milestones after it. Each step runs
-its [acceptance tests](#acceptance-tests) as it lands, apart from timing.
-
-1. **Recorder.** On today's engine, record what the four benchmarks do to
-   memory: each allocation with its kind and size; each store of a reference
-   into anything that this design makes an object, a payload or a record, so
-   also into captured variables, `Map` tables, promise reactions and shapes;
-   the roots at each safepoint; and the built-ins entered from native code. At
-   intervals it also records what `main`'s walk of the runtime finds alive. In
-   a run of its own the replay makes a full collection at each of these points
-   and must find the same, by number and by today's sizes: a store that was
-   missed would free live objects and flatter every figure.
-2. **10A, the collector alone:** blocks, lines, large objects,
-   [marking](#marking), [element stores](#element-stores),
-   [both barriers](#the-write-barrier) with overflow and cards,
-   `externTable`, payload tracing, [triggers](#when-a-collection-starts) and
-   both verifiers.
-3. **The first gate:** replay the recordings against 10A.
-4. **10B, the interpreter:** 8-byte values, the [layouts](#layouts), the
-   [value stack](#the-value-stack), [records, sweeps, captures and
-   jobs](#references-outside-the-heap), [immortal pages](#immortal-pages),
-   [execution modes](#go-code-and-the-collector), [dropped host
-   values](#values-a-host-has-dropped), the spike's [kinds of
-   string](#strings), shared stores. Of the parts described under [After the
-   decision](#after-the-decision) it has three: a [memory
-   limit](#the-memory-limit) judged from the charge, without sampling; the
-   count of entries, with the close [after an abnormal
-   end](#when-a-call-ends-abnormally) at the outermost one; and `CopyGo`, by
-   which the RegExp matchers get their subjects. Everything else stays in Go
-   behind handles.
-5. **10C, the JIT:** selected paths with [maps](#maps-of-native-frames), the
-   others falling back or keeping their `keep` cells, and folding.
-6. **D1,** on the numbers. The report names every fallback in use and
-   `RemSetOverflowMajors`.
-
-| Milestone | Question |
-|---|---|
-| 10A | Does a collector that moves nothing keep what is alive and free the rest? What do pauses, retention and fragmentation come to for the allocations of real programs? |
-| 10B | What do offsets, handles and barriers cost the interpreter? |
-| 10C | How much of the expected gain is left with the JIT? |
-| D1 | Go on, change, or stop? |
-
-Until the decision the spike closes a runtime only from outside or after an
-abnormal end, not from inside its script. It runs no WebAssembly, and on 32-bit
-has the [single base](#how-go-code-reaches-the-heap) alone.
-
-**Not checked yet.** What this design says about native code was compared with
-the amd64 emitters. The arm64 emitters, of the interpreter's handlers, the JIT
-and the RegExp and string routines, were read only at the places linked here.
-Before 10C they are read for the same questions: which registers and saved
-words hold a reference across a call, who raises the high water, and which
-addresses they keep.
-
-**Why 10B has flat strings and ropes.** Splay builds a string for every leaf
-and EarleyBoyer many more. With every string behind a handle, each would be an
-engine object, a table entry and a Go string: more work than today and more
-than in the end, and a bad figure would not say whether the heap or the
-scaffold is slow. Slices, builders and prefixes stay Go strings behind
-`ExternString`; D1 reports how many of each kind the benchmarks made.
-
-**Time** (*estimates, not verified*). Recorder, 10A and first
-gate: four to six weeks. 10B changes the width of `Value` in some 240,000
-lines of package vm and 33,000 of the handlers' generator: three to four
-months. 10C: six to eight weeks. D1's measurements: two. Six to eight months
-in all, most of which the first gate can save. That is the way to the
-decision, not to a release: [after the decision](#after-the-decision) come the
-parts listed there and the audit of the remaining built-ins, for which there
-is no estimate.
-
-### Gates and thresholds
-
-These are proposals. The maintainer fixes them before anything is measured. They
-come from the projections in
-[jit-design.md](jit-design.md#L7859) for the engine heap: +7, +10 or +17% of
-the composite over stage 9 with cores to spare, about +30% at `GOMAXPROCS=1`,
-and an interpreter 10 to 15% faster on code that allocates much. "Four" is the
-geometric mean of Splay, EarleyBoyer, RayTrace and Havlak. Allocation weighs on
-these most, so they must gain at least what the composite is projected to.
-
-**The first gate** asks what D1 will ask, with the replay in place of the
-engine. For each benchmark,
-
-```text
-projected time = main's time - main's memory work + the replay's memory work
-```
-
-"Memory work" is the CPU time of allocation, barriers and collection, on `main`
-from its profile. The time depends on how large a share that is: at 44% of the
-time, halving it gives +28%, at 26% only +15%. So the gate judges the projected
-time and not the memory work alone. The projection leaves out what the replay
-cannot show, the cost of handles and offsets and the gain of smaller values.
-
-| Measure | Go on | Stop |
-|---|---|---|
-| Projected speed, four, against `main` at `GOMAXPROCS=1` | +30% or more | less than +15% |
-| Occupied line bytes over live bytes in lines, right after a major collection | 1.25 or less | more than 1.5 |
-| Committed bytes at the peak, against `main`'s largest `HeapInuse` for the same program, less what is no recorded object | no more | more than 1.25 times |
-| Longest minor pause | 2 ms or less | more than 10 ms |
-
-**Each row of both tables is judged with the minor trigger at 4 MiB.** The
-figures at 1 and 16 MiB are reported beside it, and decide nothing.
-
-From `main`'s `HeapInuse` is taken what the replay does not have and what
-stays in Go: syntax trees, bytecode, shapes, compiled code's data. Both
-figures come from a run without the recorder, whose own memory lies in Go's
-heap: what the heap holds after a full collection, less the objects of the
-recorded kinds that `main`'s walk finds then. Where the heap is small, this
-part would decide the row alone.
-
-Committed bytes are held against `main` and not against live bytes, because
-the [trigger](#when-a-collection-starts) alone allows two and a half times
-these: the next major collection comes at twice the bytes in use after the
-last, which may be 1.25 times the live ones, and up to 4 MiB later. `main`'s
-heap also grows to twice what its collector marked.
-
-**D1.**
-
-| Measure | Go | Stop |
-|---|---|---|
-| Four with the JIT, `GOMAXPROCS=1` | +30% or more | less than +15% |
-| Four with the JIT, 12 threads | +10% or more | less than +5% |
-| Four without the JIT, 12 threads | +10% or more | slower than `main` |
-| The rest of the V8 suite without the JIT, geometric mean | no more than 2% slower | more than 5% slower |
-| Peak resident set, each of the four | no more than `main`'s | more than 1.25 times |
-| `TestJITRetention` | passes unchanged | fails |
-| Bytes allocated while a collection was deferred, share of all | 5% or less | — |
-
-Between the columns the maintainer decides with the causes at hand. A stop in
-one row stops the whole. Major pauses have no threshold, because nothing
-projects them: the collector stops the program for a time that grows with the
-live heap, where Go marks beside it. D1 reports them at 10, 50 and 200 MB live.
-
-**The replay stands in for a second collector.**
-
-- *What would a copying nursery gain?* The replay also runs with empty blocks
-  for every minor cycle, so that no hole is searched for or filled. That is a
-  copying nursery's speed of allocation. Such a nursery would pay for the bytes
-  of the survivors, which the replay counts, at the rate of a memory copy
-  measured on the same machine. Both bound its advantage.
-- *Is fragmentation bad?* Occupied and committed bytes against live bytes over
-  time,
-  and the sizes of holes, with lines of 128 and 256 bytes, and against `main`'s
-  Go heap for the same recording: `HeapInuse` over live bytes.
-
-A recording replayed twice gives the same collections, live bytes and lines
-(`TestHeapReplayDeterministic`).
-
-### What D1 measures
-
-As [optimizing.md](optimizing.md) says (fresh processes, controlled
-placements), against `main`, each figure with the three minor triggers:
-
-| Area | Evidence |
-|---|---|
-| Speed | Splay, EarleyBoyer, RayTrace and Havlak with the JIT, at 12 threads and at `GOMAXPROCS=1`. |
-| Interpreter | Code that allocates much, with native handlers and with `QJS_NONATIVE=1`, to tell the costs of handles and offsets. |
-| Collection | Minor and major pauses, bytes traced, objects and cards scanned. |
-| Retention | `TestJITRetention`, `LastMajorLiveBytes`, `OccupiedLineBytes`, `LargeObjectBytes`, Go's `HeapAlloc`, `NonGoExternalBytes`, peak resident set. |
-| Fragmentation | Sizes of holes, slack inside lines, committed over live, lines of 128 and 256 bytes, exact marking and the paper's, `main`'s `HeapInuse` over live. |
-| Costs this design names | `deep_alloc`; a large old `Map` with one insertion for each collection; stores into a large old array; callbacks with 0, 1 and 3 objects; bytes allocated while deferred, by built-in. |
-| Allocation and JIT | Allocations a second, Go allocations, handles made, code size, compile time, spills with `heapBase` pinned and reloaded on amd64, offsets against raw 48-bit pointers, size of maps, `keep` cells left. |
-| Embedding | First use, repeated `Close()`, 100 runtimes, little address space (`RLIMIT_AS`), failing 32-bit chunks, memory given back on Windows and macOS, the Go handler table on 386, micro-benchmarks of `ShortBigInt` and `RecordWord`. |
-
----
-
-## After the decision
-
-The spike does not need what follows, but for the three parts that
-[10B](#the-steps) names. It is designed now so that nothing in the spike rules
-it out.
-
-### Closing a runtime
+## Closing a runtime
 
 [`close_test.go`](../close_test.go) pins that public values can be read after
 `rt.Close()`.
 
-**When it is unmapped.** `Close()` sets `rt.closed` at once; script and hosts
-see `ErrClosed` from then on. Every [entry](#go-code-and-the-collector) that
-can touch the heap or run script (`Eval`, `Call`, `New`, `Get`, `Set`,
-`Index`, `Len`, `Keys`, `String`, `Float`, `Equal`, `Encode`, `Decode`,
-`RunJobs`, `Bytes`, and getters, setters, proxy traps, nested host callbacks,
-and what the WebAssembly bridge and the inspector call of package vm) runs
-between `enterHost()` and a deferred `exitHost()`, which count
-`rt.entryDepth`. A close inside sets `rt.closePending`, and the last
-`exitHost`, once errors are wrapped and handle scopes ended, unmaps before it
-returns to the host, exactly once (`TestHeapDeferredCloseAllEntries`). This is
-apart from the [mapping's owner](#who-keeps-the-mapping), which only holds
-back the cleanup of a runtime nobody closed.
+**When it is unmapped.** `Close()` has every later call answer `ErrClosed`.
+Every [entry](#go-code-and-the-collector) that can touch the heap or run script
+runs between `EnterEntry()` and a deferred `Exit()`, which count `entryDepth`.
+A close inside sets `releaseDue`, and the last `Exit` unmaps before it returns
+to the host, exactly once (`TestHeapDeferredCloseAllEntries`). This is apart
+from the [mapping's owner](#who-keeps-the-mapping), which only holds back the
+cleanup of a runtime nobody closed.
 
-**What is kept.** Just before unmapping, the occupied slots are walked through
-their weak pointers, and each live `RootCell` is given:
+**What is kept.** Before the runtime lets go of any of its tables, the occupied
+slots are walked through their weak pointers, and each live `RootCell` is given
+(`snapshotHostRoots`):
 
 | Kind | Kept |
 |---|---|
-| object, array, function | its kind and its identity `(runtimeID, ref)`, so that `Kind`, `IsObject`, `IsArray`, `IsFunction` and `StrictEqual` answer, across runtimes too |
+| object, array, function | its kind and its identity, the runtime and the `Ref`, so that `Kind`, `IsObject`, `IsArray`, `IsFunction` and `StrictEqual` answer, across runtimes too |
 | symbol | its identity, that of `Symbol.for`'s registry included |
 | string | its text as a Go string; two equal ones made apart are still equal |
 | BigInt of the heap | sign and words; two equal ones are still equal, and `String` works |
 | number | nothing: it is in `prim`; `-0 === +0`, `NaN !== NaN` |
-| thrown error | message and rendered stack, made in `wrapThrown` or here |
+| error object | its text and its stack, of its own and its chain's data properties: no script runs for them |
 | the realm of a public `Realm` | nothing: its methods answer `ErrClosed` |
 
 (`TestHeapClosePrimitiveEquality`)
 
-### The other strings
+---
 
-**`SliceString`** (32 B): +16 `dataPtr`, +24 `parent` `Ref`, +28 the offset in
-units. The parent is flat or external, never a slice. One is made only when it
-has at least 64 bytes *and* its parent at most a small multiple of its bytes (4
-to 8, to be measured on RegExp captures and long-lived keys); else the bytes
-are copied, or a short slice would keep a parent of 100 MB
-(`TestHeapSliceRetentionRatio`). A cut inside a code point of 4 bytes leaves a
-half pair of 3, which the parent does not have, so that slice is a
-`FlatUTF8String` of its own.
+## Buffers
 
-**`BuilderString` and `PrefixString`** keep today's appends and prepends in
-place ([strappend.go](../internal/vm/strappend.go)), with buffers in the heap.
-
-**Native code** reaches the bytes in at most two instructions: at `obj + 16` for
-flat ASCII, `obj + 24` for flat UTF-8, and `*(obj + 16)` for a slice or an
-external string. Other kinds are flattened by the slow path. The pools of string
-blocks go: `jitStr16` to `jitStr128`
-([jit_stringroutines.go](../internal/vm/jit_stringroutines.go)), `jitRxStrPool`
-and `rxArrBlock` ([jit_regexpglue.go](../internal/vm/jit_regexpglue.go)).
-
-**Atoms.** Static names are immortal; a dynamic atom's text becomes a flat
-string with `isAtom` and its hash, in an open-addressed table. A lookup by a
-string probes by hash and compares bytes, with no Go string made. What keeps an
-atom is [as in the spike](#shapes-and-atoms).
-
-**At each border,** by [borrow or copy](#borrowed-strings):
-
-| Border | Way | Cost |
-|---|---|---|
-| host, `Eval`, `Encode` → JS | up to 256 B: copied into a flat string, after one scan; more, and canonical: an `ExternString` | short: a scan and a copy. 10 MB of JSON: no copy |
-| JS → `Value.String()`, `Error.Error()` | `CopyGo`; good after a collection and after `Close` | one copy, none for an `ExternString` |
-| JS → go-intl, audited (`Collator.Compare`, `ParseRelativeTimeUnit`) | `BorrowGo` in a critical section | none |
-| JS → go-intl, all others (`ParseLocale`, `Canonicalize`, `ParseExactDecimal`, `ParseDecimal`, `Segmenter`, `ListFormat`, its errors) | `CopyGo`, since results such as `intl.Locale` and `intl.Decimal` keep parts of the input | one copy of a short text, none for an `ExternString` |
-| go-intl → JS | as from a host; an append-style API could later write into the heap | short: one copy |
-| JS → `internal/regexp`, matching | `BorrowGo`, or `BorrowUnits16`; audited, returns only offsets. Native matchers read `dataPtr` and the length | none |
-| JS → `internal/regexp`, compiling | `CopyGo` of source and flags, which the program keeps | rare |
-| `internal/regexp` → JS | short: flat; long, within the ratio: slices of the flat subject | the pools go |
-
-### ArrayBuffers
-
-There are four kinds of backing store
-([buffers.go](../buffers.go),
-[builtins_typedarray.go](../internal/vm/builtins_typedarray.go),
-[sharedmem.go](../internal/vm/sharedmem.go),
-[host_hooks.go](../internal/vm/host_hooks.go)), and one promise that decides
-where they lie: `Value.Bytes()` ([extend.go](../extend.go)) gives the host a
-live Go `[]byte`. Were that a view of the cage, a collected buffer would leave
-the host a dangling slice.
+A buffer's bytes are never in the cage: `Value.Bytes()`
+([extend.go](../extend.go)) gives the host a live Go `[]byte`, which a
+collected buffer must not leave dangling.
 
 | Buffer | Bytes | Kept by |
 |---|---|---|
-| script, up to 128 B, neither shared nor resizable | inline in the object, zeroed when made | the heap; no handle |
-| script, larger or resizable | a Go `[]byte` | its handle |
-| a host's slice (`ShareMemory`, `ShareMemoryReadOnly`, `NewTypedArray`) | the host's | its handle; the read-only flag is in the object |
-| WebAssembly memory (`HostArrayBuffer`) | the mapping | its handle, on the `hostBuffer` with its `owner` |
-| `SharedArrayBuffer` | a Go `*SharedMemory`, pinned once shared | one handle in each runtime that views it; views that track it read its length atomically |
+| script's | a Go `[]byte` | its payload |
+| a host's slice (`ShareMemory`, `ShareMemoryReadOnly`, `NewTypedArray`) | the host's | its payload |
+| WebAssembly memory (`HostArrayBuffer`) | the mapping | its payload, with the memory that owns it |
+| `SharedArrayBuffer` | a Go `*SharedMemory`, pinned once shared | a payload in each runtime that views it; views that track it read its length atomically |
 
-- **Native code** reads `data uintptr`, `length` and `typedEpoch` from the
-  object; `data` is 0 when the length is 0. While the buffer or a view of it
-  lives, the handle keeps the Go bytes, and Go does not move them. Go code reads
-  the slice from `externTable`.
-- **Everything that changes the bytes' place** (`detach`, `resize`, `transfer`,
-  `HostSetArrayBufferBytes`, an unshared `SharedMemory`'s `grow` and `pin`
-  ([sharedmem.go](../internal/vm/sharedmem.go))) refreshes `data` and raises
-  `rt.typedEpoch`. Code checks the epoch after any call that could do so.
-- **A small buffer is promoted once,** when `Bytes()`, `LeaseBytes()`,
-  `transfer`, `detach` or `resize` first asks: the bytes are copied to a Go
-  slice, a handle is made, `hasExtern` set, the object listed in `oldExterns` or
-  `youngExterns` by its color, `data` refreshed and the epoch raised. The length
-  is the same afterwards, so only the epoch tells native code
-  (`TestHeapInlineBufferPromotion`).
+- **Native code** reads a view's data address and length from its payload.
+  While the buffer or a view of it lives, the slot keeps the Go bytes, and Go
+  does not move them.
+- **Everything that changes the bytes' place or length** (`detach`, `resize`,
+  `transfer`, a memory's growth) raises `typedEpoch`, by which the views'
+  copies are known to be old. Code checks it after any call that could do so.
 - **What `Bytes()` promises.** A slice of Go memory stays good whatever happens
-  to the buffer. A slice of a mapping with an owner, WebAssembly memory
-  ([memory.go](../wasm/internal/engine/memory.go#L35-L46)), is good while the
-  host holds the `Value`, or during the callback that got it, and does not
-  release it, close the runtime, or run script that grows, detaches or drops the
-  buffer. A host that keeps bytes longer copies them, as
-  [extend.go](../extend.go#L271-L284) says already.
-- **`LeaseBytes() (BytesLease, bool)`** is for a host that needs the view
-  longer, across script, Go collections or a close. Each call takes one
-  `Hold()` on the owner
-  ([memory.go](../wasm/internal/engine/memory.go#L87-L113)) and makes a
-  `leaseState` with the bytes, a flag and `Drop`. Copies of the lease share
-  it: the first `Release()` drops the hold, later ones do nothing, and
-  `Bytes()` is nil from then on in every copy. Two leases are independent. The
-  zero lease is safe. A host finishes with a slice before it releases the
-  lease. A lease keeps the memory mapped; it does not promise a current view
-  after `memory.grow` or a detach (`TestHeapOwnerBackedBufferLease`).
-- **Charge.** Each handle records its bytes, updated when they grow or shrink. A
-  store with several wrappers (`HostSized`, `SharedMemory`) counts once for each
-  runtime.
+  to the buffer. A slice of a WebAssembly memory is good while the host holds
+  the `Value`, or during the callback that got it, and does not release it,
+  close the runtime, or run script that grows, detaches or drops the buffer. A
+  host that keeps bytes longer copies them.
+- Each payload records its bytes, updated when they grow or shrink, so that
+  they [bring collections on](#when-a-collection-starts).
 
-### Statistics
+---
+
+## Statistics
 
 A string of 24 bytes keeps a line of 128, and a minor collection does not look
 at old objects again, so no one number is "the memory in use".
-`rt.MemoryStats()` reports categories that do not overlap. They are updated on
-slow paths alone.
+`Heap.MemoryStats()` reports categories that do not overlap, updated on slow
+paths alone:
 
 | Name | What it counts |
 |---|---|
 | `LastMajorLiveBytes` | The live bytes: those of the objects the last major collection marked, the only exact count. |
 | `OccupiedLineBytes` | Lines marked at the last collection, times their size. |
-| `SmallAllocatedSinceGC` | Bytes bumped since, in blocks: no large objects, and not the unused end of the present block. |
+| `SmallAllocatedSinceGC` | Bytes allocated since, in blocks. |
 | `LargeObjectBytes` | Large objects alive. |
 | `CommittedHeapBytes` | Memory committed for chunks and large objects; not the resident set, which the system measures. |
 | `ReservedAddressBytes` | Addresses reserved. |
-| `GoExternalBytes` | Buffers and strings in Go's heap; part of Go's `HeapAlloc` too. |
-| `NonGoExternalBytes` | External memory outside Go's heap. |
-| `ChargeableGoStateBytes` | The runtime's Go structures that [memory.go](../internal/vm/memory.go) charges today and that are still in Go: closures' and functions' data, RegExp programs, `Map` tables, shapes, payloads. The bytecode of a shared `Program` is not charged ([memory.go](../internal/vm/memory.go#L674-L679), `TestHeapSharedProgramCharge`). |
-| `CollectorMetaBytes` | Remembered set, card tables, record tables, `externTable`, root tables. |
-| `BytesByKind` | By kind, at the last major collection. |
-| `MinorGCs`, `MajorGCs`, `RemSetOverflowMajors`, `TotalPauseNs` | Collections and pauses. |
-| Deferred bytes, by built-in | Allocated while a collection was [due and deferred](#go-code-and-the-collector). |
+| `GoExternalBytes` | Payloads in Go's heap; part of Go's `HeapAlloc` too. |
+| `RecordBytes` | What [records](#records) keep in Go's heap: their structures and tables, by their sizes when made. |
+| `MinorGCs`, `MajorGCs` | Collections made. |
+| `GapMajors` | Major collections after which the blocks are [filled in their gaps](#allocation). |
 
-Benchmarks and `TestJITRetention` report every category, and sum only
-`CommittedHeapBytes`, Go's `HeapAlloc` and `NonGoExternalBytes`, which do not
-overlap. The peak resident set is measured apart.
+`CommittedHeapBytes` and Go's `HeapAlloc` do not overlap and can be summed.
 
-### The memory limit
+A host has a major collection made by `(*quickjs.Runtime).GC()`; no JavaScript
+global does it. It frees the slots of what the host has dropped and collects at
+once; inside a section with `noGC` above 0 the collection comes at the next
+safepoint.
 
-`WithMemoryLimit` stops walking the runtime
-([memory.go](../internal/vm/memory.go#L394-L448)). It charges
+---
 
-```
-charged = OccupiedLineBytes + SmallAllocatedSinceGC + LargeObjectBytes +
-          GoExternalBytes + NonGoExternalBytes + ChargeableGoStateBytes - baseline
-```
+## The memory limit
 
-where `baseline` is what a new runtime has, so that built-ins do not use up the
-script's limit (`TestHeapMemoryLimitExactCharge`).
+`WithMemoryLimit` limits what is alive, of both heaps, and not what the heap
+has taken: garbage is no reason to stop a script. So the runtime measures it,
+by a walk from its roots that adds up what each object, string, buffer and Go
+structure takes ([memory.go](../internal/vm/memory.go)), less what a new
+runtime has. The walk is made when a quarter of the limit has been allocated
+since the last one, at a poll, and when a request would go past the limit. It
+collects nothing itself: over the limit it asks for a major collection, which
+the next safepoint makes.
 
-- **One routine sets `limit`.** `reconcileLimit()` combines the block's end, the
-  memory left and the next sample. It takes off what was consumed since the last
-  time, handles a sample that is due first, computes in 64 bits, and stops at
-  0:
+- **An allocation of a size the script chose** is checked before it is made
+  (`reserveMemory`, `reserveElems`, `reserveBigInt`), and what a built-in
+  gathers is charged as it grows (`heldMeter`), so that one fails before the
+  system runs out of memory or a 32-bit process of addresses.
+- **Before it finds a script over its limit,** the measure lets go of what the
+  engine can do without: compiled patterns, the registers of the functions
+  under way that none of them reads again (`letGoOfDeadRegisters`, by
+  `bytecode.RegCode.LiveRegs`; `TestMemoryLimitDeadRegisters`), and what the
+  host has dropped, for which Go collects
+  (`TestMemoryLimitDroppedHostValues`).
+- **What a host still holds counts against the limit**
+  (`TestHeapDroppedHostValues`). This is a rule and not a defect: a public
+  value is alive, with all that it reaches, until Go finds that the host has
+  dropped it.
+- **A script is to leave a 32nd of its limit free.** One that has met its limit
+  four times in a row with less than that free is stopped with
+  `ErrMemoryLimit`, though its request would fit. Else a script that lives just
+  under its limit would have its whole heap measured, and Go's collector run
+  for what its host had dropped, every few allocations. *Any* measurement that
+  finds a 32nd free sets the count back to 0, so that peaks far apart do not
+  add up. A script cannot catch the error and try again
+  (`TestMemoryLimitWorkBound`).
 
-  ```text
-  available = blockEnd - cursor
-  if limited:  available = min(available, remainingBudget)
-  if sampling: available = min(available, bytesUntilSample - 1)
-  limit = cursor + available
-  ```
+The documentation of `WithMemoryLimit` states both rules. A runtime without a
+limit has the size of its [cage](#when-memory-runs-out).
 
-  The `- 1` makes a sample that falls on the last byte of an allocation take the
-  slow path. It runs after each refill and collection, each change of the
-  charge outside the blocks, and when sampling goes on or off. An allocation
-  that is refused uses up no sample (`TestHeapCombinedAllocBounds`).
-- **When `charged + need` is over the limit,** in `slowAlloc`, for a large
-  object or for an external charge: with `noGC` at 0, run a major collection
-  and check again before granting the request, then do what [dropped host
-  values](#values-a-host-has-dropped) ask, and only then return
-  `ErrMemoryLimit`.
-- **With `noGC` above 0 the limit is not judged,** since the charge then
-  counts garbage that nobody may collect. A critical section ends with
-  `ErrNeedGC`. An unaudited frame gets its memory while the cage has room; the
-  limit is judged at the first safepoint with `noGC` at 0, right after the
-  frame has returned. Meanwhile three things give `ErrMemoryLimit` at once:
-  - one request larger than the whole limit;
-  - a full cage, which is twice the limit or 256 MiB (on 32-bit, chunks up to
-    that sum);
-  - more than the size of the cage in what lies outside it: `GoExternalBytes +
-    NonGoExternalBytes + ChargeableGoStateBytes`. Without this,
-    `[0].forEach(() => { for (;;) new ArrayBuffer(1 << 20) })` would take all
-    of the machine's memory: a buffer leaves some hundred bytes in the cage,
-    and the frame never returns (`TestHeapUnauditedReentry`).
-- **Checks before large requests stay** (`reserveMemory`, `reserveElems`,
-  `reserveBigInt`, `heldMeter`), so that one fails before the system runs out of
-  memory or a 32-bit process of addresses.
+---
 
-**When `WithMemoryLimit` is switched over.** Under an unaudited built-in that
-calls script, garbage has no bound but the cage:
+## Checking the collector
 
-```js
-rows.map(r => JSON.stringify(work(r)).length)   // 100 KB of garbage a row
-```
+Each check is a field of `heap.Checks`
+([gc_checks.go](../internal/heap/gc_checks.go)), which a test gives its runtime
+(`testConfig`'s `heapChecks`, or `SetChecks` on a heap that stands);
+`QJS_GC_STRESS`, `QJS_HEAP_POISON`, `QJS_GC_VERIFY_MINOR`, `QJS_HEAP_VERIFY`
+and `QJS_GC_GAPS` only set the process's defaults, read once.
 
-With a limit of 64 MiB the cage is full after some 2,500 rows, though less than
-1 MiB is alive. Today the program runs, since the limit judges what is alive. So
-**a runtime with a limit uses the new heap only when every built-in, slow path
-and entry that can call script is audited.** A test holds that by the
-call graph: none of them is left off the audited list
-(`TestHeapAuditedBeforeLimit`).
+1. **Stress** (`QJS_GC_STRESS=major` or `minor`): collect at every safepoint
+   where `noGC` is 0, and have the runtime make as many safepoints as it can:
+   each asks for the next one, so that the next back edge, the next call and
+   the next native function's start polls. Every call from Go into script is
+   then a collection, which is what finds a value a Go local alone holds
+   across it. A major collection finds it whatever its age, a minor one finds
+   a missing barrier too. The first 500 collections come at each back edge
+   and call; each further 500 double how many run between two, so that a long
+   program ends. `,every=N` has N run throughout.
+2. **Poison** (`QJS_HEAP_POISON`, and with stress always): overwrite with
+   `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
+   finds dead on a line that stays for a live neighbor. The heap keeps the
+   stretches it allocated and the objects still alive (`spanSet`) to know
+   where the dead ones lie, which nothing else in it says.
+3. **The minor verifier** (`QJS_GC_VERIFY_MINOR`): after a minor collection has
+   marked, and before it clears a weak entry or frees anything, trace
+   everything from the roots with a visited set of its own, ignoring marks and
+   remembered set. Each object found must be among the survivors; the minor
+   collection may keep more. That finds a missing barrier or a missing rearm.
+   It treats every record as touched, which finds a missing `touch`. Its roots
+   are the collector's list, so it cannot find a root nobody listed. Nor does
+   it find a lost edge while anything else has the young object, and most
+   stores are of a value that a register, a frame or the goroutine's stack
+   still has at the next safepoint: at a collection for each safepoint nearly
+   every missing barrier is hidden so.
+4. **What is remembered** (`Checks`' `Remembered`, which `QJS_GC_VERIFY_MINOR=N`
+   sets to N; `internal/heap/remembered.go`): before one of each N minor
+   collections, look at every old object, dead or alive, with its payload and
+   the slots of its table, at every record that is not touched and at every
+   traced reference that is not new. One that holds a young object, and is not
+   in the remembered set or has it in a slot whose card is clean, is a fault,
+   whatever else has the object; so is an old object whose flag says that it is
+   logged, and no list has it. It looks as well for what no minor collection
+   needs and a mark in steps does: an old object, or a record not touched, that
+   names a layout, another record or an atom that it did not name when the last
+   collection ended (`namedAt`, a set for each owner, since naming fewer is no
+   fault; an atom that is never freed is no matter, `KeepsAtom`). The panic names the owner, its kind, its
+   payload's type and field or its slot, and the value. Passed over are what
+   the runtime has every minor collection visit whole (`visitedWhole`: the
+   realms that are current, held payloads, generators that run), the `this`
+   bindings it lists (`listUnboundThis`), and weak references but an ephemeron
+   table's, whose lists `checkCachesListed` and `checkJITListed` check. The
+   immortal objects are on pages that cannot be written. The heap lists its
+   objects one by one for it, as it does to poison them.
+   `TestUnrememberedIsFound`, `TestPlantedStoresAreFound` and
+   `TestJITPlantedStoresAreFound` take the barrier from a store of each kind,
+   `TestLayoutsAreTold` and `TestJITLayoutsAreTold` from each way of giving an
+   object a layout,
+   and give it to another object (`Heap.MisTell`): a native handler's,
+   baseline and optimized code's, Go's, into a payload, into a record, and of
+   many elements at once.
+   Where the optimizing tier lays no barrier, it is since the value is no
+   reference (`heapNoRef`); that the owner is new is no reason, as one taken
+   from a pool may have been made before the last collection. In the code of a
+   heap under any check the value is asked once more after such a store, which
+   traps if it is a reference (`checkPlain`).
+5. **The heap verifier** (`QJS_HEAP_VERIFY`): after every collection, marks and
+   line maps agree; no old object with `logged = 0` refers to a young one; no
+   weak table holds a dead `Ref`; every payload's slot in use has a live owner,
+   whose header has its address; S1 holds for the value stack.
+6. **Gaps** (`QJS_GC_GAPS`): the blocks are [filled between their
+   objects](#allocation) from the first collection on.
+7. **Marks held open** (`QJS_GC_STEPS=every=N,objects=K,hold=M`, or `testConfig`'s
+   `heapSteps`): a mark in steps is opened at each Nth minor collection, a step
+   scans about K objects, and M minor collections at least pass before the last.
+   A test that allocates little has a mark opened by its own collections with
+   `,nursery=KB` after these, a nursery of so many KB: forcing them
+   (`QJS_GC_STRESS`) can take one of the JIT's that goes from code to Go at every
+   call past an hour.
+   With [poison](#checking-the-collector) two checks go with it. After each step
+   every object, table and record that the mark has been at and that is not on
+   its list may refer only to what is reached (`checkStep`): a store that no
+   barrier told of. At the end the heap is marked a second time, at a stroke, and
+   what that reaches the steps must have reached (`checkSteps`); how much more
+   they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
+   the [table](#marking-in-steps), a CI job all the VM's short tests.
+8. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
+   entry that ends with more held than it began with, in every test.
 
-*Until then* today's engine and today's limit stay in what is released: the
-walk over the runtime ([memory.go](../internal/vm/memory.go#L394)) judges what
-is alive. An engine has one width of `Value`, so the two cannot be mixed in
-one build, and the new heap is not released before the audit is done. The
-charge judges only in the spike, by the rules above. There a program like the
-one shown can be stopped wrongly; it is known, and D1's row on deferred bytes
-shows how much is left.
+What no run finds, a check of the code may:
 
-### Profiling and the inspector
-
-Go's heap profile no longer sees JavaScript objects. The allocator does better.
-
-- **Sampling** at random distances (Poisson), 512 KB on average for `pprof` or
-  32 KB for DevTools, works through `limit`, so the fast path has no
-  instruction more. Large objects and external bytes count towards the next
-  sample. When one is due, the JavaScript frames are walked (`slowAlloc` has
-  the metadata of inlined ones, as `abi.Context.ExitInlines`), and the stack,
-  kind, constructor or shape, bytes and `Ref` are recorded; then the next
-  distance is drawn. After each marking, samples of dead objects leave the "in
-  use" figures.
-- **`rt.WriteHeapProfile(w)`** writes `pprof`'s format, with `alloc_objects`,
-  `alloc_space`, `inuse_objects` and `inuse_space` by JavaScript function and
-  line, on the runtime's goroutine or at a safepoint. `quickjs.runtimes` and
-  `quickjs.handles` may be registered as profiles of the process.
-- **`rt.WriteHeapSnapshot`** and the inspector's
-  [protocol](../inspector/protocol.go):
-
-| Method | Does |
+| Check | Finds |
 |---|---|
-| `Runtime.getHeapUsage` | `usedSize`: lines, bump, large and external bytes; `totalSize`: committed and external bytes |
-| `HeapProfiler.collectGarbage` | a major collection at the next safepoint |
-| `HeapProfiler.startSampling`, `stopSampling`, `getSamplingProfile` | sampling as above, its result as `SamplingHeapProfile` |
-| `HeapProfiler.takeHeapSnapshot` | at a safepoint, walks the heap, with the Go callers that hold each slot of `hostRoots`, and streams `addHeapSnapshotChunk` and `reportHeapSnapshotProgress` |
-| `HeapProfiler.getObjectByHeapObjectId`, `getHeapObjectId` | from a snapshot's number to a remote object; the `Ref` does not change, and the inspector's table holds `vm.Root`s |
-
-This needs work handed to the runtime's goroutine by `DebugPost` and
-`DebugDrain`, and an inspector that does not turn the JIT off as
-`WithDebugger()` does ([jit.go](../internal/vm/jit.go)).
-
-### The mapping directory of 32-bit systems
-
-`mappingDir`, sorted by address, keeps the original `[]byte` of every chunk,
-large object and the immortal pages. It serves unmapping and the debug
-verifier, which checks each `Ref` it meets; [ordinary
-access](#how-go-code-reaches-the-heap) does not use it. A check:
-
-1. refuses `Ref` 0, finds the entry, and refuses an address below its base
-   *before* it subtracts, in unsigned 64 bits;
-2. for an empty range asks `off <= len` and forms no element pointer;
-3. for any other asks `off < len` and `extent <= len - off`, which cannot wrap
-   as a sum could, and only then converts `off` to `int` and indexes the slice.
-
-An entry leaves the directory before its memory is unmapped
-(`TestHeap32BitMappingDir`).
-
-### Moving objects
-
-Moving objects out of sparse blocks waits until the collector has passed every
-check of correctness, retention (`TestJITRetention`, live bytes, occupied lines,
-Go's heap, peak resident set) and fragmentation without it.
-
-### WebAssembly on the same heap (D13)
-
-A store attached to a JavaScript runtime through `wasmjs` uses that runtime's
-heap. That takes the place of the [walk](#webassembly-before-d13) and of
-`rt.tracedRefs`: WebAssembly's structs are then small objects of the heap, and
-a minor collection frees the young ones. Suspended stacks are then exact
-roots, which is safe because the bridge and JavaScript take turns (`toJS`,
-`toWasm`), and cycles through both engines can be collected. A `wasm.Runtime`
-of its own runs several goroutines ([wasm.md](wasm.md)); for it D13 adds a
-safepoint they all come to, or a barrier for each store, on top of
-`internal/heap`.
+| [rootcheck](tools.md#rootcheck), `TestGoCodeHoldsWhatItReads` | a reference in Go's memory, held over a call that may collect, of which nobody is told |
+| `rootcheck -barriers`, `TestEveryPayloadWriteTellsABarrier` | a write into a payload or a record without its barrier |
+| `TestNoReferenceInFuncValues` | a func value that outlives its call and captured a reference |
+| `TestHeapInventory` | a field of type `uintptr` or `unsafe.Pointer` in package vm, `internal/regexp` or `wasm/wasmjs` that is not in the test's list, with its rule: a type does not show that such a word is an object's address |
+| `TestHeapContextFields` | a field of the native context without a kind |
+| `TestNoDeadNames` | a name of a dead object left in a structure of the runtime's after a collection |
+| `TestBuiltinsRunInOnePlace`, `TestEntriesGuardTheirFrames`, `TestHeapAuditedHostEntries` | a built-in or an entry called past the code that does what a collection relies on |
 
 ---
 
-## Acceptance tests
+## What is not built
 
-Each checks an exact result. "Step" says from which step of the
-[spike](#the-steps) on it runs; *later* is after the decision.
-
-| Test | What it shows | Step |
-|---|---|---|
-| `TestHeapBuildsEverywhere` | `internal/heap` builds and allocates on every target of CI, without the JIT's tag. | 10A |
-| `TestHeap32BitSingleBase` | On 386 at `checkptr=2`, reads and writes in 300 chunks above and below the first, with Go collections between. | 10A |
-| `TestHeap32BitMappingDir` | The debug check takes first and last valid offsets, high addresses and an empty range at the end; it refuses null, gaps, released chunks, one byte too many and a sum that wraps (`off=16, extent=0xfffffff8`). `TestLengthsPastAnInt32` passes with it. | later |
-| `TestHeapCageExhaustion` | A full cage or a refused chunk gives `ErrMemoryLimit` and leaves existing objects intact. | 10A |
-| `TestHeapDefaultReservation` | An unlimited runtime reserves 32 GiB, the 600th less, one refused address space half as much. | 10A |
-| `TestHeapInitReservationFailure` | With a reservation refused at each size, and a setup that fails after one: no mapping leaks, `initErr` on the first operation, `Close` is safe. | 10B |
-| `TestHeapMappingOwnerLiveness` | A runtime dropped during its last native call or borrowed read is not unmapped until that ends; an explicit close unmaps once; an abandoned runtime is unmapped in the end. | 10B |
-| `TestHeapImmortalAcrossRuntimes` | Two runtimes on two goroutines compare, concatenate and collect with `""` and one-character strings; the pages stay read-only. | 10B |
-| `TestHeapNaNBoxIngress` | Every bit pattern of a reserved tag that enters from a `DataView`, a typed array, WebAssembly or a host is a NaN. | 10B |
-| `TestHeapLayoutOffsets` | Every offset of the layouts is the constant the emitters use. | 10B |
-| `TestHeapValueArrayBoundsAndCards` | Stores of 65,535, 65,536 and 65,537 slots keep their last child through both collections; 1,021 slots lie in a block, 1,022 are a large object. | 10A |
-| `TestHeapTruncatedStoreExtentAndLiveRange` | A long store cut to one element frees the removed children; objects put into holes nearby survive when it grows again, in place or in a new store. | 10A |
-| `TestHeapSharedStoreDetachOnTruncate` | Of two arrays that share a literal's store, one is truncated: the other, and a fresh literal, still have the tail after both collections; the cut one grows with holes; an unshared one frees what it dropped. | 10B |
-| `TestHeapOrdinaryWithPayload` | An `Intl.NumberFormat` and a host's object, ordinary by class, keep payload and properties across collections. | 10B |
-| `TestHeapCaptureWords` | A template constant marks its record. An arrow made before `super()` in a derived constructor reads `this` through its cell after collections, and a captured variable beside it; so do two built-ins that share a cell. | 10B |
-| `TestHeapUnitsKept` | A string that is not ASCII, matched before and after a collection, old or young when its units are made, reads the same units. | 10B |
-| `TestHeapClosedCell` | A cell promoted while open and closed over a young object, at each place that closes cells, keeps it. | 10B |
-| `TestHeapGeneratorCells` | A closure and a suspended generator share a variable across collections and resumptions. | 10B |
-| `TestHeapRopeSurrogateBoundary` | A high and a low surrogate joined take 4 bytes and 2 units. | 10B |
-| `TestHeapLOSRoutingAndMarking` | Objects of 8,192 and 8,200 bytes choose their space alike in an empty and in a nearly full block, alone and folded; each is charged once; a large one writes no line map, keeps its small child, and is freed once. | 10A |
-| `TestHeapFoldedBlockBound` | Folded groups of four times 8,192 bytes, of exactly `maxBlockPayload`, of 8 more, of two times 6 KB, and in a broken-up block: all are made, as ordinary objects, each charged once. | 10C |
-| `TestHeapRecycledInit` | A small buffer in a used hole reads zero, poisoned or not; an object there survives a collection at the first safepoint after it. | 10A |
-| `TestHeapExternOwnerTrace` | A callback only a pending promise's reactions hold runs once after a collection. | 10B |
-| `TestHeapExternDirectMajor` | The handle of an object that dies young is released once by a direct major collection, and its charge goes. | 10A |
-| `TestHeapInventory` | Every type, variable and escaping func value that can hold a reference has a rule, and every field of type `uintptr`, `uint64` or `unsafe.Pointer` in packages vm, `jit`, `regexp` and `wasmjs` has an entry in the list by name. | 10B |
-| `TestHeapRecordReuse` | A dropped shape's number, given to another, hits no cache and no compiled code filled before. | 10B |
-| `TestHeapTouchAndWrite` | A record filled in steps, with a collection between any two, keeps each young reference. | 10B |
-| `TestHeapRealmSwitch` | A calls B, a collection runs in B, back in A a native match writes `legacyRegExp`, A calls B, a minor collection runs: `RegExp.input` in A is right. | 10B |
-| `TestHeapNumberOverAllocation` | With no object of a literal's shape alive, a major collection runs inside the literal's allocation, by handler, Go and native code: the object has its own shape and values. | 10B |
-| `TestHeapHeldRealm` | A realm only a public `quickjs.Realm` holds, and the runtime's own while another runs for long, still work after major collections; the first goes when it is released. | 10B |
-| `TestHeapConstructorRoot` | After all instances of a constructor are dropped and collected, a new one has the right layout. | 10B |
-| `TestHeapDroppedRealm` | A major collection frees a dropped ShadowRealm's global object. | 10B |
-| `TestHeapCodeCycleDropped` | Code that names its own caller's function is freed with it. | 10C |
-| `TestHeapCallCacheReuse` | A site that calls a new function each turn, in the hole of the last, with a minor collection between, runs each one's own code. | 10B |
-| `TestHeapShapeSideYoung` | For-in keys filled on a shape only old objects have survive a minor collection. | 10B |
-| `TestNoReferenceInFuncValues` | No escaping func value captures a type that can hold a reference; a literal made in an inlined function is found. | 10B |
-| `TestHeapFinallyCallback` | `pending.finally(cb)` with a collection before `pending` settles runs `cb` once, and the constructor is right. | 10B |
-| `TestHeapResolverKeepsPromise` | `new Promise(r => resolve = r).then(cb)` with `resolve` the only root: `cb` runs once after collections. | 10B |
-| `TestHeapThenableJob` | A thenable, its `then` and the promise survive when only a queued job holds them. | 10B |
-| `TestHeapWaitAsync` | `Atomics.waitAsync`, notified from another goroutine after a collection, resolves its promise. | 10B |
-| `TestHeapStaleStackSlot` | `g` leaves the only reference to X in a slot; after a collection Y takes X's lines; `h` covers the slot unwritten; after another one Y is intact. | 10B |
-| `TestHeapOpenCellInNativeFrame` | Code entered at a loop, with a captured variable assigned in it, keeps that variable's object across a collection and after the function ends. | 10C |
-| `TestHeapSavedRegisters` | Registers of every kind, with each tag's pattern as a 64-bit integer, are right after a call of Go that collects, by each of the routines that save them; a later interpreter frame over the slots is collected without a visit. | 10C |
-| `TestHeapContextFields` | Every field of the native context's two structures has a kind, and after a collection none holds a reference that was no root. | 10C |
-| `TestHeapExitMakesObjects` | An exit that makes three unmade objects just below the trigger collects before or after, never between; an unmade object's word and a `Ref` below 64 Ki in the exit's description are read as what they are. | 10C |
-| `TestHeapInlinedCalleeInExit` | Code inlines K, read from `o.f`; the inlined body sets `o.f = null`, a call in it collects, and the code leaves by an exit: K's frame is made and K runs to its end. | 10C |
-| `TestHeapRunningCodeGuards` | A loop compares with a shape only its code names; a call of Go without a frame collects, and the shape's number would be free for another layout: an object of that layout is not taken for the first. | 10C |
-| `TestHeapRetiredCodeExit` | Code with K inlined waits for a native callee, which breaks a dependency and drops K; the exit it returns to reserves room for unmade objects and collects: K's frame is made and runs to its end. The same when the template has newer code by then. | 10C |
-| `TestHeapTypedCodeUsers` | Typed code whose closures died, their places taken by others, is not compiled again for these. | 10C |
-| `TestHeapRawWordsNeverDecode` | Optimized and typed code spills every tag's pattern as float64 and int64; an interpreter frame over these slots is collected without a visit. | 10C |
-| `TestHeapStackHighWater` | A caller's registers past its callee's frame, written after a collection in the callee, are cleared by the next that finds them dead. In native code (10C): X, an operand behind the frame of one call of Go, is dropped after a collection in it; a call with fewer operands collects; an interpreter window covers the slot unwritten; the third collection does not visit it. | 10B |
-| `TestHeapDerivedPointerSafepoint` | A store through an interior address after a collection reaches the right object. | 10C |
-| `TestHeapUnauditedReentry` | An unaudited built-in calls script that allocates past the trigger: no collection until it returns, its locals intact, the deferred bytes counted. Past the limit with garbage alone it goes on; with live data the error comes when it has returned, and at once with a full cage or with buffers of more than the cage's size, from a loop that never returns. | 10B |
-| `TestHeapEntriesFromAnyGoroutine` | While script runs in unaudited built-ins, other goroutines call every entry marked *any goroutine*, under the race detector: `noGC` is 0 at the end, and no such entry reads the heap. | 10B |
-| `TestHeapHostEntryLocals` | `Call` with a map and a large slice, `Set` through a setter, and a Go iterator of pairs, each past the trigger, give the script intact values. | 10B |
-| `TestHeapNoGCAtMemoryLimit` | At the limit with nothing to free, a critical section ends and `ErrMemoryLimit` comes back. | 10B |
-| `TestHeapMatcherPoll` | A long match with a debugger and a memory limit runs no script and no collection until it ends, and stops when its context is cancelled. | later |
-| `TestHeapRememberedRearm` | The second young child stored in an old object survives the second minor collection. | 10A |
-| `TestHeapDirtyMultipleCards` | Two writes to different cards of an old store in one cycle keep both children. | 10A |
-| `TestHeapElementBarrierCards` | The same where the second write finds the store logged, through Go, the handlers of both architectures and the JIT. | 10A |
-| `TestHeapArrayMixedEdgesAndCards` | On an old array of 1,024 elements an indexed, a named and a symbol property written in one cycle, in any order and with a new store, all survive, with one scan of each owner. | 10A |
-| `TestHeapSmallAndCardedStores` | In stores of 1, 511, 512 and 513 slots a child in the last slot survives, by a single and by a range write, twice over, with one scan. | 10A |
-| `TestHeapRemSetOverflow` | With room for one entry, writes to two old objects keep both children; the next collection is a major one and counted, waits for the end of a critical section, and the cycle after is normal; for native and Go barriers. | 10A |
-| `TestHeapCollectionTriggers` | Allocation, large objects and external bytes each start a minor collection at the trigger, and growth a major one. | 10A |
-| `TestHeapMajorColorReset` | With header-like bytes in the stale end of a line, two major collections in a row, each dropping another root, count and free exactly. | 10A |
-| `TestHeapRememberedCycle` | A self-loop, two remembered objects that name each other and a shared child: one scan of each owner; replaced children too. | 10A |
-| `TestHeapWeakMapOldKeyYoungValue` | An old map and an old key keep a young value `{answer: 42}`. | 10B |
-| `TestHeapEphemeronFixedPoint` | `m1.set(a, b); m2.set(b, {answer: 42})` gives 42 in either order of the maps. | 10B |
-| `TestHeapWeakMapDropped` | A key that outlives a `WeakMap` does not keep its values. | 10B |
-| `TestHeapFinalizationStrongHolding` | A young held value of an old registry that reaches the target keeps it, and nothing is queued; an independent one is delivered once when the target dies. | 10B |
-| `TestHeapLargeMapOneInsert` | After one insertion into an old `Map` of a million entries a minor collection reads one card, by count. | 10B |
-| `TestHeapPanicBelowScript` | A host function panics below script with `noGC` raised: no collection and no script after it, one unmap at the outermost exit. The same when the panic leaves a nested entry whose host recovers it and returns into script; when it comes from the collector inside `Value.String()`; and for `runtime.Goexit`. | 10B |
-| `TestHeapWasmMemoryDropped` | A `WebAssembly.Memory` that script drops, with and without a resizable buffer taken from it, is collected with its mapping before the runtime closes; one whose buffer alone is kept detaches it when it grows. | later |
-| `TestHeapWasmInstanceCycle` | 1,000 instances, one after another, each with 1 MiB of memory and an import whose closure uses the instance, each dropped: mapped memory never passes 64 MiB, and in the end no instance is left. The same for a `Global`, a `Table`, a struct and a caught exception that lead back to themselves. The runtime stays open. | later |
-| `TestHeapWasmRefsTraced` | An object that only a frame's slot, a table, a global, an element segment, a struct, an array or an exception of WebAssembly holds survives a major collection in every host call, with interpreter and native code, and during a suspended call. | later |
-| `TestHeapWasmSuspendingFunction` | An instance is all that script keeps; the `WebAssembly.Suspending` given as its import is collected; the import still calls its function. | later |
-| `TestHeapPanicBelowWasm` | A host function under a WebAssembly import panics with an `error`, which the WebAssembly engine recovers: the runtime is closed and the script outside does not go on. | later |
-| `TestHeapBrokenHeapClose` | After a panic in the collector, `Close` unmaps without a snapshot and public values answer without a fault. | 10B |
-| `TestHeapRootSlotGeneration` | A released twice through copies, its slot given to B, A's late cleanup delivered: B keeps identity and properties through a major collection. | 10B |
-| `TestHeapHostRootCycle` | After `Release()` or `Close()` the slot and the Go closure of a host's cycle are collected. | 10B |
-| `TestHeapDroppedHostValues` | `Eval` a thousand times under a limit of 64 MB, each 1 MiB result dropped, succeeds, also when a Go collection ran just before the drop, and with 60 of 64 MiB live; without a limit the heap stays bounded. | 10B |
-| `TestHeapLimitWorkBound` | A script that holds 99% of its limit and allocates is stopped after at most four forced collections; one that holds 90% goes on, with at most four for each 1/32 allocated; one that peaks at 98% ten times, with a major collection at 10% between, goes on. | 10B |
-| `TestHeapCallbackArgumentBlock` | An argument a host keeps after the callback stays valid; when it is dropped, every slot of the block goes. | 10B |
-| `TestHeapWeakAtomReuse` | A dynamic key made, dropped, collected, and made again among others of its size has its exact text, differs from a colliding one, and leaves another object's key alone. | 10B |
-| `TestHeapTempAtomRoot` | `JSON.stringify` of a proxy with a key found nowhere else, or of an object whose getter deletes its property, gives the exact key and value across a major collection in the trap. | 10B |
-| `TestHeapCompileJobRoots` | Collections during background compiles, under the race detector: every reference in installed code was on its job's list. | 10C |
-| `TestHeapReplayDeterministic` | One recording replayed twice gives the same collections, live bytes and lines. | 10A |
-| `TestHeapDeferredCloseAllEntries` | A getter that closes the runtime, reached by `Get`, `Set` or a nested callback without an `Eval`: `ErrClosed`, one unmap before the outermost return, values kept outside still read, a second `Close` does nothing. | later |
-| `TestHeapClosePrimitiveEquality` | Equal strings and large BigInts made apart are equal and convert after `Close`; so do copies, and identities across runtimes. | later |
-| `TestHeapSliceRetentionRatio` | A tiny substring that survives lets its large parent go. | later |
-| `TestHeapInlineBufferPromotion` | After a callback calls `Value.Bytes()`, its slice sees the next native write. | later |
-| `TestHeapOwnerBackedBufferLease` | Two leases on WebAssembly memory, one copied and both copies released: one hold is left and its writes are seen; the other released twice: no hold, one cleanup. The same after `Close`. | later |
-| `TestHeapSharedProgramCharge` | A `Program` shared by two runtimes with limits is not charged; each one's closures are. | later |
-| `TestHeapMemoryLimitExactCharge` | With 1.5 MiB left, a large object of 1 MiB takes 1 and starts no collection; using up the rest inside a block does. | later |
-| `TestHeapAuditedBeforeLimit` | By the call graph, no built-in, slow path or entry that can call script is off the audited list. | later |
-| `TestHeapCombinedAllocBounds` | With limit and sampling on in either order, equal distances, a sample on the last byte and a charge from outside: the sample is at the exact place and the limit holds. | later |
-
----
-
-## Appendix: inventory of references outside the heap
-
-The tables come from a program that type-checks the module and lists every
-struct field, named type, package variable and func value whose type can
-reach a `Value`, `*Object`, `*String`, `*Symbol`, `*BigInt` or `*closure`,
-directly or through another listed type. It ran for windows/amd64 (plain, and
-with the JIT and WebAssembly), linux/amd64 and linux/386, and with the JIT for
-linux/arm64 and darwin/arm64. The list of the full windows/amd64 build contains
-all the others; one array is an entry shorter on 386. Test files are not in it.
-`TestHeapInventory` runs the program and fails when a type, a variable or an
-escaping func value has no rule.
-
-A type does not show that a `uintptr` or a `uint64` holds an object's address,
-and the JIT keeps most of its addresses in such fields. So the tables of
-addresses outside package vm were made by hand, and the test holds them by
-name: it keeps a list, `structure.field: rule`, of every field of type
-`uintptr`, `uint64` or `unsafe.Pointer`, and of arrays, slices and maps of
-these, in `internal/vm`, `internal/jit` with the packages below it,
-`internal/regexp` and `wasm/wasmjs`: some 1,100 today. A field that is not in
-the list fails the test, and so does an entry whose field is gone. *None: a
-code address, a stack address, a size* or *a bit set* is an allowed rule, but
-somebody has to write it. The list is read when it changes; no test can say
-that a rule in it is true. The debug walk over the Go structures ([heap
-verifier](#checking-the-collector)) uses it to know which words to check.
-
-The [rules](#references-outside-the-heap) are explained above. *Immortal*
-means that the value becomes a constant `Ref`, *gone* that the structure is
-not needed any more, *none* that it holds no reference of the heap, *none:
-names of records* that it holds Go pointers to the structures of
-[records](#records) and tests `dead` before it uses one. "10B" says what the
-interpreter's milestone needs: *yes*, converted then; *behind handles*, kept
-in Go and traced through a handle; *10C*, with the JIT; *no*, not run by the
-spike.
-
-### Objects, functions, cells and strings
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Object`, `arrayObject`, `arrayExtObject`, `extObject`, `literalObject`, `literalObject1`, `literalObject2`, `wideLiteral`, `largeLiteralObject`, `recordBlock`, `arrayExt`, `extElems`, `objectExt`, `valsHeader` ([vm_object.go](../internal/vm/vm_object.go#L247)); `dateObject` ([builtins_date.go](../internal/vm/builtins_date.go#L71)) | property values, elements, the shape | heap | the barrier | yes |
-| `Value` ([value.go](../internal/vm/value.go#L82)) | a tagged word | the 8-byte value itself: the rule of whatever holds it | — | yes |
-| `ordElems`, `ordElemsFirst` ([ordelems.go](../internal/vm/ordelems.go#L73)); `accessor` ([vm_object.go](../internal/vm/vm_object.go#L88)) | values under index keys; a getter and a setter | heap (`RecordWord`, `Accessor`) | the barrier | yes |
-| `closure`, `jitTemplate`, `upvalue`, `thisBinding` ([runtime.go](../internal/vm/runtime.go#L964)); `jitCellRoom` ([jit_ssa.go](../internal/vm/jit_ssa.go#L3463)); `funcObject`, `funcData`, `funcClass`, `funcExtra`, `funcRare`, `boundExtra`, `scriptFuncObject`, `scriptFuncObject1`, `scriptFuncObject2`, `scriptFuncObject3`, `scriptFuncObject4`, `scriptFuncObject5`, `scriptFuncObject9`, `scriptFuncObject13`, `scriptFuncObject17`, `arrowFuncObject`, `arrowFuncObject1`, `arrowFuncObject2` ([vm_object.go](../internal/vm/vm_object.go#L1138)); `scriptFuncObject1v`, `scriptFuncObject2v`, `arrowFuncObject1v`, `arrowFuncObject2v`, `arrowFuncObject3v` ([byvalue.go](../internal/vm/byvalue.go#L17)) | captures, `this`, the class fields, bound arguments | heap (function, `FuncExtra`, `Cell`) | the barrier | yes |
-| `String` ([string.go](../internal/vm/string.go#L30)) | rope children, cached units | heap (string kinds) | the barrier, on flattening | yes: flat, rope and external strings |
-| `strTail`, `strTailBuf`, `strPrefix` ([strappend.go](../internal/vm/strappend.go#L62)); `jitBuilderTail` ([jit_builder.go](../internal/vm/jit_builder.go#L36)) | a string and its growing buffer | heap (`BuilderString`, `PrefixString`) | the barrier | behind `ExternString` |
-| `Symbol` ([string.go](../internal/vm/string.go#L1611)) | its values in weak maps, its atom | heap | none: nothing in it changes after it is made | yes |
-| `matchBlock` ([regexpresult.go](../internal/vm/regexpresult.go#L29)); `matchResultObject`, `matchResult1Object`, `matchResult2Object`, `matchResult3Object`, `matchResult4Object`, `matchResultNObject` ([vm_object.go](../internal/vm/vm_object.go#L1025)); `rxArrBlock`, `rxStrSlot`, `jitRxStrBlock` ([jit_regexpglue.go](../internal/vm/jit_regexpglue.go#L92)); `jitNumberBlock` ([jit_ssa.go](../internal/vm/jit_ssa.go#L5734)); `jitStr16`, `jitStr32`, `jitStr48`, `jitStr64`, `jitStr80`, `jitStr128` ([jit_stringroutines.go](../internal/vm/jit_stringroutines.go#L43)) | an array or a string made with its parts in one Go allocation | heap: a folded reservation of ordinary objects | as each object | the string blocks go; match results stay behind handles |
-
-### State of an exotic object: payloads
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `argumentsObject`, `argumentsObject0`, `forInObject`, `iterObject` ([iterate.go](../internal/vm/iterate.go#L1152)); `errorObject` ([vm_object.go](../internal/vm/vm_object.go#L918)); `generatorObject`, `generatorVals`, `generatorLoop`, `generatorLoopVals`, `asyncObject`, `asyncVals` ([generator.go](../internal/vm/generator.go#L272)); `helperObject` ([builtins_iterhelper.go](../internal/vm/builtins_iterhelper.go#L127)); `promiseObject` ([promise.go](../internal/vm/promise.go#L162)); `regexpObject` ([builtins_regexp.go](../internal/vm/builtins_regexp.go#L220)); `usingScope` ([reg_using.go](../internal/vm/reg_using.go#L15)) | an object and its state in one Go allocation | the object becomes heap, the state stays a payload | the two rows below | behind handles |
-| `promiseData`, `reaction`, `promiseCapability`, `resolvingPair` ([promise.go](../internal/vm/promise.go#L24)) | a result, the reactions, the resolving functions | payload; `resolvingPair` becomes one heap `Cell` both functions capture: the promise, or undefined once settled | `rememberOwner(promise)` | yes |
-| `generator`, `genSaved`, `genRare`, `asyncRequest` ([generator.go](../internal/vm/generator.go#L46)) | the register file of a suspended frame, its cells, its queue | payload | a suspension logs the generator; a running generator's registers are on the value stack | yes |
-| `jsMap`, `mapEntry`, `mapIterData` ([builtins_map.go](../internal/vm/builtins_map.go#L53)) | the entries | payload; the entries are a carded `ValueArray` it names | the element barrier | yes |
-| `weakMapRefs`, `weakMapFirst`, `weakMapMore`, `weakMapEntry`, `weakMapDeath`, `weakKey`, `weakKeys` ([weakmap.go](../internal/vm/weakmap.go#L118)) | a key's values in weak maps | gone: entries live in the map's own `EphemeronTable` | the element barrier, on the table | yes |
-| `weakRefData`, `finalizationData`, `finalizationCell` ([builtins_weak.go](../internal/vm/builtins_weak.go#L13)); `weakTarget`, `pendingCleanup` ([weak.go](../internal/vm/weak.go#L38)) | targets, tokens, held values, the callback | payload, targets and tokens weak | `rememberOwner(registry)` | behind handles |
-| `proxyData` ([builtins_proxy.go](../internal/vm/builtins_proxy.go#L16)); `dataViewData` ([builtins_dataview.go](../internal/vm/builtins_dataview.go#L21)); `typedArrayData` ([builtins_typedarray.go](../internal/vm/builtins_typedarray.go#L133)); `stringIterData` ([builtins_string.go](../internal/vm/builtins_string.go#L922)); `arrayIterData` ([builtins.go](../internal/vm/builtins.go#L2275)); `arrayLike` ([arraylike.go](../internal/vm/arraylike.go#L29)); `iterState`, `forInState`, `argumentsData` ([iterate.go](../internal/vm/iterate.go#L26)); `iterHelperData`, `wrapData`, `concatItem` ([builtins_iterhelper.go](../internal/vm/builtins_iterhelper.go#L41)); `zipState`, `zipIter` ([builtins_iterzip.go](../internal/vm/builtins_iterzip.go#L33)); `regExpStringIterData`, `subject` ([regexp_abstract.go](../internal/vm/regexp_abstract.go#L1363)); `segmentsData`, `segmentIterData` ([intlsegment.go](../internal/vm/intlsegment.go#L20)) | a target, a buffer, a string, an iterator's position | payload | `rememberOwner(object)` | behind handles |
-| `regexpData`, `regexpAnnex`, `groupsLayout` ([builtins_regexp.go](../internal/vm/builtins_regexp.go#L23)) | the last match's source, the layout of its groups | payload | `rememberOwner(regexp)` | behind handles |
-| `dateTimeFormat` ([intldatetime.go](../internal/vm/intldatetime.go#L21)); `numberOptions` ([intlnumber.go](../internal/vm/intlnumber.go#L11)); `pluralOptions`, `collatorOptions` ([intlmisc.go](../internal/vm/intlmisc.go#L176)) | the bound `format` or `compare` function | payload | `rememberOwner(formatter)` | behind handles |
-| `disposableStackData`, `disposeCapability`, `disposableResource` ([builtins_dispose.go](../internal/vm/builtins_dispose.go#L31)); `disposeWalk` ([reg_using.go](../internal/vm/reg_using.go#L26)) | resources and their methods, a completion | payload; of a running `using` scope, a root through its frame | `rememberOwner(stack)` | behind handles |
-| `errorDetails` ([runtime.go](../internal/vm/runtime.go#L1136)); `stackTrace`, `stackFrame` ([stacktrace.go](../internal/vm/stacktrace.go#L65)); `callSite` ([callsite.go](../internal/vm/callsite.go#L11)) | the frames an error was made in: callees and `this` values | payload | `rememberOwner(error)` | behind handles |
-| `privateMethods`, `privateMethod` ([private.go](../internal/vm/private.go#L59)); `shadowRealmData` ([shadowrealm.go](../internal/vm/shadowrealm.go#L19)) | methods; the realm | payload | `rememberOwner(object)` | behind handles |
-| `fromAsyncState` ([builtins_fromasync.go](../internal/vm/builtins_fromasync.go#L16)) | `Array.fromAsync` between two awaits | payload of its continuation functions | `rememberOwner(function)` | behind handles |
-| `hostBuffer` ([host_hooks.go](../internal/vm/host_hooks.go#L22)); `sharedHost` ([host_hooks_shared.go](../internal/vm/host_hooks_shared.go#L29)); `hostIter` ([host.go](../internal/vm/host.go#L278)) | Go data of a host | payload; opaque, holds public values only | none | behind handles |
-
-### Shapes and their sides
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `shape` ([vm_shape.go](../internal/vm/vm_shape.go#L57)) | the prototype, the parent, the transitions | record; the prototype and the parent strong, the transitions swept | the functions that make a shape or a transition | yes |
-| `shapeSide`, `protoInfo`, `protoCell`, `forInKeys` ([vm_shape.go](../internal/vm/vm_shape.go#L261)); `jsonLayout` ([builtins_json_elements.go](../internal/vm/builtins_json_elements.go#L216)); `spreadLayouts` ([spreadshape.go](../internal/vm/spreadshape.go#L51)); `elemsWatch`, `insideDeps` ([jit_deps.go](../internal/vm/jit_deps.go#L199)) | for-in keys, the prototype's users, layouts made from this one | part of the shape's record: `forIn`, `recNames`, `roots`, `elems` strong; `info.users`, `info.up`, `spread`, `json` swept | the functions that fill a side | yes |
-| `programTable`, `programSites` ([rerun.go](../internal/vm/rerun.go#L54)); `literalRoots`, `siteHeld`, `siteSampleOf` ([literalkeys.go](../internal/vm/literalkeys.go#L83)) | the first shapes of literals | part of the record of `Object.prototype`'s shape, swept | the site that learns | yes |
-| `shapeTree` ([vm_shape.go](../internal/vm/vm_shape.go#L485)); `shapeEdgeKey`, `sweepWalk`, `item` ([shapebudget.go](../internal/vm/shapebudget.go#L110)) | the table of shapes; `keyed`, the object a keyed store is adding to | the table is weak; `keyed` cleared | the maker of a shape | yes |
-| `globalCells`, `globalCell` ([jit_globalcells.go](../internal/vm/jit_globalcells.go#L43)) | the value of a constant global | part of the global object's shape's record; `value` strong | Go, which alone writes a constant global | yes |
-
-### Templates and inline caches
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `closureCode` ([runtime.go](../internal/vm/runtime.go#L863)); `templateSites` ([freshcode.go](../internal/vm/freshcode.go#L34)) | constants, the environment object, tagged-template objects | record: `consts`, `env`, `objects` strong | the maker of the template | yes |
-| `propCache`, `propPoly`, `megaSite`, `megaEntry`, `deepAdd` ([vm_shape.go](../internal/vm/vm_shape.go#L1709)); `propSeen` ([jit_ssa.go](../internal/vm/jit_ssa.go#L1321)); `initCache` ([native_init.go](../internal/vm/native_init.go#L40)); `regCallCache` ([reg_call.go](../internal/vm/reg_call.go#L586)); `regCallSeen`, `regCallKeep` ([reg_caches.go](../internal/vm/reg_caches.go#L110)) | shapes, prototypes, holders, callees, a `this` | swept: an entry goes when anything it names is dead | the slow path that fills an entry | yes |
-| `arrayRoom` ([arrayroom.go](../internal/vm/arrayroom.go#L43)) | a sample array, for the room of the next | swept | the slow path | yes |
-| `regCode` ([reg_run.go](../internal/vm/reg_run.go#L28)); `regLeafOp` ([reg_call.go](../internal/vm/reg_call.go#L1011)); `fwdArg` ([native_init.go](../internal/vm/native_init.go#L85)) | constants of a body answered without a frame | part of the template's record, strong | the maker of the code | yes |
-| `regTypedCode` ([reg_typed.go](../internal/vm/reg_typed.go#L383)); `asmHeap` ([reg_typed_ops.go](../internal/vm/reg_typed_ops.go#L947)) | the asm.js heap's view and the linked closure | swept; the closure owns the heap | the link | behind handles |
-
-### Realms and modules
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Realm`, `intrinsics` ([runtime.go](../internal/vm/runtime.go#L470)); `namedIntrinsic` ([realm.go](../internal/vm/realm.go#L42)); `builtinProp` ([builtins_regexp.go](../internal/vm/builtins_regexp.go#L1274)); `jitRealmFields` ([jit.go](../internal/vm/jit.go#L782)); `legacyRegExpStatics` ([builtins_regexp_legacy.go](../internal/vm/builtins_regexp_legacy.go#L19)) | see the table of fields below | record | `touch(realm)` in Go; the running realm is scanned at every collection, so native code records nothing | yes |
-| `realmTables`, `turnCaches`, `turnKeep` ([realm_caches.go](../internal/vm/realm_caches.go#L56)); `sharedEntry`, `sharedCache`, `megaOwn`, `deepAdds` ([vm_shape.go](../internal/vm/vm_shape.go#L2144)); `hasEntry`, `hasCache` ([reg_in.go](../internal/vm/reg_in.go#L46)); `primEntry`, `primAbsentEntry` ([vm_property.go](../internal/vm/vm_property.go#L313)); `instanceOfEntry` ([instanceof.go](../internal/vm/instanceof.go#L25)); `forInChain` ([forincursor.go](../internal/vm/forincursor.go#L94)); `genIterationCache` ([iterate.go](../internal/vm/iterate.go#L865)); `keyOrderAtoms` ([keyorder.go](../internal/vm/keyorder.go#L300)); `megaTables` ([jit_ssa.go](../internal/vm/jit_ssa.go#L835)); `jsonHints` ([builtins_json_parse.go](../internal/vm/builtins_json_parse.go#L113)) | shapes, prototypes, holders | swept | the slow path that fills an entry | yes |
-| `Module` ([module.go](../internal/vm/module.go#L42)); `deferredModule` ([deferred.go](../internal/vm/deferred.go#L31)); `exportBinding`, `exportRequest` ([moduleresolve.go](../internal/vm/moduleresolve.go#L54)); `HostModule` ([host_hooks_modules.go](../internal/vm/host_hooks_modules.go#L19)); `NativeExport` ([host.go](../internal/vm/host.go#L17)) | the environment, the namespaces, the promise of an evaluation, an error | record: strong, reached from its realm, its importers, a namespace object | the module functions | yes |
-| `fetchCall`, `fetchResult`, `graphFetch`, `moduleFetch`, `resultQueue` ([modulefetch.go](../internal/vm/modulefetch.go#L61)) | the modules of a graph being loaded | root while the fetch runs | scanned whole | no |
-
-### Execution
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Runtime`, `runtimeTail`, `wellKnownSymbols` ([runtime.go](../internal/vm/runtime.go#L24)); `jitFields` ([jit.go](../internal/vm/jit.go#L80)); `atomTable`, `atomEntry`, `atomBase` ([atom.go](../internal/vm/atom.go#L129)); `weakMapRegistry` ([weakmap.go](../internal/vm/weakmap.go#L526)) | see the table of fields below | per field | per field | yes |
-| `frame` ([runtime.go](../internal/vm/runtime.go#L1003)); `regState` ([reg_run.go](../internal/vm/reg_run.go#L203)); `nativeCtx`, `nativeTypedCtx` ([native_ctx.go](../internal/vm/native_ctx.go#L23)); `typedRun` ([reg_typed.go](../internal/vm/reg_typed.go#L85)); `regExtra` ([reg_tail.go](../internal/vm/reg_tail.go#L518)); `tailCall` ([vm_call_run.go](../internal/vm/vm_call_run.go#L23)); `regHeld` ([reg_call.go](../internal/vm/reg_call.go#L1085)); `regCallback` ([callback.go](../internal/vm/callback.go#L21)); `resumeResult`, `suspendSignal` ([generator.go](../internal/vm/generator.go#L359)) | the closure, `this`, arguments, open cells of a running frame | root up to the running depth, cleared past it | scanned whole | yes |
-| `job` ([promise.go](../internal/vm/promise.go#L434)) | what a microtask runs and its values | root: the part of the queue added since the last collection | the queue's own mark | yes |
-| `hostJob`, `hostQueue`, `HostWork` ([hostjobs.go](../internal/vm/hostjobs.go#L21)) | a Go function a host posted, its async context | root: the context; the function holds public values only | the queue's own mark | yes |
-| `Thrown`, `thrownFrame` ([runtime.go](../internal/vm/runtime.go#L1119)) | the thrown value | inside the engine scoped; what reaches a host holds a `vm.Root` | the thrower | yes |
-| `cleanupQueue` ([weak.go](../internal/vm/weak.go#L103)) | registries with cleanups due | root until delivered | the collector | behind handles |
-| `jitCallFeed`, `jitCallTarget`, `jitFeedEntry` ([jit_callfeed.go](../internal/vm/jit_callfeed.go#L86)) | callees a call site has met | swept | the counting call path | 10C |
-
-### Values of one Go call
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Property`, `ownProp` ([vm_object.go](../internal/vm/vm_object.go#L101)); `arrayOut` ([arrayspecies.go](../internal/vm/arrayspecies.go#L35)); `jsonEncoder`, `jsonReviver` ([builtins_json.go](../internal/vm/builtins_json.go#L178)); `jsonParser`, `jsonRecord`, `jsonState` ([builtins_json_parse.go](../internal/vm/builtins_json_parse.go#L19)); `jsonIndexed` ([ordelems.go](../internal/vm/ordelems.go#L841)); `setRecord`, `keysCursor` ([builtins_setops.go](../internal/vm/builtins_setops.go#L20)); `propDesc` ([define.go](../internal/vm/define.go#L17)); `keyAtom`, `propertyName`, `numberStringEntry` ([convert.go](../internal/vm/convert.go#L355)); `typedSource` ([builtins_typedarray_iter.go](../internal/vm/builtins_typedarray_iter.go#L21)); `sorter` ([sort.go](../internal/vm/sort.go#L29)); `captureReplacement` ([regexpreplace.go](../internal/vm/regexpreplace.go#L719)); `dictKeys` ([forincursor.go](../internal/vm/forincursor.go#L139)); `field` ([builtins_date.go](../internal/vm/builtins_date.go#L239)) | the operands of a built-in between two calls of script | scoped; what a runtime keeps of them for the next call is cleared | the scope | as each built-in is audited |
-| `caseMemo` ([casetables.go](../internal/vm/casetables.go#L68)); `concatMemo`, `joinRecent` ([concatmemo.go](../internal/vm/concatmemo.go#L35)); `pairMemo`, `pairRecent` ([concatpair.go](../internal/vm/concatpair.go#L38)) | strings made before | swept; the address pairs of `joinRecent` and `pairRecent` cleared | the memo | yes |
-| `regexpSpare` ([builtins_regexp.go](../internal/vm/builtins_regexp.go#L118)); `regexpLeaf` ([regexpleaf.go](../internal/vm/regexpleaf.go#L116)); `replaceDead` ([regexpdead.go](../internal/vm/regexpdead.go#L74)); `execReuseCall`, `execReuseEntry`, `execReuseTable` ([regexpreuse.go](../internal/vm/regexpreuse.go#L93)) | match results a call may write again | cleared | none needed | behind handles |
-| `serializer`, `deserializer`, `Serialized`, `snode`, `Codec` ([serialize.go](../internal/vm/serialize.go#L173)) | the graph of a structured clone; a `*BigInt` in the result | scoped; the result copies a BigInt's words | the scope | behind handles |
-| `bigFreeList` ([bigint.go](../internal/vm/bigint.go#L136)); `memoryMeter` ([memory.go](../internal/vm/memory.go#L40)) | spare BigInts; the walk of the memory limit | gone | — | yes |
-| `heldMeter` ([memory.go](../internal/vm/memory.go#L215)); `testConfig` ([init.go](../internal/vm/init.go#L64)) | the runtime, for what a builder has reserved; the switches of a test | none | — | yes |
-| `temporalKind` ([temporal.go](../internal/vm/temporal.go#L41)) | a prototype of the realm | scoped, while the realm is made; later calls read the realm | the realm | behind handles |
-| `breakpoint`, `debugState`, `DebugPause`, `DebugFrame`, `DebugBinding`, `DebugScope` ([debug.go](../internal/vm/debug.go#L95)); `debugInbox`, `DebugInternal`, `DebugProperty` ([debug_remote.go](../internal/vm/debug_remote.go#L19)); `HostFrame` ([host_hooks.go](../internal/vm/host_hooks.go#L149)) | the frames and values of a paused runtime | scoped to the pause; the inspector keeps `vm.Root`s | the scope | no: the spike runs without a debugger |
-| `gcYieldState`, `gcYieldAutoState` ([writebarrier.go](../internal/vm/writebarrier.go#L47)); `sourceMaps` ([sourcemap.go](../internal/vm/sourcemap.go#L30)); `ApartHeap` ([shapeapart.go](../internal/vm/shapeapart.go#L166)); `nativeTable` ([native_ctx.go](../internal/vm/native_ctx.go#L421)) | functions of a host or a test, code addresses | none | — | yes |
-
-### Code of the JIT
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `jitRegEntry` ([jit_native.go](../internal/vm/jit_native.go#L36)); `jitEntry`, `jitCodeFields`, `jitKey`, `jitLink`, `jitHintSlot`, `jitVictim` ([jit.go](../internal/vm/jit.go#L1212)); `jitLowering`, `jitRetired` ([jit_ssa.go](../internal/vm/jit_ssa.go#L5815)); `jitLowered` ([jit_elem.go](../internal/vm/jit_elem.go#L415)); `jitSiteDeopt` ([jit_tier.go](../internal/vm/jit_tier.go#L1847)); `jitLazyPatch` ([jit_walkscan.go](../internal/vm/jit_walkscan.go#L250)); `jitDeps`, `jitDepCode` ([jit_deps.go](../internal/vm/jit_deps.go#L40)) | compiled code: the objects, cells and shapes it names | record: the constants in its code strong, what it only compares swept with the code invalidated | the install | 10C |
-| `jitLearned` ([jit_osr.go](../internal/vm/jit_osr.go#L16)); `jitLiteral`, `jitPolySite`, `jitDeepRead`, `jitDeepAdd`, `jitDeepSeen`, `jitMissed`, `jitInline`, `jitTarget`, `jitPoolSource`, `jitHeld`, `jitHeldEntry` ([jit_ssa.go](../internal/vm/jit_ssa.go#L1628)); `jitAccessorCase` ([jit_accessor.go](../internal/vm/jit_accessor.go#L17)); `jitGenStep`, `jitGenMake` ([jit_genstep.go](../internal/vm/jit_genstep.go#L41)); `jitStepResult` ([jit_native.go](../internal/vm/jit_native.go#L5053)); `jitViaLeaf`, `jitCmpCache` ([jit_gostub.go](../internal/vm/jit_gostub.go#L1127)); `jitWeakObj`, `jitWeakClosure`, `jitPruneMark`, `jitByCodeKey` ([jit_weak.go](../internal/vm/jit_weak.go#L131)); `jitVirtualRoot` ([jit_virtual.go](../internal/vm/jit_virtual.go#L80)); `jitCopyEntry`, `jitArrayIter` ([jit_goops.go](../internal/vm/jit_goops.go#L343)) | what sites have met | part of the code's record, swept | the learning slow paths | 10C |
-| `jitParked`, `jitParkCand`, `jitParkCands`, `jitParkOp`, `jitParkSlot`, `jitParkSliceHeader` ([jit_idle.go](../internal/vm/jit_idle.go#L207)) | code put aside | part of the code's record, swept | the parking | 10C |
-| `blUse` ([jit_baseline.go](../internal/vm/jit_baseline.go#L817)); `blQueued`, `blInput`, `blBuilt`, `blBatch`, `blJob` ([jit_baseline_tc.go](../internal/vm/jit_baseline_tc.go#L1151)) | templates whose baseline code is made | swept: a dropped template's number goes with its entry; those of a job under way are on its list | the tier, in Go | 10C |
-| `blTypedUse` ([jit_baseline.go](../internal/vm/jit_baseline.go#L708)) | typed code, its templates and the closures it was made for | swept: a dead closure or template is removed | the tier, in Go | 10C |
-| `jitRegLevel`, `jitNestedCall`, `jitTopAnswer`, `jitUnwind` ([jit_call.go](../internal/vm/jit_call.go#L2667)); `jitBridgeLevel`, `jitBridgeEntry`, `jitCtxStub` ([jit_bridge.go](../internal/vm/jit_bridge.go#L1039)); `jitViewLevel`, `jitViewRun` ([jit_levelviews.go](../internal/vm/jit_levelviews.go#L60)); `jitDrive`, `jitRegRun`, `jitStretch`, `jitRegGoMark`, `made`, `RegNativeResult` ([jit_native.go](../internal/vm/jit_native.go#L2755)); `jitWalked` ([jit_walk.go](../internal/vm/jit_walk.go#L82)); `jitChainLevel` ([jit_walkchain.go](../internal/vm/jit_walkchain.go#L30)); `jitRegTop`, `jitScan`, `jitScanLevel` ([jit_walkscan.go](../internal/vm/jit_walkscan.go#L26)); `jitLazyAt`, `jitLazyLevels`, `jitLazyNative` ([jit_lazyframes.go](../internal/vm/jit_lazyframes.go#L234)); `jitInLeft` ([jit_deps.go](../internal/vm/jit_deps.go#L535)); `jitInCompare` ([jit_native_in.go](../internal/vm/jit_native_in.go#L858)); `jitCmpResume` ([jit_gostub.go](../internal/vm/jit_gostub.go#L854)); `jitGoPending`, `jitPropOp` ([jit_ssa.go](../internal/vm/jit_ssa.go#L3091)); `jitRegWrite` ([jit_tier.go](../internal/vm/jit_tier.go#L2188)); `RegLowerResult`, `regRunner` ([jit_runner.go](../internal/vm/jit_runner.go#L329)) | levels of native code being walked, answers in transit | root while the level runs, cleared after | scanned whole | 10C |
-| `jitRegExpScratch`, `jitRegExpRealm`, `jitRxStrPool`, `jitRxPiece` ([jit_regexpglue.go](../internal/vm/jit_regexpglue.go#L141)); `jitStringScratch` ([jit_stringroutines.go](../internal/vm/jit_stringroutines.go#L78)) | save slots of the native string and RegExp routines | root while a routine runs, cleared after; the pools are gone | scanned whole | 10C |
-| `jitState` ([jit.go](../internal/vm/jit.go#L1550)) | see the table of fields below | per field | per field | 10C |
-| `JITCrash` ([jit_crash.go](../internal/vm/jit_crash.go#L27)); `JITTierEvent`, `jitTierSite` ([jit_report.go](../internal/vm/jit_report.go#L155)); `jitWorkerPool` ([jit_background.go](../internal/vm/jit_background.go#L126)); `jitTestConfig` ([jit.go](../internal/vm/jit.go#L174)); `jitLeafForm` ([jit_leafgo.go](../internal/vm/jit_leafgo.go#L86)) | reports, queues, test switches | none, `jitTierSite` scoped | — | 10C |
-
-### Private data of a compile
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `jitRegJob` ([jit_bg.go](../internal/vm/jit_bg.go#L39)); `jitRegShaped` ([jit_native.go](../internal/vm/jit_native.go#L1131)); `jitRegRoot` ([jit_bgroot.go](../internal/vm/jit_bgroot.go#L31)); `jitRegSnapshot` ([jit_snap.go](../internal/vm/jit_snap.go#L20)); `jitSnapshot`, `jitSnapRoot`, `jitSnapLists`, `jitSnapUse`, `jitSnapCallee`, `jitSnapEntry`, `jitSnapRows`, `jitSnapSpan`, `jitSnapTable` ([jit_snapshot.go](../internal/vm/jit_snapshot.go#L28)); `jitSnapData` ([jit_snapderive.go](../internal/vm/jit_snapderive.go#L41)); `jitFeedback`, `jitForwardFrame`, `jitShared` ([jit_ssa.go](../internal/vm/jit_ssa.go#L2100)); `jitRegFeedback` ([jit_feedback.go](../internal/vm/jit_feedback.go#L32)); `jitCalleePair`, `jitCompileScratch` ([jit_scratch.go](../internal/vm/jit_scratch.go#L16)) | a job, its snapshot, its feedback | job | fixed at the hand-over | 10C |
-| `jitCallsData`, `jitCallConstruct`, `jitCallCtx`, `jitCallLive`, `jitCallProtos`, `jitCallRealm`, `jitGenMakeFact`, `jitRealmCallees` ([jit_snapcalls.go](../internal/vm/jit_snapcalls.go#L32)); `jitCellsData` ([jit_snapcells.go](../internal/vm/jit_snapcells.go#L22)); `jitConstData`, `jitConstSrc` ([jit_snapconst.go](../internal/vm/jit_snapconst.go#L142)); `jitClosureCopy`, `jitCopied`, `jitCopiedPoly` ([jit_snapderive.go](../internal/vm/jit_snapderive.go#L104)); `jitClosureData`, `jitClosureLit` ([jit_snapglobal.go](../internal/vm/jit_snapglobal.go#L190)); `jitInlineLive`, `jitInlinePre`, `jitLateCallee` ([jit_snapinline.go](../internal/vm/jit_snapinline.go#L93)); `jitKeyedGather`, `jitKeyedSrc`, `jitKeyedStoreData` ([jit_snapkeyedstore.go](../internal/vm/jit_snapkeyedstore.go#L52)); `jitLeafCreate`, `jitLeafData`, `jitLeafSrc` ([jit_snapleaf.go](../internal/vm/jit_snapleaf.go#L189)); `jitNativeData` ([jit_snapnative.go](../internal/vm/jit_snapnative.go#L33)); `jitPropCellAdd`, `jitPropCopied`, `jitPropData`, `jitPropDataSrc`, `jitPropLive` ([jit_snapprop.go](../internal/vm/jit_snapprop.go#L234)) | the snapshot's parts | job | fixed at the hand-over | 10C |
-| `jitCallCopy`, `jitCallSiteFact`, `jitLearnedPrepared`, `jitTargetConstruct`, `jitTargetFacts`, `jitTargetGen`, `jitTargetGenMake`, `jitTargetKey`, `jitTargetReg`, `jitTargetSuper`, `jitTargetsData` ([jit_snaptargets.go](../internal/vm/jit_snaptargets.go#L625)); `jitForwardAsk`, `jitInlineData`, `jitInlineSnap`, `jitKeptTarget`, `jitLoopFact`, `jitWalkCandidate`, `jitWalkData`, `jitWalkNode`, `jitWalkQueue` ([jit_snapwalk.go](../internal/vm/jit_snapwalk.go#L1251)); `jitCallee` ([jit_ssa.go](../internal/vm/jit_ssa.go#L4299)); `jitCallFeedView` ([jit_callfeed.go](../internal/vm/jit_callfeed.go#L105)); `jitRegTargets`, `jitLearnedAtCall` ([jit_call.go](../internal/vm/jit_call.go#L326)); `jitRegInlineLevel` ([jit_inline.go](../internal/vm/jit_inline.go#L29)); `jitRpcAsked` ([jit_snapglobal.go](../internal/vm/jit_snapglobal.go#L26)); `jitDefineAsked` ([jit_snapliteral.go](../internal/vm/jit_snapliteral.go#L34)); `jitPropAsked` ([jit_snapprop.go](../internal/vm/jit_snapprop.go#L686)) | the targets of its calls | job | fixed at the hand-over | 10C |
-| the 43 `jitSnapAns…` types ([jit_snapshot_gen.go](../internal/vm/jit_snapshot_gen.go#L227)) | answers of the snapshot, some of them bare addresses | job; an address becomes a `Ref` named in the job's list | fixed at the hand-over | 10C |
-
-### Outside package vm
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Runtime`, `config` ([quickjs.go](../quickjs.go#L88)); `Value`, `Error`, `SyntaxError` ([value.go](../value.go#L79)); `Promise` ([extend.go](../extend.go#L299)); `AsyncWork` ([asyncwork.go](../asyncwork.go#L37)); `CloneCodec`, `CloneOptions`, `Serialized` ([clone.go](../clone.go#L56)); `Realm`, `realmConfig` ([realm.go](../realm.go#L21)); `crossedError` ([marshal.go](../marshal.go#L295)); `programCode` ([program.go](../program.go#L31)); `seqIter` ([seq.go](../seq.go#L44)) | public values | handle | the slot table | yes |
-| `HostPromise` ([host.go](../internal/vm/host.go#L216)) | a promise and its resolving functions, for a host | handle: three `vm.Root`s | the slot table | yes |
-| `Options`, `Server`, `session`, `Target` ([inspector/inspector.go](../inspector/inspector.go#L91)); `remote` ([inspector/protocol.go](../inspector/protocol.go#L437)) | `remote` holds the values a client has asked for | handle: `remote.value` becomes a `vm.Root` | the slot table | no |
-| `dnsHost`, `DNS`, `dnsError` ([stdlib/dns.go](../stdlib/dns.go#L117)); `timerQueue`, `timerHeap`, `timer`, `Loop` ([stdlib/loop.go](../stdlib/loop.go#L410)); `reply`, `Serve`, `servers` ([stdlib/serve.go](../stdlib/serve.go#L118)); `Workers`, `workerHandle`, `workerHost`, `uncaughtRejection`, `workerContext`, `syncWriter` ([stdlib/worker.go](../stdlib/worker.go#L24)); `runner`, `Run`, `result` ([stdlib/exec.go](../stdlib/exec.go#L93)); `socket`, `wsDial`, `WebSockets`, `wsHost` ([stdlib/websocket.go](../stdlib/websocket.go#L131)); `portMsg`, `portCore`, `messaging`, `portEnd` ([stdlib/messaging.go](../stdlib/messaging.go#L60)); `FS`, `fsHost` ([stdlib/fs.go](../stdlib/fs.go#L27)); `Fetch`, `requestSpec`, `fetchResult`, `bodyReader` ([stdlib/fetch.go](../stdlib/fetch.go#L31)); `fileWriter`, `fileReader` ([stdlib/fsstream.go](../stdlib/fsstream.go#L169)); `Config` ([stdlib/stdlib.go](../stdlib/stdlib.go#L17)); `cryptoHost` ([stdlib/crypto.go](../stdlib/crypto.go#L71)); `compressHost` ([stdlib/compress.go](../stdlib/compress.go#L68)); `Process` ([stdlib/process.go](../stdlib/process.go#L22)) | callbacks and objects, as public values | handle | the slot table | no |
-| `completer`, `scannedLines` ([cmd/qjs/prompt.go](../cmd/qjs/prompt.go#L140)); `editor` ([cmd/qjs/lineedit.go](../cmd/qjs/lineedit.go#L30)); `lockedWriter` ([cmd/qjs/main.go](../cmd/qjs/main.go#L319)); `nodeModules` ([cmd/qjs/modules.go](../cmd/qjs/modules.go#L63)); `terminal` ([cmd/qjs/terminal.go](../cmd/qjs/terminal.go#L13)) | callbacks and objects, as public values | handle | the slot table | yes, for the benchmark runner |
-| `suspendingData`, `stackContext`, `jspiState`, `suspension`, `stackHandle`, `stackMsg`, `jspiStack` ([wasm/wasmjs/jspi.go](../wasm/wasmjs/jspi.go#L216)); `thrower`, `api` ([wasm/wasmjs/wasmjs.go](../wasm/wasmjs/wasmjs.go#L277)); `wrapperCache`, `wrapperEntry` ([wasm/wasmjs/cache.go](../wasm/wasmjs/cache.go#L20)); `runtimeContext`, `funcSlot` ([wasm/wasmjs/function.go](../wasm/wasmjs/function.go#L183)); `importValue`, `instanceData` ([wasm/wasmjs/instance.go](../wasm/wasmjs/instance.go#L90)); `memoryData` ([wasm/wasmjs/memory.go](../wasm/wasmjs/memory.go#L16)); `config` ([wasm/wasmjs/options.go](../wasm/wasmjs/options.go#L32)); `jsMeter` ([wasm/wasmjs/memlimit.go](../wasm/wasmjs/memlimit.go#L33)) | `api` and the data of instances, memories and suspended stacks hold raw values | payload, [traced](#webassembly-before-d13): `instanceData`, `memoryData`, `suspendingData`, `funcSlot`, `api`. In capture slots: what `jspiStack.result` has. Scoped: `importValue`, `suspension`, `stackMsg`, `thrower`. `wrapperEntry` is swept | the slot table | no |
-
-### Addresses outside package vm
-
-| Structures | What they hold | Rule | Who records a write | 10B |
-|---|---|---|---|---|
-| `Context`, `InWords`, `HeaderKept`, `GoArg`, `Record` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L518)) | what native code keeps in memory: `this`, arguments, results, receivers, addresses of the level; in `InWords` the registers kept by `linkIn` and `linkTail` (`InSave`, `InSaveF`), the words of the calling level (`InLevel`), the root level's arguments (`RootArgs`) and its header (`Kept`) | a table of fields gives each a kind, and the map says which are live; roots while live | cleared when dead | 10C |
-| `Slot` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L2037)) | a `Value` in two words | gone: a value is one word | — | 10C |
-| `ObjectPool` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L2194)) | objects made ahead for one site | gone: native code allocates itself, and with it every field in package vm that names a pool | — | 10C |
-| `HintTable`, `MegaEntry`, `MegaLink` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L374)) | shapes, holders and chains of lookups | swept; they hold the numbers of shapes and the `Ref`s of holders | the caches | 10C |
-| `GoCallState`, `GoCallArg`, `CallState` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L1247)); `SSACode` ([jit/ssacode.go](../internal/jit/ssacode.go#L22)); `Code` ([jit/mir/core.go](../internal/jit/mir/core.go#L1550)) | compiled code and its call sites: closures, leaves, constants, cells, objects and shapes among the bindings (`Cells`, `Inside`, `Callees`) | part of the code's record, [strong or weak](#compiled-code) | the installation of the code, which touches it | 10C |
-| `TableEntry` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L3187)) | the function, closure and captures of each entry of a typed function table, through which native code calls ([jit_typed.go](../internal/vm/jit_typed.go#L312-L335)) | part of the code's record, strong; `Upvalues` goes, since captures lie in the function | the installation of the code | 10C |
-| `ExitInline`, `ExitFrame` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L2012)) | the closures and functions of inlined frames, in `uint64`s; constant words of an exit | part of the code's record, strong: an exit makes frames of them | the installation of the code | 10C |
-| `Func`, `InlineState`, `InlineCache`, `SharedElem`, `InlineRefusal`, `Workspace` ([jit/ssa/ssa.go](../internal/jit/ssa/ssa.go#L1405)) | a compile's own graph, with the closures, bindings and addresses it was given, and the memory it reuses | job: each is on the job's list; the memory is cleared after the compile | fixed at the hand-over | 10C |
-| `GlobalSite`, `CallSite`, `InlineSite`, `PropertySite`, `PropertyCase`, `PropertyAdd`, `Holder`, `AccessorSite`, `InstanceOfSite`, `ForEachSite`, `MadeCallback`, `LiteralSite`, `ArgumentsSite`, `ClosureSite`, `FrameMadeSite`, `TypedSite`, `GenStep`, `Intrinsic`, `builder` ([jit/ssa/build.go](../internal/jit/ssa/build.go#L3961)) | what the snapshot answers of one instruction: functions, closures, prototypes, shapes, environments, realms; pools, which go | job, as above | fixed at the hand-over | 10C |
-| `virtualRoot`, `virtualRootEntry`, `virtual`, `vstate`, `matPoint` ([jit/ssa/escape.go](../internal/jit/ssa/escape.go#L78)); `fact`, `objFact`, `factEntry`, `factCand` ([jit/ssa/facts.go](../internal/jit/ssa/facts.go#L253)) | shapes and prototypes of objects left unmade; shapes known of a value | job, as above | fixed at the hand-over | 10C |
-| `core` ([jit/mir/core.go](../internal/jit/mir/core.go#L28)); `Workspace`, `callScratch` ([jit/mir/workspace.go](../internal/jit/mir/workspace.go#L21)); `compiler`, `amd64LinkIn` ([jit/mir/amd64.go](../internal/jit/mir/amd64.go#L53)); `a64Compiler`, `a64LinkIn` ([jit/mir/arm64.go](../internal/jit/mir/arm64.go#L52)) | the same references on their way into the code | job, as above; the memory is cleared after the compile | fixed at the hand-over | 10C |
-| `ArrayView`, `PropertyCell`, `ReferenceCell` ([jit/ir/program.go](../internal/jit/ir/program.go#L27)) | what a guard reads of an array or a property | scoped to one call of Go | — | 10C |
-| `ExitScratch` ([jit/exit.go](../internal/jit/exit.go#L82)) | the lists a runtime keeps from one exit to the next (`writes`, `rehomes`, the sources and keys of keep cells) | cleared after each exit | — | 10C |
-| `exitWrite`, `ExitNotes`, `exitFrame`, `rehomeEntry` ([jit/exit.go](../internal/jit/exit.go#L97)) | the values an exit writes back | scoped to applying the exit, which is a critical section | — | 10C |
-| `Function`, `FunctionDebug` ([bytecode/function.go](../internal/bytecode/function.go#L296)); `Record` ([compiler/regcomp/record.go](../internal/compiler/regcomp/record.go#L80)); `NativeFast` ([regexp/native_fast.go](../internal/regexp/native_fast.go#L18)) | package vm's data for a template; code and literals of the program | none: a Go structure or static bytes; package vm's part has a row above | — | 10C |
-| `Layout`, `Template`, `Compiler` ([jit/baseline/baseline.go](../internal/jit/baseline/baseline.go#L59)); `HeapCell` ([jit/abi/abi.go](../internal/jit/abi/abi.go#L3176)); `codeRange` ([jit/coderange.go](../internal/jit/coderange.go#L57)); `Arena` ([jit/arena.go](../internal/jit/arena.go#L41)); `Zone` ([jit/zone/zone.go](../internal/jit/zone/zone.go#L27)) | addresses of code, routines, counters and Go tables, the bytes of a typed program's heap, sizes, sets of bits | none | — | no |
-
-### Fields of the large structures
-
-| Field of | Rule | Fields | What they are |
-|---|---|---|---|
-| `Runtime` | root | `stack`, `argStack`, `tailArgs`, `frames`, `cur`, `regExtras`, `pendingTail`, `treeSuspend`, `treeSig`, `caught`, `typedRuns`, `joining`, `maybeUnhandled`, `keptAlive`, `asyncCtx`, `modfetch`, `cleanups` | the running frames and what a turn has queued; scanned whole, up to the depth in use |
-| `Runtime` | root, the new part | `microtasks`, `hostJobs`, `symbolRegistry`, `wellKnown` | lists that only grow between two collections; a minor collection scans what was added |
-| `Runtime` | record | `Realm`, `shapes`, `atoms` | the running realm, the shape table, the atom table |
-| `Runtime` | swept | `intStrings`, `wordStrings`, `numberStrings`, `keyAtoms`, `keyStrings`, `strConsts`, `caseMemo`, `concats`, `concatMemo`, `ctorsKnown`, `siteSamples`, `arraySamples`, `registries`, `asmHeaps`, `weakMaps` | caches of strings and sites |
-| `Runtime` | cleared | `splitBuf`, `json`, `forInLast`, `ofLast`, `dictKeys`, `cbFree`, `regFree`, `regFreeTyped` | spare objects and buffers, for the next call |
-| `Runtime` | immortal | `comma`, `charStrings`, `latin1Strings`, `typeofStrs` | become `Ref` constants |
-| `Runtime` | gone | `meter`, `bigFree`, `thisCells` | the limit's walk, spare BigInts, spare `this` cells |
-| `Runtime` | per field | `typedNative`, `jitFields`, `runtimeTail` | native contexts and the JIT's state, below |
-| `Runtime` | none | `stopped`, `ctx`, `onUncaughtException`, `onUnhandledRejection`, `Host`, `moduleLoader`, `onImportMeta`, `evaluator`, `compileModule`, `clock`, `intlData`, `regRestart`, `dateRoom` | functions and data of the host, a code pointer, padding |
-| `Realm` | strong | `names`, `scope`, `sandbox`, `global`, `globalThis`, `globalLex`, `intlProtos`, `intlFallback`, `intlNamespace`, `temporalNamespace`, `temporalDurationProto`, `temporalInstantProto`, `temporalPlainDateProto`, `temporalPlainDateTimeProto`, `temporalPlainMonthDayProto`, `temporalPlainTimeProto`, `temporalPlainYearMonthProto`, `temporalZonedDateTimeProto`, `proto`, `stackAccessor`, `stackGetter`, `stackSetter`, `frameless`, `genFuncProto`, `asyncFuncProto`, `asyncGenFuncProto`, `typedArrayCtor`, `typedArrayProtos`, `typedArrayCtors`, `promiseCtor`, `throwTypeErrorFn`, `hasInstanceFn`, `regexpExecFn`, `applyFn`, `callFn`, `reflectConstructFn`, `regexpFlagProps`, `regexpExecProps`, `regexpReplaceProps`, `regexpSplitProps`, `regexpSpeciesProps`, `objectToStringFn`, `arrayValuesFn`, `arrayIterNextFn`, `uint8Proto`, `iteratorCtor`, `helperProto`, `wrapProto`, `evalFn`, `arrayBufferProto`, `sharedArrayBufferCtor`, `abstractModuleSource`, `arrayBufferCtor`, `typedArrayProto`, `genIterFn`, `throwTypeErrorPair`, `genReturnFn`, `regexpTestFn`, `regexpTestProps`, `regexpProtoShape`, `strReplaceFn`, `strSplitFn`, `strMatchFn`, `regexpSymSplitProps`, `regexpSymMatchProps`, `genNextFn`, `powFn`, `atan2Fn`, `hypotFn`, `randomFn`, `leafFns`, `argsLayouts`, `matchLayout`, `iterResultShape`, `callerAccessors`, `strReplaceAllFn`, `arrJoinFn`, `regexpInitShape` | the global object, the intrinsics and the shapes the engine gives its own objects |
-| `Realm` | strong | `modules`, `requested`, `finalizing` | the modules; the registries with registrations |
-| `Realm` | strong | `legacyRegExp` | the last match's strings; the native RegExp routine writes them, for the running realm alone |
-| `Realm` | swept | `arrayIterCell`, `templateCache`, `genIteration`, `shared`, `deep`, `has`, `jsonHints`, `forInChains`, `primAbsent`, `primProps`, `caches` | caches of shapes, prototypes and holders |
-| `Realm` | cleared | `regexpSpares`, `usingFree`, `regexpExecDead`, `strReplaceDead` | spare objects a literal or a `using` scope takes again |
-| `Realm` | per field | `jitRealmFields` | below |
-| `Realm` | gone | `funcSlab` | room for functions, taken a slab at a time |
-| `Realm` | none | `agent`, `lazyGlobals` | the runtime; functions that make a global at its first read |
-| `jitRealmFields` | strong | `jitCharCodeAt`, `jitFromCharCode`, `jitSubstring`, `jitSlice`, `jitSubstr`, `jitCharAt`, `jitLoops`, `jitTypedLoops`, `jitTypedSpecies`, `jitParseInt`, `jitBigToString`, `jitSearches`, `jitMapNexts`, `strSearchFn` | built-ins the JIT knows, as the intrinsics |
-| `jitRealmFields` | cleared | `rx` | the match results native code may write again |
-| `jitRealmFields` | none | `jitSelf` | a Go weak pointer to the realm |
-| `jitState` | root while used | `regGoCallee`, `regGoEntered`, `entryFromCl`, `calleeOpen`, `calleeFrame`, `regRuns`, `regPending`, `regNestLevels`, `regNestFrames`, `regBridge`, `cmpResume`, `inLeft`, `lazyRecv`, `searchArgs`, `unwinds`, `rx`, `str`, `linkThrow`, `levelErr` | levels of native code and answers on their way |
-| `jitState` | job | `hintsTaken`, `regBuilds`, `regJobs`, `regPendingJobs`, `fbScratch`, `keptFound`, `ssaShared` | compiles asked for or under way |
-| `jitState` | swept | `copies`, `arrayIter`, `negShapes`, `negOwn` | small caches of shapes and holders |
-| `jitState` | cleared | `builders`, `regLazyLevels`, `regLazyFrames`, `drivesFree`, `unwindPool`, `chainScratch`, `parkedPools`, `blVictimBuf` | spare levels, builders and pools |
-| `jitState` | none: names of records | `regCache`, `regGoOnFrom`, `regGiveHeld`, `regLearned`, `regLowered`, `lowered`, `victims`, `blCodes`, `blQueue`, `blJobs`, `blPending`, `blTypedCodes`, `regRetired`, `regSelves`, `regCodes`, `regParked`, `regGoMark` | compiled code, by its record |
-| `jitState` | immortal | `charStrings`, `typeofCells` | become `Ref` constants |
-| `jitState` | none | `rt`, `regGoOn`, `regPaused`, `unwindNC`, `regLeftStart`, `calleeAsked`, `jitInL`, `blAt`, `inNC`, `inFail`, `inGoFast`, `inCmpAt`, `inCmpGo`, `takenFor`, `levelRet` | Go pointers to frames and contexts, code addresses |
-| `jitFields` | per field | `jit` | the JIT's state, below |
-| `jitFields` | swept | `blDue` | numbers of the templates that are due for baseline code; written by the handlers, emptied when the compile is asked for |
-
-`error` fields count as roots or payload fields where a thrown value can sit
-in them: `regState.err` and `pend`, `Module.err`, `disposeWalk.completion`,
-`jitGoPending.err`. `Runtime.stopped` holds an interrupt, which has none.
-
-### Values of the VM in the WebAssembly engine
-
-`wasm/internal/engine` does not import package vm. These are the fields in which
-it can nevertheless keep something of a runtime alive, found by a search for
-fields of interface and func types, and the fields of raw addresses, read to
-exclude them. The holders on the bridge's side, `wasm/wasmjs`, are
-[above](#outside-package-vm). All stay in Go's heap until D13, and a major
-collection of the VM [walks through them](#webassembly-before-d13). A
-`wasm.Runtime` without JavaScript holds a host's own Go values there.
-
-| Structure | What it holds | Rule |
-|---|---|---|
-| `Host` ([ref.go](../wasm/internal/engine/ref.go#L67)) | `V any`: the JavaScript value that an `externref` or `anyref` holds, a string among them ([convert.go](../wasm/wasmjs/convert.go#L253), [jsstring.go](../wasm/wasmjs/jsstring.go#L172)). Every other holder of a reference names such a `Host`. | traced: `V` holds a `vm.TracedRef`, or a number |
-| `Exception` ([instance.go](../wasm/internal/engine/instance.go#L69)) | `Host any`: what script threw, on its way through WebAssembly; `Vals` may name `Host`s | traced: a `vm.TracedRef` and the rendered stack; the bridge makes the `*vm.Thrown` of them when the exception leaves WebAssembly |
-| `Function` ([instance.go](../wasm/internal/engine/instance.go#L25)) | `Host`, a func value of the bridge, which captured the JavaScript function and the `api` | traced: the value is in the new field `Held`, which the func shares; [func values](#func-values-that-outlive-their-call) has the literals |
-| `Memory` ([memory.go](../wasm/internal/engine/memory.go#L47)) | `OnGrow`, a func value of the bridge that today captures the `WebAssembly.Memory` object, whose payload names this memory | none: it captures the memory alone and finds the buffer in a `vm.WeakTable` ([why](#webassembly-before-d13)) |
-| `Memory` ([memory.go](../wasm/internal/engine/memory.go#L47)) | `hostView`, `hostGrown`: the `*vm.SharedMemory` of a shared memory, for all runtimes that see it | none: Go data without a reference |
-| `Table` ([table.go](../wasm/internal/engine/table.go#L13)) | `Elems` name `Host`s; `OnGrow` has no user in the bridge | none of its own |
-| `Ref` ([ref.go](../wasm/internal/engine/ref.go#L11)) | the address of a `Host`, function, exception, struct or array of the WebAssembly engine. Tables, globals, structs, arrays, the reference stacks of running and suspended calls, the arguments and results of host calls (`exec.vals`, `hostResults`), `Exception.Vals` and `api.Value` hold `Ref`s | none: never the address of an object of the VM |
-| `Budget` ([budget.go](../wasm/internal/engine/budget.go#L68)) | `outer`, by which the runtime's memory limit is asked; `exec.ctx` and `hostCtx`, through which a host function finds its runtime and stack; `AllocError.Err` | none: Go pointers to the `*vm.Runtime` and the bridge's structures, and an error without a value |
-| `exec` ([exec.go](../wasm/internal/engine/exec.go#L44)) | with `nativeCtx`, `jitInstance`, `jitLevel` and `jit.Ctx`: addresses of the WebAssembly engine's own stacks, instances and code | none |
-| `gcPool` ([gcpool.go](../wasm/internal/engine/gcpool.go#L27)) | with `gcPoolSet`: structs and arrays of the WebAssembly engine made ahead | none |
-
-The payloads of the bridge's own objects lead there. Their types hold no VM value
-by themselves, so the program does not list them:
-
-| Payload | Leads to | Rule |
-|---|---|---|
-| `instanceData` ([instance.go](../wasm/wasmjs/instance.go#L16)) | the engine's `Instance`; it names the exports object too | payload, traced |
-| `funcSlot` ([function.go](../wasm/wasmjs/function.go#L22)) | a `Function`, its instance, and the `api` | payload, traced |
-| `tableData` ([table.go](../wasm/wasmjs/table.go#L14)) | a `Table` | payload, traced |
-| `globalData` ([global.go](../wasm/wasmjs/global.go#L14)) | a `Global` | payload, traced |
-| `exceptionData` ([tag.go](../wasm/wasmjs/tag.go#L21)) | an `Exception`, with its values and what script threw | payload, traced |
-| `gcSlot` ([gcobject.go](../wasm/wasmjs/gcobject.go#L18)) | a struct or an array | payload, traced |
-| `memoryData` ([memory.go](../wasm/wasmjs/memory.go#L16)) | a `Memory`; it names its present buffer | payload, traced for the buffer; nothing of the VM behind the memory |
-| `tagData` ([tag.go](../wasm/wasmjs/tag.go#L16)) | a `Tag`: types alone | payload without references |
-| `moduleData` ([module.go](../wasm/wasmjs/module.go#L17)) | a compiled module: bytes, types, code | payload without references |
-
-### Package variables
-
-Two hold objects of every runtime at once:
-`emptyString` ([string.go](../internal/vm/string.go#L91)) and
-`absentHolder` ([vm_shape.go](../internal/vm/vm_shape.go#L349)). They become
-constants in the [immortal pages](#immortal-pages).
-`Undefined`, `Null`, `True`, `False`, `uninitialized`, `deletedKey`,
-`elemHole`, `regNaN`, `jitUndefinedCell`, `weakMapDeleted` and `weakMapGone`
-are immediate values, and the last two go with the hidden weak-map records.
-`sharedAtoms` and `keyOrderCache` hold names as Go strings and no symbol.
-`dictShape`, `noShape`, `setterNext`, `nullChain`, `brokenCell`,
-`variesCell`, `noRecordNames` and `hasNone` are empty sentinels; the shapes
-among them get numbers reserved in every runtime. `broadcasts` in `stdlib`
-and `debugServer` in `cmd/qjs` reach public values only.
-
-### Func values that outlive their call
-
-Every place in the engine, the
-bridge, the inspector and the public API where one captures a reference.
-A line may hold two. The 151 lines in `stdlib` and `cmd/qjs` capture public
-values and need no change.
-
-| Group | Places | Becomes | 10B |
-|---|---|---|---|
-| Promise resolvers and combinators | promise.go [182](../internal/vm/promise.go#L182), [190](../internal/vm/promise.go#L190), [614](../internal/vm/promise.go#L614), [823](../internal/vm/promise.go#L823), [834](../internal/vm/promise.go#L834), [880](../internal/vm/promise.go#L880), [884](../internal/vm/promise.go#L884), [956](../internal/vm/promise.go#L956), [991](../internal/vm/promise.go#L991), [1013](../internal/vm/promise.go#L1013) | capture slots of the function; what a pair or a combinator shares is one heap object | yes |
-| Jobs | promise.go [234](../internal/vm/promise.go#L234), [342](../internal/vm/promise.go#L342); builtins_extra.go [1362](../internal/vm/builtins_extra.go#L1362); deferred.go [257](../internal/vm/deferred.go#L257), [312](../internal/vm/deferred.go#L312); module.go [948](../internal/vm/module.go#L948) | a `job` with a kind and values, as an await's has today; the queue is a root | yes |
-| Awaits inside a built-in | builtins_fromasync.go [183](../internal/vm/builtins_fromasync.go#L183), [212](../internal/vm/builtins_fromasync.go#L212), [235](../internal/vm/builtins_fromasync.go#L235), [237](../internal/vm/builtins_fromasync.go#L237), [257](../internal/vm/builtins_fromasync.go#L257), [259](../internal/vm/builtins_fromasync.go#L259), [311](../internal/vm/builtins_fromasync.go#L311), [313](../internal/vm/builtins_fromasync.go#L313), [322](../internal/vm/builtins_fromasync.go#L322), [326](../internal/vm/builtins_fromasync.go#L326); deferred.go [270](../internal/vm/deferred.go#L270), [293](../internal/vm/deferred.go#L293), [297](../internal/vm/deferred.go#L297); builtins_dispose.go [170](../internal/vm/builtins_dispose.go#L170), [176](../internal/vm/builtins_dispose.go#L176), [177](../internal/vm/builtins_dispose.go#L177), [196](../internal/vm/builtins_dispose.go#L196), [197](../internal/vm/builtins_dispose.go#L197), [202](../internal/vm/builtins_dispose.go#L202), [203](../internal/vm/builtins_dispose.go#L203), [342](../internal/vm/builtins_dispose.go#L342) | `awaitThen` takes a state object with two methods in place of two funcs; the state is the payload of the two functions | behind handles |
-| Functions made at run time | builtins_dispose.go [87](../internal/vm/builtins_dispose.go#L87), [396](../internal/vm/builtins_dispose.go#L396); builtins_map.go [1260](../internal/vm/builtins_map.go#L1260), [1270](../internal/vm/builtins_map.go#L1270); builtins_proxy.go [861](../internal/vm/builtins_proxy.go#L861); iterate.go [1419](../internal/vm/iterate.go#L1419), [1423](../internal/vm/iterate.go#L1423); module.go [492](../internal/vm/module.go#L492), [719](../internal/vm/module.go#L719), [723](../internal/vm/module.go#L723), [974](../internal/vm/module.go#L974), [983](../internal/vm/module.go#L983); namespace.go [89](../internal/vm/namespace.go#L89), [96](../internal/vm/namespace.go#L96); shadowrealm.go [162](../internal/vm/shadowrealm.go#L162), [247](../internal/vm/shadowrealm.go#L247) | capture slots; a `*Module` or a `*Realm` is named by its record's number | behind handles |
-| Bound `format` and `compare` | builtins_intl.go [575](../internal/vm/builtins_intl.go#L575), [1010](../internal/vm/builtins_intl.go#L1010); intlmisc.go [53](../internal/vm/intlmisc.go#L53) | capture slot: the formatter object, whose payload has the options | behind handles |
-| Constructors and methods that capture a prototype or constructor of their realm | builtins.go [116](../internal/vm/builtins.go#L116); builtins_atomics.go [34](../internal/vm/builtins_atomics.go#L34); builtins_dataview.go [123](../internal/vm/builtins_dataview.go#L123); builtins_dispose.go [283](../internal/vm/builtins_dispose.go#L283), [422](../internal/vm/builtins_dispose.go#L422); builtins_iterhelper.go [281](../internal/vm/builtins_iterhelper.go#L281), [284](../internal/vm/builtins_iterhelper.go#L284); builtins_map.go [782](../internal/vm/builtins_map.go#L782), [876](../internal/vm/builtins_map.go#L876); builtins_proxy.go [820](../internal/vm/builtins_proxy.go#L820), [836](../internal/vm/builtins_proxy.go#L836), [854](../internal/vm/builtins_proxy.go#L854); builtins_regexp_legacy.go [120](../internal/vm/builtins_regexp_legacy.go#L120), [133](../internal/vm/builtins_regexp_legacy.go#L133); builtins_typedarray_s.go [101](../internal/vm/builtins_typedarray_s.go#L101), [261](../internal/vm/builtins_typedarray_s.go#L261), [309](../internal/vm/builtins_typedarray_s.go#L309), [313](../internal/vm/builtins_typedarray_s.go#L313), [319](../internal/vm/builtins_typedarray_s.go#L319), [327](../internal/vm/builtins_typedarray_s.go#L327), [504](../internal/vm/builtins_typedarray_s.go#L504); builtins_weak.go [63](../internal/vm/builtins_weak.go#L63), [101](../internal/vm/builtins_weak.go#L101); host_hooks.go [257](../internal/vm/host_hooks.go#L257); intlsegment.go [95](../internal/vm/intlsegment.go#L95); shadowrealm.go [25](../internal/vm/shadowrealm.go#L25); stacktrace.go [388](../internal/vm/stacktrace.go#L388); temporal.go [71](../internal/vm/temporal.go#L71), [124](../internal/vm/temporal.go#L124) | read the object from the function's realm; one the realm does not name goes in a capture slot | yes |
-| Globals made at their first read | builtins_intl.go [47](../internal/vm/builtins_intl.go#L47), [55](../internal/vm/builtins_intl.go#L55), [66](../internal/vm/builtins_intl.go#L66), [71](../internal/vm/builtins_intl.go#L71), [78](../internal/vm/builtins_intl.go#L78) | the accessor pair in capture slots | yes |
-| Module fetches | deferred.go [258](../internal/vm/deferred.go#L258), [314](../internal/vm/deferred.go#L314); module.go [845](../internal/vm/module.go#L845), [949](../internal/vm/module.go#L949); modulefetch.go [212](../internal/vm/modulefetch.go#L212), [221](../internal/vm/modulefetch.go#L221), [223](../internal/vm/modulefetch.go#L223), [293](../internal/vm/modulefetch.go#L293), [333](../internal/vm/modulefetch.go#L333), [339](../internal/vm/modulefetch.go#L339), [340](../internal/vm/modulefetch.go#L340); host_hooks_modules.go [139](../internal/vm/host_hooks_modules.go#L139) | fields of the fetch or the module record, which is a root while it runs | no |
-| Answers from another goroutine | builtins_atomics.go [389](../internal/vm/builtins_atomics.go#L389), [393](../internal/vm/builtins_atomics.go#L393); sharedmem.go [301](../internal/vm/sharedmem.go#L301); weak.go [196](../internal/vm/weak.go#L196), [199](../internal/vm/weak.go#L199), [201](../internal/vm/weak.go#L201) | a number: the waiter's slot in a table of the runtime that holds the promise, or the registration's; the function captures the number alone | behind handles |
-| RegExp leaves, method values of a Go struct | regexpdead.go [210](../internal/vm/regexpdead.go#L210); regexpleaf.go [83](../internal/vm/regexpleaf.go#L83), [88](../internal/vm/regexpleaf.go#L88), [97](../internal/vm/regexpleaf.go#L97), [98](../internal/vm/regexpleaf.go#L98) | the leaf's fields are cleared at each collection | behind handles |
-| Within one call of Go | builtins.go [3416](../internal/vm/builtins.go#L3416) | scoped: the comparator and its arguments in the scope of the sort | as `sort` is audited |
-| Compiles and native code | jit.go [577](../internal/vm/jit.go#L577); jit_baseline_tc.go [799](../internal/vm/jit_baseline_tc.go#L799), [819](../internal/vm/jit_baseline_tc.go#L819); jit_elem.go [338](../internal/vm/jit_elem.go#L338); jit_leafgo.go [157](../internal/vm/jit_leafgo.go#L157); jit_native.go [1665](../internal/vm/jit_native.go#L1665); jit_regexpdead.go [28](../internal/vm/jit_regexpdead.go#L28); jit_regexpnative.go [32](../internal/vm/jit_regexpnative.go#L32); jit_report.go [320](../internal/vm/jit_report.go#L320), [333](../internal/vm/jit_report.go#L333); jit_ssa.go [7301](../internal/vm/jit_ssa.go#L7301) | hold a Go struct of the tables above, or a job's constants; none keeps a reference of its own | 10C |
-| Memory of shared buffers | host_hooks.go [473](../internal/vm/host_hooks.go#L473) | none: a set of addresses the host asks | no |
-| WebAssembly bridge | esm.go [104](../wasm/wasmjs/esm.go#L104); function.go [99](../wasm/wasmjs/function.go#L99), [271](../wasm/wasmjs/function.go#L271), [275](../wasm/wasmjs/function.go#L275); instance.go [315](../wasm/wasmjs/instance.go#L315); jspi.go [74](../wasm/wasmjs/jspi.go#L74), [260](../wasm/wasmjs/jspi.go#L260), [298](../wasm/wasmjs/jspi.go#L298), [388](../wasm/wasmjs/jspi.go#L388), [393](../wasm/wasmjs/jspi.go#L393), [396](../wasm/wasmjs/jspi.go#L396), [411](../wasm/wasmjs/jspi.go#L411), [421](../wasm/wasmjs/jspi.go#L421); jsstring.go [178](../wasm/wasmjs/jsstring.go#L178); memory.go [170](../wasm/wasmjs/memory.go#L170), [312](../wasm/wasmjs/memory.go#L312); module.go [273](../wasm/wasmjs/module.go#L273), [274](../wasm/wasmjs/module.go#L274), [275](../wasm/wasmjs/module.go#L275); streaming.go [223](../wasm/wasmjs/streaming.go#L223), [238](../wasm/wasmjs/streaming.go#L238), [250](../wasm/wasmjs/streaming.go#L250), [269](../wasm/wasmjs/streaming.go#L269); wasmjs.go [58](../wasm/wasmjs/wasmjs.go#L58), [178](../wasm/wasmjs/wasmjs.go#L178), [179](../wasm/wasmjs/wasmjs.go#L179), [180](../wasm/wasmjs/wasmjs.go#L180), [182](../wasm/wasmjs/wasmjs.go#L182), [184](../wasm/wasmjs/wasmjs.go#L184), [185](../wasm/wasmjs/wasmjs.go#L185), [186](../wasm/wasmjs/wasmjs.go#L186), [187](../wasm/wasmjs/wasmjs.go#L187), [188](../wasm/wasmjs/wasmjs.go#L188), [189](../wasm/wasmjs/wasmjs.go#L189), [190](../wasm/wasmjs/wasmjs.go#L190), [191](../wasm/wasmjs/wasmjs.go#L191), [192](../wasm/wasmjs/wasmjs.go#L192), [193](../wasm/wasmjs/wasmjs.go#L193), [194](../wasm/wasmjs/wasmjs.go#L194), [195](../wasm/wasmjs/wasmjs.go#L195), [196](../wasm/wasmjs/wasmjs.go#L196), [197](../wasm/wasmjs/wasmjs.go#L197), [199](../wasm/wasmjs/wasmjs.go#L199), [200](../wasm/wasmjs/wasmjs.go#L200), [201](../wasm/wasmjs/wasmjs.go#L201), [202](../wasm/wasmjs/wasmjs.go#L202), [206](../wasm/wasmjs/wasmjs.go#L206), [207](../wasm/wasmjs/wasmjs.go#L207), [209](../wasm/wasmjs/wasmjs.go#L209), [210](../wasm/wasmjs/wasmjs.go#L210), [213](../wasm/wasmjs/wasmjs.go#L213), [214](../wasm/wasmjs/wasmjs.go#L214) | the `api` and every captured value are `vm.Root`s | no |
-| Inspector | console.go [50](../inspector/console.go#L50); inspector.go [68](../inspector/inspector.go#L68), [157](../inspector/inspector.go#L157), [179](../inspector/inspector.go#L179), [374](../inspector/inspector.go#L374), [385](../inspector/inspector.go#L385), [403](../inspector/inspector.go#L403); protocol.go [254](../inspector/protocol.go#L254) | hold sessions and targets, whose values are `vm.Root`s | no |
-| Public API | asyncwork.go [223](../asyncwork.go#L223), [225](../asyncwork.go#L225); quickjs.go [898](../quickjs.go#L898); realm.go [59](../realm.go#L59); seq.go [127](../seq.go#L127) | capture public values; `quickjs.go`'s saved async context becomes a scoped handle | yes |
-
-183 more func literals capture a reference and do not escape. They follow the
-*scoped* rule. This list and the count were made with inlining on; the 69
-literals for which the compiler then says nothing at their own place were read
-by hand, and asked for again with inlining off.
-
-### What the program cannot see
-
-This was looked for by hand:
-
-- *Addresses kept as `uintptr` or `unsafe.Pointer`:* the structures of other
-  packages in the last table of types; and in package vm the fields of
-  `nativeCtx`, the save slots of `jitRegExpScratch` and `jitStringScratch`,
-  `jitWeakObj.at`, `jitWeakClosure.at`, `jitByCodeKey`, `hasEntry.key`,
-  `shapeEdgeKey.from`, `templateCache`, `jitState.calleeAsked` and
-  `takenFor`, `jsonState.metOn`, `jitSnapRoot.leaves` and the `r0`/`r1` of
-  the `jitSnapAns…` types. An address of a heap object becomes a `Ref` and
-  follows the rule of its structure. An address of a Go structure stays.
-- *`any`, `error` and func fields of the WebAssembly engine:* the
-  [table above](#values-of-the-vm-in-the-webassembly-engine).
-- *`any`, `error` and func fields.* The program lists them as opaque. Each
-  one's values were read off the code: `objectExt.data` is the payload of the
-  tables above; `hostBuffer.owner`, `sharedHost.owner`, `snode.token`,
-  `api.qrt`, `jitRetired.keep` and `Runtime.Host` hold no reference.
-- *Memory of native contexts,* which only the emitters know. Each field of
-  `abi.Context` and `abi.InWords` has a kind in a table beside its declaration
-  (`TestHeapContextFields`).
-- *Tables without a reference in their type.* `Runtime.stackPools` goes, since
-  the stacks lie in the cage. In the bridge, `esmInstances` is keyed by an
-  object's `Ref` and [traced with `api`](#webassembly-before-d13), which keeps
-  the object. `wrapperCache` must not keep its wrappers: it becomes a
-  `vm.WeakTable`, which package vm sweeps with its own.
-- *A reference turned into an integer elsewhere,* such as a hash made of an
-  address. Objects do not move, so such a hash stays right, but its table
-  must be swept.
-
-## Findings and their sections
-
-The reviews of this design gave their findings numbers. This table says where
-each is dealt with.
-
-| Finding | About | Section |
-|---|---|---|
-| H-01 | References inside Go payloads | [Payloads](#payloads) |
-| H-02 | Rearming `logged`; every dirty card is marked | [The write barrier](#the-write-barrier), [A minor collection](#a-minor-collection) |
-| H-03 | Weak references in a minor collection | [Weak references](#weak-references) |
-| H-04 | Exact maps, interior addresses | [Maps of native frames](#maps-of-native-frames) |
-| H-05 | Allocation while no collection may run | [Go code and the collector](#go-code-and-the-collector) |
-| H-06 | Persistent roots; cycles through a host | [Public values](#public-values) |
-| H-07 | Go data and large objects that die young | [A minor collection](#a-minor-collection), [A major collection](#a-major-collection) |
-| H-08 | Values after `Close` | [Closing a runtime](#closing-a-runtime) |
-| H-09 | Categories that do not overlap | [Statistics](#statistics) |
-| H-10 | Reservation, exhaustion, chunks | [The cage](#the-cage) |
-| H-11 | The bump path and its slow path | [Allocation](#allocation) |
-| H-12 | What the spike needs and what waits | [The steps](#the-steps), [After the decision](#after-the-decision) |
-| H-13 | A late cleanup and a reused slot | [Public values](#public-values) |
-| H-14 | Strong fields of a `FinalizationRegistry` | [Payloads](#payloads), [Weak references](#weak-references) |
-| H-15 | Weak tables and atoms | [Shapes and atoms](#shapes-and-atoms) |
-| H-16 | Memory that is used again | [Allocation](#allocation) |
-| H-17 | The exact charge of the limit | [The memory limit](#the-memory-limit) |
-| H-18 | A runtime that cannot be made | [When memory runs out](#when-memory-runs-out) |
-| H-19 | Atoms held while script runs | [Shapes and atoms](#shapes-and-atoms) |
-| H-20 | An abandoned runtime unmapped too early | [Who keeps the mapping](#who-keeps-the-mapping) |
-| H-21 | `Bytes()` of a mapping with an owner | [ArrayBuffers](#arraybuffers) |
-| H-22 | One limit for budget and sampling | [The memory limit](#the-memory-limit) |
-| H-23 | Addresses on 32-bit systems | [How Go code reaches the heap](#how-go-code-reaches-the-heap) |
-| H-24 | Two old colors | [Marking](#marking) |
-| H-25 | An edge and a remembered object are different visits | [Marking](#marking) |
-| H-26 | A close inside any entry | [Closing a runtime](#closing-a-runtime) |
-| H-27 | Copies of a lease | [ArrayBuffers](#arraybuffers) |
-| H-28 | Bounds of the 32-bit check | [The mapping directory](#the-mapping-directory-of-32-bit-systems) |
-| H-29 | Large objects apart from blocks | [Blocks, lines and large objects](#blocks-lines-and-large-objects), [Allocation](#allocation) |
-| H-30 | Cards do not cover an array's other edges | [Marking](#marking) |
-| H-31 | A full remembered set | [The write barrier](#the-write-barrier) |
-| H-32 | Cards depend on the capacity | [Element stores](#element-stores) |
-| H-33 | Lines by capacity, scanning by length | [Element stores](#element-stores) |
-| H-34 | The largest folded group | [Allocation](#allocation) |
-| H-35 | Two 32-bit counts; one size | [Element stores](#element-stores) |
-| H-36 | Shared stores never change | [Element stores](#element-stores) |
-| H-37 | Go structures that hold references; caches; shapes | [References outside the heap](#references-outside-the-heap), [Inventory](#appendix-inventory-of-references-outside-the-heap) |
-| H-38 | Stale slots, raw words, the frame record | [The value stack](#the-value-stack) |
-| H-39 | What func values capture | [Func values](#func-values) |
-| H-40 | An immortal object's `Ref` | [Immortal pages](#immortal-pages) |
-| H-41 | Go frames that call script; entries from other goroutines | [Go code and the collector](#go-code-and-the-collector), [Calls from other goroutines](#calls-from-other-goroutines) |
-| H-42 | Host values dropped but not yet found | [Values a host has dropped](#values-a-host-has-dropped) |
-| H-43 | The barrier of a carded store | [The write barrier](#the-write-barrier) |
-| H-44 | Layouts to the byte; cells | [Objects, arrays, functions and cells](#objects-arrays-functions-and-cells) |
-| H-45 | Realms and code are not roots | [Records](#records) |
-| H-46 | When a collection starts | [When a collection starts](#when-a-collection-starts) |
-| H-47 | First gate, thresholds, strings, time | [The spike and the decision](#the-spike-and-the-decision) |
-| H-48 | A matcher's poll during a borrow | [Borrowed strings](#borrowed-strings) |
-| H-49 | Entries of a `WeakMap` | [Weak references](#weak-references) |
-| H-50 | One write to a large `Map` | [Maps and sets](#maps-and-sets) |
-| H-51 | Go panics | [When a call ends abnormally](#when-a-call-ends-abnormally) |
-| H-52 | The size of the reservation | [Reserving and committing](#reserving-and-committing) |
-| H-53 | One base on 32-bit | [How Go code reaches the heap](#how-go-code-reaches-the-heap) |
-| H-54 | What a background compile holds | [Background compiles](#background-compiles) |
-| H-55 | Targets, registers, line marking, figures without a source | [Goals](#goals), [References](#references), [Blocks, lines and large objects](#blocks-lines-and-large-objects) |
+- **Moving objects** out of sparse blocks. The scan of Go's stack cannot tell a
+  reference from a number, so an object it finds could not be moved.
+  [Filling the gaps](#allocation) does part of what moving would.
+- **Parallel marking,** and a sweep in steps. [Marking in steps](#marking-in-steps)
+  is made on the runtime's own goroutine, and is off by default.
+- **Profiles of the heap.** Go's heap profile does not see JavaScript objects,
+  and the allocator takes no samples.
+- **WebAssembly's structs and arrays in this heap.** They would be small
+  objects of it, a minor collection would free the young ones, and the
+  [walk](#webassembly) and the table of traced references would go. A
+  `wasm.Runtime` of its own runs several goroutines ([wasm.md](wasm.md)), for
+  which the heap would need a safepoint they all come to.
+- **Templates freed by a minor collection.** A template dies in a major
+  collection alone, so that code which is new at each run, as `Eval`'s is,
+  keeps its dead ones until the next. A trial in which a minor one freed the
+  young templates nothing named took half of the peak memory of a small script
+  evaluated 50,000 times, and 2% more instructions. Every weak holder of a
+  template, the JIT's among them, would have to be swept at minor collections
+  too.

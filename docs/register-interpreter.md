@@ -258,9 +258,9 @@ code to lay out; a wider word keeps one handler an operation.
 
 Ignition keeps one operand of most operations in an accumulator, a machine
 register its generated handlers keep across the dispatch, which makes its
-bytecode small. In Go it would be a `Value`, two words, carried around a
+bytecode small. In Go it would be a `Value` carried around a
 loop in which every handler that calls anything clobbers every register: Go
-has no callee-saved registers. It would add two stores and two loads to
+has no callee-saved registers. It would add a store and a load to
 every instruction, and two or three dispatches to every expression --
 `l = xl * l` is `Ldar xl; Mul l; Star l` where three-address code has one
 `mul`. The set is three-address: an operation reads its operands from
@@ -318,11 +318,13 @@ the instruction. The families:
   made at once from its values), `new_array`, `new_array_k` (a literal of
   constants), `new_array_empty`, `closure_w`, `regexp_lit`.
 - **Strings:** `concat` and `str_part` (a template's or a chain's parts,
-  one string made where each addition would make one), `append` and
-  `str_freeze` (a local's appends grown in place), `char_code_at`. The native
-  `append` handler copies 1 to 64 flat ASCII bytes into the spare capacity of an
-  owned ASCII tail and updates its lengths. Growth, conversion and metered
-  appends go through the Go handler.
+  one string made where each addition would make one), `append` (a local's
+  `s += x` or `s = x + s`) and `str_freeze` (a read of such a local that may
+  keep it: the string is written no more where native code has been growing it
+  in place; the interpreter itself makes a rope each time), `char_code_at`. The native `append` handler makes a flat string of
+  two flat ASCII ones of up to 64 bytes together, and a rope of longer ASCII
+  ones. Anything else -- a conversion, a surrogate at the join, a metered
+  runtime -- goes through the Go handler.
 - **Calls:** `call_w`, `call_method_w`, `new_w`, `tail_call_w`,
   `tail_call_method_w`, `ret`, `ret_undef`, `call_spread`, `apply_args`,
   `args_len`, `args_index`.
@@ -339,8 +341,8 @@ the instruction. The families:
 `bytecode.ROp` is 8 bits, and the Go table, its slow functions and the
 native table each have 256 entries, every value with one: a value no
 operation has is `rhInvalid`'s, which panics and which the verifier proves
-no code holds, so the dispatch needs no range check. 245 values are taken
-(`ROpCount`), 11 are free.
+no code holds, so the dispatch needs no range check. 246 values are taken
+(`ROpCount`), 10 are free.
 
 How a value is allotted:
 
@@ -352,10 +354,11 @@ How a value is allotted:
   how an instruction is dispatched is not an operation: a call's
   regular-expression work is a mark of the call (`RegCode.Marks`:
   `RMarkDead`, `RMarkReuse`, `RMarkLitRecv`, `RMarkLitArg`), read by the
-  site's call of the built-in; a BigInt operand that may be given back is a
+  site's call of the built-in; a BigInt operand nothing else holds is a
   bit of X in `add`, `sub` and `mul` (`RArithFreshB`, `RArithOwnA`), read by
   `RInstr.ArithMarks` alone, since X is an operator's number in `bin` and
-  `unary`; an append to an upvalue is `add`'s X.
+  `unary`, and which a tier may ignore, as the interpreter does, leaving the
+  BigInt to the collector; an append to an upvalue is `add`'s X.
 - **By frequency.** A fused form earns a value only where a static count
   over the corpora shows its pattern often enough (`internal/cmd/regcount`,
   [Loop-kernel instructions](#loop-kernel-instructions)).
@@ -540,8 +543,9 @@ functions are shared by the runtimes running it. The Function's own
 them before asks `Function.Tables`. Script and module code, which runs at
 once, is compiled with them.
 
-A function not called by the time the collector has run twice since its
-compile (`regcomp.ASTAge`) lets go of its AST (`regcomp.AgeASTs`), and
+A function not called by the time two cycles of a collector have passed since
+its compile (`regcomp.ASTAge`), Go's or those of the memory as a whole
+(`gopace.OnCycle`), lets go of its AST (`regcomp.AgeASTs`), and
 its first call parses its text again (`parser.ParseFunction`). The record
 is keyed by positions in the script, which a parse of the same text gives
 again: an identifier by its position and its number in its function, an
@@ -577,7 +581,7 @@ blocks, and let go of their ASTs together.
 from its text parsed again; the output is the same as without.
 
 The bodies of functions not called are then frozen (`freeze.go`): written as
-bytes into blocks of some two hundred functions, which the collector does
+bytes into blocks of some two hundred functions, which Go's collector does
 not look into (`frozenBlock`). Their bodies had been most of a large
 program's live heap that is neither its text nor its data, some ten objects
 of pointers a function; frozen, a function of Web Tooling's `cli.js` takes
@@ -715,15 +719,14 @@ Go's ABI passes them in, and returns the pc to go on at:
   leaf.
 
 **Leaf handlers.** A fast path that misses gives back `^pc` rather than
-calling its slow function, and a number is stored by its number word alone
-where the register's pointer word is nil -- a store of no pointer, which
-needs no write barrier. So arithmetic, the bitwise operators, `inc` and
-`dec`, the loads of a constant that is no pointer, the compare-and-branches
-and the jumps are leaves: no frame, no stack check, no call. A handler that
-stores a pointer has a frame and a write-barrier check. A temporary that
-held an object and is given a number goes to the slow function, which
-stores with the barrier: register allocation reuses temporaries across
-kinds.
+calling its slow function, and a store into a register is one plain word:
+the registers lie outside Go's heap and are a root of the engine's, so no
+store of theirs needs a write barrier, a reference's neither. So
+arithmetic, the bitwise operators, `inc` and
+`dec`, the moves and loads, the compare-and-branches
+and the jumps are leaves: no frame, no stack check, no call. The fast paths
+that store a number, undefined, null or a boolean do so into a register that
+holds no reference; one that does is the slow function's.
 
 **An operation of no fast path** -- a call, a closure, a cold operation --
 has its whole self as its handler. A call's handler is the call path itself
@@ -747,7 +750,7 @@ evaluated again, which has no side effect.
 **State per runtime.** A frame's state comes from the runtime's free list
 as the frame starts and goes back, its pointers cleared, as it ends
 (`regEnter`, `regLeave`): separate runtimes on separate goroutines share
-none, and a frame a Go panic leaves keeps its own for the collector.
+none, and a frame a Go panic leaves keeps its own for Go's collector.
 
 **The window and the code are unchecked.** A handler indexes the frame's
 registers through a pointer to an array of 65,536 values at its first
@@ -773,7 +776,7 @@ also the shape native code takes on amd64 and arm64, which leaves to its Go
 handlers what it does not do itself.
 
 What is left is Go's: every operation ends in a return to the loop and its
-indirect call, a handler that stores a pointer has a frame and a barrier
+indirect call, a handler that calls anything has a frame and a stack
 check, and a Go call passes at most four arguments in registers, so the
 state's fields are loads. The native handlers remove all three.
 
@@ -789,7 +792,7 @@ named, and arm64's where they differ.
 
 **Why native.** A Go handler's cost is its dispatch: a return to the loop,
 an indirect call, the loop's state stored and reloaded around it, a frame
-for any handler that stores a pointer. Each native handler ends in its own
+for any handler that calls. Each native handler ends in its own
 dispatch, as Ignition's do -- the next instruction read, its handler's
 address loaded from the table, an indirect jump: four instructions, nothing
 spilled -- with the state every handler needs pinned in machine registers
@@ -805,8 +808,10 @@ grows. The placement comparisons can still vary their alignment modulo 64.
 registers, `R13` the dispatch table, `R15` the closure's caches, `R11` the
 back-edge budget, `R10` the least tag, `RDI` the context; `RAX` holds the
 instruction word, and `RCX`, `RDX`, `RSI`, `R8`, `R9` and three SSE
-registers are a handler's scratch. `R10` also holds the write-barrier
-flag in its low bit (see the marking rule below), and the context's
+registers are a handler's scratch. The base of the engine's heap, which a
+reference is an offset from, is read from the context. `R10` also holds the
+flag of Go's write barrier
+in its low bit (see the marking rule below), and the context's
 `tagBase` the same word: each refresh of the flag -- `nativeEnter`, the
 return of a Go handler's call (`nativeCallH`), `nativeStoreRef`, the
 bridge's -- writes the whole word, `tagHi` with the flag, so that the
@@ -816,20 +821,20 @@ every store before it, reached the cache. No Value's word is
 `tagBase` itself -- every tag is at least `tagBase+1`, every number
 below `tagBase` -- so a comparison with the threshold answers the same
 with the bit set, and the exact tag checks compare the bits from 16 up
-alone. No handler uses `R14` (`R15` on arm64), kept for a feedback vector
-to be pinned in should one be needed, so that a handler's note would be
-one OR to memory: the feedback dispatcher's operand lattice is reached
-through the frame's closure code instead (below), since a pinned vector
+alone. No handler uses `R14`, in which baseline code calls a routine of the
+block's (`blCont`); the feedback dispatcher's operand lattice is reached
+through the frame's closure code (below), since a vector pinned in a register
 would have plain's calls and returns switch it. On arm64 the pinned registers are `R19` to `R25` in
-that order, with `R7` the write-barrier flag as Go last left it, `R0` the
-instruction word, `R1` to `R6`, `R16`, `R17` and `D0` to `D3` the scratch;
+that order, with `R7` the write barrier's flag as Go last left it, `R14` the
+heap's base and `R13` an object reference's tag bits, `R0` the
+instruction word, `R1` to `R6`, `R15` to `R17` and `D0` to `D3` the scratch;
 the code uses `R26` only for an exit's func value and `R27` only as the
 encoder's temporary, and never touches `R18` (the platform's), `R28` (the
 goroutine), `R29` (the frame pointer) or `R30`, which holds `nativeEnter`'s
 return to `nativeLoop` throughout, so that a profile taken in the code
 unwinds to it.
 
-**What is native.** 134 of the 245 operations have a native handler
+**What is native.** 140 of the 246 operations have a native handler
 (nativegen's `handlerOps`); the rest go straight to the exit stub. Native
 are the numbers' arithmetic and bitwise operators, the int32 forms,
 increments, the compare-and-branches and step-and-branches, truthiness,
@@ -844,10 +849,9 @@ store by its keyed site's entries
 shorter, as `setArrayLength` truncates it (nativegen's `arrayLength`: a longer one, a
 value that is no length and storage a literal shares are Go's), `o.n +=`, `in` by the realm's cache and by an array's
 elements, `typeof` and `jtypeof`, a template's parts, `length`, dense
-arrays' and typed arrays' elements (every kind but Float16), short BigInts'
-`+`, `-`, `*`, their compare-and-branches of two registers and of a register
-and an upvalue, and their `===` and `!==` (equal only if both their words
-are, a BigInt the Value holds being held one way), a string's `charCodeAt`
+arrays' and typed arrays' elements (every kind but Float16), `+`, `-` and `*`
+of BigInts of up to 64 bits, their compare-and-branches of two registers and
+of a register and an upvalue, and their `===` and `!==`, a string's `charCodeAt`
 (fused, or the built-in a method call's site has cached) and the built-ins
 `codePointAt`, `at` and `charAt` a method call's site has cached,
 an element written at an array's length where it has room,
@@ -974,8 +978,8 @@ code is laid after the call handler's numbered exits (nativegen's
 `end`): push's check of its `elemOp`, which goes there, is the only jump
 of an earlier handler it changed, and that by its displacement.
 
-Past them, out of line too (`moreIntrinsics`, and not in a baseline
-stencil), the call answers more built-ins of one argument. `startsWith`,
+Past them, out of line too (`moreIntrinsics`), the call answers more
+built-ins of one argument. `startsWith`,
 `endsWith`, `indexOf` and `includes` compare a flat ASCII string with a
 flat ASCII needle byte by byte, a subject past 128 bytes left to Go's
 scans. `RegExp.prototype.test` matches a RegExp of the realm's own
@@ -986,8 +990,8 @@ subject, as the pattern's summary (`regexp.NativeFast`) allows: a
 literal, a single class, a literal matched without case (to 64
 bytes) are matched; a pattern of code is answered only where it misses,
 its anchored first character or its required literal not there, and left
-to Go where it may match. A match commits the legacy statics, their two
-strings stored through the barrier's routine, and a global pattern's
+to Go where it may match. A match commits the legacy statics and a global
+pattern's
 lastIndex. `String.prototype.search` matches such a RegExp the same way
 and leaves
 lastIndex as its save and restore do. `Array.prototype.join` answers an
@@ -1027,7 +1031,7 @@ it reads, and how many frames the code has entered above the base frame,
 each with its frame record in the value stack (below). A realm's fields -- its prototypes, its caches of the in
 operator's answers and of the primitives' methods -- are read through the
 realm running now, the Runtime's first word, at offsets the context gives,
-never by an address saved in the context, since the collector does not see
+never by an address saved in the context, since Go's collector does not see
 it and the realm may be gone (`TestRegNativeInDroppedRealm`). Each
 runtime's contexts are its own.
 
@@ -1081,8 +1085,22 @@ checks that plain's block is the same with and without the JIT, and
 `TestRegNativeFeedbackSelected` that a runtime picks its table. The
 debugger's mode is meant to be a variant too.
 
-**The marking rule.** A handler stores a number's word alone where the
-register held no pointer; a pointer word it stores plainly while the
+**Stores.** A handler writes a register with one plain store, whatever the
+value: the value stack is a root of the engine's heap. A value stored in an
+object, in its elements or in a captured binding goes through the heap's own
+barrier (nativegen's `objBarrier`, `propBarrier`, `elemBarrier`), after the
+store: a test of the owner's `logged` flag, and only for one that has lived
+through a collection and is not noted since, and where the value is a
+reference, a call that notes it for the next one (`callRememberObj`); an
+array of more than 512 elements marks the card of the element instead
+(`callElemBarrier`). It is the same work whichever collector runs. A handler
+that makes a string, a BigInt or a rope takes its room in the heap's
+current block, and exits where the block has none left or the runtime
+counts its memory.
+
+**The marking rule.** What the handlers store in Go's memory that is a
+pointer of Go's -- a closure or a register code in a Go frame or a frame's
+state, a layout in a cache -- they store plainly while Go's
 collector does not mark, and by the barrier's routine (`nativeStoreRef`,
 a store with Go's write barrier) while it does, reading the runtime's
 write-barrier flag. The flag is read once and kept between calls of Go,
@@ -1094,7 +1112,7 @@ native code is entered (`nativeEnter`) or inside `nativeCallH` and
 goes on: on amd64 into the low byte of the context's tag threshold,
 from which every reload of the pinned registers takes `R10`; on arm64
 into `R7`, by the two trampolines and by the code's entry. That is the
-only difference: the code does the same work whether the collector
+only difference: the code does the same work whether Go's collector
 marks or not, and never leaves native code or calls Go for the
 marking's sake. `TestRegNativeKernels`,
 `TestRegNativeFastPaths` and `TestRegNativeCalls` run each case with the
@@ -1107,7 +1125,11 @@ at once.
 loop that never exits still spends the back-edge budget and a recursion the
 interrupt counter, which the handlers count down as the Go handlers do,
 exiting at the end, so that the interrupt check -- and with it the
-scheduler and the collector -- runs as often as in the Go table's loop.
+scheduler and Go's collector -- runs as often as in the Go table's loop.
+A collection of the engine's heap comes at the same checks and where Go
+starts a frame, where every value a frame holds is in its registers
+(`safepointGC`): an allocation that makes one due brings the next check
+forward (`collectSoon`).
 
 ## Frames and calls
 
@@ -1131,7 +1153,7 @@ find them through the record. One decrement and one compare make the depth
 and interrupt checks. Natively, `call_w` enters a callee as `rhCallW` does
 and writes the callee's frame record; `ret` returns through it.
 
-**The native frame record** is two registers of the caller's below every
+**The native frame record** is four registers of the caller's below every
 call's window, which register code reserves there
 (`bytecode.RFrameRecRegs`, `gen.window`): the continuation, the
 caller's closure, its call and its window, one chain through the value
@@ -1162,8 +1184,8 @@ addition, subtraction or multiplication of parameters or captured bindings.
 Its register code records the operation and its two sources in `leafNative`;
 the handler reads them directly from the call window or closure, without
 making a frame. Missing arguments and non-numbers take the ordinary call
-path before a value is stored. Its result uses the ordinary native store,
-including the write barrier while the collector marks. These helpers follow
+path before a value is stored. Its result uses the ordinary native store.
+These helpers follow
 the existing native handlers so that adding them moves none of those
 handlers. The JIT's feedback dispatcher retains its ordinary call path and
 counts the callee for compilation.
@@ -1190,7 +1212,7 @@ before reading the field. It answers lengths of dense arrays and numeric
 indices naming present dense elements; other cases enter the ordinary
 frame, with the call window untouched. A cached replacement for the call's
 `this`, an accessor, an inherited property, a hole or a non-numeric index
-also takes that path. Pointer results use the native write barrier. The
+also takes that path. The
 helpers sit after the handlers and preserve every handler's offset.
 
 **Built-ins.** A built-in of the call's realm is a kind of the site's cache
@@ -1292,8 +1314,8 @@ writable property of the shape the stores before it leave, or an addition
 `addProp` would make, with room for it; and a parameter made 0 is decided,
 a string's, a BigInt's or `document.all`'s by the body. Then each is
 written, in the plan's order, at its slot -- a property's own, or the one
-its addition's layout gives it, in the room the check found -- its
-pointers through the write barrier's routine while the collector marks;
+its addition's layout gives it, in the room the check found -- each with the
+engine heap's barrier;
 and the layout the last store leaves, with its count of values, is given
 the object once, as `addProp` gives an addition's, no code having run that
 could see the layouts between. A name stored twice is written twice, in
@@ -1321,18 +1343,20 @@ store. For a plan of up to four stores with no parameter made 0, the cache
 also keeps each store's parameter index and the argument count it needs.
 A hit with enough arguments makes the stores directly, in order, without
 walking the plan; missing arguments take the ordinary cached path, which
-supplies undefined. Both paths use the same pointer barriers and final
+supplies undefined. Both paths use the same barrier and final
 layout update.
 Anything else is checked store by store as before and refills the
 entry -- emptied first, its slots recorded as the values are written, its
-pointers written through the write barrier's routine while the collector
-marks, and the first layout last -- where every addition's cache checked
+layouts, Go's pointers, written through the write barrier's routine while
+Go's collector marks, and the first layout last -- where every addition's
+cache checked
 the same chain; past `maxCacheFills` fills, as a site's cache gives up, it
 is not refilled. A prototype replaced roots the objects elsewhere, and a
 prototype's layout changed -- a property added or made an accessor,
 frozen, sealed, given another prototype, made a dictionary -- fails the
 chain's check, so the entry needs no invalidation of its own. It is one
-runtime's, as the template's caches are, and holds what they hold. One
+runtime's, as the template's caches are, but holds its layouts and prototypes
+while the template lives. One
 entry serves a constructor wherever it is constructed, since its objects
 start from one root; a site's call cache, which the call handlers index by
 its size, does not grow for it.
@@ -1454,9 +1478,9 @@ out natively as a shared layout's (`dict_for_in` 71 to 11 ns). So are an
 ordinary object's keys with a record of its index keys (`recordForIn`):
 its indices, then its names, kept for the record as it is and its
 layout; a step hands out an index natively while the record has it among
-its dense values, or, of a record of one word, while the object keeps its
-layout and the word is the one the keys were made of, and a name while
-the object keeps its layout. A cursor whose keys hold no record's index
+its dense values, or, of a record of one word, while the record has the
+indices the keys were made of (one the object has replaced has none), and a
+name while the object keeps its layout. A cursor whose keys hold no record's index
 walks them before `layoutEnd`, asking only the layout; a record's keys
 are told apart past it, out of line.
 
@@ -1485,19 +1509,19 @@ and goes on at the pc. There is no operand stack, so the copy is the
 registers alone, and only from `genFrom`: where no closure captures the
 callee's register or this's, a resumption makes those two again from the
 generator. Up to 16 registers are copied as two overlapping blocks of 8, 4
-or 2, which the compiler makes moves in place with one look each at the
-collector's flag (`regCopyWindow`); V8's builtins copy them in a loop. The
+or 2, which the compiler makes moves in place (`regCopyWindow`); V8's
+builtins copy them in a loop. The
 captures open on the window's registers move with it,
 pointed at the generator's copy on a suspension and back at the stack on a
 resumption (`regMoveUps`), so that two closures made in different
 resumptions share a binding.
 
-The generator and its saved values share one allocation for windows of
-up to eight values (`genAlloc`), with room for two, four, six or eight.
-The six-value case fits short generators with two parameters and their
-suspension registers without reserving eight. A function whose generators
+The generator's state and its saved values are Go's memory, in one
+allocation for windows of up to eight values (`genAlloc`), which the
+generator object, in the engine's heap, names; a collection reads the saved
+values through the object. A function whose generators
 are stepped by loops also reserves the first loop's cursor in that same
-allocation; an async function reserves its promise pointer instead.
+allocation.
 
 - **Entry.** The code's first instruction is `gen_entry`, which a
   resumption that goes on skips. A generator's creation runs its
@@ -1528,10 +1552,9 @@ allocation; an async function reserves its promise pointer instead.
   `genStep`, `genNext`, `genYield`, `genReturn`): the step pushes next's
   frame and the generator's, copies the window to the stack's top and goes
   on where the resumption goes on; the yield copies it back, pops both and
-  goes on past the step with the value. With the collector idle, both
-  copies move one whole value at a time with the addresses in registers.
-  While marking, the loop saves its index across the barrier for each
-  changed pointer. A throw, a yield with captures open
+  goes on past the step with the value. Both copies move a value at a
+  time with plain stores, the yield's followed by the engine heap's barrier
+  for the generator object. A throw, a yield with captures open
   on the window, `yield*` and the rest are Go's.
 - **A built-in's walk** of a generator -- `Array.from`, a typed array's or
   a Set's constructor (`iterateSteps`) -- finds the generator once and steps
@@ -1556,9 +1579,10 @@ allocation; an async function reserves its promise pointer instead.
 
 ## Closures and upvalues
 
-A closure captures a binding by pointing an upvalue at its register while
+A closure captures a binding by an upvalue, a cell of 16 bytes in the
+engine's heap, which names the binding's register while
 the frame lives; the frame's end closes it, copying the value into the
-upvalue. A binding that needs a fresh copy each turn of a loop is closed at
+cell. A binding that needs a fresh copy each turn of a loop is closed at
 the end of each turn by `close_regs`. A binding captured by value -- a
 constant, a parameter no one assigns and no mapped arguments object
 aliases -- is copied into the closure.
@@ -1569,13 +1593,13 @@ that captures nothing a turn changes is made once (the record's `Reused`).
 
 The closure's capture list is filled directly from those registers and
 the maker's inherited upvalues. Only bindings not already open receive
-new cells, in one allocation sized to those bindings. A function with up
-to 17 captures keeps the capture list in its function object's allocation;
-the larger variants fill successive allocation size classes.
+new cells. The function object is in the engine's heap; its function data,
+its closure and a capture list of up to four are one allocation of Go's,
+which lives as long as the object.
 
 Natively, `close_regs` and a return close the upvalues open on the frame
 with no exit, and `closure_w`'s closure is made by a call of Go with no
-exit. The allocation is Go's.
+exit.
 
 ## Inline caches and feedback
 
@@ -1606,19 +1630,20 @@ calls.
   with the holder and the prototype chain's validity cell; an accessor with
   its getter or setter. An addition remembers its transition.
 
-  An entry of the realm's caches -- of reads, of additions and of the `in`
-  operator's answers -- holds its layout and the prototypes it was found
-  along strongly, and with them their methods and all those captured: the
-  library function a server calls with an object of a class made for each
-  request had kept the last thousand requests alive. V8 empties its stub
-  caches at every full collection. Here the caches are emptied once each of
-  the collector's cycles, by the back-edge check that lets go of the call
+  The realm's caches -- of reads, of additions and of the `in`
+  operator's answers -- and the sites' own hold what they name weakly, as
+  V8's do: a collection of the engine's heap empties the entries that name an
+  object it found dead, and a major one those that name a layout nothing else
+  uses (`SweepRecordWeak`, `sweepCaches`). Only layouts and prototypes that
+  the realm's own built-ins root are kept by a site. The layouts themselves
+  are Go's memory. The realm's caches are emptied once each of
+  Go's collector's cycles too, by the back-edge check that lets go of the call
   caches (`releaseRegCallsAtCycle`), and as a turn ends, with no frame
   running, the runtime lets go of them, keeping one weak pointer to what
   holds them all, the JIT's megamorphic cache among them
   (`internal/vm/realm_caches.go`): an idle runtime, which no turn's end
   comes to again, keeps nothing past its next collection. A turn takes them
-  back as it starts, unless one of the collector's cycles has ended since,
+  back as it starts, unless one of Go's collector's cycles has ended since,
   but only while turns ask for them: a turn's first fill without them takes
   them back and has the 64 turns after it do so as they start. A turn that
   uses them so pays some 15 ns, one that uses none the test of a count. A
@@ -1627,12 +1652,11 @@ calls.
   Go's reads (`megaOwn`) go the same way, each site finding its own by a slot
   at its next find.
 
-  What a site's own entries hold, four layouts, they keep while the function
-  runs. A function that did not run between two looks has its property
-  sites' caches emptied (`internal/vm/realm_idle.go`), V8-like: V8 holds a
-  site's layouts weakly, and flushes what a function unused through some of
+  A function that did not run between two looks has its property
+  sites' caches emptied (`internal/vm/realm_idle.go`), V8-like: V8
+  flushes what a function unused through some of
   its collections learned. A look comes as a turn ends with no frame
-  running, once each of the collector's cycles (`idleLook`), so that a
+  running, once each of Go's collector's cycles (`idleLook`), so that a
   function called every turn runs between any two. No call counts anything
   for it: a look takes the register code back from the templates whose
   functions ran (`closureCode.reg`), and their next call finds it again on
@@ -1691,24 +1715,24 @@ calls.
 - **A call** compares the callee with the function the site called last
   and enters it as the cache's kind says.
 
-**Call caches, the turn's end and the collector's cycles.** A call site's
-entry holds its callee strongly, and with it the closure's captures: an
-entry in a template a whole program shares -- a library's forEach -- had
-kept a finished program's graph alive through every collection after it. V8
-holds call feedback weakly; here the handlers read the entries as they are,
-so the entries are let go of instead. The paths that fill a call cache --
+**Call caches, the turn's end and the collector's cycles.** A collection of
+the engine's heap empties a call site's entry whose callee it found dead
+(`cacheSweep`'s `calls`), as V8 holds call feedback weakly. But an entry also
+points to the callee's closure and register code, which are Go's memory and
+stay as long as it does, so the entries are let go of too. The paths that fill
+a call cache --
 the misses, all of them -- put the template on a list once (`regCallsHold`);
 a turn's end, with no frame running, empties those templates' caches and
-keeps each site's callee as a weak pointer on the template
+keeps each site's callee on the template, weakly
 (`releaseRegCalls`, `regSeen`). So does the first back-edge check after each
-of the collector's cycles (`releaseRegCallsAtCycle`, by `gcEpoch`), in the
+of Go's collector's cycles (`releaseRegCallsAtCycle`, by `gcEpoch`), in the
 interpreter (`sweepStaleSlots`) and in native code (`backEdgeBudget`), for a
 turn that lasts as long as its program: every reader of an entry reads it
 before its callee runs, or compares the callee again after, so an entry
 emptied while its call runs is only a miss at the next call. A turn that
 runs no loop keeps its entries to its end. The next call at a site fills its
 entry again. The JIT, which reads the entries as call feedback, refills them
-from the weak pointers where the callee is still alive (`regCallsRestored`),
+from those where the callee is still alive (`regCallsRestored`),
 so that a function warmed in one turn and compiled in the next is compiled
 for its targets. The calls that read a cache pay nothing for any of it.
 
@@ -1840,7 +1864,7 @@ unsigned; float arithmetic, compares and branches, whose negations differ
 on NaN; `fround`; heap loads and stores of every view, bounds-checked (out
 of bounds a load is 0 or NaN and a store does nothing); module variables,
 read and written in their upvalue cells; and `tab_get`, a function
-table's entry. An I register's int32 is its number word's low 32 bits. A
+table's entry. An I register's int32 is its word's low 32 bits. A
 `switch` compiles to compare-and-branches, and the Math functions T does
 not inline (`floor`, `pow`, ...) run in Go, by the engine's own Math.
 
@@ -1971,7 +1995,8 @@ it resumes the typed table (internal/jit/README.md, "Typed code").
   the check of `Symbol.unscopables` and the call's receiver.
   On a frame Go has made, `with_pop` shortens the slice without
   overwriting a captured scope. At the last scope it clears both
-  the slice and the frame's own scope slot through the write barrier.
+  the slice and the frame's own scope slot, the slice's pointer, Go's,
+  through the write barrier.
 
 ## Code layout
 
@@ -2054,8 +2079,8 @@ generated files' staleness tests.
   handlers must fill them alike. The register interpreter's semantics are
   test262's, in each of its modes, and the vm package's tests'.
 - **Native against Go.** The native kernel, fast-path and call tests run
-  each case natively and by the Go table, with the write-barrier flag set
-  and clear, and compare answers and exit counts.
+  each case natively and by the Go table, with the flag of Go's write barrier
+  set and clear, and compare answers and exit counts.
 - **The debugger's code** is register code with `debug` instructions; it
   must do exactly what other code does, which test262 checks with every
   runtime made `WithDebugger` (`-conformance.debugger`).
@@ -2072,6 +2097,7 @@ generated files' staleness tests.
 | | |
 |---|---|
 | `QJS_NONATIVE=1` | register code on the Go table on amd64 and arm64; `0` in a `quickjs_verify` build, on the native handlers there |
+| `QJS_NOSTACKSCAN=1` | no JIT, and no collection where Go code may hold a value, as where the collector [cannot read the goroutine's stack](engine-heap-design.md#where-the-stack-cannot-be-read) |
 | `QJS_REGREPORT` | at a runtime's close, the calls into and out of register code, by kind and by callee |
 | `QJS_REGTRACE` | print why a function has no register code |
 | `QJS_REGDUMP` | print each function's register code as it is made |
@@ -2111,7 +2137,6 @@ generated files' staleness tests.
   native handlers are the interpreter's machine code, and a baseline
   compiler would pay only if it almost never fell back to the interpreter.
 
-For an owned local assigned `s = prefix + s` with a statically string-valued prefix, the prefix flag on
-`RAppend` preserves addition's operand order. Repeated short ASCII
-prefixes fill a rope's left child backwards. Its right child retains the
-original suffix. Reading the local for another use freezes the rope.
+For an owned local assigned `s = prefix + s` with a statically string-valued
+prefix, the prefix flag on `RAppend` preserves addition's operand order
+(`regPrepend`, and native code's `prependString`).

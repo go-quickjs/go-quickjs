@@ -536,7 +536,10 @@ heap with what its WebAssembly holds in it.
   README, GC objects); an allocation that would trap, or that the budget
   holds only once what is reachable is counted again, leaves native code
   for the engine to make it.
-- What a closed module held is given back once Go collects it.
+- What a closed module held is given back once Go collects it. In a
+  JavaScript runtime, what an instance or a memory the script has dropped
+  held is given back once the runtime's next full collection has found it
+  dropped and Go has collected it after that.
 - `RuntimeConfig.WithMemoryLimit` counts nothing of a compiled module: its
   bytes, what decoding made of them, and the register code its functions
   are compiled to as they first run. The host compiled the module, which

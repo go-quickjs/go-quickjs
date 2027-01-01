@@ -77,7 +77,7 @@ A script that stops early -- `break`, `return`, a destructuring that takes
 fewer values than the sequence has, a helper such as `take` -- stops the
 sequence: its `yield` returns false, as it does for a Go `range` that
 breaks, and its deferred calls run. So does closing the runtime, and so does
-the garbage collector for an iterator script drops halfway, on the runtime's
+the runtime's collector for an iterator script drops halfway, on the runtime's
 goroutine when it next runs its jobs. An `iter.Seq2` gives `[key, value]`
 arrays, as a `Map`'s entries are. A sequence that calls back into script
 must not ask its own iterator for a value while it produces one; that call
@@ -138,6 +138,17 @@ A Go function passed as an argument is a callback the script can call:
 mapFn, _ := rt.Eval(`((xs, f) => xs.map(f))`)
 v, _ := mapFn.Call([]int{1, 2, 3}, func(x int) int { return x * 10 }) // [10, 20, 30]
 ```
+
+What a Go function captured is Go's, and the engine's collector does not see
+it. So a cycle through one stays until the runtime is closed: here the object
+has the function, and the function the object.
+
+```go
+o := rt.NewObject()
+o.Set("self", func() quickjs.Value { return o }) // o is never collected
+```
+
+A function that needs its object can take it as an argument instead.
 
 ### Finding the function
 
@@ -233,7 +244,7 @@ The errors that are not exceptions are:
 | Error | Cause |
 |---|---|
 | wraps `context.DeadlineExceeded` or `context.Canceled` | `CallContext`'s context, or the script's, ended |
-| `quickjs.ErrMemoryLimit` | the script went over `WithMemoryLimit` |
+| `quickjs.ErrMemoryLimit` | the script went over `WithMemoryLimit`, or the system had no memory for the runtime (see `quickjs.New`); test with `errors.Is` |
 | `quickjs.ErrClosed` | the runtime was closed |
 | `quickjs.ErrInternal` | a bug in the engine; please report it (with the JIT on, some end the process instead: see [Sandboxing](sandboxing.md)) |
 | `quickjs: … is not a function` | the value called isn't a function |
@@ -333,6 +344,9 @@ func serve(req Request) (string, error) {
   anew, gets it for the literals that name their keys, which a realm keeps
   a layout of for any code, as it keeps one for any other program, and not for
   `{}` filled in after. A realm keeps this for as long as the program lives.
+  From the second run on it also keeps the program's code as the last run
+  left it, with what its property reads and calls learned, for as long as the
+  program goes on being run: a run then prepares nothing.
 - `quickjs.WithOffset(line, column)` places the source within a larger file,
   such as a script in an HTML page, so that stack traces and syntax errors
   give positions in the whole file.
@@ -433,6 +447,12 @@ marshalled Go value cannot express; `Value.Bytes` reads a typed array back.
 `OnUncaughtException` an exception nothing in the script can catch: one a
 `queueMicrotask` or `FinalizationRegistry` callback throws, or a `Promise`
 subclass's resolve or reject when a `then` settles the subclass's promise.
+
+When a `FinalizationRegistry` callback runs, or a `WeakRef` stops answering,
+is not fixed. It is after the target was last reachable, in a later turn, and
+may be much later: a collection made while a built-in or a host function is
+under way keeps whatever a word on the goroutine's stack may refer to. Release
+what a program must release by a call of its own (`dispose`, `close`).
 
 ### Typed arrays over Go memory
 
@@ -648,37 +668,40 @@ single file one module.
 
 ## The collector's pace
 
-The engine's objects are Go's, and Go's collector frees them. It starts a
-collection once the heap has grown by `GOGC` percent of what the last one
-left, 100 by default. The library never changes that: the setting is the
-process's, and the process is the host's.
+A script's objects, strings and the like lie in a heap of their runtime's own,
+outside Go's, and the runtime collects it, on its own goroutine: what was made
+lately after every few megabytes made, and everything once the heap has grown
+to twice what the last such collection left -- three times, where that found
+that little had died -- and to 4 MB at least. `GOGC` and
+`debug.SetGCPercent` do not change that; near a `GOMEMLIMIT`
+(`debug.SetMemoryLimit`), towards which that heap counts, it collects sooner. A
+runtime whose dead objects may keep much on Go's heap -- the syntax trees of
+functions made of a text, say -- also collects everything as Go's next cycle
+comes near, and asks for that cycle: Go would else take what they keep for
+alive, and let its heap grow to twice of it. A runtime collects as its script
+runs and as a call into it ends, and everything once two minutes have passed
+since it last did, in a loop that never ends too; one that nobody calls
+collects nothing.
 
-What a large program leaves alive is mostly the program itself, and the
-engine keeps the functions of it that have not been called small and out of
-the collector's sight. The smaller heap brings the next collection sooner,
-so at one `GOGC` it is memory that a host gains, not time. Loading Web
-Tooling's bundle of 18 tools and running each once, with those functions
-kept as they were compiled and kept small, on a Ryzen 5 3600:
-
-| | as compiled, `GOGC=100` | small, `GOGC=100` | small, `GOGC=125` |
-|---|---:|---:|---:|
-| peak memory, MB | 646 | 577 | 644 |
-| elapsed, ms | 16,776 | 16,903 (+0.8%) | 16,807 (+0.2%) |
-| CPU, ms | 20,654 | 20,793 (+0.7%) | 20,022 (-3.1%) |
-| collections | 20.2 | 24.7 | 18.0 |
-
-So a host chooses. Left at 100, it has the memory. Set to 125,
+`Runtime.GC` collects everything now, and gives the system the memory that the
+runtime had kept for its script to use next. A host that waits between requests
+can call it there, so that fewer collections fall into a request, and should as
+it puts a runtime back into a pool or leaves it unused for long:
 
 ```go
-debug.SetGCPercent(125)
+rt.GC()
 ```
 
-it has the first column's peak for less of the CPU. What either is
-worth is the program's to say: one that leaves much data of its own alive
-gains less, so measure it with the scripts the host runs. A host held to an
-amount of memory sets `debug.SetMemoryLimit` as well.
-[Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) says how to collect
-between requests instead.
+Go's collector frees what is Go's: the host's own data, compiled programs and
+part of what the engine keeps beside its objects. It also finds which
+`Value`s a host has dropped. What such a one alone held goes with the
+runtime's next full collection after that, so a runtime that is given many
+values asks Go for a collection now and then. After a collection of Go's, a
+runtime with 4 MB in use or less makes a full one of its own as the host next
+calls it; a larger one does where the process's memory has grown to twice what
+it was at its last, since part of it may be code of programs that are gone.
+[Hosting](hosting.md#a-runtime-on-a-cpu-of-its-own) is about Go's collector
+on a single CPU.
 
 ## Concurrency
 

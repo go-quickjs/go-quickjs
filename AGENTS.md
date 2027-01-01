@@ -3,7 +3,9 @@
 This file applies to the entire repository. [docs/tools.md](docs/tools.md)
 describes the measuring, inspecting and generating tools;
 [docs/optimizing.md](docs/optimizing.md) says how to measure and land an
-optimization.
+optimization; [docs/writing-vm-code.md](docs/writing-vm-code.md)
+states the rooting, barrier, and verification rules for writing VM and JIT
+code against the engine heap.
 
 ## Project overview
 

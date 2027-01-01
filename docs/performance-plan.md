@@ -24,6 +24,13 @@ an item whose verdict waits on a measurement. Figures against C QuickJS
 marked v0.39.0 are from the comparison at `913095f4` on a Ryzen 5 3600
 (benchmarks.md as it was then).
 
+Every figure below was measured while a script's objects were Go's, with
+Values of 16 bytes. They now lie in a heap of the engine's own, a Value is
+8 bytes, and Go's collector does not see them
+([engine-heap-design.md](engine-heap-design.md)), so an item's allocations,
+collections and barriers, and its times where these were much of it, are to
+be measured again before it is taken up.
+
 Items marked *(JIT project)* belong to the JIT's next project, whose
 plan is [jit-design.md](jit-design.md); each says which of its stages
 takes it up, and is not to be taken up apart from it.
@@ -72,9 +79,11 @@ takes it up, and is not to be taken up apart from it.
 - **Allocation and CPU.** Allocation counts are deterministic and are
   compared exactly. A change that moves what is allocated is also compared
   by CPU time, which the fixed mode prints beside each benchmark (`cpu`),
-  and at `GOMAXPROCS=1`: the collector runs on other threads, which hides
-  its cost from the wall time of an idle machine but not from an embedder
-  running a runtime on each core.
+  and at `GOMAXPROCS=1`: Go's collector, which marks what the engine still
+  keeps in Go's memory, runs on other threads, which hides its cost from
+  the wall time of an idle machine but not from an embedder running a
+  runtime on each core. The engine heap's collections are the script's own
+  time.
 - **JIT code placement.** Native code has the same op-cache limit: one Are
   We Fast Yet benchmark, all of it native, runs 495 or 600 ms depending
   only on where its code lands (81% against 43% of its operations from the
@@ -159,16 +168,15 @@ takes it up, and is not to be taken up apart from it.
   inlinable at v0.45.1 (`-gcflags=-m`), each calling `rootFor` or
   `findOwn`, since the 32-byte objects (`5c26cde5`, which left them so:
   inlining them would save one call, not the call `rootFor` is).
-- **A for-of cursor without an Object header.** The cursor is 88 bytes
-  (`iterObject`, `d9173a40`, `323f9031`), in the size class of 96, and an
-  array's closed cursor is taken by the next loop over an array
-  (`arrCursor`); as a kind of Value of its own it would shed the header's
-  32.
-- **A closure's blocks inside its function object.** The capture list is
-  in the object's allocation for up to 17 captures; the cells a closure is
-  the first to open are not. Allocated with the object (three cells beside
-  four to six captures, four beside twelve to fifteen, the size classes
-  unchanged), they took 2,882 allocations, 17%, from an Earley run, 2.7%
+- **A for-of cursor in the engine heap.** The cursor's state is a Go
+  structure of up to 88 bytes (`iterObject`), which its object names as a
+  payload, and an array's closed cursor is taken by the next loop over an
+  array (`arrCursor`); as a kind of object of the engine heap it would need
+  no Go allocation.
+- **A closure's blocks inside its function object.** The cells a closure is
+  the first to open are not in the object's allocation. Allocated with the
+  object (three cells beside four to six captures, four beside twelve to
+  fifteen), they took 2,882 allocations, 17%, from an Earley run, 2.7%
   of its time on M5 Max arm64 and 7.2% on Windows amd64 (2026-11-21,
   Go 1.27.3, JIT off, seven rounds at two placements). It was dropped: a
   cell another closure shares then keeps the first closure's whole
@@ -237,33 +245,28 @@ takes it up, and is not to be taken up apart from it.
 
 ### Allocation and the collector
 
-Go's collector is neither generational nor moving, and costs CPU in
-proportion to the allocation rate, mostly on other threads. Over Are We
-Fast Yet the engine took 1.07 times QuickJS's wall time and 1.21 times its
-CPU (2026-10-15): Havlak, DeltaBlue and Storage pay most. On a React
-server render the allocation was, before the appends in place, the
-`for...in` cursor kept and the room learned at a literal (2026-10-30):
+A script's objects are allocated in the engine's heap, whose generational
+collector stops the script; Go's collector has only what the engine keeps in
+Go's memory. The figures here are from before, when it had every object.
+On a React server render the allocation was, before the appends in place,
+the `for...in` cursor kept and the room learned at a literal (2026-10-30):
 growing arrays (`pureElemOp`) 25%, rope nodes (`String.Concat`) 21%, the
 program's objects 22%, its arrays (`newArrayStorage`) 10%, `for...in`
 cursors 8.5%. Those three took 200 pages from 1,455 MB in 13.5 million
 allocations to 575 MB in 4.9 million (2026-11-06). What is left is mostly
 the program's own objects, which only allocating less removes.
 
-- **An array's outgrown elements reused** (F3). Go's `append` allocates a
-  new block and copies, so about half the bytes a growing array allocates
-  are blocks it has outgrown, dead once copied. A free list of element
-  blocks by size class would take them back. The risk is a wrong answer
-  rather than a crash: anything holding the slice across a growth --
-  `o.elemsOf()` passed to a helper that appends -- would see reused values
-  rather than stale ones. A literal's learned room (`arrayroom.go`) and
-  growth by half from 16,384 elements (`growelems.go`) took most of
-  the bytes; a capacity floor on the first growths does not help (below).
+- **An array's outgrown elements reused** (F3). Growth allocates a new
+  store and copies (`ObjEnsureElemsCap`), so about half the bytes a growing
+  array allocates are stores it has outgrown, dead once copied, which a
+  collection takes back: a minor one where they are young. A literal's
+  learned room (`arrayroom.go`) and growth by half from 16,384 elements took
+  most of the bytes; a capacity floor on the first growths does not help
+  (below).
 - **Strings.** Splay's `String(key)` makes 24,000 allocations a run
-  (2026-10-12, *unverified*). Appends a binding owns grow in place
-  (`compiler/strappend.go`, `vm/strappend.go`); forms not taken are
-  `out = out + x`, as Pug writes it, a template's `with`, as lodash's, and
-  a closure's append whose right side runs code, which could append to the
-  binding between its read and the addition.
+  (2026-10-12, *unverified*). An append in the interpreter makes a rope's
+  node or a short flat string (`strAppend`); in place it grows only in the
+  JIT's loops (internal/jit/README.md, "The string routines").
 
 ### Built-ins
 
@@ -303,12 +306,10 @@ the program's own objects, which only allocating less removes.
   startsWith and endsWith past ASCII (110 to 127 against 79 to 84), substr
   (124 against 105) (*needs timing*).
 - **JSON** takes 0.41 of its former time and 1.10 times Node's (2026-11-06).
-  Left: a batch of objects, as strings have, in which a dead object would
-  keep what the others hold alive; a String's flag for text known to need
-  no escape, for which it has no byte free; short strings' values shared by
-  their text, as V8 internalizes them, which a document of different ones
-  pays for; doubles in exponent form, which are strconv's (those written
-  without one are Schubfach's, `jsnum.fixedDecimal`). The encoder's
+  Left: a String's flag for text known to need no escape; short strings'
+  values shared by their text, as V8 internalizes them, which a document of
+  different ones pays for; doubles in exponent form, which are strconv's
+  (those written without one are Schubfach's, `jsnum.fixedDecimal`). The encoder's
   layout is a trade between its rows: `encodeElements`, `writeKeys` and
   `appendJSONString` sit at the same offsets modulo 4 KB at v0.42.0 and at
   `bed71e54`, 96 bytes before `b8c2c45f`'s, and at `976e5cc1`
@@ -318,15 +319,10 @@ the program's own objects, which only allocating less removes.
   none that holds every row (2026-11-21). Whether they are still slower
   over the placements, `-micro -k 4` against `b8c2c45f`, plain and with
   the JIT, would say (*needs timing*).
-- **WeakMap.** `weak_map_delete` takes 1.48 times QuickJS's time, 1.77 with
-  the JIT, and `weak_map_set` 1.53, at `976e5cc1`: Go's `weak.Make`
-  searches a span's list of specials twice for each new key and takes the
-  heap's lock the sweeper takes. A key's weak reference is to the record
-  of its entries, which only the key reaches, taken from a batch made
-  ahead that ends at a heap page, so that each new reference is put first
-  in its span's list; a map keeps its references in blocks it links
-  without copying. A record for each key could go only with ephemerons
-  from Go's collector.
+- **WeakMap.** `weak_map_delete` took 1.48 times QuickJS's time, 1.77 with
+  the JIT, and `weak_map_set` 1.53, at `976e5cc1`, most of it Go's
+  `weak.Make`. A map is now a table of ephemerons in the engine's heap
+  (`weakmap.go`), with no weak pointer of Go's (*needs timing*).
 - **Typed arrays' `indexOf` and `includes`** poll for no interrupt: their
   loops over the elements call nothing that checks one
   (`builtins_typedarray.go`).
@@ -428,17 +424,12 @@ in the register JIT's code at v0.45.1.
   -- so a loop's first read of an object checks its shape at each turn.
   Moving the check before the loop, its exit the loop's entry, would check
   it once.
-- **A property read is three dependent loads**: a value with a reference is
-  carried as the address of the cell it came from, its reference read from
-  it, then the object's values, then the value, where V8 loads an in-object
-  field once (`3141a88`). An object's values sit behind a pointer since the
-  32-byte objects (`fece0478`..`6c58742a`), so in-object fields would be a
-  change of the object model.
+
 - **`push` in a loop.** Native `push` appends in place and grows a full
   array by push's leaf, going on natively after it, for any number of
   values (`aad6f0b1`, `a7abd0b4`); it still checks Array.prototype's and
-  Object.prototype's layouts at every call and stores its result to its
-  keep cell, where V8 hoists the prototype checks out of the loop.
+  Object.prototype's layouts at every call, where V8 hoists the prototype
+  checks out of the loop.
   `array_push_large`, 8,192 pushes onto `[]`, took 20.5 ns a push with the
   JIT against Node's 4.1 at `fb40baf`, before the growth was native
   (*needs timing*).
@@ -511,9 +502,9 @@ in the register JIT's code at v0.45.1.
   - A leaf's Go side is about a hundred instructions besides the leaf's
     own: the routine and the ABI0 wrapper (27), `jitLeafGo`'s frame and its
     spills around the check's and the function's closures, the operands'
-    slice's checks, the keep cell's barrier test. V8's fast API calls call
-    a function of a typed signature; a native leaf's check and function
-    fused, or forms of typed operands, would take most of it. `G.call(x,
+    slice's checks. V8's fast API calls call a function of a typed
+    signature; a native leaf's check and function fused, or forms of typed
+    operands, would take most of it. `G.call(x,
     ...)` of a known leaf is the leaf's call (`be4de18a`).
   - Calls that save every register (`goSaving`) share one routine a
     function; pow's and `%`'s go to routines of their own (`ef7b8feb`), and
@@ -540,8 +531,7 @@ in the register JIT's code at v0.45.1.
     would save a store and a store-forwarded load a word; the stub still
     stores them into the Go function's ABI0 frame. mir's scan gives each
     value one location for its whole interval, with no splitting at a use,
-    and a Value's pointer word is read at the site from its source, so the
-    constraint is not one the allocator takes as it is: either the scan
+    so the constraint is not one the allocator takes as it is: either the scan
     splits intervals at each stub's use, which the spill classes, the
     frame states and the exit descriptions would have to follow, or the
     scan prefers the fixed registers by a hint and the moves left are
@@ -550,15 +540,8 @@ in the register JIT's code at v0.45.1.
 - **Register allocation and the code**, each found on the stack JIT's
   code, its count from then:
   - A native call's state could be found from its return address, as V8's
-    safepoint tables are, rather than stored by two instructions; each
-    operand's pointer word makes an xmm15 round trip (2026-10-22).
-  - Operands only the call reads are kept (`x.next` in `tail`), unless
-    their source may be a keep cell the same run writes (2026-10-22); it
-    may no longer hold, register calls writing their operands straight into
-    the callee's window and the records leaving out what a call consumes
-    (`30236e90`), which a listing of `tail` would show.
-  - `this` carried as a phi takes the compare-number-words path when its
-    pointer word is read (2026-10-22).
+    safepoint tables are, rather than stored by two instructions
+    (2026-10-22).
   - Intervals touching at one instruction leave loop-carried moves
     (try_catch's sum, array_for_of's, a counter after its `addsd`):
     mir's intervals have no holes, so lifetime holes, or a result reusing
@@ -589,8 +572,7 @@ in the register JIT's code at v0.45.1.
     (`30e4e15e`), and slow paths lie past the hot code; entry blocks out of
     the hot region, and the exit stubs' 10-byte addresses, are left
     (2026-10-16).
-  - Clearing a keep cell from its highest used (KeepHigh) took Typescript
-    1.4% faster and Towers 11 to 15% slower by layout; parked (2026-10-20).
+
   - `bigint64_arith`'s loop counters as unboxed float64 phis ran about 7%
     slower than tagged, unexplained (2026-10-20, *needs timing*).
   - The review of the first pipeline: `Validate` refuses Opaque and String
@@ -772,11 +754,11 @@ v0.45.1, its figures being the stack JIT's unless dated later.
 - **What code in use was compiled for stays alive.** Code unused is flushed
   with what it was compiled for (`bc35a9f`), but code in use holds its call
   targets' closures (`nativeCalls`), its holders and the closures it
-  inlined strongly, where V8 holds them weakly and deoptimizes code whose
-  objects die. Go gives no hook to invalidate code before a dead object's
-  address is reused, so a weak target needs code that checks it is alive
-  before it is entered. Octane's Typescript kept about 110 MB more than the
-  interpreter while it ran (stack JIT).
+  inlined strongly (`traceJITFeedbackStrong`), where V8 holds them weakly
+  and deoptimizes code whose objects die. The engine heap's collector could
+  tell such code, as it does code that is parked (`sweepJITParkedMajor`).
+  Octane's Typescript kept about 110 MB more than the interpreter while it
+  ran (stack JIT).
 - **The default room for code** *(JIT project, done)*. The runtime's
   default was 8 MiB (`jitCacheBytes`), and v8bench runs with 32 MiB: on the stack JIT
   Octane's Typescript took 3,750 ms under the default against 2,850 under
@@ -862,9 +844,8 @@ v0.45.1, its figures being the stack JIT's unless dated later.
   of 62 (2026-10-27), which no CI job runs under the race detector. Each
   *unverified* since.
 - **The marking rule's checks.** A test scanning the source for a raw store
-  to a pointer field outside the `storeRef` helpers; `storeRef`'s bulk
-  forms, clearing n values or copying n from GoArgs, where a call's setup
-  makes two or three calls of the routine (2026-10-19).
+  of a Go pointer into Go's memory outside the `storeRef` helpers, and of a
+  Value into an object without the engine heap's barrier.
 - **arm64's timing.** The JIT runs on darwin/arm64 and linux/arm64; broad
   timing of native execution there is open.
 
@@ -957,8 +938,9 @@ Measured and dropped; each needs a new angle before it is tried again.
 - **GOGC tuning, and PGO**, the engine being a library: the collector's
   pace is the process's, and its host's to set. The `qjs` command sets none
   either: it is its user's, by `GOGC` and `GOMEMLIMIT`.
-- **A nursery** for the engine's objects: 40% of EarleyBoyer's small
-  objects die within 4,000 allocations, but nearly all of Splay's survive.
+- **A nursery** for the engine's objects while they were Go's: 40% of
+  EarleyBoyer's small objects die within 4,000 allocations, but nearly all
+  of Splay's survive.
   Smaller objects did what it was for (`6e5ce1f`, `944e2e8`,
   `fece0478`..`6c58742a`).
 - **A realm's root for each count of a literal's keys**, V8's

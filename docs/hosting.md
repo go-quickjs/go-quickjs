@@ -76,6 +76,37 @@ where a host releases what it holds for the script. `Close` is never for
 another goroutine: that one closes the channel given to `AbortOn`, and the
 runtime's own goroutine closes it.
 
+A runtime that a host drops without `Close` is given back once Go's collector
+has found that nothing refers to it: its heap, its compiled code and its
+WebAssembly memories. The engine has a cycle of the collector run when the
+runtimes have come to hold as much, since the last one, as was live in the
+process then (`GOGC` percent of it), as Go does for its own heap; so a host that
+makes a runtime for each request and drops it holds, for a while, about as much
+again as it has live. `Close` gives the memory back at once, and the next
+runtime may take it over, which is faster than a cycle. The `OnClose` hooks of
+a dropped runtime do not run. Three things to know:
+
+- With `GOGC=off` (`debug.SetGCPercent(-1)`) and no `GOMEMLIMIT` no cycle is
+  asked for: the host's own `runtime.GC()` finds the dropped runtimes.
+- With a `GOMEMLIMIT` (`debug.SetMemoryLimit`) the runtimes' heaps count
+  towards it beside Go's memory: near it the dropped runtimes are looked for and
+  the scripts' garbage is collected sooner. It is a goal, as it is for Go: what
+  is alive may pass it. `WithMemoryLimit` stops a script at a limit.
+- What refers to a runtime, a `Value` of its included, keeps all of it.
+
+### A runtime that waits
+
+A runtime keeps memory for what its script is to allocate next, and collects
+only as its script runs or a call into it ends. One that is called now and then,
+or whose script runs on, collects everything some two minutes after it last did,
+and gives back what it finds free. One that nobody calls does nothing: it keeps the most its script
+came to since the last full collection, garbage included, until it is called or
+closed. So call `Runtime.GC` as a runtime goes back into a pool, or is to be left
+for minutes. It collects everything, gives back the memory of the heap, and has
+Go's collector give back what the script had there, if that was much; the next
+call takes fresh memory from the system, so that it is not for between two
+requests that follow each other closely.
+
 ## A runtime on a CPU of its own
 
 Go's collector marks while the program runs. With cores to spare, that work

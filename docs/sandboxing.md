@@ -38,21 +38,32 @@ and buffers it can still reach, each counted once, at the sizes the engine
 lays them out in. It is not what the script has allocated over its life --
 a script that makes and drops far more than its limit runs to its end -- and
 it is not what the process takes from the system. A string cut from another
-shares its bytes only while it is at least half of them, so that it holds at
-most twice what it is counted at; a shorter one is copied, which is why a
-runtime with a limit makes a cut a little more slowly:
+shares its bytes where it is at least a quarter of them, and is then counted
+with the whole of the other, which it keeps; a shorter one is copied:
 
 - Garbage is not counted. Memory the script has let go of is free as far as
-  the limit is concerned, though Go has not yet collected it.
-- Go lets its heap grow past what is live before it collects. With Go's
-  default settings, a script stopped at a 64 MB limit had taken the
-  process's heap to 90-117 MB on the way. Size a host at about twice the
-  limits of the runtimes it runs at once, plus what the runtimes' built-ins
-  take, or bound the process as a whole with `GOMEMLIMIT`
-  (`runtime/debug.SetMemoryLimit`), which makes Go collect sooner as it
-  nears it.
-- One process heap serves every runtime in it, so a limit is per runtime,
-  not per process.
+  the limit is concerned, though the runtime has not yet collected it. Nor is
+  what a function under way will not read again, a variable or an argument it
+  is done with (`TestMemoryLimitDeadRegisters`), or what the engine keeps to
+  run the script faster, its code and its caches, with the JIT or without
+  (`TestMemoryMeasureIsTheScripts`).
+- What the host holds of the script's values, a `Value` it has not dropped, is
+  counted with the rest.
+- A script needs a little of its limit free. One that has met the limit and
+  left less than a 32nd of it free four times in a row is stopped, though what
+  it asked for last would fit: each measurement would come a few allocations
+  after the one before.
+- The runtime lets its heap grow past what is live before it collects, and
+  moves no object. A script stopped at a 64 MB limit had taken the process to
+  100-175 MB on the way, whether it filled arrays with objects, strings,
+  closures or a map's entries, and to 200-230 MB where it kept one small
+  object or string of the twenty it made and dropped the others. Size a host
+  by what its scripts take.
+- `GOMEMLIMIT` (`runtime/debug.SetMemoryLimit`) is a goal for the process, not
+  a bound: near it Go's collector and the runtimes' run sooner, but what is
+  alive may pass it. To bound the process, use what the system has for it.
+- Each runtime has a heap of its own and a limit is for one, not for the
+  process.
 
 ### What a host makes for a script
 
@@ -80,11 +91,9 @@ were never made, and what the host keeps for itself does not count.
 ### The JIT's memory
 
 The optional JIT (`WithJIT`) holds memory of its own, its machine code
-above all, which the script's limit does not count. It does count some of
-what the runtime keeps beside each function it runs with the JIT on: 370 to
-700 bytes a function in a program of 600 small ones. So a script near its
-limit may fail with `ErrMemoryLimit` a little sooner with the JIT on; for
-one that runs WebAssembly see docs/wasm.md, Memory limits.
+above all, which the script's limit does not count: a script measures the
+same with the JIT and without, and meets its limit at the same point. For one
+that runs WebAssembly see docs/wasm.md, Memory limits.
 `WithJITMemoryLimit` bounds the JIT's memory: 64 MiB by default, or an
 eighth of the memory limit when one is set; the runtime's WebAssembly code
 has a budget of that size of its own. When it is full, the JIT drops the
@@ -107,15 +116,14 @@ Typescript has 907 functions' code dropped and 608 compiles refused in a
 run). Time such a program under a larger limit and keep the one past which
 it runs no faster.
 
-Measured against Go's live heap after a full collection, the estimate is
-within 15% for every kind of value a script can hold -- objects, arrays,
-strings, Maps and Sets, typed arrays, closures, BigInts, dates and regular
-expressions -- on 64-bit and 32-bit platforms alike, and
-`TestMemoryMeterAccuracy` keeps it there. Each allocation is counted as Go's
-allocator rounds it, to its size class, so a short string or a BigInt
-counts what it takes of the heap rather than its struct's size. A regular
-expression's compiled program is counted once however many RegExps share
-it.
+Measured against what lives in the runtime's heap and in Go's after a full
+collection of both, the estimate is within 15% for every kind of value a
+script can hold -- objects, arrays, strings, Maps and Sets, typed arrays,
+closures, BigInts, dates and regular expressions -- on 64-bit and 32-bit
+platforms alike, and `TestMemoryMeterAccuracy` keeps it there. An object or
+a string is counted at its size in the runtime's heap, and what it has in
+Go's as Go's allocator rounds it. A regular expression's compiled program is
+counted once however many RegExps share it.
 
 So is the language a script means when it formats something without saying
 which language to format it in -- what `Intl` answers with when it is given no

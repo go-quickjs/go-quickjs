@@ -221,8 +221,8 @@ facts and loads across the CFG. It reaches what it does not inline
 through a middle level of machine-code routines before Go, and makes
 closures, cells and objects natively from pools, objects with their final
 shapes. Its deopts resume in baseline code. Object values sit in the
-object, and arrays of numbers are stored as numbers. An engine-managed
-heap is the one part that stays a decision, made on a spike's numbers.
+object, and arrays of numbers are stored as numbers. The objects lie in a
+heap of the engine's own ([engine-heap-design.md](engine-heap-design.md)).
 Nothing in today's design is held fixed: each part is kept or changed on
 the evidence.
 
@@ -519,6 +519,11 @@ the arguments and make the objects.
 
 ### Allocation in the Go heap
 
+This was weighed while a script's objects were Go's. They now lie in the
+engine heap, where an allocation is a cursor's step, so what the list says
+of pools' refills and mallocgc (items 2 to 4) has nothing left to save;
+folding, the final shape and escape analysis (1, 5 and 6) apply there too.
+
 1. **Folded takes.** A block's k allocations test their pools' counts
    once and take k objects, V8's allocation folding mapped onto pools.
 2. **Bare blocks by size class, the header written at the take.** A pool
@@ -594,13 +599,10 @@ mallocgc's: 18 to 38% of a refill, 2.5 to 5% of a warm DeltaBlue run.
 
 The retention that killed the slabs is Go's, not allocation in bulk's:
 Go marks an allocation whole, so a slab one object keeps is traced whole,
-its dead objects' referents with it. The engine heap of stage 10 ("the
-engine heap, a spike and a decision") marks per object and reclaims by
-line, as Immix does: a dead neighbour in a live line is not traced, and
-what it points to is not kept. Bump allocation belongs there, if the
-heap is built, and stage 10's spike can measure its retention with this
-gate: TestJITRetention, the live heap after a collection, the bytes the
-collector marks and the peak resident set.
+its dead objects' referents with it. The engine heap marks per object and
+reclaims by line, as Immix does: a dead neighbour in a live line is not
+traced, and what it points to is not kept. Bump allocation belongs there,
+and `TestJITRetention` holds its retention to the same gate.
 
 ### Values and the object model
 
@@ -610,41 +612,37 @@ collector marks and the peak resident set.
 | deps | shape and global-cell dependencies: code compiled against a stable shape (a prototype's, a constructor's, a global object's) registers on it, a transition invalidates the code at once, and the guard is not emitted. Its first users are the checks that stand for a dependency today: prototype validity (the prototype's validity cell, which native code reads only in for-in's walk), the lexNames bit (a global's cell where no epoch holds, and module code's shadowable bindings), and a script's lexical declaration of a name the global object has. That moves the global epoch, the only invalidation of the global object's cell of the name (as JSGlobalObject::InvalidatePropertyCell does nothing where the global object has no property of the name); a declaration of any other name changes no cell. A read's check of the epoch or of the cell deoptimizes (GuardExit) at its first read after the change, and the code is compiled again from the interpreter's caches, the lexical binding's slot among them; a read whose guard has failed is generic, Go's where it fails again, and checks its own binding rather than the epoch. With deps, code compiled against the cell registers on it, the declaration invalidates it at once, and the read's guard goes for code with the dependency, once a frame under way can be deoptimized when its code is (until then the check stays, for a run that called a host that ran the declaring script) | build | V8's compilation dependencies and stable maps; shapes live long, so code holding them strongly meets no weak-reference cap. Nothing records code's dependents today: jitRegInvalidate's callers are all exits. A registry costs a map of a name to its entries, one append per distinct global a compile reads natively (about 8 bytes an entry and name, 50 a name), a list for the epoch, which is runtime-wide, a check at a background compile's install that the epoch it read is the epoch now (V8's CompilationDependencies::Commit), and entries the cache lets go of pruned at a change or the flush. Before the declaration's fix, code compiled before any script's let, const or class left native code at every global read for good: 270 exits over 200 calls of a two-read loop, the guard a host exit with nothing at its exit to learn from |
 | W1 | constants through dependencies: fields written once, the shapes a field holds, constant globals, constant call targets; `Direction.FORWARD`, `sc_Pair.prototype`, `this.initialize` become constants, `instanceof` walks against a constant, and the identity check before an inlined call goes. Watched slots stay out of the caches' fast entries, so a store to one goes the slow way and invalidates, and the interpreter's store fast path is unchanged | build, with deps | RayTrace 20-26% of native time, DeltaBlue 14-19%, EarleyBoyer 12-15%; +1.7 / +2.8 / +4.6%; compiles 0-2% cheaper |
 | c2 | elements' numbers: the class test told once, then a promise that an array's every element is a number, over today's `[]Value`; and int32s chosen by use, indices and arithmetic in registers. Storage as int32 or double words the collector does not scan waits for evidence | build, gated on the interpreter's array micro-benchmarks (stage 7, A, D and E; D6, D14) | bounded at 33% of Crypto's cycles and 23% of NavierStokes' together; a full collection over 256 MiB of numbers 30 ms as Values, 1.3 ms as noscan words, but numbers are 1.3 of the 187 to 224 MB the collector scans in Web Tooling |
-| W9 | int32 fields, a shape's field representation, which needs a Value with an int32 form | with the engine heap's decision | Richards' `state`, `count`, DeltaBlue's `mark`, `value`; +0.6 / +1.3 / +3.0% |
+| W9 | int32 fields, a shape's field representation, which needs a Value with an int32 form | open; the engine heap's Value has room for the form | Richards' `state`, `count`, DeltaBlue's `mark`, `value`; +0.6 / +1.3 / +3.0% |
 | c3 | bare pools, the header at the take | build (above) | |
 | c4-c6 | slabs, a Go-heap nursery, an off-heap shape store | no | |
-| engine heap | 8-byte NaN-boxed values; objects, arrays and cells in mapped memory; a bump nursery and a generational barrier inline; our own non-moving collector; collection deferred while an unaudited Go frame is on the stack | a decision after a spike (stage 10, D1) | +13-15% of the composite with cores to spare, about +40% at GOMAXPROCS 1, 0-3% on Typescript; 9 to 18 months (*estimate*) |
+| engine heap | 8-byte NaN-boxed values; every object, string and cell in mapped memory; bump allocation and a generational barrier inline; our own non-moving collector, run only at safepoints | built (stage 10, D1) | what it gained is under [stage 10](#stage-10-the-engine-heap-a-spike-and-a-decision) |
 
-None of it changes a Value. The tagged-int experiment put ints in every
-Value and traded Crypto for floats; this keeps Values as they are, the int32s
-in registers alone. The promise of numbers is kept by every store, so c2's
+But for the engine heap, none of it changes a Value. The tagged-int experiment put ints in every
+Value and traded Crypto for floats; this keeps a number in a Value a float64,
+the int32s in registers alone. The promise of numbers is kept by every store, so c2's
 gate is the interpreter's array micro-benchmarks, none slower.
 
 ### The engine heap and its collector
 
-**Why it is a decision, not a step.** The memory prototype shows an
-engine heap is sound in pure Go; it helps the interpreter as much as the
-JIT, and is the only design that removes the memory model's caps:
-mallocgc, no nursery, the barrier's call while Go marks, and 16-byte
-Values. But its payoff with cores to spare is about an eighth of the
-composite, it touches every layer, and it brings use-after-free as a new
-class of bug. The path does everything that pays in the Go heap first and
-decides on a spike over Splay, EarleyBoyer, RayTrace and Havlak with the
-JIT, once the projection shows how far the composite goal still is.
+The JavaScript engine's heap is its own (`internal/heap`): how it works is
+in [engine-heap-design.md](engine-heap-design.md), and what native code
+does for it in internal/jit/README.md, "The write barrier and the marking
+rule". It is the one design that removes the memory model's caps:
+mallocgc, the lack of a young generation, the barrier's call while Go marks,
+and 16-byte Values. What this document keeps is why its collector is the
+one it is, and what is ahead.
 
 **The collector: StickyImmix,** the Immix family's generational
-mark-region form, non-moving by default, stopping the world per runtime.
-Three facts about this engine decide it:
+mark-region form, non-moving, stopping the world per runtime. Three facts
+about this engine decide it:
 
-1. *Our collector cannot scan Go's stacks.* A built-in written in Go
-   holds JavaScript references in Go locals, and Go moves its stacks and
-   lets nothing read them. So either every built-in takes handle scopes,
-   as V8's C++ does -- a rewrite of most of package vm's built-ins -- or
-   collection happens only at safepoints with no unaudited Go frame on
-   the stack: the interpreter's and the JIT's polls and allocation slow
-   paths. A built-in that allocates mid-call grows the heap until it
-   returns; built-ins converted to handles later may let collection
-   happen inside them. A missed root then costs memory, never corruption.
+1. *Our collector cannot walk Go's frames.* A built-in written in Go
+   holds JavaScript references in Go locals, and Go offers no map of its
+   frames to others and lets nobody write to them. So either every
+   built-in takes handle scopes, as V8's C++ does, or the goroutine's
+   stack is read word by word, and where that is not possible a
+   collection waits until the built-in has returned
+   ([Go code and the collector](engine-heap-design.md#go-code-and-the-collector)).
    That needs a collector that tolerates roots it cannot update, which
    rules out one that must move every object.
 2. *A runtime is single-threaded and owns its heap.* Stopping the world
@@ -657,53 +655,33 @@ Three facts about this engine decide it:
    pointer through a block's free lines, as fast as a nursery, without
    copying. Sticky mark bits make it generational without moving: a young
    collection marks from the roots and the remembered set only, leaving
-   old objects' marks set, and sweeps young objects' lines. The barrier is
-   a check and a store on an old object's first write, a log bit, about
-   the 0.66 ns a store the prototype's card mark took against Go's 1.5 to
-   4.3 ns while marking. Fragmentation is met by evacuating
-   opportunistically what nothing holds conservatively; objects with
-   uncertain roots, cached `uintptr` addresses or handles stay pinned.
+   old objects' marks set, and frees the lines young objects leave. The
+   barrier is a check and a store on an old object's first write, a log
+   bit.
 
 | Collector | Why not |
 |---|---|
-| generational copying, a semi-space nursery and a compacting old space, as V8's | the best throughput for short-lived objects, and the prototype was one; but every root must be precise, Go's built-ins included: handle scopes everywhere. StickyImmix keeps most of its allocation speed and young-collection gain without that |
-| non-generational mark-sweep | about what Go's collector does now: every collection marks the whole heap, where Splay, EarleyBoyer and RayTrace lose their time |
+| generational copying, a semi-space nursery and a compacting old space, as V8's | the best throughput for short-lived objects; but every root must be precise, Go's built-ins included: handle scopes everywhere. StickyImmix keeps most of its allocation speed and young-collection gain without that |
+| non-generational mark-sweep | every collection marks the whole heap, as Go's collector does, where Splay, EarleyBoyer and RayTrace lost their time |
 | reference counting with a cycle collector | a barrier on every store, reads and writes dearer, and cycles are common in JavaScript |
 | JavaScriptCore's Riptide | the closest proven design -- non-moving, sticky mark bits, conservative stack scanning -- but concurrent, which one mutator a heap does not need |
 
-Its shape:
-
-- **Spaces:** blocks of 32 KB in lines of 256 bytes, size-classed; a
-  space of its own for large objects; a process-wide read-only space for
-  shared immutable data, such as built-in templates and atoms.
-- **Roots:** precise for the interpreter's register frames; conservative
-  for native frames at first, precise maps if evacuation needs them;
-  handles for Go objects; collection deferred while an unaudited Go frame
-  is on the stack.
-- **Barrier:** log-on-first-write for old objects, inline in native code
-  and in the native handlers.
-- **Weak semantics:** ephemeron marking for WeakMap and WeakSet; WeakRefs
-  cleared at a collection's end; FinalizationRegistry callbacks queued as
-  jobs.
-- **Accounting:** external bytes count in the trigger and against
-  `WithMemoryLimit`.
-- **Marking:** single-threaded per runtime at first, parallel helpers
-  later for large heaps.
-
-Stage 10's spike builds this collector and measures its young
-collections' cost and its fragmentation against the copying prototype's.
+Not built: moving objects out of sparse blocks, parallel or incremental
+marking, and int32 fields (W9).
 
 **Shared with the WebAssembly engine.** The WebAssembly engine is on a
 par with Node on its programs and kernels except where it allocates GC
 objects: docs/wasm.md's `gc` and `arrays` run at 10x and 8x Node's
 time, and what is left there is Go's -- each object's allocation, the
 collector's marking, the barrier while it marks -- though native code
-takes its objects from pools and an allocation stub. The collector is
-built to serve both engines:
+takes its objects from pools and an allocation stub. The engine heap is
+made to serve both engines, and the WebAssembly engine has yet to adopt it
+(D13); until then its objects are Go's, and a major collection walks them
+([WebAssembly](engine-heap-design.md#webassembly)):
 
-- **A package of its own** (`internal/heap`), imported by package vm and
-  by the WebAssembly engine, as `internal/atomicwait` is; the engines
-  stay apart (`TestEnginesApart`).
+- **A package of its own** (`internal/heap`), which package vm imports and
+  the WebAssembly engine is to import, as both do `internal/atomicwait`;
+  the engines stay apart (`TestEnginesApart`).
 - **Typed layouts as an object kind.** A WebAssembly struct or array has
   a layout fixed at validation, every field's kind known; the collector
   traces it from its type, with no shape to read.
@@ -720,47 +698,8 @@ built to serve both engines:
   object passed as `externref` are references in one heap, not handles
   between two.
 
-The JavaScript engine adopts it first, and the WebAssembly engine after
-(D13): the heap matters far more to JavaScript, and little real-world
-WebAssembly depends on the GC proposal yet. The collector is designed for
-both from the start, so that the WebAssembly engine's adoption is a
-follow-up, not a redesign.
-
-**External arrays under the engine heap.** An ArrayBuffer's object lives
-in the engine heap; its bytes stay where they are -- the host's shared
-slice, a Go slice, a WebAssembly memory's store -- reached through a
-handle whose data address is cached as a `uintptr`. The collector
-releases the handle when it frees the object, and `Value.Bytes()` keeps
-its aliasing promise. Detach, transfer, resize and `memory.grow` refresh
-the cache. A SharedArrayBuffer has one store and a handle per runtime.
-External bytes count in the trigger and against `WithMemoryLimit`, as V8
-counts external memory.
-
-**What the JIT loses and takes on,** on one condition: no Go pointer is
-left in anything native code touches.
-
-- *Gone,* since our collector runs only at our safepoints and never while
-  native code runs: the marking rule whole (internal/jit/README.md, "The
-  write barrier and the marking rule") -- `storeRef`'s call into Go while
-  Go marks, the shading cases, `byMarking`'s second copy of a path and
-  `genMakeMarking`, `TestJITSameWorkWhileMarking`'s breach list; the keep
-  cells as the collector's view, and with a non-moving heap the reloads of
-  references after calls; every Go pointer in native code, Go objects
-  being reached by handle. In mir that is about 200 references to the
-  marking machinery and 350 to keeps, in 13 files, and ssa's keep pass
-  goes with them.
-- *Added:* a barrier of our own, generational, always on and inline, a
-  few instructions at every reference store; root maps at safepoints,
-  conservative scanning covering only values held in registers across one
-  under a non-moving heap, precise maps at every exit, call of Go and
-  allocation slow path under a moving one; and everything native code
-  reaches moved too, strings and every heap value, or the marking rule
-  and the keep cells stay for what is left. String *bytes* may stay
-  outside behind handles, as an ArrayBuffer's do.
-- *Size* (*estimate*): code 3 to 8% smaller, the barrier's slow paths,
-  shading paths, second copies and per-iteration keep copies gone against
-  1 to 2% for the card marks; compiles 2 to 6% cheaper; a moving
-  collector's precise maps take about half of that back.
+The JavaScript engine came first because the heap matters far more to it,
+and little real-world WebAssembly depends on the GC proposal yet.
 
 ### Background compilation as the default
 
@@ -6017,25 +5956,6 @@ evidence for it and, where it has one, V8's mechanism. The first group's
 two items are worked on at the same time; the groups after it are listed
 as they stand.
 
-#### To be removed: the stencils
-
-The tier's first design, copy and patch ("The baseline compiler: copy and
-patch"), is still in the tree and no runtime uses it: the template
-compiler, `internal/jit/baseline`, makes all baseline code. Only v8bench's
-`-jitbaselinestencils` copies the stencils, on amd64; arm64 has none. They
-are 59 KB of each amd64 binary built with the JIT. To go:
-
-- `JITBaselineStencils` and the flag, and the part of `jitBLCompile` past
-  its call of `jitBLCompileTC`, with what only that part uses;
-- `blStencilCode`, `blStencilHoles` and `blStencils` in
-  `jit_stencils_<arch>.go`, and nativegen's stencil mode that writes them
-  (`stencil.go`, `amd64_stencil.go`).
-
-What stays: `blHandlerBase`, `blTypedHandlerBase` and `blUnfused`, which
-the same files hold and the template compiler's layout reads, and the
-handlers' table. `-jitreport`'s share of "stencils" counts the
-instructions the template compiler owns, and is to be named so.
-
 #### Next: two items worked on at the same time
 
 Neither waits for the other.
@@ -7845,7 +7765,31 @@ The spike 4 to 6 weeks; the project, if taken, 9 to 18 months
 - **Compile time:** 2 to 6% cheaper (*estimate*), the keep pass and the
   marking paths gone against root maps' metadata.
 - **Gate:** the maintainer's go or no-go on the spike's numbers (D1).
-- **Status:** not started.
+- **Status:** taken and built; how it works is in
+  [engine-heap-design.md](engine-heap-design.md). Measured for the
+  decision, V8 v7's `-mode score` against `main` (`d295d9ea6`):
+  - `darwin/arm64`: Plain **8,739** vs 7,752 (**+12.7%**; RayTrace +69.4%,
+    EarleyBoyer +19.3%, Splay +10.8%), Sync JIT **36,322** vs 31,777
+    (**+14.3%**; Richards +21.0%, DeltaBlue +22.1%, RayTrace +39.0%,
+    EarleyBoyer +19.5%, Splay +29.4%), Background JIT **36,072** vs 31,650
+    (**+14.0%**; RayTrace +48.4%, Splay +30.7%); Go GC time **-87% to -91%**,
+    Go allocs **-84% to -88%**, JIT Peak RSS **2.3–3.0 GB → ~195 MB (-92% to
+    -94%)**.
+  - `linux/amd64` (`GOAMD64=v1`): Plain **6,456** vs 5,533 (**+16.7%**;
+    RayTrace +72.9%, Splay +47.4%, EarleyBoyer +23.5%), Sync JIT **25,463** vs
+    22,752 (**+11.9%**; RayTrace +53.6%, EarleyBoyer +37.1%, Splay +24.4%,
+    DeltaBlue +16.2%), Background JIT **25,861** vs 22,364 (**+15.6%**;
+    Splay +73.7%, RayTrace +53.9%, EarleyBoyer +31.1%); Go GC time **-85% to
+    -91%**, Go allocs **-84% to -87%**, JIT Peak RSS **1.5–1.6 GB → 157–282 MB
+    (-82% to -90%)**.
+  `TestJITRetention` passes unchanged with 97–98% less Go GC time,
+  `RemSetOverflowMajors` is 0, and deferred allocation share is ≤ 0.36%.
+  test262 passes **100,277 / 100,277 (0 failures)** across Plain, Sync JIT,
+  Baseline JIT, Background JIT, and Debugger modes; Web Tooling passes all
+  18/18 tools with exact `main` result hashes across Plain (-5.0% CPU, -81.8%
+  Go GC), Sync JIT (-4.2% CPU, -75.2% Go GC), and Background JIT (-64.8% Go
+  GC), as well as under `QJS_HEAP_VERIFY=1 QJS_HEAP_POISON=1`. See
+  [writing-vm-code.md](writing-vm-code.md) for VM/JIT coding rules.
 
 ### Order
 
@@ -8013,7 +7957,7 @@ The maintainer took these on 2026-11-26.
 | Compile cost creeps back, as with `ebe73f44`'s spill classes | every stage | the compile gates per stage |
 | 64 MiB times many idle runtimes | 0 | the flush on return; the sweeper (D9); an eighth of `WithMemoryLimit` |
 | A Go release changes what is done by hand: the ABIInternal convention, Go 1.27's loop-invariant hoist | 6, 7 | `TestRegNativeCallHConvention`, `hoistcheck` |
-| The engine heap: 9 to 18 months, use-after-free as a new class of bug | 10 | the spike first; the deferral that turns a missed root into memory growth; a heap verifier and stress modes |
+| The engine heap: use-after-free as a new class of bug | 10 | collections at safepoints only; a heap verifier and stress modes ([Checking the collector](engine-heap-design.md#checking-the-collector)) |
 
 ## How this document is kept
 

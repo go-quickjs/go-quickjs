@@ -229,8 +229,8 @@ Paths are relative to this repository; `go-intl:` paths are in
   which `Set`, `Encode` and a call's arguments go through), `value.go`
   (`Call`, `Equal`) and `extend.go` (`SetModuleValues`). A `Value` holds its
   runtime, but nothing compares it with the runtime it is handed to. Only
-  structured clone refuses a foreign value (`TestCloneRejectsForeign`), and
-  KI-09's fix a foreign exception.
+  structured clone refused a foreign value, and KI-09's fix a foreign
+  exception.
 - **Effect:** the other runtime's object is read through the receiver's
   shapes and atoms: a property it has is not found, and `JSON.stringify` of
   it serializes something else. A function handed across runs its own
@@ -657,7 +657,7 @@ Paths are relative to this repository; `go-intl:` paths are in
     against 2 and 544, main's 1 and 352. What is left is the record's slot
     and the room of four names every {} site's objects start from. A
     store of an index the record lacks looks for it in the table only
-    where the layout may have an index there (`tableMayHaveIndex`, a
+    where the layout may have an index there (`mayHaveIndex`, a
     shared layout's keys read once): `index_write`'s stores take 943
     instructions without the JIT, main's 943, and `prop_create`'s
     objects 9,951 against main's 9,602.
@@ -788,27 +788,15 @@ Paths are relative to this repository; `go-intl:` paths are in
   strings each cut down to two characters, under a 32 MB limit, leave 715 MB
   of live heap and no error. Node's sliced strings hold their parents too,
   but are counted with them and are not made below 13 characters.
-- **Status:** fixed, for a runtime with a memory limit; any other cuts as it
-  did. A cut shares its parent's bytes only if it is at least half the size of
-  its root, the string whose bytes they are, and a shorter one is copied, then
-  counts exactly and is a root itself (`keptCut`, `strcut.go`).
-  - The bound: a shared cut holds at most twice what it is counted at, a
-    factor of 2 stated against the root's length; a root a builder made
-    holds the slack of its buffer past that, as it did. A cut and its parent
-    both live are counted apart, as they were, so that a script holding many
-    long cuts of one string is stopped early, not late.
-  - A shared cut records its root's size, rounded up to a power of two, as a
-    log2 in `String.ropes`, so that a chain of halvings cannot creep past the
-    rule. The byte is free there: `strAppend` reads it only on a string it made,
-    with `building` set, which no cut has. There is no room for a pointer to
-    the parent, as V8 has: `aux` can hold a shared slice's code units. A
-    cut by `Substring` of a string that has made its code units takes a
-    pointer into them (`withUnitsOf`), keeping them as its bytes keep the
-    parent's bytes: however short the cut, at most the parent's whole array
-    of units, twice its length in bytes, for as long as the cut lives; a host
-    lets go of it by dropping the cut. At the end of a Web Tooling run, the
-    cuts whose parent is gone keep 1.8 MB of units so. One kept under a
-    limit takes none, which nothing would count.
+- **Status:** fixed. A cut is an object of its own on the engine heap that
+  holds its parent, the string whose bytes it reads, and a parent held so is
+  counted as any live object is. It is made only of 64 bytes or more, at least
+  a quarter of the parent's; a shorter one is copied (`AllocSliceString`,
+  `internal/heap/string.go`). Under a memory limit one below half of its
+  parent is copied too (`keptSlow`, `strcut.go`).
+  - The bound: a cut keeps at most four times its size, twice under a limit.
+    A cut of a cut names the first parent, so that a chain of halvings
+    cannot creep past the rule.
   - `s = s.slice(1)` stays linear: it shares until it is below half, copies
     once and shares again, and copies at most twice the string in all.
   - KI-77's sixty strings cut to two characters now leave nothing live, so
@@ -824,14 +812,14 @@ Paths are relative to this repository; `go-intl:` paths are in
     `context.source`; and text that came back from Go with no mark, a Symbol's
     description, a RegExp's source, `normalize` of ASCII (`ownText`). The
     walk's own lists held what it last saw (`TestMemoryWalkKeepsNothing`).
-  - Native code makes no cut: its substring, slice, substr and charAt make a
-    one-character string of the runtime's or call the built-in, and its leaves
-    and native regexps are refused under a limit.
+  - Native code cuts by the same rule without a limit (`emitRoutineSubstring`,
+    `internal/vm/internal/stringgen`). Under one its substring, slice and
+    substr call the built-in, which keeps to the limit's, and native regexps
+    are refused.
   - Tests: `TestStringCutsUnderALimit`, of every built-in that returns a cut,
     `TestStringCutChains`, `TestStringCutBound`, `TestStringCutLoopStaysLinear`,
     `TestStringCutsOfKI77`, `TestStringCutsOfAProgramRunAgain`,
-    `TestStringCutMarkIsNoAppendCount`, `TestStringCutLeavesItsRoom`,
-    `TestJITCutsUnderALimit`.
+    `TestHeapSliceRetentionRatio`, `TestJITCutsUnderALimit`.
   - What remains: live code is not counted, so that a function made by eval or
     Function holds its source at no count, as it did (KI-62's rule for what is
     the program's). A host function that cuts a Go string it was given and
@@ -1254,10 +1242,9 @@ Paths are relative to this repository; `go-intl:` paths are in
 
   Native code was right, so a program's answer could change as it warmed.
 - **Status:** fixed (`loopShape` left such a body to the blocks), and the
-  tree tier that had it was removed in 388324de, with its test,
-  `TestLoopContinueBeforeALaterTest`. The register interpreter and the
-  register JIT follow a loop's jumps as compiled and read no shape into its
-  body. Found by `TestStrAppendRandom`.
+  tree tier that had it was removed in 388324de, with its test. The
+  register interpreter and the register JIT follow a loop's jumps as
+  compiled and read no shape into its body. Found by `TestStrAppendRandom`.
 
 ### KI-71 A Go call in native code was given what had taken a box's register
 - **Where:** `internal/jit/mir/core.go`, `allocate`. A box's word need not be
@@ -1578,7 +1565,7 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Note:** give the runtime a longer value stack: `WithStackSize(1572864)`
   (`qjs --stack-size 1572864`) is enough for the function above to reach the
   default depth, and 3,145,728 slots for the one that took 325 a frame. A slot
-  is 16 bytes on a 64-bit machine, 50 MB for the larger, for each runtime.
+  is 8 bytes, 25 MB for the larger, for each runtime.
 - **Status:** open.
 
 ### KI-117 An element another agent adds to a growable SharedArrayBuffer reads undefined at first
