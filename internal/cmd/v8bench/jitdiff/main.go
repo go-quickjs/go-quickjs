@@ -38,7 +38,7 @@
 // -suites picks the suites (v8,octane,awfy,micro,ssr,webtooling by default), -only
 // benchmarks by name. The suites' directories are -v8, -octane, -awfy,
 // -ssr and -webtooling; a build whose v8bench has no Web Tooling fails
-// its runs, which are listed as failures. The micro-benchmarks' names are read from -micro, the
+// its runs, which are listed as failures: leave the suite out for one. The micro-benchmarks' names are read from -micro, the
 // internal/v8bench/micro.go of a checkout (the tip's where -tip is a
 // revision), and a test the other build does not have is said to be absent.
 //
@@ -60,6 +60,10 @@
 // at the base; a reason that one mode alone can have is known by name:
 //
 //	go run ./internal/cmd/v8bench/jitdiff -modes -tip tip.exe -out /tmp/jm
+//
+// The flags are for who reads the table: jitdiff ends with 0 whatever they are.
+// It ends with 1 where a compile crashed, a run failed, printed an error or
+// answered wrong, on either build, or no benchmark was compared.
 //
 // The binaries run with V8BENCH_JITREPORTALL=1, which has -jitreport list
 // every function and every kind of exit and call. A binary older than it
@@ -151,17 +155,39 @@ func main() {
 		}
 	}
 	var buf strings.Builder
-	crashed := table(&buf)
+	did := table(&buf)
 	if err := os.WriteFile(filepath.Join(*outFlag, "flags.md"), []byte(buf.String()), 0o644); err != nil {
 		fatal(err)
 	}
 	fmt.Print(buf.String())
-	if crashed > 0 {
-		// A compile that crashed is a bug whatever the base did, with no
-		// noise allowed: the run fails.
-		fmt.Fprintf(os.Stderr, "jitdiff: %d compiles crashed\n", crashed)
+	if why := did.fails(); why != "" {
+		fmt.Fprintln(os.Stderr, "jitdiff:", why)
 		os.Exit(1)
 	}
+}
+
+// outcome is what a table's runs came to: how many compiles crashed in them, how many
+// failed runs and printed errors it lists, and how many benchmarks it compares.
+type outcome struct {
+	crashed            uint64
+	problems, compared int
+}
+
+// fails is why the runs fail whatever the table's flags, which are for who reads them to
+// judge, or "": a compile that crashed is a bug whatever the base did, a run that failed
+// or answered wrong has compared nothing, and neither has a table of no benchmark.
+func (o outcome) fails() string {
+	var why []string
+	if o.crashed > 0 {
+		why = append(why, fmt.Sprintf("%d compiles crashed", o.crashed))
+	}
+	if o.problems > 0 {
+		why = append(why, fmt.Sprintf("%d errors or failures of the runs (the table's \"Runs that failed or printed an error\")", o.problems))
+	}
+	if o.compared == 0 {
+		why = append(why, "no benchmark was compared")
+	}
+	return strings.Join(why, "; ")
 }
 
 // seedArgs are v8bench's arguments for a seed of Math.random, none for 0.
@@ -233,7 +259,7 @@ var suiteBenchmarks = map[string][]string{
 }
 
 func benchmarks() []bench {
-	only := set(*onlyFlag)
+	only, left := set(*onlyFlag), set(*onlyFlag)
 	var bs []bench
 	for _, s := range strings.Split(*suitesFlag, ",") {
 		names := suiteBenchmarks[s]
@@ -243,10 +269,14 @@ func benchmarks() []bench {
 			fatal(fmt.Errorf("unknown suite %q", s))
 		}
 		for _, n := range names {
+			delete(left, n)
 			if len(only) == 0 || only[n] {
 				bs = append(bs, bench{s, n})
 			}
 		}
+	}
+	if len(left) != 0 {
+		fatal(fmt.Errorf("-only: no benchmark of %s is named %s", *suitesFlag, strings.Join(slices.Sorted(maps.Keys(left)), ", ")))
 	}
 	return bs
 }
@@ -525,6 +555,9 @@ var (
 	reProblem   = regexp.MustCompile(`(?i)incorrect|wrong|error|fail|panic|exception|jitdiff: exit`)
 )
 
+// noSuchName begins what a v8bench says of a name of -suite that it has nothing of.
+const noSuchName = "v8bench: -suite: no "
+
 // funcKey names a function by where it starts and its name, as both the
 // report and the tier trace give it: "script:line name", without the
 // report's tier mark ("[reg]").
@@ -580,7 +613,7 @@ func parseFile(b bench, path string) *report {
 		r.missing = true
 		return r
 	}
-	ran, total := false, false
+	ran, total, absent := false, false, false
 	for _, l := range strings.Split(string(txt), "\n") {
 		l = strings.TrimRight(l, "\r")
 		num := func(s string) uint64 { n, _ := strconv.ParseUint(s, 10, 64); return n }
@@ -799,12 +832,17 @@ func parseFile(b bench, path string) *report {
 			ran = ran || m[1] == b.name
 			continue
 		}
+		if strings.HasPrefix(l, noSuchName) {
+			absent = true
+		}
 		if reProblem.MatchString(l) {
 			r.problems = append(r.problems, l)
 		}
 	}
-	if !ran && b.suite == "micro" && len(r.problems) == 0 && total {
-		// A test this build does not have.
+	if !ran && (absent || b.suite == "micro" && len(r.problems) == 0 && total) {
+		// A test this build does not have: it says so and fails, or, built before it
+		// did, runs nothing.
+		r.problems = nil
 		r.missing = true
 		return r
 	}
@@ -1209,8 +1247,8 @@ func intMap(m map[string]int) map[string]uint64 {
 }
 
 // table writes the report of every benchmark's runs to w, and returns how
-// many compiles crashed in them, at the base and at the tip.
-func table(w *strings.Builder) (crashed uint64) {
+// what came of them, at the base and at the tip.
+func table(w *strings.Builder) (did outcome) {
 	benches := listedBenchmarks()
 	fmt.Fprintf(w, "# jitdiff: base %s, tip %s\n\n", sideName("base"), sideName("tip"))
 	fmt.Fprintf(w, "A count is flagged where it grew more than twofold and by %d or more. Noise: the two runs of one build differ there too.\n", *minFlag)
@@ -1233,7 +1271,7 @@ func table(w *strings.Builder) (crashed uint64) {
 			for _, p := range side.r.problems {
 				problems = append(problems, fmt.Sprintf("%s/%s %s: %s", b.suite, b.name, side.l, p))
 			}
-			crashed += side.r.crashes
+			did.crashed += side.r.crashes
 		}
 		if base.missing || tip.missing {
 			if base.missing != tip.missing {
@@ -1241,6 +1279,7 @@ func table(w *strings.Builder) (crashed uint64) {
 			}
 			continue
 		}
+		did.compared++
 		if base.truncated || tip.truncated {
 			notes = append(notes, fmt.Sprintf("%s/%s: a report lists the busiest alone (truncated)", b.suite, b.name))
 		}
@@ -1329,7 +1368,8 @@ func table(w *strings.Builder) (crashed uint64) {
 			fmt.Fprintln(w, l)
 		}
 	}
-	return crashed
+	did.problems = len(problems)
+	return did
 }
 
 func esc(s string) string { return strings.ReplaceAll(s, "|", "\\|") }

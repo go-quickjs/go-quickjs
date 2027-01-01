@@ -341,3 +341,48 @@ func TestArgsInBackground(t *testing.T) {
 		}
 	}
 }
+
+// A build that says it has no test of the name does not have it: absent, as one that runs
+// nothing and ends well.
+func TestMicroSaidAbsent(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run")
+	write(t, path, "v8bench: -suite: no test \"typed_read_mixed\"\n\njitdiff: exit: exit status 1\n\njitdiff: run by the start of its name\n", "")
+	r := parseFile(bench{"micro", "typed_read_mixed"}, path)
+	if !r.missing || len(r.problems) != 0 {
+		t.Errorf("missing %v, problems %q", r.missing, r.problems)
+	}
+}
+
+// What fails the runs, whatever the flags: a crash, an error that a run printed or came
+// to, and a table of nothing.
+func TestOutcomeFails(t *testing.T) {
+	// Serial: it sets what the command line sets.
+	defer func(out, suites, only string) { *outFlag, *suitesFlag, *onlyFlag = out, suites, only }(*outFlag, *suitesFlag, *onlyFlag)
+	*suitesFlag, *onlyFlag = "awfy", ""
+	for _, c := range []struct{ name, base, tip, want string }{
+		{"in order", baseRun, tipRun, ""},
+		{"the tip's answer is wrong", baseRun, "go-quickjs, awfy, fixed\nv8bench: Json: Error: wrong answer\n\njitdiff: exit: exit status 1\n", "errors or failures of the runs"},
+		{"the base's run died", "go-quickjs, awfy, fixed\n", tipRun, "errors or failures of the runs"},
+		{"a compile crashed", baseRun, strings.Replace(tipRun, "TOTAL ", "  CRASHED: 2 compiles\nTOTAL ", 1), "2 compiles crashed"},
+		{"no runs", "", "", "no benchmark was compared"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: as the test it is of.
+			*outFlag = t.TempDir()
+			for label, run := range map[string]string{"base": c.base, "tip": c.tip} {
+				if err := os.MkdirAll(filepath.Join(*outFlag, label, "awfy"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if run != "" {
+					write(t, filepath.Join(*outFlag, label, "awfy", "Json"), run, baseTier)
+				}
+			}
+			var b strings.Builder
+			got := table(&b).fails()
+			if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+				t.Errorf("fails for %q, want %q:\n%s", got, c.want, &b)
+			}
+		})
+	}
+}

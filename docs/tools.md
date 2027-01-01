@@ -932,7 +932,9 @@ not an ordinary run's.
 the micro-benchmarks, ssr and Web Tooling (`-webtooling DIR`), each
 benchmark in a process of its own -- at both revisions, and lists each
 difference AGENTS.md ("Validation") says a JIT change accounts for; a
-compile that crashed, at either revision, fails it. Among
+compile that crashed, at either revision, fails it, and so does a run that
+failed, printed an error or answered wrong, and a table that compares no benchmark. The
+flags fail nothing: each is for who reads the table to account for. Among
 its flags are the frames calls of Go put off and then made for a read, the
 native levels' and the built-ins', and the levels Go found, each grown
 more than twofold: a frame read at every call makes them at every call,
