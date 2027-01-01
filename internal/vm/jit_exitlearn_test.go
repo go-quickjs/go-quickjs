@@ -85,9 +85,18 @@ function register(a, v) { var s; for (var i = 0; i < 4; i++) s = given.run(a, v)
 								t.Fatalf("%s: %s, want %s", run, got, want[f])
 							}
 						}
+						// The counted run's heap collects nothing and allocates from empty
+						// blocks: a collection has a poll, and native code calls Go for a
+						// BigInt of far's where the hole of a block that it makes them in is
+						// used up, which where every safepoint collects (QJS_GC_STRESS) is
+						// one of a few objects.
+						r.heap.SetFreshBlocks(true)
+						learnRun(t, r, run)
 						calls = 0
 						guards := r.jit.guards
+						r.EnterNoGC()
 						learnRun(t, r, run)
+						r.LeaveNoGC()
 						if r.jit.guards != guards {
 							t.Errorf("%s: %d guards fail still", run, r.jit.guards-guards)
 						}

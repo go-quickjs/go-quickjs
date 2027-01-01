@@ -2825,8 +2825,9 @@ func (r *Runtime) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool) {
 	s.young.forget()
 }
 
-// jitCodeLost notes that a collection let go of code of l's function, whose
-// learning stays: the next run's code is made from it. It names the code of
+// jitCodeLost notes that code of l's function is gone and its learning stays, a
+// collection having let go of the code, or parking of code that was invalid by then
+// (regUnpark): the next run's code is made from it. It names the code of
 // the functions the function calls (traceJITKeptTemplates), themselves among
 // them where they recur, and nothing but the flush lets go of that.
 func (l *jitEntry) jitCodeLost() {

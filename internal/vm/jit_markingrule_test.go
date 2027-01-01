@@ -326,6 +326,7 @@ func jitMarkingRun(t *testing.T, src string, names []string, marking bool, distu
 	collected := jitMarkingHeld(func() {
 		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff, test: jitMarkingSteps()})
 		r.heap.SetFreshBlocks(true)
+		noGoCycles(t, r)
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)
 		}
@@ -396,6 +397,7 @@ func jitMarkingRegRun(t *testing.T, src string, names []string, marking bool, di
 		prog := compileForTest(t, src)
 		r = jitRuntimeForTest(t, Config{JIT: true, JITMemoryLimit: jitMarkingBudget, GCYieldMode: GCYieldOff, test: jitMarkingSteps()})
 		r.heap.SetFreshBlocks(true)
+		noGoCycles(t, r)
 		if _, err := r.Run(prog); err != nil {
 			t.Fatal(err)
 		}

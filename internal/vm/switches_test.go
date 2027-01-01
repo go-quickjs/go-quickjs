@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 	"weak"
@@ -42,6 +43,9 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 	e.mu.Lock()
 	e.runtimes = append(e.runtimes, weak.Make(r))
 	e.mu.Unlock()
+	if r.heap != nil {
+		r.heap.SetFreshBlocks(e.freshBlocks.Load())
+	}
 	releaseAtEnd(tb, r) // first, so that it runs after what else looks at r
 	checkNoFullTree(tb, r)
 	checkApartHeap(tb, r)
@@ -189,6 +193,9 @@ type testSwitchEntry struct {
 	mu       sync.Mutex
 	sets     []func(*testConfig)
 	runtimes []weak.Pointer[Runtime]
+	// freshBlocks has the heaps of those it makes meanwhile allocate from empty
+	// blocks alone (nativePair).
+	freshBlocks atomic.Bool
 }
 
 // testEntryOf is tb's entry, made at the first switch it sets or runtime

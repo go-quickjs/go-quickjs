@@ -1173,27 +1173,24 @@ func TestNativeComparesRunsNoCycleCame(t *testing.T) {
 	}
 	var exits [nativePairAttempts][2]int64
 	attempt := 0
-	compared := nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			cycle := marking && attempt == 0
-			fn := compileForTest(t, src)
-			r := newTestRuntime(t, nativeConfig(true))
-			r.objSetOwnRaw(r.global, r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
-				if cycle {
-					nativeSettled()
-				}
-				return Undefined, nil
-			})), propDefault)
-			before := nativeExitOps(t)[bytecode.RCallW]
-			v, err := r.Run(fn)
-			if err != nil || r.strGo(v.String()) != polyStoreWant {
-				t.Fatalf("marking %v: %v, %v; want %s", marking, v, err, polyStoreWant)
+	compared := nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		cycle := marking && attempt == 0
+		fn := compileForTest(t, src)
+		r := newTestRuntime(t, nativeConfig(true))
+		r.objSetOwnRaw(r.global, r.atoms.intern("tick"), Obj(r.newNativeFunc("tick", 0, func(*Runtime, Value, []Value) (Value, error) {
+			if cycle {
+				nativeSettled()
 			}
-			exits[attempt][i] = nativeExitOps(t)[bytecode.RCallW] - before
-			r.Close()
+			return Undefined, nil
+		})), propDefault)
+		before := nativeExitOps(t)[bytecode.RCallW]
+		v, err := r.Run(fn)
+		if err != nil || r.strGo(v.String()) != polyStoreWant {
+			t.Fatalf("marking %v: %v, %v; want %s", marking, v, err, polyStoreWant)
 		}
-		attempt++
+		exits[attempt][i] = nativeExitOps(t)[bytecode.RCallW] - before
+		r.Close()
+		attempt += i
 	})
 	nativeMarking(t, false)
 	if compared != 2 {

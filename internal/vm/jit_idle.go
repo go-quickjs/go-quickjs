@@ -1047,6 +1047,9 @@ func (s *jitState) regUnpark(e *jitRegEntry) bool {
 		e.dropped = true
 		s.regHeld -= e.bytes
 		s.regClose(e)
+		if old == nil || old.code == nil {
+			e.life.jitCodeLost()
+		}
 		return false
 	}
 	s.regCache[key] = e

@@ -58,7 +58,7 @@ func TestProgramKeepsItsTemplates(t *testing.T) {
 // which any test beside it may bring on, has the next turn make a major
 // collection of a small heap, and two of them within a run are two it has not
 // run between.
-func noGoCycles(t *testing.T, r *Runtime) {
+func noGoCycles(t testing.TB, r *Runtime) {
 	canary := new([4]uint64)
 	r.goGCCanary = weak.Make(canary)
 	t.Cleanup(func() { runtime.KeepAlive(canary) })

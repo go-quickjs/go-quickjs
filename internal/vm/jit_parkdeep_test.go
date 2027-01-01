@@ -10,9 +10,12 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 	"weak"
+
+	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 )
 
 // TestJITParkedCalleeDeepRead compiles callers of a function whose code is
@@ -76,6 +79,8 @@ func TestJITParkedCalleeDeepRead(t *testing.T) {
 				t.Parallel()
 				r := jitRuntimeForTest(t, Config{JIT: true})
 				m.set(r)
+				var apart atomic.Bool // read is called, not inlined
+				r.jitTest.noInline = func(fn *bytecode.Function) bool { return apart.Load() && fn.Name == "read" }
 				run := func(s string) float64 {
 					v, err := r.Run(compileForTest(t, s))
 					if err != nil {
@@ -119,9 +124,18 @@ func TestJITParkedCalleeDeepRead(t *testing.T) {
 						s.regLetGo(key, e)
 					}
 					warm(name)
+					// A function of host operations alone, as read is, is compiled, and
+					// again once its code has failed, for a native caller's call. Where
+					// all its callers inline it there is none, and nothing to park: which
+					// of the compiles above ended first had decided that.
+					apart.Store(true)
+					run(fmt.Sprintf("function alone%d(o, n) { var s = 0; for (var i = 0; i < n; i++) s += read(o); return s }", f))
 					for i := 0; i < 20 && (s.regCache[key] == nil || s.regCache[key].code == nil); i++ {
-						warm(name)
+						run(fmt.Sprintf("alone%d(o, 3000)", f))
+						settle()
 					}
+					apart.Store(false)
+					before := parked
 					for z := range 8 * 4 {
 						settle()
 						if e := s.regCache[key]; e != nil && e.code != nil {
@@ -138,12 +152,12 @@ func TestJITParkedCalleeDeepRead(t *testing.T) {
 							}
 						}
 					}
+					if parked == before {
+						t.Errorf("the callee was never parked while %s ran", name)
+					}
 				}
 				if wrong != 0 {
 					t.Errorf("%d wrong sums", wrong)
-				}
-				if parked == 0 {
-					t.Fatal("the callee was never parked")
 				}
 			})
 		}

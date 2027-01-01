@@ -142,22 +142,48 @@ func nativeRunSrc(t testing.TB, src string, native bool) string {
 	if r.frameDepth != 0 {
 		t.Fatalf("native %v: frame depth %d left", native, r.frameDepth)
 	}
-	if c := testConfigFor(t, Config{}).test; c != nil && c.counters != nil {
-		st := r.heap.MemoryStats()
-		nativeCollections.Store(c.counters, nativeCollectionsOf(t)+st.MinorGCs+st.MajorGCs)
-	}
 	return r.strGo(v.String())
 }
 
-// nativeCollections is, by a test's counters, how often the heaps of its
-// nativeRunSrc were collected.
-var nativeCollections sync.Map
+// nativePair is nativeStill for the runs that a test compares marking and
+// not: run makes the i-th of the two, its runtimes storing as it says
+// (nativeMarking). They are made again where the heaps of one were collected
+// more often. And those heaps allocate from empty blocks alone
+// (heap.Heap.SetFreshBlocks): a native handler leaves an allocation to Go
+// where the stretch its heap allocates in is used up, and where the holes that
+// a collection leaves lie is by what it kept, which may be an object more in
+// one run that a word on the goroutine's stack names by chance -- half of an
+// address of Go's reads as a reference. Another operation met their ends then,
+// or one more or fewer, in one run of some hundreds.
+func nativePair(t testing.TB, what string, run func(i int, marking bool)) int {
+	t.Helper()
+	e := testEntryOf(t)
+	e.freshBlocks.Store(true)
+	defer e.freshBlocks.Store(false)
+	var collected [2]uint64
+	return nativeStill(t, what, func() {
+		for i, marking := range []bool{false, true} {
+			nativeMarking(t, marking)
+			was := heapCollections(t)
+			run(i, marking)
+			collected[i] = heapCollections(t) - was
+		}
+	}, func() bool { return collected[0] == collected[1] })
+}
 
-// nativeCollectionsOf is nativeCollections' count of t so far.
-func nativeCollectionsOf(t testing.TB) uint64 {
-	n, _ := nativeCollections.Load(nativeCountsOf(t))
-	c, _ := n.(uint64)
-	return c
+// heapCollections is how often the heaps of the runtimes t has made were
+// collected.
+func heapCollections(t testing.TB) (n uint64) {
+	e := testEntryOf(t)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, w := range e.runtimes {
+		if r := w.Value(); r != nil && r.heap != nil {
+			st := r.heap.MemoryStats()
+			n += st.MinorGCs + st.MajorGCs
+		}
+	}
+	return n
 }
 
 // nativeWarmExits is how often a fast case's operation may exit while
@@ -174,21 +200,16 @@ func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, src, false)
 	var exits [2][256]int64
-	var collected [2]uint64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before, was := nativeExitOps(t), nativeCollectionsOf(t)
-			if got := nativeRunSrc(t, src, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			after := nativeExitOps(t)
-			for op := range after {
-				exits[i][op] = after[op] - before[op]
-			}
-			collected[i] = nativeCollectionsOf(t) - was
+	nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		before := nativeExitOps(t)
+		if got := nativeRunSrc(t, src, true); got != want {
+			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
 		}
-	}, func() bool { return collected[0] == collected[1] })
+		after := nativeExitOps(t)
+		for op := range after {
+			exits[i][op] = after[op] - before[op]
+		}
+	})
 	nativeMarking(t, false)
 	if exits[0] != exits[1] {
 		for op := range exits[0] {
@@ -240,15 +261,12 @@ func TestRegNativeKernels(t *testing.T) {
 	for _, k := range nativeKernels {
 		want, _ := nativeRunKernel(t, false, k.name, k.deps, k.n)
 		var exits [2]int64
-		nativeStill(t, k.name, func() {
-			for i, on := range []bool{false, true} {
-				nativeMarking(t, on)
-				before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-				if got, _ := nativeRunKernel(t, true, k.name, k.deps, k.n); got != want {
-					t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
-				}
-				exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+		nativePair(t, k.name, func(i int, on bool) {
+			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+			if got, _ := nativeRunKernel(t, true, k.name, k.deps, k.n); got != want {
+				t.Errorf("%s (marking %v): %s, want %s", k.name, on, got, want)
 			}
+			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 		})
 		nativeMarking(t, false)
 		if exits[0] != exits[1] {
@@ -506,15 +524,12 @@ func TestRegNativeFastPaths(t *testing.T) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, nativeFastSrc, false)
 	var exits [2]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-			if got := nativeRunSrc(t, nativeFastSrc, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+	nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+		if got := nativeRunSrc(t, nativeFastSrc, true); got != want {
+			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
 		}
+		exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 	})
 	if exits[0] != exits[1] {
 		countErrorf(t, "%d exits, %d while marking", exits[0], exits[1])
@@ -870,15 +885,12 @@ func TestRegNativeMore(t *testing.T) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, nativeMoreSrc, false)
 	var exits [2]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-			if got := nativeRunSrc(t, nativeMoreSrc, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+	nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+		if got := nativeRunSrc(t, nativeMoreSrc, true); got != want {
+			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
 		}
+		exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 	})
 	if exits[0] != exits[1] {
 		countErrorf(t, "%d exits, %d while marking", exits[0], exits[1])

@@ -316,6 +316,7 @@ func TestGoGrowthMakesAMajorCollection(t *testing.T) {
 		t.Run(fmt.Sprintf("steps=%v", steps), func(t *testing.T) {
 			// Serial: forces collections (runtime.GC).
 			r := newTestRuntime(t, Config{test: &testConfig{heapSteps: &heap.StepMode{On: steps, Small: true}}})
+			r.armGoGCCanary() // it sees the cycles forced here, held or not
 			if _, err := r.Run(compileForTest(t, notSmallHeap)); err != nil {
 				t.Fatal(err)
 			}

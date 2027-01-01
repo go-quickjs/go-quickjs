@@ -5,3 +5,7 @@ package vm
 // jitDefaultsForTest gives r the JIT's own thresholds whatever
 // QJS_JIT_STRESS says (jit_test.go): nothing without the JIT.
 func jitDefaultsForTest(*Runtime) {}
+
+// jitStepFlushForTest steps the clocks of r's JIT (jit_clocks_test.go): nothing without
+// it.
+func jitStepFlushForTest(*Runtime) func() { return func() {} }

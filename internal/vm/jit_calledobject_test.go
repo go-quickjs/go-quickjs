@@ -27,6 +27,7 @@ func TestClosureObject(t *testing.T) {
 	kinds := map[string]int{}
 	counts := map[int]bool{}
 	var last Object
+	var held *heap.RootCell
 	r.objSetOwnRaw(r.global, r.atoms.intern("check"), r.NewFunction("check", 2, func(r *Runtime, _ Value, args []Value) (Value, error) {
 		o, say := args[0].Object(), r.strGo(args[1].String())
 		fd := r.objFn(o)
@@ -44,6 +45,12 @@ func TestClosureObject(t *testing.T) {
 			}
 		}
 		last = o
+		// Kept, or what is asked of is a word of what died, which no caller has:
+		// a collection takes it away (sweepJITWeak).
+		if held != nil {
+			r.heap.ReleaseHostRoot(held)
+		}
+		held = r.NewHostRoot(args[0])
 		kinds[say]++
 		counts[len(r.captures(o))] = true
 		return Undefined, nil

@@ -806,7 +806,17 @@ counts its holds: the first turns the collector off, the last gives it back
 the percent the first found. (Tests that each saved and restored the
 percent on their own could leave it off for every test after them.)
 `nativeCounting`, `jitCollectorHeldForTest` and the tests that count
-allocations or exits hold it.
+allocations or exits hold it. The process's memory limit still has a cycle
+run, and a cycle just over may be noticed late: the runtimes of a test that
+holds the collector notice none, and so make no major collection of their
+own heap for one (`r.armGoGCCanary()` has a runtime notice them again, in a
+test that forces cycles to see that). What a heap collects of its own accord
+it still does, which is the same in two runs that allocate alike, but for
+where the holes lie that a collection leaves: a word on the goroutine's stack
+may keep an object by chance. `nativePair`, for runs compared marking and
+not, therefore has their heaps allocate from empty blocks alone
+(`SetFreshBlocks`), as a test does that counts how often native code calls Go
+for room.
 
 **Modes and switches.** `QJS_NONATIVE`, `QJS_NOTYPED`, `QJS_JIT_STRESS`,
 `QJS_JIT_PADJCC` and the like are the process's defaults, read once, as the

@@ -57,16 +57,13 @@ func TestRegNativeCursors(t *testing.T) {
 		t.Fatalf("the script does not reach its slow cases: %s", want)
 	}
 	var exits [2][2]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			before := nativeExitOps(t)
-			if got := nativeRunSrc(t, nativeCursorSrc, true); got != want {
-				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
-			}
-			after := nativeExitOps(t)
-			exits[i] = [2]int64{after[bytecode.RIterStep] - before[bytecode.RIterStep], after[bytecode.RIterClose] - before[bytecode.RIterClose]}
+	nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		before := nativeExitOps(t)
+		if got := nativeRunSrc(t, nativeCursorSrc, true); got != want {
+			t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
 		}
+		after := nativeExitOps(t)
+		exits[i] = [2]int64{after[bytecode.RIterStep] - before[bytecode.RIterStep], after[bytecode.RIterClose] - before[bytecode.RIterClose]}
 	})
 	if exits[0][0] == 0 || exits[0][1] == 0 {
 		// The generator's and the iterator's steps and closes are Go's

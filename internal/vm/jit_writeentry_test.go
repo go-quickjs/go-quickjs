@@ -85,11 +85,13 @@ func TestJITElementWritesHaveNoEntryUntilResumed(t *testing.T) {
 		countErrorf(t, "setter's code has %d entries after Go went on after its write, want %d", n, before+1)
 	}
 	// The site learns the setter it met, and its code is compiled again
-	// for it; from then on no run ends in the interpreter.
+	// for it; from then on no run ends in the interpreter, but for the one that
+	// a sample of the interpreter's begins, once a budget of back edges, in code
+	// judged too slow to be entered otherwise: 400 turns have one at most.
 	both.agree(t, `setter(200, trapped())`)
 	interpreted := r.jit.interpreted
 	both.agree(t, `setter(200, trapped())`, `setter(200, trapped())`)
-	if x := r.jit.interpreted - interpreted; x != 0 {
+	if x := r.jit.interpreted - interpreted; x > 1 {
 		countErrorf(t, "setter's runs ended in the interpreter %d times once its write had an entry after it", x)
 	}
 	both.agree(t, `setter(200, plain())`, `setter(50, trapped())`)

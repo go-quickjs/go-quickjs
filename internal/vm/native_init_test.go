@@ -160,18 +160,15 @@ out.join("|")`
 		t.Fatalf("Go table: got %q, want %q", got, want)
 	}
 	var exits [2]int64
-	nativeStill(t, "the runs marking and not", func() {
-		for i, marking := range []bool{false, true} {
-			nativeMarking(t, marking)
-			if got := nativeRunSrc(t, constructed, true); got != constructedWant {
-				t.Fatalf("marking %v construction: got %q, want %q", marking, got, constructedWant)
-			}
-			before := atomic.LoadInt64(&nativeCountsOf(t).enters)
-			if got := nativeRunSrc(t, src, true); got != want {
-				t.Fatalf("marking %v: got %q, want %q", marking, got, want)
-			}
-			exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
+	nativePair(t, "the runs marking and not", func(i int, marking bool) {
+		if got := nativeRunSrc(t, constructed, true); got != constructedWant {
+			t.Fatalf("marking %v construction: got %q, want %q", marking, got, constructedWant)
 		}
+		before := atomic.LoadInt64(&nativeCountsOf(t).enters)
+		if got := nativeRunSrc(t, src, true); got != want {
+			t.Fatalf("marking %v: got %q, want %q", marking, got, want)
+		}
+		exits[i] = atomic.LoadInt64(&nativeCountsOf(t).enters) - before
 	})
 	if exits[0] != exits[1] {
 		countFatalf(t, "%d exits, %d while marking", exits[0], exits[1])

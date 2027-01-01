@@ -200,10 +200,32 @@ func tbName(t testing.TB) string {
 }
 
 // holdCollector holds the process's collector off for t, until t and its
-// cleanups are done (collector).
+// cleanups are done (collector). Held, the collector still runs a cycle that
+// the process's memory limit asks for, and one that ended just before may be
+// noticed late; for each a runtime makes a major collection of its own heap as
+// its next turn starts (PollGoGC), which empties the caches and lets go of the
+// code and the layouts that a test counts. The runtimes of t, and of its
+// subtests, those there are and those it makes, notice none (noGoCycles). What
+// the heap collects of its own accord it still does.
 func holdCollector(t testing.TB) {
 	t.Helper()
-	t.Cleanup(collector.hold(tbName(t)))
+	t.Cleanup(holdCollectorNow(t))
+}
+
+func init() {
+	testRuntimeMade = append(testRuntimeMade, func(tb testing.TB, r *Runtime) {
+		if collector.heldBy(tbName(tb)) {
+			noGoCycles(tb, r)
+		}
+	})
+}
+
+// heldBy reports whether the test named name, or one that it is inside, holds
+// the collector off.
+func (g *collectorGate) heldBy(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.ContainsFunc(g.holders, func(n string) bool { return name == n || strings.HasPrefix(name, n+"/") })
 }
 
 // nativeSettled runs a cycle of the collector and waits for its count
@@ -296,7 +318,18 @@ func uncollected(t testing.TB, r *Runtime, what string, run func()) {
 // holdCollectorNow(t)() for a function's run. A test that skips or fails
 // before its release had left the collector off for all tests after it.
 func holdCollectorNow(t testing.TB) (release func()) {
-	return untilDone(t, collector.hold(tbName(t)))
+	release = untilDone(t, collector.hold(tbName(t)))
+	if t != nil {
+		e := testEntryOf(t)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, w := range e.runtimes {
+			if r := w.Value(); r != nil {
+				noGoCycles(t, r)
+			}
+		}
+	}
+	return release
 }
 
 // untilDone has release called once t is done, if there is a t, and returns it.

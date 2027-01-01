@@ -486,6 +486,11 @@ func (r *Runtime) jitRestPooled(o Object, excluded []Value) Object {
 		pool.Size = poolGrown(pool)
 		r.jitFillObjectPool(pool, e.proto, e.to, max(len(e.slots), 1))
 		for _, p := range pool.Refs[:pool.Count] {
+			// Its values before their count: a word that a call left on the
+			// stack may have a collection come to an object still in the pool.
+			for i := range len(e.slots) {
+				r.heap.SetInlineProp(heap.Ref(p), uint8(i), Undefined.HeapValue())
+			}
 			r.heap.ObjSetValn(heap.Ref(p), uint32(len(e.slots)))
 		}
 		// The next collection, a minor one too, drains it (jitDrainRest) as

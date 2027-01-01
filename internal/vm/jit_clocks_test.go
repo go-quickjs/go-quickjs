@@ -50,3 +50,18 @@ func jitRunClocksForTest(t testing.TB, r *Runtime) {
 		}
 	}
 }
+
+// jitStepFlushForTest gives the JIT's clocks of r to the test, which stand but for
+// what the function it returns moves them on, a flush age, and has the cache look as a
+// program's next compile would (flush).
+func jitStepFlushForTest(r *Runtime) func() {
+	var tick uint64
+	r.jitTest.epochNow = func() uint64 { return tick }
+	r.jitTest.flushNow = func() uint64 { return tick }
+	return func() {
+		tick += jitFlushAge + 1
+		if r.jit != nil {
+			r.jit.flush()
+		}
+	}
+}

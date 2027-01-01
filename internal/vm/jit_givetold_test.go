@@ -20,6 +20,9 @@ func TestJITRegExpGivenBackIsTold(t *testing.T) {
 	t.Parallel()
 	r := lookRuntime(t, true, heap.StepMode{On: true, Every: 1, Objects: 1, Hold: 1 << 20})
 	noGoCycles(t, r)
+	// Without QJS_JIT_STRESS's budget: a check that comes while fn runs has Go make
+	// its frame, which may keep its cells (jitCellsHeld): they are not given back.
+	r.jitStress = jitStressConfig{}
 	r.SetJITBackground(false)
 	r.SetJITWarmUp(1, 1)
 	run := func(src string) Value {

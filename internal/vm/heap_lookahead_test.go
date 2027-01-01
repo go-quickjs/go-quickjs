@@ -205,7 +205,7 @@ func TestLookAheadFindsAnUntoldFill(t *testing.T) {
 
 // What a mark in steps keeps of the caches of functions that have died, not
 // knowing of which function a filled site is, goes with the next: a program that
-// makes and drops functions stays level over many marks.
+// makes and drops functions has as much left after many marks as after a few.
 func TestMarksInStepsStayLevel(t *testing.T) {
 	t.Parallel()
 	for _, jit := range []bool{false, true} {
@@ -216,31 +216,70 @@ func TestMarksInStepsStayLevel(t *testing.T) {
 			// has found them gone, so that a look that went by its count, not by
 			// the clock, over so few would take more steps for each mark.
 			noGoCycles(t, r)
-			// The least and the most there are as one of the marks has ended: how
-			// long each is open, and so how much is made meanwhile, may go by the
-			// clock.
-			count := func(marks int) (least, most int) {
-				least = math.MaxInt
-				for range marks {
-					for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+			flushAge := jitStepFlushForTest(r)
+			level := func() int {
+				return r.heap.RecordCount(heap.RecordTemplate) + r.heap.RecordCount(heap.RecordShape)
+			}
+			// mark runs until a mark has ended, and script or not between its steps.
+			mark := func(script bool) {
+				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+					if script {
 						stressRun(t, r, "String(churn(60) + sites(60))")
-						r.heap.CollectMinor()
 					}
-					n := r.heap.RecordCount(heap.RecordTemplate) + r.heap.RecordCount(heap.RecordShape)
-					least, most = min(least, n), max(most, n)
+					r.heap.CollectMinor()
+				}
+			}
+			// left is what there is once what was made has had marks of its own, with
+			// nothing made meanwhile, and the JIT has let go of what it kept for the
+			// functions' next run (traceJITKeptTemplates): that goes by the program's
+			// time, which stands still in a test, and under QJS_JIT_STRESS, where
+			// every function has code from its first call, it is over a thousand.
+			left := func() int {
+				for range 4 {
+					if r.jitCounting() {
+						// Without the JIT a turn's end is for the caches of what has not
+						// run while Go's collector, which other tests drive, made two
+						// cycles (idleLook), and they may go with it or not.
+						flushAge()
+						stressRun(t, r, "'the turn of the host'")
+					}
+					mark(false)
+				}
+				return level()
+			}
+			// open is the least there is over ten marks, as each ends, and the most.
+			// That moves by the clock and says little: what is made while a mark is
+			// open lives to its end, and by how long its steps take a mark is open
+			// for one of the script's runs or for more, each of which makes about as
+			// much as is there for good.
+			open := func() (least, most int) {
+				least = math.MaxInt
+				for i := range 10 {
+					if i%5 == 0 {
+						// The program's time goes by: what makes the functions is
+						// compiled again, from what it knows of those it called
+						// last, whose code is parked by then.
+						flushAge()
+					}
+					mark(true)
+					least, most = min(least, level()), max(most, level())
 				}
 				return least, most
 			}
-			count(4)
-			early, most := count(10)
-			late := 0
+			open()
+			first := left()
+			_, most := open()
+			least := 0
 			for range 4 {
-				late, _ = count(10)
+				least, _ = open()
 			}
-			if late > most {
-				t.Errorf("%d to %d templates and layouts after each of ten marks, %d at the least after ten later: they grow", early, most, late)
+			if last := left(); last != first {
+				t.Errorf("%d templates and layouts are left after ten marks, %d after fifty more", first, last)
 			}
-			t.Logf("%d to %d, then %d at the least; %+v", early, most, late, r.heap.Steps())
+			if least > 2*most {
+				t.Errorf("%d templates and layouts at the most as a mark ends, %d at the least forty marks later: they grow", most, least)
+			}
+			t.Logf("%d left; %d at the most as a mark ends, then %d at the least; %+v", first, most, least, r.heap.Steps())
 		})
 	}
 }

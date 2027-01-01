@@ -138,11 +138,13 @@ function batch(picks, n) { var out = []; for (var r = 0; r < n; r++) for (var i 
 		picks []int
 		fills bool
 	}{{five[:deepWays], false}, {five, true}} {
-		// Again where one of the collector's cycles, past which the cache is
-		// not taken back, a parallel test's too, ended meanwhile.
-		n, e := 0, uint32(0)
-		for first := true; first || gcEpoch.Load() != e; first = false {
-			e = gcEpoch.Load()
+		// Again where one of the cycles of Go's collector, past which the cache
+		// is not taken back, a parallel test's too, ended meanwhile, or a major
+		// collection of the runtime's heap, which leaves no entry whose layouts
+		// have died.
+		n, e, majors := 0, uint32(0), -1
+		for tries := 0; tries < 20 && (gcEpoch.Load() != e || int(r.heap.MemoryStats().MajorGCs) != majors); tries++ {
+			e, majors = gcEpoch.Load(), int(r.heap.MemoryStats().MajorGCs)
 			adds(c.picks, 2)
 			n = adds(c.picks, 100)
 		}

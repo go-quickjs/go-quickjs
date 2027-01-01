@@ -16,6 +16,7 @@ func TestJITArrayIterationGoesWithItsRealm(t *testing.T) {
 	t.Parallel()
 	r := lookRuntime(t, true, heap.StepMode{})
 	noGoCycles(t, r)
+	r.jitState() // which native code has, that asks
 	asked := func(re *Realm) (at Object) {
 		r.InRealm(re, func() {
 			if !r.jitArrayIterates() {
@@ -53,6 +54,7 @@ func TestJITArrayIterationGoesWithItsRealm(t *testing.T) {
 func TestJITCharCodeAtKeyStays(t *testing.T) {
 	t.Parallel()
 	r := lookRuntime(t, true, heap.StepMode{})
+	r.jitState() // which native code has, that asks
 	if !r.jitStringMethod().IsObject() {
 		t.Fatal("String.prototype.charCodeAt is not the intrinsic")
 	}

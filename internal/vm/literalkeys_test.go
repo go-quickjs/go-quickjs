@@ -220,6 +220,7 @@ func TestLiteralKeysMadeUp(t *testing.T) {
 	// is by the roots found dead till then.
 	holdCollector(t)
 	r := newTestRuntime(t, Config{})
+	r.armGoGCCanary() // it sees the cycles forced here, held or not
 	defer r.Close()
 	roots := func() *literalRoots { return r.objShape(r.proto.object).side.programs.roots }
 	kept := shapeOfNew(t, r, `var kept = {first: 1}; kept`)

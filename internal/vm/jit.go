@@ -1533,7 +1533,8 @@ type jitEntry struct {
 	// on.
 	deferred bool
 	// codeLost marks a state whose code a major collection let go of, for an
-	// object it was compiled for that had died (jitCodeLost): the flush has
+	// object it was compiled for that had died, or that came back from parking
+	// without its code (jitCodeLost): the flush has
 	// it hold no object once its function goes unused (regFlush), as where
 	// it lets go of the code itself.
 	codeLost   bool
