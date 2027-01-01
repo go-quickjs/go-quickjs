@@ -1225,7 +1225,10 @@ object will have it, so that it goes with its object
 a constructor whose objects are dropped has none alive; its sites would lose all
 they learned at each one, and the next construction would make the shapes anew.
 The rule keeps no object alive. V8 keeps such maps for some collections.
-(`TestCachedShapesOutliveObjects`)
+(`TestCachedShapesOutliveObjects`) A shape that is kept may lead to another's
+prototype. So after two rounds the shapes that are left wait for their
+prototypes, with the [pairs of weak tables](#weak-references) (`Await`,
+`TestCachedShapesWait`).
 
 **Compiled code and what it learned are looked at by lists.** They are kept by
 the function's key (`regCache`, `regParked`, `regLearned`) and are no old

@@ -440,10 +440,12 @@ func (r *Runtime) askCachedShape(sh *shape) {
 
 // keepCachedShapes visits, at the end of a major collection's marking, the
 // shapes the functions' caches name whose prototype is alive. A shape
-// reaches others and their prototypes, which are asked again. Before a look
-// ahead it is not the last time: a prototype may yet be found alive.
+// reaches others and their prototypes, which are asked again, and after two
+// rounds what is left waits for its prototype. Before a look ahead it is not
+// the last time: a prototype may yet be found alive.
 func (r *Runtime) keepCachedShapes(v *heap.Visitor, mark func(), last bool) {
-	for again := true; again; {
+	again := true
+	for n := 0; again && n < 2; n++ {
 		again = false
 		shapes := r.cachedShapes
 		r.cachedShapes = nil
@@ -464,9 +466,21 @@ func (r *Runtime) keepCachedShapes(v *heap.Visitor, mark func(), last bool) {
 		// What marking met of further functions' caches joins them.
 		r.cachedShapes = append(left, r.cachedShapes...)
 	}
+	isLive := func(sh *shape) bool { return r.heap.IsRecordLive(heap.RecordShape, sh.recordID) }
+	if again {
+		for i := 0; i < len(r.cachedShapes); mark() {
+			for ; i < len(r.cachedShapes); i++ {
+				if sh := r.cachedShapes[i]; !isLive(sh) {
+					v.Await(heap.Ref(sh.proto), heap.RecordValue(heap.RecordShape, sh.recordID))
+				}
+			}
+		}
+	}
 	if last {
 		clear(r.cachedShapes)
 		r.cachedShapes = r.cachedShapes[:0]
+	} else if again {
+		r.cachedShapes = slices.DeleteFunc(r.cachedShapes, isLive)
 	}
 }
 

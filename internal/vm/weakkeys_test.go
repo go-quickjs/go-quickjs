@@ -93,3 +93,38 @@ func TestWeakMapKeyKinds(t *testing.T) {
 		})
 	}
 }
+
+// TestCachedShapesWait: layouts that caches name, whose prototypes the pairs of a WeakMap
+// lead to, are kept in a few rounds, and wait for their prototypes.
+func TestCachedShapesWait(t *testing.T) {
+	t.Parallel()
+	const n = 300
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Poison: true}, heapSteps: &heap.StepMode{}}})
+	defer r.Close()
+	r.SetEvaluator(captureEvaluator)
+	runForTest(t, r, fmt.Sprintf(`var map = new WeakMap, fns = [], first = {}, refs = [];
+(function () { let proto = first;
+  for (let i = 0; i < %d; i++) { const s = Symbol(), next = {i};
+    const f = new Function("proto", "s", "class C { constructor() { this[s] = 1; this.x = 1 } } C.prototype = proto; function D() { this[s] = 1; this.x = 1 } D.prototype = proto; return new D().x/*" + i + "*/");
+    f(proto, s); f(proto, s); fns.push(f); map.set(s, next); refs.push(new WeakRef(next)); proto = next } })()`, n))
+	rounds, asked := 0, 0
+	r.heap.TraceLast = func(v *heap.Visitor, mark func()) {
+		asked = len(r.cachedShapes)
+		r.keepCachedShapes(v, func() { rounds++; mark() }, true)
+	}
+	_, before := r.heap.WeakPairs()
+	r.heap.CollectMajor()
+	_, waited := r.heap.WeakPairs()
+	if asked < n {
+		t.Fatalf("the caches name %d layouts: the test shows nothing", asked)
+	}
+	if rounds > 8 {
+		t.Errorf("%d rounds for %d layouts", rounds, asked)
+	}
+	if waited -= before; waited < n/2 || waited > uint64(asked+2*n) {
+		t.Errorf("%d layouts and pairs waited, of %d and %d", waited, asked, n)
+	}
+	if got := stressRun(t, r, `String(refs.filter(r => r.deref()).length)`); got != fmt.Sprint(n) {
+		t.Errorf("%s of %d prototypes live", got, n)
+	}
+}
