@@ -64,7 +64,7 @@ func fullTestLayout() *Layout {
 		RealmShared: 16, SharedSize: 48, SharedShape: 0, SharedCell: 8,
 		SharedP1: 16, SharedP2: 20, SharedS1: 24, SharedS2: 32,
 		SharedKey: 40, SharedIdx: 44, SharedBits: 10,
-		KeySize: 8, KeyKey: 0, KeyFlags: 4, KeyOdd: 0x3C, KeyDeleted: 0x10, KeyWritable: 1,
+		KeySize: 8, KeyKey: 0, KeyFlags: 4, KeyOdd: 0x3C, KeyDeleted: 0x10, KeyWritable: 1, KeyTaken: 0x40,
 		IdxIndexKeys: 0, IdxRecent: 16, IdxSlots: 144,
 		SlotHomeMul: 0x1234567, SlotHomeShift: 24, SlotEmpty: -1,
 		RealmDeep: 24, DeepSize: 64, DeepKey: 0, DeepN: 4,
@@ -99,7 +99,7 @@ func fullTestLayout() *Layout {
 			RealmGlobal: 8, CtxDictShape: 632, CtxScratchKey: 232,
 			CtxCageBase: 96, CtxRT: 472, RtShapeTable: 40, ShapeRecordID: 8,
 			VAHdrSize: 16, VAInitLen: 12,
-			ClassObject: 0, PolyProto: 32, OddKey: 0x3C, Deleted: 0x10, Writable: 1,
+			ClassObject: 0, PolyProto: 32, OddKey: 0x3C, Deleted: 0x10, Writable: 1, Taken: 0x40,
 		},
 	}
 	for i := range 256 {

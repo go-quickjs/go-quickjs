@@ -21,6 +21,6 @@ func propLayout() *propread.Layout {
 		RealmGlobal: off("Realm.global"), CtxDictShape: off("nativeCtx.dictShape"), CtxScratchKey: scr(sEnd),
 		CtxCageBase: ncCageBase, CtxRT: ncRT, RtShapeTable: offRtShapeTable, ShapeRecordID: offShapeRecordID,
 		VAHdrSize: heapValueArrayHdrSize, VAInitLen: offVAInitLen,
-		ClassObject: int32(ClassObject), PolyProto: int32(objPolyProto), OddKey: propOddKey, Deleted: propDeleted, Writable: propWritable,
+		ClassObject: int32(ClassObject), PolyProto: int32(objPolyProto), OddKey: propOddKey, Deleted: propDeleted, Writable: propWritable, Taken: propTaken,
 	}
 }

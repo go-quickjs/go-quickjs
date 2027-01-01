@@ -65,6 +65,14 @@ const (
 	propUninit
 )
 
+// propTaken says, of a global object's writable binding, that compiled code
+// has taken it as constant, or may (globalConstant): the handlers and baseline
+// code, whose store of a site that has given up writes a property in the
+// object's own table in place, leave such a one to Go, which ends the
+// constancy first (globalWritten). It is the bit of propNamespaceExport, which
+// only an accessor of a module's namespace has, none of them writable.
+const propTaken = propNamespaceExport
+
 // propDefault is the attribute set for an ordinary assignment.
 const propDefault = propWritable | propEnumerable | propConfigurable
 

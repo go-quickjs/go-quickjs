@@ -151,10 +151,11 @@ type Layout struct {
 	IdxRecent, IdxSlots                   int32
 	KeyDeleted                            uint32
 	SlotHomeMul, SlotHomeShift, SlotEmpty int32
-	// A write's: a key's flag of writable, and a shape's of a layout
-	// RegExp's fast paths trust.
-	KeyWritable   uint32
-	ShapePristine int32
+	// A write's: a key's flags of writable and of a binding compiled code
+	// took as constant (vm's propTaken), which is Go's to write, and a
+	// shape's of a layout RegExp's fast paths trust.
+	KeyWritable, KeyTaken uint32
+	ShapePristine         int32
 	// The realm's cache of additions: the realm's set of them, an entry's
 	// size, key, depth, shapes from and next, prototypes and their shapes,
 	// and the log of its ways.

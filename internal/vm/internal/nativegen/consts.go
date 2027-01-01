@@ -97,10 +97,11 @@ var (
 	// property that is no plain data property: an accessor, a private
 	// name, one deleted or not initialized yet.
 	atomPrototype, propOddKey int32
-	// propWritable is a writable property's flag; sharedCacheBits and
+	// propWritable is a writable property's flag, and propTaken that of one
+	// whose writes are Go's (vm's propTaken); sharedCacheBits and
 	// deepWaysLog size the realm's caches of the reads and the additions
 	// of sites that have given up (vm's sharedProp, deepStore).
-	propWritable                 int32
+	propWritable, propTaken      int32
 	sharedCacheBits, deepWaysLog uint8
 	// propDeleted is a deleted property's flag; slotEmpty an index's
 	// empty entry's position, and slotHomeMul and slotHomeShift what
@@ -220,7 +221,7 @@ func loadConsts() {
 		{&tailCallDepth, "tailCallDepth"}, {&linearScanLimit, "linearScanLimit"}, {&frameBlockSize, "frameBlockSize"},
 		{&maxCacheFills, "maxCacheFills"}, {&fwdApply, "fwdApply"}, {&fwdCall, "fwdCall"}, {&fwdWays, "fwdWays"},
 		{&atomIndexTag, "atomIndexTag"}, {&atomPrototype, "atomPrototype"}, {&propOddKey, "propOddKey"},
-		{&atomLength, "atomLength"}, {&siteOwnNames, "siteOwnNames"}, {&siteDerived, "siteDerived"}, {&propWritable, "propWritable"},
+		{&atomLength, "atomLength"}, {&siteOwnNames, "siteOwnNames"}, {&siteDerived, "siteDerived"}, {&propWritable, "propWritable"}, {&propTaken, "propTaken"},
 		{&propDeleted, "propDeleted"}, {&slotEmpty, "slotEmpty"}, {&slotHomeShift, "slotHomeShift"},
 		{&maxBlockRoom, "maxBlockRoom"}, {&sharedGiveUp, "sharedGiveUp"},
 		{&typeUndefined, "typeUndefined"}, {&typeObject, "typeObject"}, {&typeBoolean, "typeBoolean"},

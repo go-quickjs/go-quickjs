@@ -178,6 +178,7 @@ var blLayout = func() *baseline.Layout {
 		SlotHomeShift:      slotHomeShift,
 		SlotEmpty:          slotEmpty,
 		KeyWritable:        uint32(propWritable),
+		KeyTaken:           uint32(propTaken),
 		ShapePristine:      int32(unsafe.Offsetof(shape{}.pristine)),
 		RealmDeep:          int32(unsafe.Offsetof(Realm{}.deep)),
 		DeepSize:           int32(unsafe.Sizeof(deepAdd{})),
@@ -293,7 +294,7 @@ var blLayout = func() *baseline.Layout {
 		VAHdrSize: l.VAHdrSize, VAInitLen: l.VAInitLen,
 		ClassObject: int32(ClassObject), PolyProto: int32(objPolyProto),
 		OddKey: int32(propAccessor | propPrivate | propDeleted | propUninit), Deleted: int32(propDeleted),
-		Writable: int32(propWritable),
+		Writable: int32(propWritable), Taken: int32(propTaken),
 	}
 	l.CtxScrSite = int32(unsafe.Offsetof(ctx.scratch)) + 8*sI
 	l.CtxScrMiss = int32(unsafe.Offsetof(ctx.scratch)) + 8*sBase

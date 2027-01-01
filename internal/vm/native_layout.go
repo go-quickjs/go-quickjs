@@ -305,6 +305,7 @@ func NativeLayout() (offsets, sizes map[string]uintptr, consts map[string]uint64
 		"atomLength":      uint64(atomLength),
 		"propOddKey":      uint64(propAccessor | propPrivate | propDeleted | propUninit),
 		"propWritable":    uint64(propWritable),
+		"propTaken":       uint64(propTaken),
 		"propDeleted":     uint64(propDeleted),
 		"slotEmpty":       uint64(uint32(slotEmptyPos)),
 		"slotHomeMul":     uint64(slotHomeMul),

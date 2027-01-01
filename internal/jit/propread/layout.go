@@ -41,8 +41,9 @@ type Layout struct {
 	// An ordinary object's class, the flag of an object whose prototype is
 	// in its table (objPolyProto), and a key's flags of an odd property --
 	// an accessor, a private name, deleted, uninitialized -- of a deleted
-	// one and of a writable one.
-	ClassObject, PolyProto, OddKey, Deleted, Writable int32
+	// one, of a writable one and of one compiled code took as constant (vm's
+	// propTaken), whose writes are Go's.
+	ClassObject, PolyProto, OddKey, Deleted, Writable, Taken int32
 }
 
 // check panics unless the entries an index's probe reads are as it reads

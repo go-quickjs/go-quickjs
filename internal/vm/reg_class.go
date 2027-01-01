@@ -200,6 +200,9 @@ func (r *Runtime) siteDefine(c *propCache, o Object, k Atom, v Value, private bo
 			r.fillDeepAdd(o, before, k, want)
 			return nil
 		case next == before:
+			if jitBuilt && !r.globalVaries(o, k) {
+				break // as fillStoreCache has no entry for one
+			}
 			if i := r.objFindOwn(o, k); i >= 0 && next.keys[i].flags&attrs == want {
 				r.fillCache(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1}, jitBuilt && r.jitOn())
 				return nil

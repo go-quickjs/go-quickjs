@@ -3897,9 +3897,14 @@ The cells are on the side of the global object's layout and of the lexical
 bindings' (`shapeSide.globals`; internal/vm's jit_globalcells.go), one made
 as the first code that reads or writes the binding is compiled. For another
 value to end the constancy Go must write it, so nothing else ever stores to
-a constant binding: no site's cache (`regNoteGlobal`, `fillStoreCache`), no
-entry of the megamorphic cache that may be written through (`megaFill`), and
-no compiled code. An assignment of the value the binding has stores nothing
+a binding with a cell while it is constant: no site's cache
+(`regNoteGlobal`, `fillStoreCache`), no entry of the megamorphic cache that
+may be written through (`megaFill`), no compiled code, and no site that has
+given up, whose store the handlers and baseline code make in the object's
+own table: the flags they read there say of such a binding that it is Go's
+to write (`propTaken`, set as the cell is made and gone once the binding
+varies). One with no cell they may change; it is constant from the value it
+has when its cell is made. An assignment of the value the binding has stores nothing
 and leaves it constant however often it is made. Compiled code compares the
 two words (`OpSameBits`), and leaves for Go where they differ; it depends on
 the binding, so that it is compiled again with the store its own. The

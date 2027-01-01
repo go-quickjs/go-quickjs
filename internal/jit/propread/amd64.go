@@ -262,7 +262,7 @@ func (e *AMD64) OwnIndexed(indexed Label, done func()) {
 // in R8, as setPropCached makes it: of a table of no index found by its
 // keys, of one with an index at indexed (OwnWriteIndexed), done with the
 // value's place in RAX -- where the object's layout is not one Go is told
-// of the writes of (pristine). A key the object has not goes to absent;
+// of the writes of (pristine), nor the property one (Taken). A key the object has not goes to absent;
 // anything else to Fail. R8 and R9 are its scratch.
 func (e *AMD64) OwnWrite(indexed, absent Label, done func()) {
 	a, l := e.A, e.L
@@ -279,7 +279,7 @@ func (e *AMD64) OwnWrite(indexed, absent Label, done func()) {
 	a.Op(Cmp, R8, RCX, false)
 	a.Jcc(CondNE, scanNext)
 	a.LoadU8(R8, RAX, l.KeyFlags)
-	a.OpImm(And, R8, l.OddKey|l.Writable, false)
+	a.OpImm(And, R8, l.OddKey|l.Writable|l.Taken, false)
 	a.OpImm(Cmp, R8, l.Writable, false)
 	a.Jcc(CondNE, e.Fail)
 	e.loadShape(R8, RSI, RAX)
@@ -308,7 +308,7 @@ func (e *AMD64) OwnWriteIndexed(indexed, absent Label, done func()) {
 	e.IndexFind(RCX, R8, RAX, R9, found, absent)
 	a.Bind(found)
 	a.LoadU8(R9, R8, l.KeyFlags)
-	a.OpImm(And, R9, l.OddKey|l.Writable, false)
+	a.OpImm(And, R9, l.OddKey|l.Writable|l.Taken, false)
 	a.OpImm(Cmp, R9, l.Writable, false)
 	a.Jcc(CondNE, e.Fail)
 	e.loadShape(R8, RSI, R9)

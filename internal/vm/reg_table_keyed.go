@@ -194,7 +194,7 @@ func (r *Runtime) keyedDefine(c *propCache, o Object, k Atom, v Value) error {
 	const attrs = propAccessor | propPrivate | propDeleted | propUninit | propDefault
 	if before != nil && !before.loose && r.objFlags(o)&objPolyProto == 0 && r.keyedCacheable(o, k) {
 		if next := r.objShape(o); next == before {
-			if i := r.objFindOwn(o, k); i >= 0 && next.keys[i].flags&attrs == propDefault {
+			if i := r.objFindOwn(o, k); i >= 0 && next.keys[i].flags&attrs == propDefault && (!jitBuilt || r.globalVaries(o, k)) {
 				r.fillKeyed(c, propCache{shape: remember(before), idx: i, fills: c.fills + 1})
 				return nil
 			}

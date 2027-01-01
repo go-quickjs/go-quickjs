@@ -202,7 +202,8 @@ func (c *Compiler) ownScan(out Reg, write bool, none, fail Label) {
 }
 
 // keyPlain goes to fail where the key flags in r are not a plain data
-// property's (or, where write, a writable one's).
+// property's (or, where write, those of a writable one that compiled code
+// did not take as constant).
 func (c *Compiler) keyPlain(r Reg, write bool, fail Label) {
 	a := &c.a
 	l := c.l
@@ -211,7 +212,7 @@ func (c *Compiler) keyPlain(r Reg, write bool, fail Label) {
 		a.BCond(NE, fail)
 		return
 	}
-	a.AndImm(r, r, uint64(l.KeyOdd|l.KeyWritable), false)
+	a.AndImm(r, r, uint64(l.KeyOdd|l.KeyWritable|l.KeyTaken), false)
 	a.CmpImm(r, int64(l.KeyWritable), false)
 	a.BCond(NE, fail)
 }

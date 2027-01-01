@@ -35,12 +35,16 @@ import (
 // Every other write of a constant binding is therefore one Go makes: no
 // cache and no compiled code stores to one. An assignment's site takes its
 // place to store at only of a binding that varies (regNoteGlobal), a
-// property write's cache too (fillStoreCache), and the megamorphic cache
-// names a constant one as if it were read-only (megaFill), so that the
-// second value, which Go writes, marks it, and those after go the short way.
+// property write's cache too (fillStoreCache); the megamorphic cache names a
+// constant one as if it were read-only (megaFill); and a site that has given
+// up, whose store the handlers and baseline code make in the object's own
+// table, leaves one with a cell to Go (propTaken). So the second value, which
+// Go writes, marks it, and those after go the short way.
 //
 // A binding not here is constant, or has never been written, and no code
-// has read it: a cell is made as code is compiled that does.
+// has read it: a cell is made as code is compiled that does. Until then a
+// site that has given up may have changed its value, of which nothing is
+// told: it is constant from the value it has when its cell is made.
 type globalCells struct {
 	r     *Runtime
 	cells map[Atom]*globalCell
@@ -159,6 +163,7 @@ func (r *Runtime) globalWritten(o Object, i int32, v Value) {
 	if !r.objVals(o)[i].sameBits(v) {
 		s := r.objShape(o)
 		s.side.globals.vary(s.keys[i].key)
+		s.keys[i].flags &^= propTaken
 	}
 }
 
@@ -168,6 +173,7 @@ func (r *Runtime) globalRedefined(o Object, i int32) {
 	if !r.globalUnset(o, i) {
 		s := r.objShape(o)
 		s.side.globals.vary(s.keys[i].key)
+		s.keys[i].flags &^= propTaken
 	}
 }
 
@@ -246,6 +252,9 @@ func (r *Runtime) globalConstant(o Object, i int32, reads bool) *globalCell {
 		c.valid, c.value = true, Undefined
 	case verifyShapes && !c.value.IsUndefined() && !c.value.sameBits(v):
 		panic("a constant global's value has changed: " + g.r.atoms.name(p.key))
+	}
+	if p.flags&propWritable != 0 {
+		s.keys[i].flags |= propTaken
 	}
 	c.same = bitsOf(v)
 	c.recorded.set(true)
@@ -328,6 +337,8 @@ func (r *Runtime) checkGlobalCells(o Object) {
 		}
 		if i := r.objFindOwn(o, key); i < 0 || bitsOf(r.objVals(o)[i]) != c.same || !c.value.IsUndefined() && !r.objVals(o)[i].sameBits(c.value) {
 			panic("a constant global's value has changed: " + g.r.atoms.name(key))
+		} else if k := r.objShape(o).keys[i]; k.flags&(propWritable|propTaken) == propWritable {
+			panic("a constant global's binding does not say that code took it: " + g.r.atoms.name(key))
 		}
 	}
 }
