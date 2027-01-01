@@ -986,6 +986,7 @@ func (s *jitState) regParkEntry(key jitKey, e *jitRegEntry, tick uint64, weaks m
 	p.seen, p.weaks, p.inUse = nil, nil, nil
 	e.parked = p
 	s.young.entry(e)
+	s.lookAgain() // for its pools
 	delete(s.regCache, key)
 	if s.regParked == nil {
 		s.regParked = map[jitKey]*jitRegEntry{}

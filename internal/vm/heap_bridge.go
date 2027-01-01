@@ -178,7 +178,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		r.keepCachedShapes(v, mark, true)
 	}
 	h.LookAhead = func(v *heap.Visitor, mark func()) { r.keepCachedShapes(v, mark, false) }
-	h.LookPart = r.jitLookPart
+	h.LookPart = r.lookPart
 	h.TraceFilled = r.traceFilledCaches
 	h.SweepFilled = r.sweepFilledCaches
 	h.OnDue = r.collectSoon
@@ -555,6 +555,7 @@ func (r *Runtime) closeHeap() {
 		return
 	}
 	r.heapClosed = true
+	r.stopLooks()
 	r.stack = nil
 	r.heapStack = nil
 	if r.heap != nil {

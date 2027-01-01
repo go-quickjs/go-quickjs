@@ -1852,11 +1852,10 @@ another object. What the JIT keeps of a function `jitYoung` lists, and
   use that one left, where all did, and at three times, the most, where half or
   less did (`TestMajorGoesByWhatDied`). A program that loads keeps most of what
   it makes, and a collection at each doubling marked all of it for little.
-  Records and payloads on Go's heap are left out of the growth, for Go's
-  collector gives them room of its own, but for the half of it that a heap of
-  hardly anything else has, and for the first 64 MiB of it (`smallGrowth`): in
-  a heap of 30 MB, half of it records, they cost half as many collections more and
-  saved nothing that the process's peak shows.
+  Records and payloads on Go's heap count in full, though Go's collector gives
+  them room of its own too: a collection marks what the records hold and walks
+  the records, so that it costs by all that is alive. A program that has loaded
+  much would else pay for all of it again at each small piece of work.
 - The bytes in use are the sum of `OccupiedLineBytes`, `LargeObjectBytes`,
   `GoExternalBytes` and `RecordBytes`
   ([what these are](#statistics)). *Live bytes* is always something else: the
@@ -1921,9 +1920,21 @@ script ran, with all that the script held, it is collected at the turn's last
 safepoint. A host that calls often is not to pay for one that does not call
 again: a heap has 4 ms for these collections at first, and a 256th of the time
 that goes by, and none is made that is thought to take more than is left, or
-than 10 ms. Small objects do not count here: those left have come through minor
-collections, and are as likely what the host has loaded as what the turn has let
-go of (`TestCollectedAsTurnsEnd`, `TestTurnLeavesNoLargeGarbage`).
+than 10 ms. That goes by what the last collections took a byte, those marked in
+steps with all their steps (`TestTurnsEndAfterSteps`). Small objects do not count
+here: those left have come through minor collections, and are as likely what the
+host has loaded as what the turn has let go of (`TestCollectedAsTurnsEnd`,
+`TestTurnLeavesNoLargeGarbage`).
+
+Where a collection would take longer, in a large heap or on a slow machine, the
+garbage stays as the turn ends. It is bounded all the same: large objects and
+buffers count for the heap's growth as all else does, so that the next major
+collection is due at three times what lives at the latest
+(`TestRefusedGarbageIsBounded`). And it goes once the runtime is left alone, below
+(`TestTurnRefusesALongCollection`). Opening a mark in steps at the turn's end
+instead would keep the pause short, but free nothing then: its end comes some
+turns later, where the heap's growth brings one anyway, or never, where the host
+does not call again. So a turn's end opens none.
 
 **All heaps of a process together keep 128 MB for large objects to come**
 (`warmOver`). What each keeps goes back by itself only seconds later ([Reserving
@@ -1936,14 +1947,23 @@ that have not touched theirs since the last look, which then lose it
 goroutine ([idle.go](../internal/vm/idle.go)), while [no call is in
 it](#a-collection-while-the-host-is-away). Past a megabyte allocated since memory was
 last given back the heap asks to be looked at (`Heap.IdleWanted`), as the call ends, and
-a timer is set; there is none for a runtime that asks for nothing. It is looked at every
-eight seconds until it has allocated less than a megabyte between two looks, no call
-being in it at the second, and collected then if what it has allocated is an eighth of
-what it has in use, too. After that it is left alone until it asks again.
+a timer is set. It is looked at every eight seconds until it has allocated less than a
+megabyte between two looks, no call being in it at the second, and collected then if
+what it has allocated is an eighth of what it has in use, too.
+
+A call that allocates next to nothing may let go of much: of an array that an earlier
+call made. So the first call after a collection asks for looks as well, half a minute
+apart, and the runtime is collected at the fourth in a row before which nobody has
+called: two to two and a half minutes after the last call, as Go's collector runs where
+it has not for two minutes. After that there is no timer until the next call
+(`TestIdleAfterLittle`). A look at a runtime that is called more often finds a flag set
+and takes 2 µs; the collection, with 200 MB alive, 70 ms of another goroutine's, in
+steps of two. Closing the runtime stops its timer.
 
 `CollectIdle` marks [in steps](#marking-in-steps), whether or not scripts' collections
 do, of about two milliseconds each; a small heap, whose whole collection is no longer
-than a step, it collects at a stroke. Between two steps the collection lets an entry in
+than a step, it collects at a stroke. A mark that a script had opened it brings to its
+end, and makes one more: the first has kept what the script let go of last. Between two steps the collection lets an entry in
 that waits (`awaitUse`), and goes on five milliseconds later, or by the script's own
 collections if the runtime is busy by then. The last step, which sweeps, is the longest
 an entry may wait for: 6.8 ms with 200 MB alive, where the others take 2. A host that
@@ -2205,6 +2225,20 @@ follows what is new, and goes on as a major collection does after marking. The
 caches that name layouts and atoms by number are swept in it, before a number
 is given out again.
 
+What the program has made since the last round, and keeps, only the roots lead to: a
+tool that was parsing left the last step a tree of 190,000 objects, which it took 8
+ms to mark. So the roots are read again, and followed in steps, where the minor
+collections since the round before have kept more than a megabyte
+(`TestLastStepFindsLittleNew`).
+
+It is the one step that cannot be cut short, and so has a pause to itself: the
+pause in which the look ahead (below) ends does not go on with it once it has taken
+a millisecond, and the next comes after a sixteenth of the nursery, with little for
+its minor collection to do (`TestLastStepHasAPauseToItself`). Nor does the script
+make way for the cycle of Go's that may be asked for at its end, but where there is
+no other CPU: the cycle's idle workers had it wait for 3 to 6 ms more
+(`gopace.letBegin`).
+
 **The look ahead.** Nearly nothing that lives names anything that dies: of the
 templates of a bundle's thousands of functions, one to three in a hundred. Yet
 the sweep asks each cache of each function, each layout's transitions and all
@@ -2225,6 +2259,36 @@ which no record has (`shape.dead`, `recordGone`). The JIT's code, what each
 function learned and its parked pools are looked at each by itself in the same way
 (`jitLookPart`), with the number of the major collection as the mark of a clean one.
 
+A look lets go of nothing that a record names (`TestLookAheadSweepsNothing`,
+`TestLookAheadLosesNoCacheEntry`). What is not reached by then is not known to be
+dead: a layout that a cache names lives for as long as its prototype
+(`askCachedShapes`), which is only settled at the end of the mark, and a program that
+makes and drops objects of a constructor has none of them at most moments. Swept at
+the look, the caches of such a program lost what they had learned at every
+collection. Nor may anything pass for swept before the end: what a function learns
+after the look has to be swept with what it had learned before
+(`TestLastStepSweepsWhatIsLearnedAfterALook`).
+
+The owners of payloads are looked at for the stack's sake: a word of it may point
+into a payload of which no reference to the owner is left (`scanOwners`). There may
+be tens of thousands, and nearly all are reached by then. The look lists those that
+are not (`lookExterns`), and the last step asks no others but the ones that came
+since, there and as it lets payloads go (`TestLookAheadAtPayloads`).
+
+The last step does not walk what the JIT has either, some thousands of functions'.
+The look lists what it left (`jitLook.left`): code and learning that is not clean,
+of a function or a realm that is gone, or that keeps a template which the mark had
+not reached (`traceJITKeptTemplates`). The last step goes over that list and over
+what was told of since (`TestLastStepPassesByTheJITs`), and asks of all that came under
+a key since whether its function and its realm live (`unitMade`). Code parked or put back
+after the look has it go over everything (`lookAgain`).
+
+Two tables of the runtime's are looked at in the same way (`lookPart`): of the
+string constants the last step asks those the mark had not reached, and those made
+since (`TestLookAheadAtConstants`). The weak transitions to layouts that are gone are
+taken out at the look alone. Whoever follows one asks whether its layout is alive,
+so that one whose layout dies in the last step may stay until the next.
+
 What makes one that is clean unclean again:
 
 | Written | Told by |
@@ -2243,7 +2307,8 @@ what they grow by until the last step left to the next count.
 
 A heap that knows its objects asks the clean ones once more in the last step, and
 panics, with the record's name, where one names what is dead: a write of a kind
-above that told of nothing.
+above that told of nothing. What the JIT has it asks all of once the last step has
+swept (`checkJITSwept`).
 
 **Pace** ([steppace.go](../internal/heap/steppace.go)). What a mark in steps
 costs is not its steps but what dies behind it: the longer it is open, the more
@@ -2253,11 +2318,21 @@ the least, may be allocated until it is at its end. Each step makes the part of
 the work left that was allocated, since the step before, of the allowance left. A
 program that allocates fast has long steps, one at rest short ones. A step takes,
 with the minor collection before it, 3 ms at most in a heap that was left with up
-to 20 MiB in use, and up to 8 ms in one with 100 MiB and more, where it may take
-12 once the allowance is overrun. Then a step may also be as long as the minor
-collection before it, in any heap: on a slow machine that alone may take most of
-the 3 ms, and the mark would stay open until the heap has grown by its bound. The
-first step is made in the pause that opens the mark, where there is time left.
+to 20 MiB in use, and up to 8 ms in one with 100 MiB and more. Once the allowance is
+overrun a step may also be as long as the minor collection before it, in any heap:
+on a slow machine that alone may take most of the 3 ms, and the mark would stay open
+until the heap has grown by its bound. The
+first step is made in the pause that opens the mark, where there is time left
+(`TestFirstStepInTheOpeningPause`).
+
+All of this goes by [spanclock](../internal/spanclock/spanclock.go), and so does
+every short span of which a cost is learned, here, in `gopace` and in the JIT: on
+Windows Go's own clock may stand still for as long as 15 ms, so that a step would
+not know that its time is up, and a collection would be thought to take nothing
+(`TestCostsByACoarseClock`, `TestShortSpansGoByNow`). What is
+asked often and goes in long steps, as the age of the JIT's code at each poll of a
+loop, stays with Go's clock (`spanclock.Coarse`): the other is a call of the system
+on Windows.
 
 - Every byte allocated counts, also what the next minor collection frees. What
   makes the heap grow would say too little: a program may drop much of its old
@@ -2267,13 +2342,21 @@ first step is made in the pause that opens the mark, where there is time left.
   to be a quarter more than is marked, for as long as so much is in use.
 - The nursery is a quarter as large while a mark is open: four times the steps
   for what is allocated, each with a shorter minor collection before it.
-- A round of the roots counts as short under 1 ms, and is the last then.
+- A round of the roots is the last where marking what it found took under 1 ms.
+  Reading them does not count: a large program's take longer than that however
+  little is new, and the last step reads them once more anyway
+  (`TestRoundsGoByWhatTheyFind`).
 - The mark is opened where a major collection is due, and not before: one for the
   sake of Go's next cycle too, though the cycle may begin while it is open.
   Opened when the cycle was half of the way off, not a quarter, there were more
   of both.
 - What came to be old while the mark was open is taken for what died behind it,
-  as far as an eighth of the heap, and does not put the next one off.
+  as far as an eighth of the heap, and does not put the next one off. More is
+  where the mark found much dead: as large a part as of what had come before it
+  (`diedBehind`, `TestDiedBehind`). A mark that the program outruns, as on a slow
+  machine, leaves up to a third of what is in use so. Taken for alive, that had
+  put off each mark until as much again had come, and use grew by twice what
+  lived with every one.
 - Between two turns, where nothing need be allocated, a step is made once four
   times as long has passed as the last took. A mark that Go's cycles ask for
   (`AfterGoCycle`) has a step as long as may be after each of them, whatever the

@@ -105,7 +105,7 @@ func holdsTransition[_ any](s *shape, e shapeEdge, c *shape) bool {
 	}
 	if t := s.tree; t != nil {
 		if w, ok := t.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
-			return w.Value() == c
+			return w.Value() == c && !c.recordDead
 		}
 	}
 	return false

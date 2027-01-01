@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/metrics"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -412,5 +413,25 @@ func TestIdleDue(t *testing.T) {
 		if got := idleDue(c.live, c.objects, c.scan, c.percent, c.dropped); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// What was just made ready begins where there is no other CPU to take it up.
+func TestLetBeginOnOneCPU(t *testing.T) {
+	// Serial: sets GOMAXPROCS.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	begun := 0
+	for range 100 {
+		ran := atomic.Bool{}
+		done := make(chan struct{})
+		go func() { ran.Store(true); close(done) }()
+		letBegin()
+		if ran.Load() {
+			begun++
+		}
+		<-done
+	}
+	if begun < 50 { // another may have been first
+		t.Errorf("%d of 100 goroutines have run", begun)
 	}
 }

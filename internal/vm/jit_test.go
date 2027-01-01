@@ -2564,7 +2564,7 @@ func TestJITEpochFollowsCollector(t *testing.T) {
 		t.Fatalf("epoch %d after collections, from %d", jitGCEpoch.Load(), before)
 	}
 	e, gc := r.jit.epoch(), jitGCEpoch.Load()
-	time.Sleep(jitEpochTime + 10*time.Millisecond)
+	time.Sleep(jitEpochTime + 20*time.Millisecond) // Go's clock may stand for 16 ms (spanclock.Coarse)
 	if r.jit.epoch()-(jitGCEpoch.Load()-gc) < e+1 {
 		t.Fatal("time does not make an epoch pass")
 	}

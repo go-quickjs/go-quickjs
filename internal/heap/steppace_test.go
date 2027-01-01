@@ -40,8 +40,8 @@ func TestStepPace(t *testing.T) {
 	}{
 		{"small", 10 * mb, 10 * mb, 20 * mb, 2 * mb, ms, [2]int{4, 8}, 3 * ms, 16 * mb},
 		{"large", 200 * mb, 200 * mb, 400 * mb, mb, ms / 2, [2]int{23, 27}, 8 * ms, 27 * mb},
-		{"large, and it allocates faster than is kept up with", 200 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{15, 19}, 12 * ms, 40 * mb},
-		{"fast", 200 * mb, 200 * mb, 400 * mb, 16 * mb, ms, [2]int{12, 16}, 12 * ms, 260 * mb},
+		{"large, and it allocates faster than is kept up with", 200 * mb, 200 * mb, 400 * mb, 2 * mb, ms / 2, [2]int{18, 22}, 8 * ms, 41 * mb},
+		{"fast", 200 * mb, 200 * mb, 400 * mb, 16 * mb, ms, [2]int{19, 23}, 8 * ms, 340 * mb},
 		{"slow", 200 * mb, 200 * mb, 400 * mb, 128 << 10, ms / 2, [2]int{100, 150}, 3 * ms, 50 * mb},
 		{"idle", 50 * mb, 50 * mb, 100 * mb, 0, ms / 4, [2]int{33, 37}, 3 * ms, 0},
 		// What was alive at the last major collection is a tenth of it.

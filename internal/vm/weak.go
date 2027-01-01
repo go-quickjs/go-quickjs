@@ -291,22 +291,18 @@ func (r *Runtime) sweepWeakCollections(isMajor bool, isLive func(heap.Ref) bool)
 		}
 	}
 	if isMajor && len(r.strConsts) > 0 {
-		for k, s := range r.strConsts {
-			if s == 0 || !isLive(heap.Ref(s)) {
-				delete(r.strConsts, k)
-			}
-		}
+		r.sweepConsts(isLive)
 	}
 	if isMajor && r.shapes != nil {
-		for k, w := range r.shapes.weakEdges {
-			s := w.Value()
-			if s == nil || s.recordDead {
-				delete(r.shapes.weakEdges, k)
-			}
+		if !r.looked.edges {
+			r.shapes.sweepWeakEdges()
 		}
 		if r.shapes.swept != nil && r.shapes.stats.Sweeps > 0 {
 			r.shapes.swept.Store(true)
 		}
+	}
+	if isMajor {
+		r.looked = tablesLook{}
 	}
 	if isMajor && r.atoms != nil {
 		clear(r.groupsMade)

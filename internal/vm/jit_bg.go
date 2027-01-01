@@ -15,6 +15,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // Register code compiled in the background (jit_background.go): the
@@ -429,8 +430,8 @@ func (j *jitRegJob) closePlaced() {
 // workRecovering is work, a panic its refusal and a snapshot's miss its
 // mark (missed).
 func (j *jitRegJob) workRecovering() {
-	from := time.Now()
-	defer func() { j.took = time.Since(from) }()
+	from := spanclock.Now()
+	defer func() { j.took = spanclock.Now() - from }()
 	defer func() {
 		if v := recover(); v != nil {
 			if _, ok := v.(jitSnapMiss); ok {

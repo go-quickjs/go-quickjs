@@ -255,28 +255,6 @@ func TestCollectedInATurnThatRunsOn(t *testing.T) {
 	}
 }
 
-// TestTurnLeavesNoLargeGarbage: what an array grew through, and the array, are
-// gone as the call ends in which they died. A host may not call again.
-func TestTurnLeavesNoLargeGarbage(t *testing.T) {
-	t.Parallel()
-	r := newTestRuntime(t, Config{})
-	grows := compileForTest(t, `(() => { const a = []; for (let i = 0; i < 1500000; i++) a.push(i); return a.length })()`)
-	left := uint64(0)
-	for range 20 {
-		// A collection is not made where the last ones took long for the
-		// machine's other work, but is a while later.
-		r.heap.AgeForTest(time.Minute)
-		if _, err := r.Run(grows); err != nil {
-			t.Fatal(err)
-		}
-		r.DrainJobs() // which ends at a safepoint, as each call of a host's does
-		if left = r.heap.MemoryStats().LargeObjectBytes; left < 8<<20 {
-			return
-		}
-	}
-	countErrorf(t, "%d MB of large objects are in use after each call", left>>20)
-}
-
 // TestGoCycleIsSeenBesideCalls has a host call in, again and again, while Go
 // marks. Each call looks whether a cycle of Go's is over; looking at a weak
 // pointer for it while Go marks keeps what that names for another cycle, so

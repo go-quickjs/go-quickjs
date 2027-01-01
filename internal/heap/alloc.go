@@ -56,7 +56,8 @@ type MemoryStats struct {
 	RecordBytes           uint64 // Go's bytes that records keep (RecordGrew)
 	RecordSideBytes       uint64 // and those they keep besides (RecordKept)
 	MajorsForGo           uint64 // the major collections made for a cycle of Go's (goCycleNear)
-	CollectorMetaBytes    uint64
+	CollectorListBytes    uint64 // Go's bytes that are the collector's own lists and maps
+	CollectorMetaBytes    uint64 // those, and the table of the payloads
 	MinorGCs              uint64
 	MajorGCs              uint64
 	GapMajors             uint64 // major collections after which gaps are filled (fillGaps)
@@ -146,7 +147,6 @@ type Heap struct {
 	recordSide       uint64  // Go's bytes that records keep besides (RecordKept)
 	lastMajorRecords uint64  // recordBytes after the last major collection
 	lastMajorOnGo    uint64  // onGo's then
-	lastMajorOfGos   uint64  // what of lastMajorInUse is on Go's heap
 	lookedOnGo       uint64  // onGo's when it last asked for a look at Go's figures, or the least since
 	keptOf           float32 // of what the heap grew by before that one, what lived over what died, 1 at most (noteDied)
 	goLive           uint64  // what the last of Go's cycles AfterGoCycle was told of found live
@@ -156,6 +156,7 @@ type Heap struct {
 	// Record tables (shapes, templates, realms, modules, compiled code).
 	records           [numRecordTables]recordTableState
 	touchedRecords    []recordRef
+	deadRecords       []recordRef // sweepRecordsMajor's, empty between two
 	recordWorklist    []recordRef
 	recordMarkGen     uint32
 	recordMajorActive bool
@@ -256,6 +257,7 @@ type Heap struct {
 	idleAt     uint64
 	idleWanted bool
 	GoMarks    func() bool // whether Go's collector marks now, if it can be known
+	called     bool        // a call of the host's has begun (CalledSince)
 
 	profiles []*Profile // those under way, nil for none
 	// payloadsAt is what the bytes allocated since the last collection are
@@ -290,6 +292,7 @@ func New(cfg Config) (*Heap, error) {
 		tracedRefs:   newTracedRefTable(),
 		minorTrigger: cfg.MinorTrigger,
 		idleAt:       idleLeast,
+		idleWanted:   true,
 		payloadsAt:   cfg.MinorTrigger,
 		majorEnd:     time.Now(),
 		turnTime:     turnFirst,
@@ -2420,7 +2423,10 @@ func (h *Heap) tellHeld() {
 
 // Entered tells that a host's call into the heap's runtime begins: what the
 // heap comes to hold until Left is held by someone.
-func (h *Heap) Entered() { h.goPace.Entered() }
+func (h *Heap) Entered() {
+	h.called = true
+	h.goPace.Entered()
+}
 
 // Left is Entered's end.
 func (h *Heap) Left() { h.goPace.Left() }
@@ -2512,7 +2518,8 @@ func (h *Heap) MemoryStats() MemoryStats {
 	s.GoExternalBytes = h.externs.goBytes
 	s.RecordBytes = h.recordBytes
 	s.RecordSideBytes = h.recordSide
-	s.CollectorMetaBytes = uint64(cap(h.remSet)*4 + cap(h.worklist)*4 + h.externs.size())
+	s.CollectorListBytes = h.listBytes()
+	s.CollectorMetaBytes = s.CollectorListBytes + uint64(h.externs.size())
 	s.HostRootGoGCs = h.hostRootGoGCs.Load()
 	return s
 }

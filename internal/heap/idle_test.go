@@ -265,7 +265,7 @@ func TestCollectIdleStepsAreItsOwn(t *testing.T) {
 	}
 	steps, minors := h.Steps().Steps, h.stats.MinorGCs
 	h.AgeForTest(time.Hour)
-	h.steps.ended = h.steps.ended.Add(-time.Hour)
+	h.steps.ended += -time.Hour
 	for range 10 * quietTurns {
 		h.TurnEnded()
 		h.Safepoint()

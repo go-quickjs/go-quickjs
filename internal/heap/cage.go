@@ -9,6 +9,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/gopace"
@@ -49,12 +50,15 @@ var (
 // ReserveHooks allows tests to inject reservation sizes, simulated live runtime
 // counts, or failures without mutating package-global state.
 type ReserveHooks struct {
-	Reserve          func(size uint64) ([]byte, error)
-	MapChunk         func(size uint64) ([]byte, error)
-	Commit           func(mem []byte) error // asked before the system is, to refuse
-	Decommit         func(mem []byte) error
-	Discard          func(mem []byte) error
-	KeepsWarm        func() bool // in place of Heap.keepsWarm's answer
+	Reserve   func(size uint64) ([]byte, error)
+	MapChunk  func(size uint64) ([]byte, error)
+	Commit    func(mem []byte) error // asked before the system is, to refuse
+	Decommit  func(mem []byte) error
+	Discard   func(mem []byte) error
+	KeepsWarm func() bool // in place of Heap.keepsWarm's answer
+	// Clock is in place of spanclock.Now: what a collection is found to take, and
+	// how long its steps are, are then not the machine's, whatever else it does.
+	Clock            func() time.Duration
 	ProtectReadOnly  func(mem []byte) error
 	Release          func(mem []byte) error
 	LiveRuntimeCount func() int64

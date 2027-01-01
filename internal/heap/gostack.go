@@ -758,12 +758,21 @@ func (h *Heap) scanOwners(v *Visitor, live func(Ref) bool) {
 		}
 	}
 	lists := [2][]Ref{s.near}
-	if v.isMajor {
+	if m := &h.steps; v.isMajor && m.on && m.known == nil {
+		s.near = slices.Grow(s.near, len(m.externs))
+		for _, i := range m.externs {
+			s.near = append(s.near, h.oldExterns[i])
+		}
+		lists[0], lists[1] = s.near, h.oldExterns[m.lookExtern:]
+	} else if v.isMajor {
 		lists[1] = h.oldExterns
 	}
 	typ, size := uintptr(0), uintptr(0)
 	for _, list := range lists {
 		for _, owner := range list {
+			if live(owner) {
+				continue
+			}
 			slot := h.externOf(owner, h.Header(owner))
 			if slot == nil {
 				continue
@@ -774,7 +783,7 @@ func (h *Heap) scanOwners(v *Visitor, live func(Ref) bool) {
 				typ, size = w[0], s.sizeOf(w[0], *data)
 			}
 			// Few of them are on a page the stack points into.
-			if size != 0 && (size > 1<<13 || s.onPage(w[1]) || s.onPage(w[1]+size-1)) && !live(owner) {
+			if size != 0 && (size > 1<<13 || s.onPage(w[1]) || s.onPage(w[1]+size-1)) {
 				s.owned = append(s.owned, ownedSpan{at: w[1], end: w[1] + size, ref: owner})
 			}
 		}

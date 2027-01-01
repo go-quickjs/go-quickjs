@@ -1,7 +1,9 @@
 package heap
 
 import (
+	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,9 +46,13 @@ func (h *Heap) minorOnly() {
 	h.steps.hold = false
 }
 
-// markOpened opens a mark and has it reach all there is.
+// markOpened opens a mark and has it reach all there is. One that the heap has open
+// by itself is ended first.
 func (h *Heap) markOpened() {
 	h.minorOnly()
+	if h.steps.on {
+		h.lastStep()
+	}
 	h.openMark()
 	for h.steps.marksLeft() {
 		h.step(stepLeast)
@@ -462,7 +468,7 @@ func TestStepsEndWhereMemoryIsShort(t *testing.T) {
 		h.openMark()
 		h.steps.rounds = 0
 		short(h)
-		h.steps.began = time.Now()
+		h.steps.began = h.stepNow()
 		h.afterMinor()
 		if s := h.Steps(); (s.Hurried == 1) != (name != "nothing") || s.Hurried == 1 && h.steps.on {
 			t.Errorf("%s: the mark is open %v, %+v", name, h.steps.on, s)
@@ -726,6 +732,292 @@ func TestStepsNursery(t *testing.T) {
 		}
 		if s := h.Steps(); (s.Finished != 0) != (kb != 0) {
 			t.Errorf("a nursery of %d KB, 1 MB allocated: %+v", kb, s)
+		}
+	}
+}
+
+// A look ahead lets go of nothing: what a record names weakly that the mark has not
+// reached by then may be reached yet. The last step passes by neither, keeps the one
+// that is, and has the other forgotten.
+func TestLookAheadSweepsNothing(t *testing.T) {
+	t.Parallel()
+	h, root := stepsHeap(t, StepMode{})
+	dies, lives := &testShapeRecord{}, &testShapeRecord{}
+	ids := []uint32{h.RegisterRecord(RecordTemplate, dies), h.RegisterRecord(RecordTemplate, lives)}
+	h.TraceRoots = func(v *Visitor) {
+		for _, id := range ids {
+			v.VisitRecord(RecordTemplate, id)
+		}
+	}
+	var a, b Ref
+	func() {
+		scope := h.OpenHandleScope()
+		defer h.CloseHandleScope(scope)
+		a, b = stepsArray(t, h, KindValueArray, 4), stepsArray(t, h, KindValueArray, 4)
+		h.PinValue(ObjectValue(a))
+		h.PinValue(ObjectValue(b))
+		h.minorOnly()
+		dies.weakCache, lives.weakCache = a, b
+	}()
+	h.markOpened()
+	for !h.stepOn(time.Hour) {
+	}
+	if dies.weakCache != a || lives.weakCache != b {
+		t.Errorf("after the look the records name %#x and %#x, want %#x and %#x", dies.weakCache, lives.weakCache, a, b)
+	}
+	h.StoreElem(root, 0, ObjectValue(b))
+	was := h.Steps()
+	h.minorOnly()
+	h.lastStep()
+	if s := h.Steps(); s.Swept != was.Swept+2 {
+		t.Errorf("the last step swept %d records, want 2", s.Swept-was.Swept)
+	}
+	if dies.weakCache != RefNull || lives.weakCache != b {
+		t.Errorf("after the last step the records name %#x and %#x, want none and %#x", dies.weakCache, lives.weakCache, b)
+	}
+}
+
+// The payloads' owners are looked at ahead: of the old ones the last step asks those
+// that the mark had not reached, and those that came to be old, or got a payload,
+// since. The payloads of the dead are gone, and one that nobody listed is found.
+func TestLookAheadAtPayloads(t *testing.T) {
+	t.Parallel()
+	for _, plant := range []bool{false, true} {
+		h, root := stepsHeap(t, StepMode{})
+		n := uint32(0)
+		owner := func(keep, payload bool) Ref {
+			o, err := h.AllocExotic(KindExotic, 1, 0, ObjFlagHasExt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if payload {
+				h.AttachExtern(o, new([4]uint64), 32)
+			}
+			if keep {
+				h.StoreElem(root, n, ObjectValue(o))
+				n++
+			}
+			return o
+		}
+		var late Ref
+		func() {
+			scope := h.OpenHandleScope()
+			defer h.CloseHandleScope(scope)
+			for i := range 60 {
+				h.PinRef(owner(i%3 == 0, true))
+			}
+			late = owner(true, false)
+			h.minorOnly()
+		}()
+		h.markOpened()
+		for !h.stepOn(time.Hour) {
+		}
+		if m := &h.steps; len(m.externs) != 40 || m.lookExtern != 60 {
+			t.Fatalf("the look has been at %d owners and lists %d, want 60 and 40", m.lookExtern, len(m.externs))
+		}
+		h.AttachExtern(late, new([4]uint64), 32)
+		owner(true, true)
+		owner(false, true)
+		if plant {
+			h.steps.externs = h.steps.externs[1:]
+		}
+		found := func() (found any) {
+			defer func() { found = recover() }()
+			h.minorOnly()
+			h.lastStep()
+			return nil
+		}()
+		if plant {
+			if s, _ := found.(string); !strings.Contains(s, "whose payload dies") {
+				t.Errorf("the planted fault is not found: %v", found)
+			}
+			h.EndCollections()
+			continue
+		}
+		if found != nil {
+			t.Fatal(found)
+		}
+		if got := len(h.oldExterns); got != 22 {
+			t.Errorf("%d owners of payloads are left, want 22", got)
+		}
+		for _, o := range h.oldExterns {
+			if h.externOf(o, h.Header(o)) == nil {
+				t.Errorf("%s has lost its payload", h.nameObject(o))
+			}
+		}
+	}
+}
+
+// What a program makes and keeps while the look ahead is under way is marked by a
+// further round of the roots, not by the last step, unless it is little.
+func TestLastStepFindsLittleNew(t *testing.T) {
+	t.Parallel()
+	for _, much := range []bool{false, true} {
+		h, _ := stepsHeap(t, StepMode{})
+		h.markOpened()
+		for !h.stepOn(time.Hour) {
+		}
+		h.steps.ready = false // as in a pause that has time left
+		// A chain that a handle alone has.
+		n, next := 10, Ref(0)
+		if much {
+			n = stepFresh/(100*ValueSize) + 100
+		}
+		for range n {
+			a := stepsArray(t, h, KindValueArray, 100)
+			if next != 0 {
+				h.StoreElem(a, 0, ObjectValue(next))
+			}
+			next = a
+			h.PinValue(ObjectValue(a))
+		}
+		h.minorOnly()
+		for steps := h.steps.stats.Steps; !h.stepOn(time.Hour); {
+			if h.steps.stats.Steps > steps+100 {
+				t.Fatal("the steps have no end")
+			}
+		}
+		reached := h.Header(next).Color() == h.alsoLive
+		if got := h.steps.anew != 0; got != much || reached != much {
+			t.Errorf("%d arrays made: the roots read again %v, want %v, the chain marked before the last step %v", n, got, much, reached)
+		}
+		h.minorOnly()
+		h.lastStep()
+		if !h.IsLive(next) {
+			t.Error("the chain is gone")
+		}
+	}
+}
+
+// The collector's own lists are counted, each of them, and are small beside the heap:
+// the longest have one reference of 4 bytes for each object that lives, and what
+// append adds, and the map of where objects start is a 64th of the blocks. Of all that
+// only the map is left once the heap was left alone, and what lives goes as it does.
+func TestCollectorsLists(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{Steps: StepMode{On: true, Small: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	root := stepsArray(t, h, KindValueArray, 1)
+	h.PinValue(ObjectValue(root))
+	const n = 400_000 // objects of an array, which are found at once
+	fan := stepsArray(t, h, KindValueArray, n)
+	h.StoreElem(root, 0, ObjectValue(fan))
+	for i := range uint32(n) {
+		h.StoreElem(fan, i, ObjectValue(stepsArray(t, h, KindValueArray, 3)))
+		h.Safepoint()
+	}
+	h.markOpened()
+	h.minorOnly()
+	h.lastStep()
+
+	lists := uint64(0)
+	for _, of := range []reflect.Value{reflect.ValueOf(&h.steps).Elem(), reflect.ValueOf(&h.goStack).Elem()} {
+		for i := range of.NumField() {
+			if f := of.Field(i); f.Kind() == reflect.Slice {
+				lists += uint64(f.Cap()) * uint64(f.Type().Elem().Size())
+			}
+		}
+	}
+	rest := room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) + room(h.deadRecords) +
+		room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns)
+	if got := h.listBytes(); got != lists+rest {
+		t.Errorf("%d bytes of lists are counted, want %d: one is not among them", got, lists+rest)
+	}
+	if room(h.steps.work) < 4*n/100 {
+		t.Fatalf("a mark's list has room for %d bytes: a test of nothing", room(h.steps.work))
+	}
+	blocks := h.cage.committedBytes
+	starts := func() uint64 {
+		if is64Bit == 1 { // else the map stays as large as it was
+			blocks = h.cage.committedBytes
+		}
+		return blocks/64 + 16<<10
+	}
+	most := uint64(n * 4 * 5 / 4)
+	for name, l := range map[string][]Ref{"the mark's list": h.steps.work, "the list": h.worklist, "the remembered": h.remSet} {
+		if room(l) > most {
+			t.Errorf("%s has room for %d bytes with %d objects alive, want %d at most", name, room(l), n, most)
+		}
+	}
+	if got := h.listBytes(); got > 2*most+2*starts() {
+		t.Errorf("%d bytes of lists after a mark, want %d at most", got, 2*most+2*starts())
+	}
+	alone := func(what string) {
+		for h.CollectIdle(time.Hour) {
+		}
+		h.GiveFree()
+		if got := h.listBytes(); got > starts() {
+			t.Errorf("%s: %d bytes of lists are left, want %d at most, a 64th of the blocks", what, got, starts())
+		}
+	}
+	alone("left alone")
+	h.StoreElem(root, 0, Undefined)
+	alone("all dropped")
+}
+
+// The last step has a pause to itself, after a minor collection of little: the
+// pause that ends the look ahead does not go on with it once it has taken a
+// millisecond, and the next comes soon.
+func TestLastStepHasAPauseToItself(t *testing.T) {
+	t.Parallel()
+	now := time.Duration(0)
+	h, err := New(Config{Steps: StepMode{On: true}, Hooks: &ReserveHooks{Clock: func() time.Duration { now += 100 * time.Microsecond; return now }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.OpenHandleScope()
+	root := stepsArray(t, h, KindValueArray, 100)
+	h.PinValue(ObjectValue(root))
+	ends := 0
+	for i := 0; ends < 5; i++ {
+		if i == 1<<14 {
+			t.Fatalf("%d marks have ended: %+v", ends, h.Steps())
+		}
+		h.steps.markCost, h.steps.sweepCost = 3, 0 // what a byte takes is given
+		for range 10 {
+			stepsArray(t, h, KindValueArray, 1000) // which dies young
+		}
+		if i%4 == 0 || i < 100 {
+			h.StoreElem(root, uint32(i%100), ObjectValue(stepsArray(t, h, KindValueArray, 30000)))
+		}
+		ready, made, was := h.steps.ready, h.allocSinceMinor, h.steps.stats
+		h.Safepoint()
+		if s := h.steps.stats; s.Finished == was.Finished || s.Hurried != was.Hurried {
+			continue
+		}
+		ends++
+		if !ready {
+			t.Errorf("mark %d ended in a pause that had other steps", ends)
+		} else if most := h.cfg.MinorTrigger/16 + 1<<20; made > most {
+			t.Errorf("mark %d ended after %d KB were allocated, want %d at most", ends, made>>10, most>>10)
+		}
+	}
+}
+
+// Ask names what the question it was given found dead, and says of what was gone
+// before, an object of no reference, just that, whatever the question before it
+// had found.
+func TestAskNamesItsOwn(t *testing.T) {
+	t.Parallel()
+	h, _ := stepsHeap(t, StepMode{})
+	h.CollectMajor()
+	id := h.RegisterRecord(RecordTemplate, &testShapeRecord{}) // which nothing reaches
+	record := func(_ func(Ref) bool, isRecordLive func(RecordTable, uint32) bool) { isRecordLive(RecordTemplate, id) }
+	gone := func(isLive func(Ref) bool, _ func(RecordTable, uint32) bool) { isLive(RefNull) }
+	nothing := func(func(Ref) bool, func(RecordTable, uint32) bool) {}
+	want := fmt.Sprintf("the record %d of table %d", id, RecordTemplate)
+	h.markOpened()
+	for i, c := range []struct {
+		ask  func(func(Ref) bool, func(RecordTable, uint32) bool)
+		want string
+	}{{record, want}, {gone, GoneBefore}, {record, want}, {nothing, ""}, {gone, GoneBefore}} {
+		if got := h.Ask(c.ask); got != c.want {
+			t.Errorf("question %d: %q, want %q", i, got, c.want)
 		}
 	}
 }

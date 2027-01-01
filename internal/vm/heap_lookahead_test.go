@@ -286,3 +286,147 @@ func TestLastStepKeepsNoObjectsOwnLayout(t *testing.T) {
 		t.Errorf("the layout of an object that is dead has died: %v; the site names it: %v", own.recordDead, site.next == own)
 	}
 }
+
+// eachSiteForTest gives f the property caches of cc.
+func eachSiteForTest(cc *closureCode, f func(*propCache)) {
+	for i := range cc.ic {
+		f(&cc.ic[i])
+	}
+	if cc.fwd != nil {
+		for i := range cc.fwd {
+			f(&cc.fwd[i])
+		}
+	}
+}
+
+// What the functions' sites hold is the same after a look ahead as before it: a site
+// names layouts that the mark has not reached then, and forgets those that have died
+// at the mark's end, not before.
+func TestLookAheadLosesNoCacheEntry(t *testing.T) {
+	t.Parallel()
+	for _, jit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jit %v", jit), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, jit, heap.StepMode{On: true, Every: 1, Objects: 1 << 20, Hold: 1 << 20})
+			noGoCycles(t, r)
+			// Classes that nothing has any more, whose instances a site has met, and which
+			// are old by then, so that no minor collection finds them dead.
+			for i, src := range []string{`var kept = []; function read(o) { return o.v }`, 1: `(() => { class C { v = 1 } kept.push(new C()); read(kept[0]) })()`,
+				2: `(() => { class C { w = 1; v = 2 } kept.push(new C()); read(kept[1]) })()`, 3: `(() => { class C { u = 1; v = 2 } kept.push(new C()); read(kept[2]) })()`} {
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(i, err)
+				}
+			}
+			r.heap.CollectMajor()
+			stressRun(t, r, "kept = null; String(sites(60))")
+			held := func() (names map[*closureCode][]*shape, n int) {
+				names = map[*closureCode][]*shape{}
+				for _, cl := range r.templateTable {
+					if cl == nil {
+						continue
+					}
+					eachSiteForTest(cl.closureCode, func(c *propCache) {
+						c.shapes(func(sh *shape) {
+							if sh != nil && sh != noShape {
+								names[cl.closureCode], n = append(names[cl.closureCode], sh), n+1
+							}
+						})
+					})
+				}
+				return names, n
+			}
+			looked := func() bool {
+				for id := range r.templateTable {
+					if r.heap.WillPassBy(heap.RecordTemplate, uint32(id)) {
+						return true
+					}
+				}
+				return false
+			}
+			r.heap.CollectMinor() // which opens the mark, and frees what is young
+			if !r.heap.MarkOpen() || looked() {
+				t.Fatal("the look is over in the pause that opens the mark: a test of nothing")
+			}
+			before, n := held()
+			for i := 0; !looked(); i++ {
+				if i == 1000 {
+					t.Fatal("no look ahead ends")
+				}
+				r.heap.CollectMinor()
+			}
+			after, left := held()
+			if n == 0 || left != n || !reflect.DeepEqual(before, after) {
+				t.Errorf("the sites name %d layouts after the look, %d before it", left, n)
+			}
+			r.heap.CollectMajor()
+			if _, end := held(); end >= n {
+				t.Errorf("the sites name %d layouts once the mark is over, of %d: none of them died, a test of nothing", end, n)
+			}
+		})
+	}
+}
+
+// The string constants are looked at ahead as well: one that nothing has is gone
+// after the last step, one that a function has stays, and one that dies untold is
+// found.
+func TestLookAheadAtConstants(t *testing.T) {
+	t.Parallel()
+	for _, plant := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plant %v", plant), func(t *testing.T) {
+			t.Parallel()
+			r := lookRuntime(t, false, heap.StepMode{On: true, Every: 1, Objects: 100000, Hold: 8})
+			noGoCycles(t, r)
+			if _, err := r.Run(compileForTest(t, "var held = () => 'a constant that lives'; held()")); err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				scope := r.heap.OpenHandleScope()
+				defer r.heap.CloseHandleScope(scope)
+				for i := range 50 {
+					r.heap.PinRef(heap.Ref(r.constString(fmt.Sprintf("a constant that dies %d", i))))
+				}
+				for s := r.heap.Steps(); s.Finished == 0 || s.Opened != s.Finished; s = r.heap.Steps() {
+					r.heap.CollectMinor()
+				}
+			}()
+			for r.looked = (tablesLook{}); !r.looked.done; {
+				r.heap.CollectMinor()
+			}
+			if n := len(r.looked.consts); n < 50 || n > len(r.strConsts)-1 {
+				t.Errorf("the look leaves %d of %d constants to the last step", n, len(r.strConsts))
+			}
+			if plant {
+				r.looked.consts = nil
+			}
+			found := func() (found string) {
+				defer func() {
+					if p := recover(); p != nil {
+						found = fmt.Sprint(p)
+						r.heap.EndCollections()
+					}
+				}()
+				for was := r.heap.Steps().Finished; r.heap.Steps().Finished == was; {
+					r.heap.CollectMinor()
+				}
+				return ""
+			}()
+			if plant {
+				if !strings.Contains(found, "nobody told the last step") {
+					t.Errorf("the planted fault is not found: %q", found)
+				}
+				return
+			}
+			if found != "" {
+				t.Fatal(found)
+			}
+			for k := range r.strConsts {
+				if strings.HasPrefix(k, "a constant that dies") {
+					t.Errorf("%q is still there", k)
+				}
+			}
+			if r.strConsts["a constant that lives"] == 0 {
+				t.Error("the constant of a function is gone")
+			}
+		})
+	}
+}

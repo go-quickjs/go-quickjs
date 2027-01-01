@@ -802,7 +802,7 @@ func (r *Runtime) ShapeModel() (held, layouts int) {
 	}
 	weakKids := map[uintptr][]*shape{}
 	for k, w := range t.weakEdges {
-		if c := w.Value(); c != nil {
+		if c := w.Value(); c != nil && !c.recordDead {
 			weakKids[k.from] = append(weakKids[k.from], c)
 		}
 	}

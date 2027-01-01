@@ -120,8 +120,8 @@ func TestIdleCollectedOnce(t *testing.T) {
 			t.Errorf("%d KB committed, of %d before", after.CommittedHeapBytes>>10, before.CommittedHeapBytes>>10)
 		}
 		c.run(t, r, `globalThis.few = [1, 2, 3].map(x => ({ x }));`)
-		if got := c.asked(); len(got) != 0 {
-			t.Errorf("asked for looks after %v with next to nothing allocated", got)
+		if got := c.asked(); !slices.Equal(got, []time.Duration{idleLook}) {
+			t.Errorf("asked for looks after %v with next to nothing allocated, want one after %v", got, idleLook)
 		}
 		c.run(t, r, idleTestGarbage)
 		if got := c.asked(); !slices.Equal(got, []time.Duration{idleAfter}) {
@@ -129,6 +129,105 @@ func TestIdleCollectedOnce(t *testing.T) {
 		}
 		c.run(t, r, `if (few[2].x !== 3 || last[99] !== 4999) throw new Error("lost")`)
 	})
+}
+
+// alone has the looks be made that a runtime left alone asks for, until it asks for
+// none, and returns when each was to come.
+func (c *idleTestClock) alone(t *testing.T) (waits []time.Duration) {
+	t.Helper()
+	for {
+		got := c.asked()
+		if len(got) == 0 {
+			return waits
+		}
+		if waits = append(waits, got...); len(waits) == 100 {
+			t.Fatalf("still asks for looks: %v", waits)
+		}
+		c.pass()
+	}
+}
+
+// A call that allocates next to nothing may let go of much. What it let go of goes in
+// one collection, once nobody has called for two minutes, and none follows it until
+// the next call. A host that calls more often has none for that.
+func TestIdleAfterLittle(t *testing.T) {
+	t.Parallel()
+	idleTestModes(t, func(t *testing.T, r *Runtime) {
+		c := newIdleTestClock(r)
+		c.run(t, r, `globalThis.big = new Array(1500000).fill(1); globalThis.n = 0;`)
+		c.alone(t)
+		large := func() uint64 { return r.heap.MemoryStats().LargeObjectBytes }
+		given := func() uint64 { return r.heap.MemoryStats().GivenBack }
+		if large() < 11<<20 {
+			t.Fatalf("%d bytes of large objects, want the array", large())
+		}
+
+		// A call each time before a look: a second apart or thirty, it is not alone.
+		had := given()
+		for range 50 {
+			c.run(t, r, `n++;`)
+			c.pass()
+		}
+		if n := given() - had; n != 0 {
+			countErrorf(t, "%d collections of a runtime that is called and does little, want none", n)
+		}
+		c.alone(t)
+
+		had = given()
+		r.heap.AgeForTest(-time.Hour) // no time is there for a collection at the call's end
+		c.run(t, r, `big = null;`)
+		if large() < 11<<20 {
+			countErrorf(t, "the array went with the call, which leaves the test nothing")
+		}
+		waits, sum := c.alone(t), time.Duration(0)
+		for _, w := range waits {
+			if w != idleAgain {
+				sum += w
+			}
+		}
+		if sum < 2*time.Minute || sum > 150*time.Second {
+			t.Errorf("collected %v after the last call, by looks after %v, want 2 to 2.5 minutes", sum, waits)
+		}
+		if large() >= 1<<20 {
+			t.Errorf("%d KB of large objects are left", large()>>10)
+		}
+		if n := given() - had; n != 1 {
+			countErrorf(t, "%d collections, want one", n)
+		}
+
+		// One call each three minutes is left alone after each.
+		had = given()
+		for range 5 {
+			c.run(t, r, `n++;`)
+			c.alone(t)
+		}
+		if n := given() - had; n != 5 {
+			countErrorf(t, "%d collections for five calls minutes apart, want five", n)
+		}
+	})
+}
+
+// A closed runtime leaves no timer: a host may make and close thousands in the time
+// that one would wait.
+func TestIdleTimerStopsAtTheEnd(t *testing.T) {
+	t.Parallel()
+	r := newTestRuntime(t, Config{})
+	r.BeginUse()
+	r.idle.after = nil // the time's own
+	r.EndUse()
+	c := &idleTestClock{}
+	c.run(t, r, `0`)
+	timer := r.idle.timer.Load()
+	if timer == nil {
+		t.Fatal("the first call set no timer")
+	}
+	r.BeginClose()
+	r.Close()
+	r.ReleaseClosed()
+	r.EndUse()
+	if r.idle.timer.Load() != nil || timer.Stop() {
+		t.Error("the timer of a closed runtime still runs")
+	}
 }
 
 // A runtime that goes on allocating is not idle; one with a timer that does little
@@ -380,7 +479,7 @@ func TestIdleLooksKeepNothing(t *testing.T) {
 
 // With the clock a runtime has by itself: it is collected some seconds after its
 // last call, no timer or goroutine of it is left then, and a runtime that does
-// little has none at all.
+// little is looked at until it has been left alone for two minutes.
 func TestIdleByTheClock(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

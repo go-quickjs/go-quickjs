@@ -23,6 +23,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 	"github.com/go-quickjs/go-quickjs/internal/jit/zone"
 	"github.com/go-quickjs/go-quickjs/internal/regexp"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // jitCacheBytes is the JIT's budget (jitBudget) in a runtime without a
@@ -2263,7 +2264,8 @@ type jitState struct {
 	// compileTime, what the compiles took, and, compiling, the compile
 	// begun at compileFrom; compiling counts the compiles begun within
 	// it.
-	clockFrom, compileFrom time.Time
+	clockFrom, compileFrom time.Duration // by spanclock.Coarse, clockFrom once clocked
+	clocked                bool
 	compileTime            time.Duration
 	compiling              int
 	draining               bool
@@ -3492,14 +3494,21 @@ var jitClocksHeld atomic.Bool
 // compiled 70 to 190 functions again; a compile made longer, by a tenth,
 // compiled more again. V8 ages code by the collector's cycles and by what
 // the program runs, not by its compiler's work.
+//
+// Every poll of native code asks for it (backEdgeBudget), so it goes by
+// Go's clock (spanclock.Coarse), which is a few loads everywhere:
+// spanclock.Now is a call of the system on Windows. That Go's clock may
+// stand still for 16 ms there makes a tick of jitEpochTime that much late.
+// What the compiles took goes by the same clock, or the time could step
+// back after one.
 func (s *jitState) running() time.Duration {
-	now := time.Now()
-	if s.clockFrom.IsZero() {
-		s.clockFrom = now
+	now := spanclock.Coarse()
+	if !s.clocked {
+		s.clocked, s.clockFrom = true, now
 	}
-	d := now.Sub(s.clockFrom) - s.compileTime
+	d := now - s.clockFrom - s.compileTime
 	if s.compiling != 0 {
-		d -= now.Sub(s.compileFrom)
+		d -= now - s.compileFrom
 	}
 	return d
 }
@@ -3509,7 +3518,7 @@ func (s *jitState) running() time.Duration {
 // callee's -- is part of it.
 func (s *jitState) compileBegin() {
 	if s.compiling == 0 {
-		s.compileFrom = time.Now()
+		s.compileFrom = spanclock.Coarse()
 	}
 	s.compiling++
 }
@@ -3517,7 +3526,7 @@ func (s *jitState) compileBegin() {
 // compileEnd ends the compile compileBegin began.
 func (s *jitState) compileEnd() {
 	if s.compiling--; s.compiling == 0 {
-		s.compileTime += time.Since(s.compileFrom)
+		s.compileTime += spanclock.Coarse() - s.compileFrom
 	}
 }
 

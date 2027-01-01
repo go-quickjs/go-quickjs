@@ -1734,6 +1734,7 @@ func (s *jitState) regLearnedAdopt(key jitKey, l *jitEntry) *jitEntry {
 	l.took()
 	l.bridgeKey = key
 	s.regLearned[key] = l
+	s.unitMade(key, unitLearned)
 	s.regAccount(l)
 	return l
 }

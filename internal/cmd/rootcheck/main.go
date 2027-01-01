@@ -198,6 +198,9 @@ func vmRules() rules {
 			"Runtime.verifyPropCache",
 			// It waits for a collection that is under way, or closes the runtime.
 			"Runtime.awaitUse",
+			// It sets a timer, and what that calls collects only once it has taken
+			// the runtime, which the call that is ending has still (askIdle).
+			"lookAfter",
 			// It collects as the outermost entry ends, under which no function of
 			// the script's runs, and so none that is called by one: what holds a
 			// reference with no entry is another list's (uncovered).

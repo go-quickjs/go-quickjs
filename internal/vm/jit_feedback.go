@@ -2258,7 +2258,9 @@ func takenTransition(s *shape, e shapeEdge) *shape {
 	}
 	if t := s.tree; t != nil && len(t.weakEdges) != 0 {
 		if w, ok := t.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
-			return w.Value()
+			if c := w.Value(); c != nil && !c.recordDead {
+				return c
+			}
 		}
 	}
 	return nil

@@ -1453,7 +1453,7 @@ func (h *Heap) collectMinor() {
 
 	if h.rememberedDue() {
 		Ran.Remembered.Add(1)
-		start := time.Now()
+		start := h.spanNow()
 		if l := h.Unremembered(); len(l) != 0 {
 			lost.note(l)
 			panic("heap: before a minor collection " + l[0])
@@ -1635,6 +1635,7 @@ func (h *Heap) collectMinor() {
 		if h.steps.on {
 			// What a step's minor collection keeps says little of the program.
 			h.steps.alloc += allocThisMinor
+			h.steps.kept += v.liveBytes
 		} else if v.liveBytes*2 >= allocThisMinor {
 			// High survival (>=50%, e.g. anti-generational Splay): grow minor
 			// trigger up to the live working set (and maxAdaptiveMinor) so we
@@ -1688,7 +1689,7 @@ func (h *Heap) collectMinor() {
 	// Check major growth trigger: bytesInUse >= nextMajor().
 	forGo := h.goCycleNear()
 	if forGo || h.inUse() >= h.nextMajor() || h.recordsDue() || h.stepsTest() {
-		if h.inStepsAfter(h.stepNow().Sub(h.steps.began)) {
+		if h.inStepsAfter(h.stepNow() - h.steps.began) {
 			h.openMark()
 			h.steps.goNear = forGo
 			h.firstStep()
@@ -1778,6 +1779,24 @@ func (h *Heap) giveBack(dead uint64) {
 	}
 }
 
+// room is the bytes that a list has.
+func room[T any](l []T) uint64 {
+	var one T
+	return uint64(cap(l)) * uint64(unsafe.Sizeof(one))
+}
+
+// listBytes is what the collector keeps on Go's heap for itself: more with marks in
+// steps, which have lists of their own.
+func (h *Heap) listBytes() uint64 {
+	m, s := &h.steps, &h.goStack
+	return room(h.remSet) + room(h.worklist) + room(h.recordWorklist) + room(h.touchedRecords) +
+		room(h.deadRecords) + room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns) +
+		room(m.work) + room(m.records) + room(m.ephemerons) + room(m.large) + room(m.tables) + room(m.walks) + room(m.noted) +
+		room(m.starts) + room(m.externs) +
+		room(s.words) + room(s.open) + room(s.found) + room(s.pointers) + room(s.owned) + room(s.near) + room(s.starts) +
+		room(s.before) + room(s.young) + room(s.blocks) + room(s.youngAt) + room(s.first) + room(s.next) + room(s.los)
+}
+
 // trimTables lets go of what the heap's tables on Go's heap have room for that
 // nothing needs, after a major collection: they grow with the most that was
 // alive, to a twentieth of it. It returns their bytes.
@@ -1796,6 +1815,10 @@ func (h *Heap) trimTables() (dead uint64) {
 		dead += uint64(n) * 4
 		h.ephemerons = nil
 	}
+	if m := &h.steps; !m.on { // else they are a mark's under way
+		dead += trimList(&m.work, least) + trimList(&m.records, least) + trimList(&m.ephemerons, least) + trimList(&m.large, least) +
+			trimList(&m.tables, least) + trimList(&m.noted, least) + trimList(&m.externs, least)
+	}
 	if n, used := cap(h.handleVals), len(h.handleVals); n > least && n > 2*used {
 		dead += uint64(n-used) * ValueSize
 		h.handleVals = slices.Clone(h.handleVals)
@@ -1809,8 +1832,9 @@ func (h *Heap) trimTables() (dead uint64) {
 			}
 		}
 	}
-	if is64Bit == 1 && h.goStack.on {
-		// The blocks that are committed lie within the first few of the cage.
+	if h.goStack.on {
+		// The blocks that are committed lie within the first few of the cage, or, on
+		// 32-bit systems, have the first few numbers (chunkSlots).
 		// Those past them have no object, and the next collection's look has
 		// room made for them again (beginGoStack).
 		blocks := uintptr(0)
@@ -1823,6 +1847,15 @@ func (h *Heap) trimTables() (dead uint64) {
 			dead += uint64(len(h.goStack.starts)-n) * 8
 			h.goStack.starts = slices.Clone(h.goStack.starts[:n])
 		}
+	}
+	return dead
+}
+
+// trimList lets go of the room of a list that is empty, if it is for more than least,
+// and returns its bytes.
+func trimList[T any](l *[]T, least int) (dead uint64) {
+	if len(*l) == 0 && cap(*l) > least {
+		dead, *l = room(*l), nil
 	}
 	return dead
 }
@@ -1947,7 +1980,7 @@ func (h *Heap) collectMajor() {
 	h.reconcileConsumed()
 	wasInUse := h.inUse() + h.smallAllocSinceGC
 	h.busy = true
-	startTime, began := time.Now(), h.stepNow()
+	startTime, began := h.spanNow(), h.stepNow()
 
 	// Detach active bump/overflow cursors.
 	h.curBlock = nil
@@ -1972,11 +2005,11 @@ func (h *Heap) collectMajor() {
 		h.unmarkAll()
 	}
 	h.markAll(v)
-	marked := h.stepNow().Sub(began)
+	marked := h.stepNow() - began
 	if inSteps {
 		marked += h.steps.spent
 		if h.lists() {
-			start := time.Now()
+			start := h.spanNow()
 			h.checkSteps()
 			h.notCounted(start)
 		}
@@ -1999,25 +2032,7 @@ func (h *Heap) collectMajor() {
 	}
 	h.recordMajorActive = false
 
-	// Release dead externs across both young and old lists.
-	liveExterns := h.oldExterns[:0]
-	for _, ref := range h.oldExterns {
-		if h.isLiveMajor(ref) {
-			liveExterns = append(liveExterns, ref)
-		} else {
-			h.dropExtern(ref)
-		}
-	}
-	for _, e := range h.youngExterns {
-		ref := e.owner
-		if h.isLiveMajor(ref) {
-			liveExterns = append(liveExterns, ref)
-		} else {
-			h.dropExtern(ref)
-		}
-	}
-	h.oldExterns = liveExterns
-	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
+	h.sweepExterns()
 
 	// Release dead LOS spans across both young and old lists, and keep as many
 	// of them committed as are likely wanted.
@@ -2124,19 +2139,12 @@ func (h *Heap) collectMajor() {
 	}
 	behind := uint64(0)
 	if inSteps {
-		// What has died behind the mark, which kept it, is in use and was not
-		// found to be dead. About as much has as came to be old meanwhile, where
-		// the program's own data stay as large as they are: when the next
-		// collection is due goes by what would be left without, as far as an eighth.
-		behind = min(h.steps.grewBy(wasInUse), h.inUse()/8)
+		behind = h.steps.diedBehind(wasInUse, h.lastInUse(), h.inUse())
 	}
 	h.noteDied(wasInUse, h.lastInUse(), h.inUse()-behind)
 	h.lastMajorLiveBytes = v.liveBytes
 	h.stats.LastMajorLiveCount = v.liveCount
-	h.lastMajorInUse = h.inUse() - behind
-	h.lastMajorRecords = h.recordBytes
-	h.lastMajorOnGo = h.onGo()
-	h.lastMajorOfGos = h.externs.goBytes + h.recordBytes
+	h.noteLeft(behind)
 	h.hostRoots.held, h.hostRoots.dropped = builtRoot{majors: h.stats.MajorGCs + 1}, 0
 	h.goLiveLow = 0
 	h.smallAllocSinceGC = 0
@@ -2145,20 +2153,25 @@ func (h *Heap) collectMajor() {
 	h.majorDue, h.markDue, h.quietDue = false, false, false
 	h.stats.MajorGCs++
 	h.majorEnd = time.Now()
-	h.majorTook = h.majorEnd.Sub(startTime)
-	if !inSteps {
-		// One that took unusually long, since the machine had other work, is not
-		// believed at once.
-		cost := float64(h.majorTook) / float64(max(h.lastMajorInUse, 1<<20))
-		if h.turnCost = min(cost, 2*h.turnCost); h.stats.MajorGCs == 1 {
-			h.turnCost = cost
-		}
+	h.majorTook = h.spanNow() - startTime
+	// One that took unusually long, since the machine had other work, is not
+	// believed at once. One that took no time by a coarse clock says nothing: twice
+	// what it took would be nothing for good. A turn's end makes one at a stroke
+	// (turnLarge), which takes about as long as all the steps of a mark and its end.
+	all := h.majorTook
+	if inSteps {
+		all += h.steps.spent
 	}
+	cost := float64(all) / float64(max(h.lastMajorInUse, 1<<20))
+	if h.turnCost != 0 {
+		cost = min(cost, 2*h.turnCost)
+	}
+	h.turnCost = cost
 	if h.majorInTurn = !h.turnMajor; h.turnMajor {
 		h.turnMajor = false
 		h.turnTime -= h.majorTook
 	}
-	rest := h.stepNow().Sub(began) - marked
+	rest := h.stepNow() - began - marked
 	if h.steps.last = inSteps; inSteps {
 		rest += h.steps.spent
 	}

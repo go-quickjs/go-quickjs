@@ -160,15 +160,25 @@ func TestIdleAnswerDropped(t *testing.T) {
 	rt := quickjs.New()
 	defer rt.Close()
 	r := hostaccess.VM(rt)
-	waits := make(chan func(), 10)
-	r.IdleClock(func(_ time.Duration, f func()) { waits <- f }, false)
-	look := func(what string) {
+	type wait struct {
+		d    time.Duration
+		look func()
+	}
+	waits := make(chan wait, 10)
+	r.IdleClock(func(d time.Duration, f func()) { waits <- wait{d, f} }, false)
+	// look makes the look that was asked for to come after d.
+	look := func(what string, d time.Duration) {
 		t.Helper()
-		select {
-		case f := <-waits:
-			f()
-		case <-time.After(30 * time.Second):
-			t.Fatalf("the runtime is not looked at %s", what)
+		for {
+			select {
+			case w := <-waits:
+				if w.d == d {
+					w.look()
+					return
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("the runtime is not looked at %s", what)
+			}
 		}
 	}
 	inUse := func() uint64 {
@@ -180,16 +190,16 @@ func TestIdleAnswerDropped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		look("after a call")
+		look("after a call", 8*time.Second)
 		if n := inUse(); n < 10 || v.Len() != 200000 {
 			t.Errorf("%d MB are in use while the host has the answer, of %d elements", n, v.Len())
 		}
 	}()
-	for len(waits) == 0 && inUse() >= 10 {
+	for len(waits) < 2 && inUse() >= 10 { // the first is of the call of Len, half a minute away
 		runtime.GC()
 		time.Sleep(time.Millisecond)
 	}
-	look("once the answer was dropped")
+	look("once the answer was dropped", time.Second)
 	if n := inUse(); n > 1 {
 		t.Errorf("%d MB are in use after the answer was dropped", n)
 	}

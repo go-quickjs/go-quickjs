@@ -402,9 +402,9 @@ func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) b
 	if cc == nil || cc.recordDead {
 		return
 	}
-	if h := rec.rt.heap; h.Looking() && h.MarkOpen() && (rec.tree != 0 || cc.jitApart()) {
-		// The last step is to be here itself, whatever it names by then.
-		isRecordLive(heap.RecordShape, 0)
+	gone := isMajor && rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 // let go of by its age
+	if h := rec.rt.heap; gone && h.Looking() && h.MarkOpen() {
+		isRecordLive(heap.RecordShape, 0) // it has something to do here
 		return
 	}
 	if cc.someFn != 0 && !isLive(heap.Ref(cc.someFn)) {
@@ -412,8 +412,8 @@ func (rec *templateRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) b
 	}
 	cc.sweepCaches(isMajor, isLive, isRecordLive)
 	cc.sweepJITWeak(isMajor, isLive, isRecordLive)
-	if isMajor && rec.tree != 0 && rec.cl != nil && rec.cl.fn.Reg.EvalAST() == 0 {
-		rec.treeGone() // let go of by its age
+	if gone {
+		rec.treeGone()
 	}
 }
 

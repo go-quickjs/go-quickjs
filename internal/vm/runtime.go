@@ -610,6 +610,8 @@ type runtimeTail struct {
 	// cursorTurn, in a heap that poisons, is 1 or 2, by turns: whether
 	// cursorGone writes over the next released cursor. It is 0 in any other.
 	cursorTurn uint8
+	// looked is a look ahead at the runtime's own tables.
+	looked tablesLook
 }
 
 // Realm is a set of intrinsics and the global object that goes with them.

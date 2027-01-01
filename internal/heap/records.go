@@ -285,6 +285,16 @@ func (h *Heap) isRecordReached(table RecordTable, id uint32) bool {
 	return int(id) < len(t.slots) && t.slots[id].inUse && t.slots[id].mark == h.recordMarkGen
 }
 
+// IsReached reports, for the runtime's part of a look ahead (LookPart), whether the
+// mark has reached ref.
+func (h *Heap) IsReached(ref Ref) bool { return h.isLiveMajor(ref) }
+
+// IsRecordReached is isRecordReached for the runtime's part of a look ahead and of
+// the end of a mark (LookPart, TraceLast).
+func (h *Heap) IsRecordReached(table RecordTable, id uint32) bool {
+	return h.isRecordReached(table, id)
+}
+
 // recordLook asks a record, by the sweep that is to come, whether it names
 // anything that is dead, or not reached yet: isLive and isRecordLive say that
 // all is alive, so that the sweep lets go of nothing, and dead that one was not.
@@ -308,7 +318,8 @@ func (h *Heap) newLook() *recordLook {
 
 func (l *recordLook) isLive(ref Ref) bool {
 	if !l.dead && !l.h.isLiveMajor(ref) {
-		l.dead, l.ref = true, ref
+		// Neither names the record of an earlier question (Ask's helper).
+		l.dead, l.ref, l.rec = true, ref, recordRef{}
 	}
 	return true
 }
@@ -351,7 +362,13 @@ func (h *Heap) Looking() bool { return h.looking }
 // Ask runs sweep, a sweep of the runtime's own, as a look ahead does and returns
 // what it named that is dead, or not reached yet: "" for nothing.
 func (h *Heap) Ask(sweep func(isLive func(Ref) bool, isRecordLive func(RecordTable, uint32) bool)) string {
-	l := h.newLook()
+	// A look at the JIT's state asks of thousands of things, one after another.
+	l := h.spans.look.asks
+	if l == nil {
+		l = h.newLook()
+		h.spans.look.asks = l
+	}
+	l.dead = false
 	was := h.looking
 	h.looking = true
 	sweep(l.object, l.record)
@@ -414,7 +431,9 @@ const lookRecords = 32
 // whether it names anything that is not. One that does not is clean: marks only
 // grow, so that it stays so until something is written into it, of which the
 // record's barrier tells, or, of what a mark need not follow, NamesWeakly or a
-// list of the runtime's (SweepFilled). The last step passes by the clean ones.
+// list of the runtime's (SweepFilled). The last step passes by the clean ones, and
+// sweeps the others: what is not reached at the look may be yet, and is let go of by
+// nobody before the mark is at its end.
 func (h *Heap) lookAhead(most time.Duration) bool {
 	m := &h.steps
 	start := h.stepNow()
@@ -427,14 +446,14 @@ func (h *Heap) lookAhead(most time.Duration) bool {
 	}
 	done := false
 	if len(h.worklist)+len(h.recordWorklist)+len(m.large) == 0 {
-		done = h.lookRecords(start, most) && (h.LookPart == nil || h.lookParts(v, start, most))
+		done = h.lookRecords(start, most) && h.lookExterns(start, most) && (h.LookPart == nil || h.lookParts(v, start, most))
 	}
 	h.endStep(v)
 	h.busy = false
 	return done
 }
 
-func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
+func (h *Heap) lookRecords(start, most time.Duration) bool {
 	m := &h.steps
 	l := h.newLook()
 	test := h.cfg.Steps.Objects
@@ -454,14 +473,70 @@ func (h *Heap) lookRecords(start time.Time, most time.Duration) bool {
 			s.looked = true
 			s.count()
 		}
-		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow().Sub(start) >= most {
+		if n++; test != 0 && n > test || test == 0 && n%lookRecords == 0 && h.stepNow()-start >= most {
 			return false
 		}
 	}
 	return true
 }
 
-func (h *Heap) lookParts(v *Visitor, start time.Time, most time.Duration) bool {
+// lookExterns lists the owners of payloads that the mark has not reached: the last
+// step asks no other whether a word of the stack points into its payload, nor
+// whether it is alive. Those that come to be old meanwhile are at the list's end.
+func (h *Heap) lookExterns(start, most time.Duration) bool {
+	m := &h.steps
+	test := h.cfg.Steps.Objects
+	for n := 1; m.lookExtern < len(h.oldExterns); n++ {
+		if !h.isLiveMajor(h.oldExterns[m.lookExtern]) {
+			m.externs = append(m.externs, int32(m.lookExtern))
+		}
+		m.lookExtern++
+		if test != 0 && n > test || test == 0 && n%(8*lookRecords) == 0 && h.stepNow()-start >= most {
+			return false
+		}
+	}
+	return true
+}
+
+// sweepExterns lets go of the payloads of the owners a major collection found dead.
+func (h *Heap) sweepExterns() {
+	m, old := &h.steps, h.oldExterns
+	live, from := old[:0], 0
+	for _, i := range m.externs {
+		if ref := old[i]; !h.isLiveMajor(ref) {
+			live = append(live, old[from:i]...) // at most back to where they are
+			from = int(i) + 1
+			h.dropExtern(ref)
+		}
+	}
+	live = append(live, old[from:m.lookExtern]...)
+	if h.lists() {
+		for _, ref := range live {
+			if !h.isLiveMajor(ref) {
+				panic("heap: a look ahead has listed no " + h.nameObject(ref) + ", whose payload dies")
+			}
+		}
+	}
+	for _, ref := range old[m.lookExtern:] {
+		if h.isLiveMajor(ref) {
+			live = append(live, ref)
+		} else {
+			h.dropExtern(ref)
+		}
+	}
+	for _, e := range h.youngExterns {
+		if ref := e.owner; h.isLiveMajor(ref) {
+			live = append(live, ref)
+		} else {
+			h.dropExtern(ref)
+		}
+	}
+	h.oldExterns = live
+	h.youngExterns, h.replacedExterns = h.youngExterns[:0], h.replacedExterns[:0]
+	m.lookExtern, m.externs = 0, m.externs[:0]
+}
+
+func (h *Heap) lookParts(v *Visitor, start, most time.Duration) bool {
 	m := &h.steps
 	test := h.cfg.Steps.Objects
 	for n := 1; ; n++ {
@@ -469,7 +544,8 @@ func (h *Heap) lookParts(v *Visitor, start time.Time, most time.Duration) bool {
 		if m.lookPart = true; !h.LookPart(v, first) {
 			return true
 		}
-		if test != 0 && n > test || test == 0 && n%lookRecords == 0 && time.Since(start) >= most {
+		// The first are whole tables, each of them long.
+		if test != 0 && n > test || test == 0 && (first || n%lookRecords == 0 || n < 4) && h.stepNow()-start >= most {
 			return false
 		}
 	}
@@ -484,6 +560,7 @@ func (h *Heap) sweepRecordsMajor() {
 	look := h.newLook()
 	checked := h.lists()
 	// First sweep weak entries on all surviving records.
+	dead := h.deadRecords[:0]
 	for tbl := RecordTable(0); tbl < numRecordTables; tbl++ {
 		t := &h.records[tbl]
 		for i := 1; i < len(t.slots); i++ {
@@ -491,14 +568,19 @@ func (h *Heap) sweepRecordsMajor() {
 			if !s.inUse {
 				continue
 			}
-			s.touched = false
-			if s.mark != h.recordMarkGen || s.rec == nil {
+			clean, looked := s.clean, s.looked
+			s.touched, s.clean, s.looked = false, false, false
+			if s.mark != h.recordMarkGen {
+				dead = append(dead, recordRef{table: tbl, id: uint32(i)})
 				continue
 			}
-			if !s.looked {
+			if s.rec == nil || tbl == RecordCode {
+				continue // code names nothing by itself: its template does
+			}
+			if !looked {
 				s.count()
 			}
-			if !s.clean {
+			if !clean {
 				s.rec.SweepRecordWeak(true, isLive, isRecLive)
 				h.steps.stats.Swept++
 			} else if h.steps.stats.Passed++; checked && !look.at(s) {
@@ -507,24 +589,20 @@ func (h *Heap) sweepRecordsMajor() {
 		}
 	}
 	// Then kill and free all unreachable records.
-	for tbl := RecordTable(0); tbl < numRecordTables; tbl++ {
-		t := &h.records[tbl]
-		for i := 1; i < len(t.slots); i++ {
-			s := &t.slots[i]
-			s.clean, s.looked = false, false
-			if !s.inUse || s.mark == h.recordMarkGen {
-				continue
-			}
-			if s.rec != nil {
-				s.rec.KillRecord()
-			}
-			s.rec = nil
-			s.inUse = false
-			s.touched = false
-			s.mark = t.freeHead
-			t.freeHead = uint32(i)
-			t.live--
+	for _, rr := range dead {
+		t := &h.records[rr.table]
+		s := &t.slots[rr.id]
+		if s.rec != nil {
+			s.rec.KillRecord()
 		}
+		s.rec = nil
+		s.inUse = false
+		s.mark = t.freeHead
+		t.freeHead = rr.id
+		t.live--
+	}
+	if h.deadRecords = dead[:0]; cap(dead) > 1<<13 {
+		h.deadRecords = nil
 	}
 	h.touchedRecords = h.touchedRecords[:0]
 }

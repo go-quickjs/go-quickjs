@@ -168,6 +168,40 @@ func (cc *closureCode) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool, is
 	if cc == nil {
 		return
 	}
+	cc.sweepJITCallsWeak(isLive)
+	if cc.jitReg == nil || !isMajor {
+		return
+	}
+	if h := cc.recordRT.heap; h.Looking() {
+		if h.MarkOpen() { // else the JIT's own check looks at it (checkJITSwept)
+			cc.sweepJITApartWeak(isLive, isRecordLive)
+		}
+		return
+	}
+	gen := ^uint64(0)
+	if s := cc.recordRT.jit; s != nil { // not let go of yet
+		gen = s.majorTraceGen
+	}
+	sweepJITRegEntryWeak(cc.jitReg, gen, isLive, isRecordLive)
+}
+
+// sweepJITApartWeak asks for a look ahead what sweepJITWeak is to sweep of code that
+// the look at the cache does not come to (jitApart). It sweeps nothing: what the
+// function learns after the look is swept with this at the end of the mark, once
+// (jitLearned's sweptAt).
+func (cc *closureCode) sweepJITApartWeak(isLive func(heap.Ref) bool, isRecordLive func(heap.RecordTable, uint32) bool) {
+	s := cc.recordRT.jit
+	if s == nil || !cc.jitApart() {
+		return
+	}
+	was := s.young.looking
+	s.young.looking = true
+	sweepJITRegEntryWeak(cc.jitReg, ^uint64(0), isLive, isRecordLive)
+	s.young.looking = was
+}
+
+// sweepJITCallsWeak is sweepJITWeak's for the call feedback.
+func (cc *closureCode) sweepJITCallsWeak(isLive func(heap.Ref) bool) {
 	isLive32 := func(id uint32) bool { return isLive(heap.Ref(id)) }
 	for i := range cc.jitCallFB {
 		for j := range cc.jitCallFB[i].targets {
@@ -179,14 +213,6 @@ func (cc *closureCode) sweepJITWeak(isMajor bool, isLive func(heap.Ref) bool, is
 			}
 		}
 	}
-	if cc.jitReg == nil || !isMajor || cc.recordRT.heap.Looking() {
-		return // or it is looked at apart (jitApart)
-	}
-	gen := ^uint64(0)
-	if s := cc.recordRT.jit; s != nil { // not let go of yet
-		gen = s.majorTraceGen
-	}
-	sweepJITRegEntryWeak(cc.jitReg, gen, isLive, isRecordLive)
 }
 
 // jitCallFeedRefs calls f with each object cc's call feedback names, the
@@ -1916,12 +1942,76 @@ func (r *Runtime) traceJITFilled(v *heap.Visitor, ask func(*shape)) {
 	}
 }
 
-// jitLook is a look ahead at the JIT's state, each entry and each function's
-// learning by itself (heap's lookAhead): what it has still to be at.
+// jitLook is a look ahead at the JIT's state, each function's by itself (heap's
+// lookAhead): what it has still to be at and, once it is done, what it left to the
+// last step, which passes by all else but what was given anything since (jitYoung's
+// filled). In a program of ten thousand functions that is nearly all.
 type jitLook struct {
-	entries []*jitRegEntry
-	learned []*jitLearned
-	pools   []*abi.ObjectPool
+	units []jitUnit
+	pools []*abi.ObjectPool
+	// done is the collection (majorTraceGen) whose look has been at everything.
+	done uint64
+	// made is what came under a key since the look began (unitMade), and again that
+	// the last step is to go over everything all the same (lookAgain).
+	made      []jitUnit
+	again     bool
+	left      []jitLeft
+	leftPools []*abi.ObjectPool
+}
+
+// jitUnit names what the maps of the code, of what is parked and of the learning
+// have by one key: which is asked for anew, since it may have changed.
+type jitUnit struct {
+	_   [0]func() // not comparable: no equality function (docs/optimizing.md)
+	key jitKey
+	of  uint8 // unitCode, unitParked or unitLearned
+}
+
+// jitLeft is a unit with the code and the learning a look found something in, which
+// may be under its key no longer, but still some function's.
+type jitLeft struct {
+	jitUnit
+	e *jitRegEntry
+	l *jitEntry
+}
+
+const (
+	unitCode = iota
+	unitParked
+	unitLearned
+)
+
+// lookAgain has the last step of an open mark go through everything: what was
+// parked, or taken back, is under another key's list, or none, since a look.
+func (s *jitState) lookAgain() { s.look.done, s.look.again = 0, true }
+
+// unitMade tells an open mark in steps of code, or learning, that is under its key
+// only now: what it names the last step hears of as of anything filled, but not
+// whether its function and its realm still live, which nothing it names has to keep.
+func (s *jitState) unitMade(key jitKey, of uint8) {
+	if s.rt.heap.MarkOpen() {
+		s.look.made = append(s.look.made, jitUnit{key: key, of: of})
+	}
+}
+
+// leaves is what the look leaves to the last step, with what was made since.
+func (k *jitLook) leaves(s *jitState) []jitLeft {
+	for _, u := range k.made {
+		k.left = append(k.left, s.leftOf(u))
+	}
+	k.made = nil
+	return k.left
+}
+
+func (s *jitState) leftOf(u jitUnit) jitLeft {
+	left := jitLeft{jitUnit: u, l: s.regLearned[u.key]}
+	switch u.of {
+	case unitCode:
+		left.e = s.regCache[u.key]
+	case unitParked:
+		left.e = s.regParked[u.key]
+	}
+	return left
 }
 
 // jitLookPart looks at one of them and reports whether there are more; first
@@ -1933,23 +2023,15 @@ func (r *Runtime) jitLookPart(_ *heap.Visitor, first bool) (more bool) {
 	}
 	k := &s.look
 	if first {
-		*k = jitLook{}
-		life := func(l *jitEntry) {
-			if l != nil {
-				k.learned = append(k.learned, l.jitLearned)
-				k.entries = append(k.entries, l.osr...)
-			}
+		*k = jitLook{units: make([]jitUnit, 0, len(s.regCache)+len(s.regParked)+len(s.regLearned))}
+		for key := range s.regCache {
+			k.units = append(k.units, jitUnit{key: key, of: unitCode})
 		}
-		for _, cache := range [...]map[jitKey]*jitRegEntry{s.regCache, s.regParked} {
-			for _, e := range cache {
-				if e != nil {
-					k.entries = append(k.entries, e)
-					life(e.life)
-				}
-			}
+		for key := range s.regParked {
+			k.units = append(k.units, jitUnit{key: key, of: unitParked})
 		}
-		for _, l := range s.regLearned {
-			life(l)
+		for key := range s.regLearned {
+			k.units = append(k.units, jitUnit{key: key, of: unitLearned})
 		}
 		for pool := range s.parkedPools {
 			k.pools = append(k.pools, pool)
@@ -1962,24 +2044,165 @@ func (r *Runtime) jitLookPart(_ *heap.Visitor, first bool) (more bool) {
 		k.pools = k.pools[:len(k.pools)-1]
 		if rp := s.parkedPools[pool]; rp != nil && !rp.heapDead && s.askPool(pool, rp) == "" {
 			rp.clean = gen
+		} else {
+			k.leftPools = append(k.leftPools, pool)
 		}
-	case len(k.entries) != 0:
-		e := k.entries[len(k.entries)-1]
-		k.entries = k.entries[:len(k.entries)-1]
-		if e != nil && e.clean != gen && e.young == 0 && s.askEntry(e) == "" {
-			e.clean = gen
-		}
-	case len(k.learned) != 0:
-		l := k.learned[len(k.learned)-1]
-		k.learned = k.learned[:len(k.learned)-1]
-		if l != nil && l.clean != gen && l.young == 0 && !l.parked && s.askLearned(l) == "" {
-			l.clean = gen
+	case len(k.units) != 0:
+		u := k.units[len(k.units)-1]
+		k.units = k.units[:len(k.units)-1]
+		if !s.lookAtUnit(u, gen) {
+			k.left = append(k.left, s.leftOf(u))
 		}
 	default:
-		*k = jitLook{}
+		if k.units, k.pools = nil, nil; !k.again {
+			k.done = gen
+		}
 		return false
 	}
 	return true
+}
+
+// lookAtUnit asks u's code, and what u learned, and reports whether the last step
+// may pass by: all is clean, the function and its realm are alive, and the
+// templates that the learning keeps are reached.
+func (s *jitState) lookAtUnit(u jitUnit, gen uint64) bool {
+	entry := func(e *jitRegEntry) bool {
+		if e != nil && e.clean != gen && e.young == 0 && s.askEntry(e) == "" {
+			e.clean = gen
+		}
+		return e != nil && e.clean == gen
+	}
+	learned := func(l *jitLearned) bool {
+		if l != nil && l.clean != gen && l.young == 0 && !l.parked && s.askLearned(l) == "" {
+			l.clean = gen
+		}
+		return l == nil || (l.clean == gen || l.parked) && s.keepsReached(l)
+	}
+	life := func(l *jitEntry) bool {
+		ok := l == nil || learned(l.jitLearned)
+		if l != nil {
+			for _, e := range l.osr {
+				ok = entry(e) && ok
+			}
+		}
+		return ok
+	}
+	ok := false
+	switch u.of {
+	case unitCode:
+		if e := s.regCache[u.key]; e != nil {
+			ok = entry(e)
+			ok = life(e.life) && ok
+		}
+	case unitParked:
+		if e := s.regParked[u.key]; e != nil {
+			ok = entry(e)
+			ok = life(e.life) && ok && (e.parked == nil || s.keepsReached(e.parked.learned))
+		}
+	case unitLearned:
+		if l := s.regLearned[u.key]; l != nil {
+			ok = life(l)
+		}
+	}
+	return ok && !u.key.gone() && s.realmLives(u.key.realm.Value())
+}
+
+// realmLives reports whether a mark that is ending has reached re.
+func (s *jitState) realmLives(re *Realm) bool {
+	return re != nil && !re.recordDead && (re.recordID == 0 || s.rt.heap.IsRecordReached(heap.RecordRealm, re.recordID))
+}
+
+// keptTemplates gives f the templates that l keeps (traceJITKeptTemplates) until f
+// says no.
+func (s *jitState) keptTemplates(l *jitLearned, f func(t *closure) bool) bool {
+	if l == nil {
+		return true
+	}
+	for _, list := range [...][]jitInline{l.nativeCalls, l.inlines, l.settling} {
+		for i := range list {
+			if t := (*closure)(list[i].tmpl); t != nil && s.realmLives(t.realm) && !f(t) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// keepsReached reports whether the mark has reached all that l keeps.
+func (s *jitState) keepsReached(l *jitLearned) bool {
+	return s.keptTemplates(l, func(t *closure) bool {
+		cc := t.closureCode
+		return len(t.upvalues) == 0 && (cc == nil || cc.recordID != 0 && s.rt.heap.IsRecordReached(heap.RecordTemplate, cc.recordID))
+	})
+}
+
+// checkJITSwept panics where something that a major collection leaves of the JIT's
+// names what has died: the last step of a mark in steps has passed it by, and
+// nobody told it.
+func (s *jitState) checkJITSwept() {
+	fail := func(what string, key jitKey, dead string) {
+		name := ""
+		if fn := key.Value(); fn != nil {
+			name = fn.Name
+		}
+		panic(fmt.Sprintf("vm: a major collection leaves %s of %q with a name of what has died, %s", what, name, dead))
+	}
+	learned := func(key jitKey, l *jitLearned) {
+		if l != nil && !l.parked {
+			if dead := s.askLearned(l); dead != "" {
+				fail("the learning", key, dead)
+			}
+		}
+	}
+	entry := func(key jitKey, e *jitRegEntry) {
+		if e == nil || e.busy != 0 || e.parked != nil && e.parked.heapDead {
+			return
+		}
+		// What parked code held Go's collector may free at any time.
+		if dead := s.askEntry(e); dead != "" && (dead != heap.GoneBefore || e.parked == nil) {
+			fail("the code", key, dead)
+		}
+	}
+	life := func(key jitKey, l *jitEntry) {
+		if l != nil {
+			learned(key, l.jitLearned)
+			for _, e := range l.osr {
+				entry(key, e)
+			}
+		}
+	}
+	alive := func(key jitKey) {
+		if !s.realmLives(key.realm.Value()) {
+			fail("the code or the learning", key, "its realm")
+		}
+	}
+	for _, cache := range [...]map[jitKey]*jitRegEntry{s.regCache, s.regParked} {
+		for key, e := range cache {
+			if e != nil && e.busy == 0 {
+				alive(key)
+				entry(key, e)
+				life(key, e.life)
+			}
+		}
+	}
+	for key, l := range s.regLearned {
+		alive(key)
+		life(key, l)
+	}
+	for _, cl := range s.rt.templateTable {
+		if cl != nil && cl.closureCode.jitApart() {
+			e := cl.jitReg
+			entry(e.key, e)
+			life(e.key, e.life)
+		}
+	}
+	for pool, rp := range s.parkedPools {
+		if rp != nil && !rp.heapDead {
+			if dead := s.askPool(pool, rp); dead != "" && dead != heap.GoneBefore {
+				fail("a parked pool", jitKey{}, dead)
+			}
+		}
+	}
 }
 
 // askEntry, askLearned and askPool ask what the sweep of a major collection does
@@ -2094,6 +2317,7 @@ func (s *jitState) checkJITClean() {
 // unparkedNow lists e, code just put back as it was before it was parked, for an
 // open mark in steps, which knows nothing of what it holds again.
 func (s *jitState) unparkedNow(e *jitRegEntry, pools []*abi.ObjectPool) {
+	s.lookAgain()
 	if e.clean = 0; !s.rt.heap.MarkOpen() {
 		return
 	}
@@ -2320,41 +2544,67 @@ func (r *Runtime) traceJITKeptTemplates(v *heap.Visitor, mark func()) {
 	if s == nil {
 		return
 	}
-	live := func(re *Realm) bool {
-		return re != nil && !re.recordDead && (re.recordID == 0 || r.heap.IsRecordLive(heap.RecordRealm, re.recordID))
+	keep := func(l *jitLearned) {
+		s.keptTemplates(l, func(t *closure) bool { traceClosure(t, v); return true })
 	}
-	keep := func(key jitKey, l *jitLearned) {
-		if l == nil || !live(key.realm.Value()) {
-			return
-		}
-		for _, list := range [...][]jitInline{l.nativeCalls, l.inlines, l.settling} {
-			for i := range list {
-				if t := (*closure)(list[i].tmpl); t != nil && live(t.realm) {
-					traceClosure(t, v)
-				}
-			}
-		}
-	}
-	entry := func(key jitKey, e *jitRegEntry) {
+	entry := func(e *jitRegEntry) {
 		if e == nil {
 			return
 		}
 		if e.life != nil {
-			keep(key, e.life.jitLearned)
+			keep(e.life.jitLearned)
 		}
 		if e.parked != nil {
-			keep(key, e.parked.learned)
+			keep(e.parked.learned)
 		}
 	}
-	for key, e := range s.regCache {
-		entry(key, e)
+	unit := func(u jitUnit) {
+		if !s.realmLives(u.key.realm.Value()) {
+			return
+		}
+		switch u.of {
+		case unitCode:
+			entry(s.regCache[u.key])
+		case unitParked:
+			entry(s.regParked[u.key])
+		case unitLearned:
+			if l := s.regLearned[u.key]; l != nil {
+				keep(l.jitLearned)
+			}
+		}
 	}
-	for key, e := range s.regParked {
-		entry(key, e)
-	}
-	for key, l := range s.regLearned {
-		if l != nil {
-			keep(key, l.jitLearned)
+	if s.look.done == s.majorTraceGen {
+		for _, u := range s.look.leaves(s) {
+			unit(u.jitUnit)
+		}
+		for _, e := range s.young.filled.entries {
+			entry(e)
+		}
+		for _, l := range s.young.filled.learned {
+			keep(l)
+		}
+	} else {
+		realm, lives := weak.Pointer[Realm]{}, false // nearly always the one
+		of := func(key jitKey) bool {
+			if key.realm != realm {
+				realm, lives = key.realm, s.realmLives(key.realm.Value())
+			}
+			return lives
+		}
+		for key, e := range s.regCache {
+			if of(key) {
+				entry(e)
+			}
+		}
+		for key, e := range s.regParked {
+			if of(key) {
+				entry(e)
+			}
+		}
+		for key, l := range s.regLearned {
+			if l != nil && of(key) {
+				keep(l.jitLearned)
+			}
 		}
 	}
 	s.tracingKept = true
@@ -2572,29 +2822,29 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 		sweepPoolSourceWeak(wp.Value(), isLive)
 	}
 	gen := s.majorTraceGen
+	passes := s.look.done == gen // all but what is left, and what was filled
 	if s.rt.heap.Poisons() {
 		s.checkJITClean()
 	}
 	seesGC := s.seesCollections()
+	realm, lives := weak.Pointer[Realm]{}, false // nearly always the one
 	keyDead := func(key jitKey) bool {
-		if seesGC && key.gone() {
-			return true
+		if key.realm != realm {
+			re := key.realm.Value()
+			realm, lives = key.realm, re != nil && !re.recordDead && (re.recordID == 0 || isRecordLive(heap.RecordRealm, re.recordID))
 		}
-		if re := key.realm.Value(); re == nil || re.recordDead || (re.recordID != 0 && !isRecordLive(heap.RecordRealm, re.recordID)) {
-			return true
-		}
-		return false
+		return !lives || seesGC && key.Value() == nil
 	}
-	for key, e := range s.regCache {
+	code := func(key jitKey, e *jitRegEntry) {
 		if e != nil && e.busy != 0 {
-			continue
+			return
 		}
 		if e == nil || keyDead(key) || (e.majorTraceGen != gen && e.clean != gen && jitRegKeepHasDead(e, isLive, isRecordLive)) {
 			s.dropReg(key, e)
 			if e != nil {
 				e.life.jitCodeLost()
 			}
-			continue
+			return
 		}
 		if e.majorTraceGen != gen {
 			if e.keep != nil && e.clean != gen {
@@ -2612,10 +2862,10 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 			}
 		}
 	}
-	for key, e := range s.regParked {
+	parked := func(key jitKey, e *jitRegEntry) {
 		if e == nil || keyDead(key) {
 			s.regUnparkFailed(key, e)
-			continue
+			return
 		}
 		if e.life != nil {
 			if e.life.majorTraceGen != gen {
@@ -2624,10 +2874,10 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 			e.life.osr = sweepJITOSRMajor(s, e.life.osr, gen, isLive, isRecordLive)
 		}
 	}
-	for key, l := range s.regLearned {
+	learned := func(key jitKey, l *jitEntry) {
 		if l == nil || keyDead(key) {
 			s.regDropLife(key, l)
-			continue
+			return
 		}
 		if l.majorTraceGen != gen {
 			sweepJITLearnedMajor(l.jitLearned, isLive, isRecordLive)
@@ -2638,27 +2888,9 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 			}
 		}
 	}
-	for _, l := range s.regLearned {
-		if l != nil {
-			sweepJITLearnedWeak(l.jitLearned, true, isLive, isRecordLive)
-		}
-	}
-	for _, e := range s.regCache {
-		sweepJITRegEntryWeak(e, gen, isLive, isRecordLive)
-	}
-	for _, l := range [...][]*jitRegEntry{s.regRetired, s.regGiveHeld} {
-		for _, e := range l {
-			sweepJITRegEntryWeak(e, gen, isLive, isRecordLive)
-		}
-	}
-	for _, pool := range s.young.filled.pools {
-		if rp := s.parkedPools[pool]; rp == nil {
-			sweepObjectPoolMajor(pool, isLive, isRecordLive)
-		}
-	}
-	for pool, rp := range s.parkedPools {
+	parkedPool := func(pool *abi.ObjectPool, rp *jitParked) {
 		if rp != nil && rp.clean == gen {
-			continue
+			return
 		}
 		if rp != nil && !rp.heapDead {
 			if jitParkedSlotsDead(rp, isLive, isRecordLive) || jitPoolSourceHasDead(pool, isLive, isRecordLive) {
@@ -2667,7 +2899,7 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 		}
 		sweepObjectPoolMajor(pool, isLive, isRecordLive)
 	}
-	for _, e := range s.regParked {
+	parkedWeak := func(e *jitRegEntry) {
 		if e != nil && e.parked != nil && !e.parked.heapDead && e.clean != gen {
 			sweepJITParkedMajor(s, e, isLive, isRecordLive)
 			if !e.parked.heapDead && e.parked.learned != nil {
@@ -2676,8 +2908,94 @@ func (s *jitState) sweepWeakMajor(isLive func(heap.Ref) bool, isRecordLive func(
 		}
 		sweepJITRegEntryWeak(e, gen, isLive, isRecordLive)
 	}
-	s.look = jitLook{} // which a mark that was hurried to its end left off
 	f := &s.young.filled
+	if passes {
+		for _, u := range s.look.leaves(s) {
+			switch u.of {
+			case unitCode:
+				if e, ok := s.regCache[u.key]; ok {
+					code(u.key, e)
+				}
+			case unitParked:
+				if e, ok := s.regParked[u.key]; ok {
+					parked(u.key, e)
+				}
+			case unitLearned:
+				if l, ok := s.regLearned[u.key]; ok {
+					learned(u.key, l)
+				}
+			}
+		}
+		// What was filled has been visited since (traceJITFilled): only what it
+		// names weakly may have died.
+		for _, l := range f.learned {
+			if !l.parked {
+				sweepJITLearnedWeak(l, true, isLive, isRecordLive)
+			}
+		}
+		for _, u := range s.look.left {
+			if u.l != nil {
+				sweepJITLearnedWeak(u.l.jitLearned, true, isLive, isRecordLive)
+			}
+			sweepJITRegEntryWeak(u.e, gen, isLive, isRecordLive)
+		}
+	} else {
+		for key, e := range s.regCache {
+			code(key, e)
+		}
+		for key, e := range s.regParked {
+			parked(key, e)
+		}
+		for key, l := range s.regLearned {
+			learned(key, l)
+		}
+		for _, l := range s.regLearned {
+			if l != nil {
+				sweepJITLearnedWeak(l.jitLearned, true, isLive, isRecordLive)
+			}
+		}
+		for _, e := range s.regCache {
+			sweepJITRegEntryWeak(e, gen, isLive, isRecordLive)
+		}
+	}
+	for _, l := range [...][]*jitRegEntry{s.regRetired, s.regGiveHeld} {
+		for _, e := range l {
+			sweepJITRegEntryWeak(e, gen, isLive, isRecordLive)
+		}
+	}
+	for _, pool := range f.pools {
+		if rp := s.parkedPools[pool]; rp == nil {
+			sweepObjectPoolMajor(pool, isLive, isRecordLive)
+		}
+	}
+	if passes {
+		for _, pools := range [...][]*abi.ObjectPool{s.look.leftPools, f.pools} {
+			for _, pool := range pools {
+				if rp, ok := s.parkedPools[pool]; ok {
+					parkedPool(pool, rp)
+				}
+			}
+		}
+		for _, u := range s.look.left {
+			if u.of == unitParked {
+				parkedWeak(s.regParked[u.key])
+			}
+		}
+		for _, e := range f.entries {
+			parkedWeak(e)
+		}
+	} else {
+		for pool, rp := range s.parkedPools {
+			parkedPool(pool, rp)
+		}
+		for _, e := range s.regParked {
+			parkedWeak(e)
+		}
+	}
+	if s.rt.heap.Poisons() {
+		s.checkJITSwept()
+	}
+	s.look = jitLook{}
 	clear(f.entries)
 	clear(f.learned)
 	clear(f.pools)

@@ -24,10 +24,16 @@ import (
 // what either writes the other sees. A call that comes during a collection waits
 // for the end of the step it is in.
 //
-// The runtime asks to be looked at once it has allocated enough for that to be
-// worth it, as the call ends (askIdle). It is looked at every idleAfter from then
-// on, until it has been collected; one that nobody asks for has no timer.
-// The timer's function has the runtime by a weak pointer.
+// The runtime asks to be looked at as a call ends, once it has allocated enough for
+// that to be worth it (askIdle). It is looked at every idleAfter from then on, until
+// it has been collected.
+//
+// What a call lets go of may be large however little it allocates: an array of an
+// earlier call's. So the first call after a collection asks for looks as well, every
+// idleLook, and the runtime is collected at the idleLooks-th in a row before which
+// nobody has called: once, about two minutes after the last call, as Go's own
+// collector runs where it has not for that long. After that there is no timer until
+// the next call. The timer's function has the runtime by a weak pointer.
 const (
 	// idleAfter is how long a runtime is to be left alone, or to have next to
 	// nothing to do, before it is collected. V8's memory reducer waits as long
@@ -37,6 +43,11 @@ const (
 	// idle: a timer that comes each second and does little is no reason to keep
 	// what the script let go of before.
 	idleMakes = 1 << 20
+	// idleLook is how long lies between two looks at a runtime that has allocated
+	// little, and idleLooks how many in a row are to find it left alone for it to be
+	// collected all the same.
+	idleLook  = 30 * time.Second
+	idleLooks = 4
 	// idleStep is about how long a call waits that comes in while the runtime is
 	// being collected.
 	idleStep = 2 * time.Millisecond
@@ -68,17 +79,22 @@ type idleState struct {
 	// and is to begin once more. They are of who has use.
 	made         uint64
 	going, again bool
-	// rest is set while the runtime has no timer: it has the runtime looked at once
-	// more, where values are found dropped (OnDropped).
+	// alone is how many looks in a row have found that nobody had called.
+	alone int
+	// rest is set while the runtime has no timer, or a slow one (idleLook): it has the
+	// runtime looked at soon, where values are found dropped (OnDropped).
 	rest atomic.Pointer[func()]
 	// broke is the panic that ended a collection, which the host's next call is to
 	// be told (idleBroke).
 	broke *Unwound
 	// after, where a test sets it, calls f once d has gone by, in place of
-	// time.AfterFunc. clock counts the times it was set, so that what was to look
-	// by an earlier one does nothing.
+	// time.AfterFunc. clock is the number of the last look that was asked for: one
+	// asked for before that does nothing.
 	after func(d time.Duration, f func())
 	clock uint32
+	// timer is the last look's, which the runtime's end stops: a host may make and
+	// close thousands in the time it would wait.
+	timer atomic.Pointer[time.Timer]
 	// eager, for a test, has each look collect, whatever was allocated, and
 	// another look follow at once.
 	eager bool
@@ -93,7 +109,7 @@ var idleEagerDefault = os.Getenv("QJS_GC_IDLE") == "eager"
 
 // idleSoon is idleEagerDefault's clock: who is left alone is looked at at once.
 func idleSoon(d time.Duration, f func()) {
-	if d == idleAfter {
+	if d >= idleAfter { // or idleLook
 		d = idleAgain
 	}
 	time.AfterFunc(d, f)
@@ -205,33 +221,61 @@ func (r *Runtime) EndUse() {
 	}
 }
 
-// askIdle is as a call into the runtime ends that has allocated enough, with those
-// before it, for a collection to be worth it once the runtime is left alone.
+// askIdle is as a call into the runtime ends that is the first since a collection,
+// or that has allocated enough, with those before it, for one to be worth it soon.
 //
 //go:noinline
 func (r *Runtime) askIdle() {
 	r.idle.rest.Store(nil)
 	r.idle.made = r.heap.TotalAllocatedBytes()
-	r.lookIn(idleAfter)
+	if r.heap.IdleSoon() {
+		r.lookIn(idleAfter)
+	} else {
+		r.lookIn(idleLook)
+		// Or sooner, where the host drops what the call gave it.
+		w, after, clock := weak.Make(r), r.idle.after, r.idle.clock
+		f := func() { lookAfter(w, after, idleDrop, clock) }
+		r.idle.rest.Store(&f)
+	}
 }
 
 // lookIn has the runtime looked at once d has gone by, if it is there still, and
-// again for as long as lookIdle says so.
+// again for as long as lookIdle says so, in place of any look asked for before.
 func (r *Runtime) lookIn(d time.Duration) {
-	w, clock, after := weak.Make(r), r.idle.clock, r.idle.after
-	if after == nil {
-		after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+	r.idle.clock++
+	lookAfter(weak.Make(r), r.idle.after, d, r.idle.clock)
+}
+
+// lookAfter has the look numbered clock made at w's runtime once d has gone by.
+func lookAfter(w weak.Pointer[Runtime], after func(d time.Duration, f func()), d time.Duration, clock uint32) {
+	r := w.Value()
+	if r == nil {
+		return
 	}
-	var look func()
-	dropped := func() { after(idleDrop, look) }
-	look = func() {
+	look := func() {
 		if r := w.Value(); r != nil {
-			if next := r.lookIdle(clock, &dropped); next != 0 {
-				after(next, look)
+			dropped := func(clock uint32) func() {
+				return func() { lookAfter(w, after, idleDrop, clock) }
+			}
+			if next, clock := r.lookIdle(clock, dropped); next != 0 {
+				lookAfter(w, after, next, clock)
 			}
 		}
 	}
-	after(d, look)
+	if after != nil {
+		after(d, look)
+		return
+	}
+	if t := r.idle.timer.Swap(time.AfterFunc(d, look)); t != nil {
+		t.Stop() // whose look would do nothing
+	}
+}
+
+// stopLooks is as the runtime is closed.
+func (r *Runtime) stopLooks() {
+	if t := r.idle.timer.Swap(nil); t != nil {
+		t.Stop()
+	}
 }
 
 // droppedAtRest is called on the goroutine of Go's cleanups as one finds that the host
@@ -243,19 +287,21 @@ func (r *Runtime) droppedAtRest() {
 }
 
 // lookIdle looks whether the runtime is idle, and collects it if so. It returns
-// when to look again, or 0 where the runtime is to ask first, or dropped to be called.
+// when to look again, and the number of that look, or 0 where the runtime is to ask
+// first. Until then what dropped returns may be called, which has the runtime looked
+// at sooner. clock is the number of this look.
 //
 // A panic of the collection's ends neither the process, as it would on this goroutine,
 // nor passes unseen: the host's next call is told (idleBroke). A loop that waits is
 // woken for it.
-func (r *Runtime) lookIdle(clock uint32, dropped *func()) (next time.Duration) {
+func (r *Runtime) lookIdle(clock uint32, dropped func(clock uint32) func()) (next time.Duration, _ uint32) {
 	idleSlots <- struct{}{}
 	defer func() { <-idleSlots }()
 	d := &r.idle
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.use.CompareAndSwap(useNone, useIdle) {
-		return idleAfter // the host is in it: it is not idle
+		return idleAfter, clock // the host is in it: it is not idle
 	}
 	defer func() {
 		p := recover()
@@ -274,15 +320,17 @@ func (r *Runtime) lookIdle(clock uint32, dropped *func()) (next time.Duration) {
 		r.hostJobs.wake()
 	}()
 	if d.clock != clock {
-		return 0
+		return 0, 0
 	}
 	next = r.collectIdle()
-	if next == 0 && !r.heapClosed {
-		if d.rest.Store(dropped); r.heap.DroppedWaits() {
+	d.clock++
+	if (next == 0 || next == idleLook) && !r.heapClosed {
+		f := dropped(d.clock)
+		if d.rest.Store(&f); r.heap.DroppedWaits() {
 			r.droppedAtRest() // which came just now, and found nothing to call
 		}
 	}
-	return next
+	return next, d.clock
 }
 
 // collectIdle is lookIdle's with the runtime taken. No function of the engine is
@@ -312,9 +360,18 @@ func (r *Runtime) collectIdle() time.Duration {
 		d.going, d.again = false, false
 		return idleAfter
 	case !h.MarkOpen() && !d.again && !h.IdleWorth():
-		// Or a call came to the end of the mark before this look did.
-		return r.idleEnd()
+		if d.going {
+			return r.idleEnd() // a call came to the end of the mark before this look did
+		}
+		if d.alone++; h.CalledSince() {
+			d.alone = 0
+		}
+		if d.alone < idleLooks {
+			h.DrainHostRootCleanups()
+			return idleLook
+		}
 	}
+	h.CalledSince()
 	d.going = true
 	for h.CollectIdle(idleStep) {
 		d.again = !h.MarkOpen()
@@ -326,18 +383,17 @@ func (r *Runtime) collectIdle() time.Duration {
 	return r.idleEnd()
 }
 
-// idleEnd is where a spell of rest has nothing more to collect.
+// idleEnd is where a runtime has been collected.
 func (r *Runtime) idleEnd() time.Duration {
 	h, d := r.heap, &r.idle
 	h.IdleOver()
-	if !d.going {
-		h.DrainHostRootCleanups() // too little to collect for
-		return 0
-	}
-	d.going = false
+	d.going, d.alone = false, 0
 	h.GiveFree()
 	r.idleOver()
 	gopace.Idle(h.DroppedAtRest())
+	if h.CalledSince() && h.IdleWanted() {
+		return idleLook // what that call let go of may have been found alive before it
+	}
 	return 0
 }
 

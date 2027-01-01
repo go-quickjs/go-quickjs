@@ -8,3 +8,14 @@
 // QuickJS's os.now and Node's performance.now do, which moves every 100
 // ns; elsewhere it is Go's own, which resolves such spans.
 package spanclock
+
+import "time"
+
+// Coarse is the time from some moment of the process's by Go's own clock. It
+// is for what is asked often and goes in steps far longer than 16 ms, as long
+// as that clock may stand still on Windows: there it costs a few loads, and
+// Now a call of the system.
+func Coarse() time.Duration { return time.Since(coarseStart) }
+
+// coarseStart is the moment Coarse counts from.
+var coarseStart = time.Now()

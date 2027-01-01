@@ -179,6 +179,64 @@ func TestCollectedAsTurnsEnd(t *testing.T) {
 	}
 }
 
+// TestTurnsEndAfterSteps: what a collection at a turn's end is thought to take is
+// learned from a mark in steps too, all its steps and not the last alone. A heap
+// that had no other had its script stand still for a whole mark at a stroke, 60
+// to 95 ms, as a turn with large objects ended.
+func TestTurnsEndAfterSteps(t *testing.T) {
+	t.Parallel()
+	h, err := New(Config{MinorTrigger: 1 << 30, MajorMinBytes: 1 << 30, Steps: StepMode{On: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var held []Ref
+	h.TraceRoots = func(v *Visitor) {
+		for _, r := range held {
+			v.VisitRef(r)
+		}
+	}
+	hold := func() {
+		t.Helper()
+		for range turnLarge >> 20 {
+			ref, err := h.AllocRawArray(1 << 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = append(held, ref)
+		}
+	}
+	turnEnds := func() bool {
+		t.Helper()
+		hold()
+		h.turnTime, h.turnLook, h.turnNext = turnMost, time.Now(), h.turns
+		n := h.stats.MajorGCs
+		h.TurnEnded()
+		h.Safepoint()
+		return h.stats.MajorGCs != n
+	}
+	mark := func(steps time.Duration) {
+		h.steps.hold = true
+		h.collectMinor()
+		h.steps.hold = false
+		h.openMark()
+		h.steps.spent = steps
+		h.lastStep()
+	}
+	hold()
+	h.turnCost, h.stats.MajorGCs = 0, 1 // one that took no time by the clock
+	mark(time.Second)
+	if turnEnds() {
+		t.Error("a turn's end collected at a stroke what a mark in steps took a second for")
+	}
+	for range 64 { // a cost that was too high is not kept
+		mark(0)
+	}
+	if !turnEnds() {
+		t.Errorf("a turn's end did not collect what takes %v", time.Duration(h.turnCost*float64(h.lastInUse())))
+	}
+}
+
 // TestCollectedWhereQuiet: once two minutes have passed since the last major
 // collection, the end of a turn has the heap collected, whatever it has allocated,
 // and each that finds nothing doubles the wait, to half an hour.

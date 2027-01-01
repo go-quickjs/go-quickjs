@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // The baseline tier (internal/jit/README.md, "The baseline tier"): a
@@ -437,14 +438,12 @@ func blHandlerSlot(op bytecode.ROp) int32 {
 }
 
 // jitBLClock is the clock the baseline compiles are timed by: the
-// runner's (JITCompileClock), which a tool sets to one finer than
-// time.Now's steps on Windows, or time's.
+// runner's (JITCompileClock), or spanclock's.
 func jitBLClock() func() time.Duration {
 	if c := JITCompileClock; c != nil {
 		return c
 	}
-	start := time.Now()
-	return func() time.Duration { return time.Since(start) }
+	return spanclock.Now
 }
 
 // blTypedUse is a typed code's baseline code and the templates given it,

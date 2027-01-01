@@ -39,7 +39,9 @@ func TestMemoryMeterAccuracy(t *testing.T) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		st := r.heap.MemoryStats()
-		return int64(ms.HeapAlloc) + int64(st.LastMajorLiveBytes)
+		// But for the collector's own lists, which grow with what lives and are
+		// nothing that the script holds.
+		return int64(ms.HeapAlloc) - int64(st.CollectorListBytes) + int64(st.LastMajorLiveBytes)
 	}
 	for _, c := range []struct{ name, build string }{
 		{"objects", `for (let i = 0; i < 1e5; i++) keep.push({i, a: [1, 2, 3]})`},

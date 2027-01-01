@@ -508,7 +508,9 @@ func (s *shape) peek(e shapeEdge) *shape {
 	}
 	if s.tree != nil {
 		if w, ok := s.tree.weakEdges[shapeEdgeKey{uintptr(unsafe.Pointer(s)), e.word()}]; ok {
-			return w.Value()
+			if c := w.Value(); c != nil && !c.recordDead {
+				return c
+			}
 		}
 	}
 	return nil

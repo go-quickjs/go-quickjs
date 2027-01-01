@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 // jitFlushForTest has the cache's clocks (jitEpochNow, jitFlushNow) stand
@@ -368,7 +370,7 @@ func TestJITClocksLeaveOutCompiles(t *testing.T) {
 			t.Fatal("the JIT did not run")
 		}
 		jitTestSwitch(t, func(jc *jitTestConfig) { jc.compileRepeat = repeat })
-		start, from, compiled := time.Now(), s.running(), s.compileTime
+		start, from, compiled := spanclock.Coarse(), s.running(), s.compileTime
 		v, err := r.Run(compileForTest(t, `
 			function g(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + (i * 7) % 13) | 0; return s }
 			for (var k = 0; k < 50; k++) g(1000);
@@ -379,7 +381,7 @@ func TestJITClocksLeaveOutCompiles(t *testing.T) {
 		// The clocks are read before the wall, which began before them:
 		// what they ran is within it, to the nanosecond.
 		ran := s.running() - from
-		wall := time.Since(start)
+		wall := spanclock.Coarse() - start
 		if e, code := jitCachedForTest(r, "g"); !code {
 			t.Fatalf("g has no code: %+v", e)
 		}

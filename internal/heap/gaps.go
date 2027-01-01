@@ -134,10 +134,6 @@ func (h *Heap) noteDied(was, last, now uint64) {
 	h.keptOf = float32(min(1, float64(grown-died)/float64(died)))
 }
 
-// smallGrowth is how much a heap may grow between two major collections however
-// much of it is on Go's heap.
-const smallGrowth = 64 << 20
-
 // nextMajor is the bytes in use at which a major collection is due: once there
 // is as much garbage as the last one left in use, going by how much of what
 // came before that one it found dead (keptOf), and at three times what it left
@@ -145,15 +141,9 @@ const smallGrowth = 64 << 20
 // what each left, those of Web Tooling's tools found a sixth to a third dead
 // and marked all the rest again.
 //
-// What of it is on Go's heap, records and payloads, has room to grow from Go's
-// collector too, which lets the dead there and the living come to twice what
-// lives: counted in full here, it had that room twice, and the lines of a heap
-// half of which is records grew to three times what lived in them. So the growth
-// is by what the heap has of its own, but by half of what all of it would give at
-// the least: a collection marks what the records hold as well, and a heap of
-// hardly anything else would else have one for each few megabytes. A small heap
-// (smallGrowth) grows as if all of it were its own: what that lets Go's heap
-// keep is little beside the process, and its collections come the more often.
+// What of it is on Go's heap, records and payloads, counts in full, though Go's
+// collector gives it room to grow as well: a collection marks what the records
+// hold and walks the records themselves, and costs by all that is alive.
 //
 // Twice what the last one left would, of a heap whose gaps are filled, be twice its
 // lines, on which new objects could each keep a line again: there it is due
@@ -164,9 +154,7 @@ const smallGrowth = 64 << 20
 // most, and past twice its size, as ever, what its garbage costs.
 func (h *Heap) nextMajor() uint64 {
 	last := h.lastInUse()
-	all := h.untilAsMuchDied(last)
-	grows := max(h.untilAsMuchDied(last-min(last, h.lastMajorOfGos)), all/2, min(all, smallGrowth))
-	due := max(last+grows, h.cfg.MajorMinBytes)
+	due := max(last+h.untilAsMuchDied(last), h.cfg.MajorMinBytes)
 	if h.gapped {
 		due = last + max(h.lastMajorLiveBytes, h.cfg.MajorMinBytes)
 	}
@@ -174,4 +162,25 @@ func (h *Heap) nextMajor() uint64 {
 		due = min(due, last+max(last/4, h.cfg.MinorTrigger))
 	}
 	return due
+}
+
+// noteLeft notes after a major collection what is in use, by which the next ones
+// are due, but for behind of it, which is thought to be dead and kept
+// (diedBehind). All that sets those sizes goes through here. An estimate that is
+// more than what there is would have them wrap round, and no major collection be
+// made any more: a heap that is checked panics for that, and for a due size that
+// no rule of nextMajor's comes to.
+func (h *Heap) noteLeft(behind uint64) {
+	inUse := h.inUse()
+	if behind > inUse && h.poisons() {
+		panic(fmt.Sprintf("heap: %d bytes are thought to have died behind a mark that left %d in use", behind, inUse))
+	}
+	h.lastMajorInUse = inUse - min(behind, inUse)
+	h.lastMajorRecords = h.recordBytes
+	h.lastMajorOnGo = h.onGo()
+	if h.poisons() {
+		if due, most := h.nextMajor(), 4*h.lastInUse()+h.lastMajorLiveBytes+h.cfg.MajorMinBytes; due > most {
+			panic(fmt.Sprintf("heap: the next major collection is due at %d bytes in use, with %d now: %d at most", due, inUse, most))
+		}
+	}
 }

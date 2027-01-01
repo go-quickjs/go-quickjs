@@ -20,7 +20,6 @@ type stepPace struct {
 	allow uint64 // what may be allocated
 	alloc uint64 // what has been, up to the last step
 	cap   time.Duration
-	over  time.Duration // cap once more than the allowance has been allocated
 }
 
 const (
@@ -29,9 +28,6 @@ const (
 	// what lies on Go's heap too, and up to stepCapLarge where stepCapTo was.
 	stepCapSmall, stepCapLarge = 3 * time.Millisecond, 8 * time.Millisecond
 	stepCapFrom, stepCapTo     = 20 << 20, 100 << 20
-	// stepCapOver is the most a step takes in a heap of stepCapTo or more once the
-	// allowance is overrun.
-	stepCapOver = 12 * time.Millisecond
 	// stepLeast is how long a step is at the least.
 	stepLeast = time.Millisecond
 	// stepAllow is the least allowance: eight of the minor collections made
@@ -46,14 +42,10 @@ func newStepPace(alive, last, inUse uint64) stepPace {
 	alive = max(min(alive, inUse), 1)
 	last = max(alive, last)
 	size := min(max(last, stepCapFrom), stepCapTo) - stepCapFrom
-	p := stepPace{
+	return stepPace{
 		work: alive, most: inUse, allow: max(last/8, stepAllow),
 		cap: stepCapSmall + (stepCapLarge-stepCapSmall)*time.Duration(size>>20)/((stepCapTo-stepCapFrom)>>20),
 	}
-	if p.over = p.cap; last >= stepCapTo {
-		p.over = stepCapOver
-	}
-	return p
 }
 
 // step is how long the next step is to take. In all alloc bytes have been
@@ -64,7 +56,7 @@ func (p *stepPace) step(alloc, marked uint64, spent, minor time.Duration) time.D
 	if alloc > p.allow {
 		// Where the minor collection takes the most of the cap, on a slow machine,
 		// the mark would else stay behind for good.
-		most = max(p.over-minor, minor)
+		most = max(most, minor)
 	}
 	most = max(most, stepLeast)
 	if p.work < marked+marked/4 {

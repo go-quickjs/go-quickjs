@@ -48,6 +48,78 @@ type filledCaches struct {
 	calls []*closureCode
 }
 
+// tablesLook is the look ahead at the tables whose entries a major collection lets
+// go of one by one. Programs of a few megabytes have some 13,000 string constants
+// and 25,000 weak transitions of layouts.
+type tablesLook struct {
+	done  bool // it has been at the runtime's tables
+	edges bool // it has been at the layouts' transitions
+	jit   bool // it is at what the JIT has
+	// consts are those of the string constants that the mark had not reached,
+	// which the last step asks again, with made, those made since.
+	consts, made []string
+}
+
+// lookPart is a part of a look ahead of the last step of a mark in steps, and
+// reports whether there is more: the tables first, then what the JIT has.
+func (r *Runtime) lookPart(v *heap.Visitor, first bool) (more bool) {
+	switch l := &r.looked; {
+	case first:
+	case !l.edges:
+		// Whoever takes one asks whether its layout is alive, so that those that
+		// die in the last step may stay until the next look.
+		if l.edges = true; r.shapes != nil {
+			r.shapes.sweepWeakEdges()
+		}
+		return true
+	default:
+		first, l.jit = !l.jit, true
+		return r.jitLookPart(v, first)
+	}
+	r.looked = tablesLook{done: true}
+	for k, s := range r.strConsts {
+		if !r.heap.IsReached(heap.Ref(s)) {
+			r.looked.consts = append(r.looked.consts, k)
+		}
+	}
+	return true
+}
+
+// sweepConsts lets go of the string constants that a major collection found dead.
+func (r *Runtime) sweepConsts(isLive func(heap.Ref) bool) {
+	if !r.looked.done {
+		for k, s := range r.strConsts {
+			if s == 0 || !isLive(heap.Ref(s)) {
+				delete(r.strConsts, k)
+			}
+		}
+		return
+	}
+	for _, l := range [...][]string{r.looked.consts, r.looked.made, r.young.consts} {
+		for _, k := range l {
+			if s, ok := r.strConsts[k]; ok && !isLive(heap.Ref(s)) {
+				delete(r.strConsts, k)
+			}
+		}
+	}
+	if r.heap.Poisons() {
+		for k, s := range r.strConsts {
+			if !isLive(heap.Ref(s)) {
+				panic(fmt.Sprintf("vm: the constant %q died, and nobody told the last step of it (tablesLook)", k))
+			}
+		}
+	}
+}
+
+// sweepWeakEdges lets go of the weak transitions to layouts that are gone.
+func (t *shapeTree) sweepWeakEdges() {
+	for k, w := range t.weakEdges {
+		if s := w.Value(); s == nil || s.recordDead {
+			delete(t.weakEdges, k)
+		}
+	}
+}
+
 // cacheTook lists c, a property site's cache, for the next minor collection
 // where what it was just filled with is young, and for the last step of an open
 // mark in steps whatever it is.
@@ -139,6 +211,9 @@ func (r *Runtime) sweepYoungCaches(isLive func(heap.Ref) bool) {
 		}
 	}
 	if r.heap.MarkOpen() {
+		if r.looked.done {
+			r.looked.made = append(r.looked.made, r.young.consts...)
+		}
 		r.filled.props = append(r.filled.props, r.young.props...)
 		r.filled.calls = append(r.filled.calls, r.young.calls...)
 	}

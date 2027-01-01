@@ -61,6 +61,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-quickjs/go-quickjs/internal/spanclock"
 )
 
 const (
@@ -229,7 +231,24 @@ func (h *Heap) Begin() {
 		return
 	}
 	waited.Store(false)
-	runtime.Gosched() // to the cycle, as settle does
+	letBegin()
+}
+
+// letBegin has the cycle that was just asked for begin. It is on a goroutine of its
+// own, which another CPU takes up at once. Where there is no other it would wait
+// until this goroutine is stopped, so that this one makes way; else it does not:
+// the collector's idle workers have all CPUs by the time it wants to go on, and a
+// script had stood still for 3 to 6 ms more.
+//
+// Nothing stops a goroutine on wasm, where what else is to run -- the worker that
+// freezes functions and lets go of their trees, a cycle asked for where no heap
+// looks (Dropped) -- would wait for the script's end, and a cycle begun mark until
+// then.
+func letBegin() {
+	if runtime.GOARCH != "wasm" && runtime.GOMAXPROCS(0) != 1 {
+		return
+	}
+	runtime.Gosched()
 	for runtime.GOARCH == "wasm" && Collecting() {
 		runtime.Gosched()
 	}
@@ -310,7 +329,7 @@ func (h *Heap) settle() bool {
 	metrics.Read(r)
 	total, rel := r[4].Value.Uint64(), r[5].Value.Uint64()
 	g := figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		total - min(total, rel), r[6].Value.Uint64(), time.Now().UnixNano() < rested.Load()}
+		total - min(total, rel), r[6].Value.Uint64(), int64(spanclock.Now()) < rested.Load()}
 	pace.held, pace.grown, pace.all = 0, 0, 0
 	for _, o := range pace.heaps {
 		n := o.holds.Load()
@@ -344,15 +363,7 @@ func (h *Heap) settle() bool {
 	}
 	pace.mu.Unlock()
 	if h != nil && (begun || runtime.GOARCH == "wasm") {
-		// To the cycle, which else begins once this goroutine is stopped.
-		// Nothing stops one on wasm, where what else is to run -- the worker
-		// that freezes functions and lets go of their trees, a cycle asked
-		// for where no heap looks (Dropped) -- would wait for the script's
-		// end, and a cycle begun mark until then.
-		runtime.Gosched()
-		for runtime.GOARCH == "wasm" && Collecting() {
-			runtime.Gosched()
-		}
+		letBegin()
 	} else if h != nil && marked && waited.Load() {
 		helpSweep()
 	}
@@ -453,10 +464,10 @@ func start(gc, done func()) bool {
 	asked.Store(cycles[0].Value.Uint64())
 	go func() {
 		defer collecting.Add(-1)
-		start := time.Now()
+		start := spanclock.Now()
 		gc()
-		end := time.Now()
-		rested.Store(end.Add(end.Sub(start)).UnixNano())
+		end := spanclock.Now()
+		rested.Store(int64(end + (end - start)))
 		if done != nil {
 			done()
 		}
@@ -473,7 +484,7 @@ func Collecting() bool { return collecting.Load() != 0 }
 // script -- each span had waited for the ten milliseconds a goroutine may run,
 // and dropped runtimes by the hundred for the end of it.
 func helpSweep() {
-	for start := time.Now(); Collecting() && time.Since(start) < time.Millisecond; {
+	for start := spanclock.Now(); Collecting() && spanclock.Now()-start < time.Millisecond; {
 		runtime.Gosched()
 	}
 }
