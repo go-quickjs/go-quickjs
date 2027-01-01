@@ -2134,32 +2134,32 @@ func (c *core) findLazy() error {
 			for _, a := range v.Args {
 				id := a.ID
 				uses[id]++
-				if a.Op == ssa.OpConst && a.IC != nil && strictWith(v, a) {
-					// Its bytes are the instruction's, and its word is made
-					// for the call that compares it with a rope.
-					continue
-				}
-				if a.Op == ssa.OpBoxF64 && v.Op == ssa.OpPropWrite && !v.Global && !v.Upvalue &&
-					v.Add() == nil && len(v.Adds()) == 0 && a == v.Args[1] && i32Boxed(a) != nil {
-					// A plain property store can make the double from the
-					// integer at the store, as an exit does.
-					continue
-				}
-				if a.Op == ssa.OpLoadCell && flags[id]&lazyUsed != 0 {
-					flags[id] |= reusedLoad
+				switch a.Op {
+				case ssa.OpConst:
+					if a.IC != nil && strictWith(v, a) {
+						// Its bytes are the instruction's, and its word is made
+						// for the call that compares it with a rope.
+						continue
+					}
+				case ssa.OpBoxF64:
+					if v.Op == ssa.OpPropWrite && !v.Global && !v.Upvalue &&
+						v.Add() == nil && len(v.Adds()) == 0 && a == v.Args[1] && i32Boxed(a) != nil {
+						// A plain property store can make the double from the
+						// integer at the store, as an exit does.
+						continue
+					}
+				case ssa.OpLoadCell:
+					if flags[id]&lazyUsed != 0 {
+						flags[id] |= reusedLoad
+					}
+				case ssa.OpLoadSlot:
+					// An unbox in the entry block or its chain before
+					// the first frame write reads the slot directly.
+					if v.Op != ssa.OpUnboxF64 || v.Block != a.Block && (!kept || chain[b.ID] != int32(a.Block.ID)+1) {
+						flags[id] |= lazyElsewhere
+					}
 				}
 				flags[id] |= fbit
-				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
-					// But its unboxing in its entry block, or in the
-					// entry's chain before anything there may write the
-					// frame, which reads the slot itself (materialize),
-					// nothing having written it since: an entry of a loop
-					// of many locals had held each in a register to its
-					// last guard, as many as it loads, and a function's
-					// start a parameter its loop's test unboxed, first in
-					// the block after the entry's, through the loop.
-					flags[id] |= lazyElsewhere
-				}
 			}
 			if kept {
 				kept = frameKept(v.Op)
