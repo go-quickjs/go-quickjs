@@ -966,6 +966,8 @@ func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame 
 	if len(ins) == 0 {
 		return frames
 	}
+	r.jit.showing++
+	defer r.jit.shown()
 	jit.CallSlots(ctx, int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
 			r.jitCheckRecorded(slot, word, big)
@@ -975,6 +977,9 @@ func (r *Runtime) jitRegCallFrames(i int, c *regCode, frames []*frame) []*frame 
 	rpc, _ := jit.CallPC(ctx)
 	return r.jitRegInlinedFrames(ins, first, c, int(rpc), frames)
 }
+
+// shown is the end of what showing was raised for, by a panic too.
+func (s *jitState) shown() { s.showing-- }
 
 // jitCheckRecorded panics, in a test's runtime, where word, which a call's state
 // has a frame's register slot be, is what the tests' compiles write to a spill
@@ -1018,6 +1023,8 @@ func (r *Runtime) jitRegCallFramesOf(run *abi.Context, st *abi.CallState, window
 	if !ok1 || !ok2 {
 		return frames
 	}
+	r.jit.showing++
+	defer r.jit.shown()
 	jit.CallSlotsOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(ins[0].Base), func(slot int, word, big uint64) {
 		if k := first + slot; k >= 0 && k < len(r.stack) {
 			r.jitCheckRecorded(slot, word, big)

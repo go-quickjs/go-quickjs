@@ -633,8 +633,8 @@ func traceJITRegEntryStrong(s *jitState, v *heap.Visitor, e *jitRegEntry) {
 	if e == nil {
 		return
 	}
-	if s != nil {
-		s.young.looked++
+	if s != nil && !v.IsVerifying() {
+		s.young.looked++ // what collections look at, not the check after one
 	}
 	if v.IsMajor() && s != nil {
 		e.majorTraceGen = s.majorTraceGen
@@ -1720,15 +1720,19 @@ func trailingZeros32(x uint32) int {
 // jitStackRegion describes one active JIT level's pastStack region on r.stack
 // for precise GC stack scanning in traceActiveStack.
 type jitStackRegion struct {
-	ri         int
-	end        int
-	snapEnd    int
-	fr         *abi.ExitFrame
-	sp         *abi.SafepointMap
-	snapState  *abi.GoCallState
-	recRefs    int
-	self       uint32
-	deadValues bool
+	ri        int
+	end       int
+	snapEnd   int
+	fr        *abi.ExitFrame
+	sp        *abi.SafepointMap
+	snapState *abi.GoCallState
+	recRefs   int
+	self      uint32
+	// deadValues says the level's value slots, all inlined frames', hold
+	// nothing: its native call is made from none of them. unlessMade is said
+	// of a call made from one, whose slots hold what Go wrote as it made the
+	// frames (jitMadeWindows), and nothing where it has not.
+	deadValues, unlessMade bool
 }
 
 // traceActiveStack replaces conservative [0, top) ValueStack scanning when the
@@ -1790,7 +1794,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			s.stackRegions = regions[:0]
 		}
 	}()
-	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState, direct bool) {
+	addRegion := func(region uintptr, e *jitRegEntry, sp *abi.SafepointMap, recRefs int, snapSt *abi.GoCallState, native *abi.CallState) {
 		if e == nil || e.code == nil {
 			return
 		}
@@ -1825,7 +1829,8 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 			snapState:  snapSt,
 			recRefs:    recRefs,
 			self:       e.self,
-			deadValues: direct && fr.InlineOnly,
+			deadValues: native != nil && native.InlineN == 0 && fr.InlineOnly,
+			unlessMade: native != nil && native.InlineN != 0 && fr.InlineOnly,
 		})
 	}
 
@@ -1847,7 +1852,7 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				} else {
 					st = (*abi.GoCallState)(nativePtr(&c.GoState))
 				}
-				addRegion(l.region, l.e, st.Safepoint, -1, snapSt, false)
+				addRegion(l.region, l.e, st.Safepoint, -1, snapSt, nil)
 			}
 		}
 		at, begins := t.at, false
@@ -1866,14 +1871,14 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 				return true
 			}
 			if w.st != nil {
-				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil, w.st.InlineN == 0)
+				addRegion(w.stack, w.e, w.st.Safepoint, int(w.st.RecRefs), nil, w.st)
 			}
 			l = jitScanLevel{region: w.stack, window: w.window, e: w.e}
 		}
 	})
 
 	r.jitWaiting(func(l jitScanLevel, st *abi.CallState) {
-		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil, st.InlineN == 0)
+		addRegion(l.region, l.e, st.Safepoint, int(st.RecRefs), nil, st)
 	})
 
 	if len(regions) == 0 {
@@ -1931,6 +1936,8 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 
 	poisoned := r.heap.Poisons()
 	pos := 0
+	var made []int
+	madeAsked := false
 	for i := range regions {
 		reg := &regions[i]
 		if reg.ri < pos {
@@ -1950,10 +1957,19 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 		//    inlined callee's frame there while the code waits for a call
 		//    made from it, and script reads it: its arguments, its receiver,
 		//    a stack trace.
-		// A call outside an inlined frame leaves its slots unwritten.
+		// A call outside an inlined frame leaves its slots unwritten, and
+		// so does one from inside until Go makes the frames.
 		// Tracing what an earlier frame left there can keep a removed
 		// tree node and everything it ever comes to reach.
-		if reg.deadValues {
+		dead := reg.deadValues
+		if reg.unlessMade && s.showing == 0 {
+			if !madeAsked {
+				made, madeAsked = r.jitMadeWindows(), true
+			}
+			k, _ := slices.BinarySearch(made, ri)
+			dead = k == len(made) || made[k] >= ri+int(fr.ValuesEnd)
+		}
+		if dead {
 			clearDeadRefs(ri, min(ri+int(fr.ValuesEnd), end))
 		} else {
 			visitRange(ri, min(ri+int(fr.ValuesEnd), end))
@@ -2036,6 +2052,32 @@ func (r *Runtime) walkActiveStack(top int, base unsafe.Pointer, canClear, visitS
 	if pos < top {
 		visitRange(pos, top)
 	}
+}
+
+// jitMadeWindows is where in the VM's stack the windows of the register frames
+// that Go has made begin, in order: those of inlined frames among them, which
+// it makes in the slots of the level they are inlined in and writes as it does
+// (jitRegCallFrames; showing is not 0 meanwhile). A frame that is made no more
+// may be among them, in the room of one put off, but none that is made is
+// missing.
+func (r *Runtime) jitMadeWindows() []int {
+	s := r.jit
+	made := s.madeWindows[:0]
+	for i := range uint(r.frameDepth) {
+		if i/frameBlockSize >= uint(len(r.frames)) {
+			break
+		}
+		// Not by frameAt, which makes those put off.
+		f := &r.frames[i/frameBlockSize][i%frameBlockSize]
+		if f.regKind != 0 && f.cl != nil && f.cl.reg != nil {
+			made = append(made, f.base-int(f.cl.reg.locals))
+		}
+	}
+	slices.Sort(made)
+	if s.madeWindows = made[:0]; cap(made) > max(4*len(made), 1024) {
+		s.madeWindows = nil // a deep recursion's, which is over
+	}
+	return made
 }
 
 // jitMajorStarts is told that a major collection begins, which may read the

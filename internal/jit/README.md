@@ -2175,7 +2175,10 @@ loop compiles nothing: it asks for the function's code (`jitEntry`'s
 `requested`), which the function's next call compiles and enters at its
 start, and the frame goes on in the interpreter -- as V8's tick that
 decides to optimize requests the function's code, which its dispatch entry
-then compiles at the function's next call. While the code is asked for,
+then compiles at the function's next call. A call that finds the background
+queue full keeps that request for the next call. Its own frame gets
+a fresh compile budget of back edges, so that only a long loop can
+take the next free place for itself. While the code is asked for,
 the function's frames' back edges count a budget of
 `jitInvocationsForOSR` (100) invocations, V8's budget for a function
 with a request for Maglev, and each time they have spent it, a check that
@@ -5434,9 +5437,12 @@ Where only inlined frames use the slots up to `valuesEnd`
 (`ExitFrame.InlineOnly`), a native call made outside any of them
 (`CallState.InlineN` zero) has no values there. The stack walk skips
 these slots and clears stale references on collection. A call inside
-an inlined frame keeps them for the frame Go may have made. Calls of Go
-and code with operands, built-in loop slots or object homes keep the
-whole range.
+an inlined frame leaves them unwritten too: Go writes them from the
+call's state as it makes the frames, for a read of one. The walk keeps
+them from before the first is written (`jitState.showing`) until the
+frames are gone (`jitMadeWindows`), and has them hold nothing before and
+after. Calls of Go and code with operands, built-in loop slots or object
+homes keep the whole range.
 
 **The register snapshot.** A call of Go from inside an operation's code --
 a slow path's, a poll's, a native call's way to Go -- goes through the

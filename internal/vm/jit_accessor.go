@@ -562,11 +562,6 @@ func (r *Runtime) jitAccessorLive(a *jitAccessorCase, write bool) bool {
 // its cases, and its functions (jitAccessorFns): the one it has met, or
 // several.
 func (fb *jitFeedback) accessorOf(pc int, c *propCache, key Atom, write bool) (ssa.AccessorSite, []jitAccessorFn, bool) {
-	if !c.getter && c.shape != nil && c.shape != noShape && c.idx >= 0 {
-		// Fast path: cache already holds a data property, so jitCacheAccessor
-		// is false and dataSeen is true.
-		return ssa.AccessorSite{}, nil, false
-	}
 	var p *jitPolySite
 	if fb.e != nil && (fb.root == nil || fb.e.reg) {
 		p = jitPolyAt(fb.e.poly, pc)

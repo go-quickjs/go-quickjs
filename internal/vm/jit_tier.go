@@ -1131,10 +1131,8 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 	r.jitFrameOnly = false
 	switch {
 	case e == nil:
-		if !frameOnly {
-			// The request answered: handed to the background, or put off
-			// for want of room. Asked for again as any function warming
-			// up is, once its budget is spent.
+		asked := life.requested && !frameOnly
+		if asked {
 			life.requested = false
 		}
 		if life.deferred && life.generation == r.jit.generation || !jitCompiles(cl.fn, r.jitBudget()) {
@@ -1175,11 +1173,17 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 			life.tierBudget = jitRegBudget(r.jitCallThreshold, c)
 			jitRegTierMark(cl.closureCode, life, jitFeedbackMark(cl))
 			r.jitMarkTaken(cl)
+		} else if asked && r.jit.jobsFull() {
+			// A call answered the request, but found no room in the
+			// queue. Keep asking at calls. Give this frame a fresh
+			// budget of back edges, as a queued compile gets: the work
+			// of earlier frames must not turn the next short loop into
+			// a compile for that loop alone.
+			life.requested = true
+			life.osrUrgency = 0
+			life.osrBudget = jitRegBudget(r.jitCallThreshold, c)
+			cc.jitRegEdges, cc.jitRegEdgesSet = life.osrBudget, life.osrBudget
 		}
-		// Or not handed over, the background with as many compiles as it
-		// may have (jobsFull): asked for again at the next sample, the
-		// budget spent -- its loops' at the interrupt budget's checks
-		// (jitRegArmEdges).
 		return nil
 	case e.code == nil && e.frameOnly:
 		// Code for the frame's loop alone refused: the function's code

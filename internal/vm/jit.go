@@ -2841,6 +2841,13 @@ type jitState struct {
 	leafArgs [abi.MaxGoArgs]uint64
 	// stackRegions is walkActiveStack's, empty between two walks.
 	stackRegions []jitStackRegion
+	// madeWindows is jitMadeWindows' room. showing is not 0 while Go writes
+	// the slots of inlined frames and makes the frames (jitRegCallFrames):
+	// what it has written is in no frame yet. No collection comes while the
+	// frames put off are made (jitMakeLazyFrames), some of them below others
+	// that are: it would read those that are not.
+	madeWindows []int
+	showing     int
 	// calleeWords are the words, in the headers of the levels there are, that
 	// name the function each level's native call found (abi.LevelCallCallee),
 	// from a collection's marking to its sweep, which has those of the dead name

@@ -8491,6 +8491,17 @@ func loopNesting(p *ir.Program, nesting []inlineNesting) int {
 	return int(most)
 }
 
+// blockEnd is the last instruction of the block at pc. The plan marks
+// the instruction after every terminator, even where that instruction
+// is unreachable and gets no block. The end of the program is marked
+// too. No instruction needs its feedback asked for again here.
+func blockEnd(leaders []bool, pc int) int {
+	for !leaders[pc+1] {
+		pc++
+	}
+	return pc
+}
+
 // planInline makes an inlined callee's blocks, between the block that ends
 // at its call and cont, the block after the call: the start block, then a
 // block at every target of a branch and after every branch, return and
@@ -8540,29 +8551,18 @@ func (b *builder) planInline(fr *frame, call, cont *Block) {
 	fr.start = newBlock(0, -1)
 	fr.start.Kind = BlockPlain
 	fr.blockAt = b.f.blockList(len(p.Code) + 1)
-	starts := b.f.ints(len(p.Code))[:0]
+	leaders[len(p.Code)] = true
 	for pc := range p.Code {
 		if leaders[pc] && reachable(p, pc) {
-			starts = append(starts, pc)
+			fr.blockAt[pc] = newBlock(pc, blockEnd(leaders, pc))
 		}
-	}
-	for i, pc := range starts {
-		end := len(p.Code) - 1
-		if i+1 < len(starts) {
-			end = starts[i+1] - 1
-		}
-		for q := pc; q <= end; q++ {
-			if op := p.Code[q].Op; op == ir.Jump || op == ir.Branch || op == ir.Return || b.host(q) || b.unfed(q) {
-				end = q
-				break
-			}
-		}
-		fr.blockAt[pc] = newBlock(pc, end)
 	}
 	b.edge(call, fr.start)
 	b.edge(fr.start, fr.blockAt[0])
-	for _, pc := range starts {
-		blk := fr.blockAt[pc]
+	for _, blk := range fr.blockAt {
+		if blk == nil {
+			continue
+		}
 		end := b.endOf[blk.ID]
 		switch last := p.Code[end]; {
 		case b.unseen(end):
@@ -11214,7 +11214,11 @@ func (b *builder) plan() error {
 	// leaves, the interpreter goes on with the call's arguments, and native
 	// code is entered again at a loop after the prologue.
 	dead, prologue := -1, 0
+	looped := b.f.bools(len(p.Code) + 1)
 	for pc, in := range p.Code {
+		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc {
+			looped[in.Target] = true
+		}
 		switch {
 		case !reachable(p, pc):
 		case in.Op == ir.ParamsDead:
@@ -11236,7 +11240,7 @@ func (b *builder) plan() error {
 		entries[pc] = false
 	}
 	if !suspends {
-		b.loopEntries(entries)
+		b.loopEntries(entries, looped)
 	}
 	for pc, entry := range entries {
 		if entry && reachable(p, pc) {
@@ -11246,28 +11250,16 @@ func (b *builder) plan() error {
 	}
 
 	b.blockAt = b.f.blockList(len(p.Code) + 2)
-	starts := b.f.ints(len(p.Code) + 2)[:0]
+	first := len(b.f.Blocks)
+	leaders[len(p.Code)] = true
 	for pc, leader := range leaders {
-		if leader && reachable(b.p, pc) {
-			starts = append(starts, pc)
+		if leader && reachable(p, pc) {
+			b.blockAt[pc] = b.f.newBlock(pc)
 		}
-	}
-	for _, pc := range starts {
-		b.blockAt[pc] = b.f.newBlock(pc)
 	}
 	b.endOf = b.f.ints(blockRoom * len(b.f.Blocks))[:len(b.f.Blocks)]
-	for i, pc := range starts {
-		end := len(p.Code) - 1
-		if i+1 < len(starts) {
-			end = starts[i+1] - 1
-		}
-		for q := pc; q <= end; q++ {
-			if in := p.Code[q]; in.Op == ir.Jump || in.Op == ir.Branch || in.Op == ir.Return || in.Op == ir.IterStep && !in.When || b.host(q) && !b.goesOn(q) || b.unfed(q) {
-				end = q
-				break
-			}
-		}
-		blk := b.blockAt[pc]
+	for _, blk := range b.f.Blocks[first:] {
+		end := blockEnd(leaders, blk.PC)
 		b.endOf[blk.ID] = end
 		last := p.Code[end]
 		if b.unseen(end) {
@@ -11355,12 +11347,6 @@ func (b *builder) plan() error {
 	// resumes natively, at the entries after them (Func's GenResumes). An
 	// async function's resumption after an await where no entry is runs in
 	// the interpreter (the VM's jitRegEnter).
-	looped := b.f.bools(len(p.Code) + 1)
-	for pc, in := range p.Code {
-		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc {
-			looped[in.Target] = true
-		}
-	}
 	if b.fb != nil {
 		b.f.entryFb, b.f.entryMaps = b.fb, p.Maps
 	}
@@ -11437,14 +11423,8 @@ func frameWork(fr *frame) int {
 //
 // A generator's code keeps an entry at every header: its resumptions
 // enter it where its frames were suspended, inside its loops.
-func (b *builder) loopEntries(entries []bool) {
+func (b *builder) loopEntries(entries, heads []bool) {
 	p := b.p
-	heads := b.f.bools(len(p.Code) + 1)
-	for pc, in := range p.Code {
-		if (in.Op == ir.Jump || in.Op == ir.Branch) && in.Target <= pc {
-			heads[in.Target] = true
-		}
-	}
 	osr := -1
 	for pc := 1; pc < len(p.Code); pc++ {
 		if !heads[pc] || !reachable(p, pc) {

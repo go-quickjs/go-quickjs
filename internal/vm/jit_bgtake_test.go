@@ -340,3 +340,40 @@ func TestJITBackgroundNoLoopCodeBesideAPendingCompile(t *testing.T) {
 		t.Fatalf("no code for the first loop (header %d) beside the function's: %+v", pc, e.unentered)
 	}
 }
+
+// A call that cannot hand the requested compile to the background
+// still wants code for entry at the start. A short loop in that call
+// must not spend the last frame's remaining OSR budget.
+func TestJITBackgroundRequestAtFullQueue(t *testing.T) {
+	t.Parallel()
+	r := jitUnstartedForTest(t)
+	r.jitStress = jitStressConfig{} // No scheduled wait for the jobs below.
+	jitCallForTest(t, r, "loop(3)", 3)
+	cl := jitGlobalClosureForTest(r, "loop")
+	c, s := cl.reg, r.jitState()
+	life := r.jitRegLifeOf(cl)
+	q := int(c.rc.BackLive[0])
+	header := q + 1 + int(regJumpOff(regAt(c.code, q)))
+	life.requested, life.osrBudget, life.osrRequestPC = true, 1, uint32(header)
+	r.jitRegArmEdges(cl, c)
+	// The workers are busy. None of the jobs is this function's.
+	for range jitJobsMax {
+		s.regJobs = append(s.regJobs, &jitRegJob{})
+	}
+	e := r.jitRegHot(cl, c, regWork(c))
+	s.regJobs = nil
+	budget := jitRegBudget(r.jitCallThreshold, c)
+	if e != nil || !life.requested || life.osrBudget != budget || cl.closureCode.jitRegEdges != budget {
+		t.Fatalf("full queue: request %v, OSR budget %d, back edges %d, want a request with %d left", life.requested, life.osrBudget, cl.closureCode.jitRegEdges, budget)
+	}
+	r.jitFrameFn, r.jitFramePC = cl.fn, header
+	r.jitRegHot(cl, c, r.jitRegOSRBudget(c))
+	r.jitFrameFn = nil
+	if s.bgSubmitted != 0 {
+		t.Fatal("short loop took the queue slot")
+	}
+	r.jitRegHot(cl, c, regWork(c))
+	if j := s.regPendingJobs[r.jitRegKeyOf(cl)]; j == nil || j.e.frameOnly {
+		t.Fatal("next call did not queue code for function entry")
+	}
+}

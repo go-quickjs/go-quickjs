@@ -538,7 +538,9 @@ func jitPropertySite(code *jitPropCode, pc int, src jitPropSrc, fb *jitFeedback)
 	if !ok {
 		return ssa.PropertySite{}, false
 	}
-	if !write {
+	// Only a forwarder's first two reads can have an answer here.
+	// Even a negative answer through the interface copies a whole site.
+	if !write && rpc <= 1 && code.rc.Leaf == bytecode.LeafForward {
 		if site, ok := src.forward(rpc, key); ok {
 			return site, true
 		}
@@ -808,6 +810,11 @@ func (f *jitRegFeedback) Accessor(pc int) (ssa.AccessorSite, bool) {
 // pc rpc, its cache cache: of the register code, which a snapshot's
 // gather asks it by (jitPropData's askedAt).
 func (f *jitRegFeedback) accessorAt(rpc int, key Atom, cache *propCache, write bool) (ssa.AccessorSite, bool) {
+	// A cached data property rules out an accessor. Answer here
+	// before passing the empty site through accessorCalled.
+	if !cache.getter && cache.shape != nil && cache.shape != noShape && cache.idx >= 0 {
+		return ssa.AccessorSite{}, false
+	}
 	a, fns, ok := f.fb.accessorOf(rpc, cache, key, write)
 	return f.accessorCalled(a, fns, ok, write)
 }

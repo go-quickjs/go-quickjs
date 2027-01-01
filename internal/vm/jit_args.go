@@ -247,7 +247,7 @@ func (f *jitRegFeedback) forwardInline(pc int) (ssa.InlineSite, bool) {
 func (f *jitRegFeedback) forwardProperty(rpc int, key Atom) (ssa.PropertySite, bool) {
 	fb := f.fb
 	r, cl, rc := fb.r, fb.cl, f.rc
-	if cl == nil || rc.Leaf != bytecode.LeafForward || len(rc.Code) < 4 || rpc > 1 {
+	if cl == nil || len(rc.Code) < 4 {
 		return ssa.PropertySite{}, false
 	}
 	get, apply := rc.Code[0], rc.Code[1]

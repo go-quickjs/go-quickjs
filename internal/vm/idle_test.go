@@ -169,7 +169,7 @@ func TestIdleTakesDeadLayouts(t *testing.T) {
 	r.turnCachesAway()
 	for i := 0; len(r.shapes.gone) == 0; i++ { // one opens a mark, the next ends it, and a first ends one that was open
 		if i == 6 {
-			t.Fatalf("no mark finds the layouts dead: %+v", r.heap.Steps())
+			t.Fatalf("no mark leaves dead layouts to go, of %d there are: %+v", r.shapes.count, r.heap.Steps())
 		}
 		r.heap.RequestMark()
 		c.run(t, r, `0`)
