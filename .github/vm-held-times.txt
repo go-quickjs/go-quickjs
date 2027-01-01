@@ -36,10 +36,12 @@ TestJITFrameRoomAtLoopStart 124
 TestJITLegacyArgumentsForms 122
 TestJITLoopCallbackOwnName 121
 TestJITShownFrameClosures 119
+TestCompiledCodeTellsOfWhatItStores 116
 TestJITLoweringsOnlyInRoom 108
 TestJITSpreadCallRandom 105
 TestJITC2CountsExactly 103
 TestJITProtoElementsMidLoop 103
+TestBuiltinsTellOfWhatTheyStore 102
 TestJITDepthLimitInlined 91
 TestJITLengthLearnedAgain 91
 TestJITLearnsScratchOperands 88
@@ -47,7 +49,6 @@ TestJITFinallyScope 87
 TestJITLoopCallbackShown 87
 TestJITRegDeepRecursion 85
 TestJITRegCallRoom 84
-TestBuiltinsTellOfWhatTheyStore 84
 TestJITArgumentsOutRandom 80
 TestJITArrowThisAllocate 80
 TestJITGeneratorUnderLoopFrames 80

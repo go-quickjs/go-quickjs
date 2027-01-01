@@ -3,6 +3,7 @@ package vm
 import (
 	_ "embed"
 	"fmt"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,7 +48,7 @@ func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
 	}
 	// What makes no collection but a runtime's ordinary ones gives the answer wanted.
 	ordinary := testConfig{heapSteps: &heap.StepMode{}, heapChecks: &heap.Checks{}}
-	plain, run := oldStoresIn(t, ordinary, false)
+	plain, run := oldStoresIn(t, Config{test: &ordinary}, false)
 	defer plain.Close()
 	if left := plain.toGoString(t, run("unlisted()")); left != "" {
 		t.Errorf("testdata/oldstores.js is not in step with the realm:\n%s", left)
@@ -55,11 +56,11 @@ func TestBuiltinsTellOfWhatTheyStore(t *testing.T) {
 	for _, name := range strings.Split(plain.toGoString(t, run("names()")), "\n") {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			want := oldStoresCase(t, ordinary, false, name)
+			want := oldStoresCase(t, Config{test: &ordinary}, false, name)
 			for mode, test := range modes {
 				t.Run(mode, func(t *testing.T) {
 					t.Parallel()
-					if got := oldStoresCase(t, test, true, name); got != want {
+					if got := oldStoresCase(t, Config{test: &test}, true, name); got != want {
 						t.Errorf("%s", oldStoresDiffer(got, want))
 					}
 				})
@@ -83,8 +84,11 @@ var oldStoresProgram = sync.OnceValue(func() *bytecode.Function {
 
 // oldStoresIn is a runtime that has testdata/oldstores.js, and what runs a script in it. Its
 // minor() collects the young if collects says so, and the calls under way let it.
-func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(src string) Value) {
-	r := newTestRuntime(t, Config{test: &test})
+func oldStoresIn(t *testing.T, cfg Config, collects bool, ready ...func(*Runtime)) (*Runtime, func(src string) Value) {
+	r := newTestRuntime(t, cfg)
+	for _, f := range ready {
+		f(r)
+	}
 	r.SetEvaluator(captureEvaluator)
 	g := Obj(r.Global())
 	for name, fn := range map[string]func(r *Runtime, _ Value, args []Value) (Value, error){
@@ -124,14 +128,16 @@ func oldStoresIn(t *testing.T, test testConfig, collects bool) (*Runtime, func(s
 }
 
 // oldStoresCase is all there is to read of what the case has after it.
-func oldStoresCase(t *testing.T, test testConfig, collects bool, name string) string {
+func oldStoresCase(t *testing.T, cfg Config, collects bool, name string, ready ...func(*Runtime)) string {
+	debug.SetPanicOnFault(true)
 	defer func() {
-		// A heap's check that fails ends the case, and no other.
+		// A heap's check that fails, or a read of what is no reference any more, ends
+		// the case, and no other.
 		if p := recover(); p != nil {
 			t.Fatalf("%v", p)
 		}
 	}()
-	r, run := oldStoresIn(t, test, collects)
+	r, run := oldStoresIn(t, cfg, collects, ready...)
 	defer r.Close()
 	run("start(" + strconv.Quote(name) + ")")
 	if err := r.DrainJobs(); err != nil {

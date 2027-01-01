@@ -14,6 +14,7 @@ TestJITLegacyKeptArguments 150 own
 TestNativeCageBase 105
 TestJITCompileLinear 111 big own
 TestJITTailGiveKeepsOperands 92 own
+TestCompiledCodeTellsOfWhatItStores 91
 TestJITArgumentsOutRandom 79 own
 TestBaselineRoutinesGenerated 77 source
 TestJITDepthLimitInlined 76 own
@@ -22,6 +23,7 @@ TestDueCallbacksStayNative 64 own
 TestJITOperators 61 own
 TestJITStrAppend 57 own
 TestJITEscapeRandom 56 own
+TestBuiltinsTellOfWhatTheyStore 56
 TestJITRawNaNsOverACollection 55
 TestJITProgramsLeaveNoLearning 55
 TestJITArrowThisAllocate 52 own
@@ -56,7 +58,6 @@ TestJITRegCallRoom 25 own
 TestJITKeptArgumentsKinds 25
 TestJITMeterCountsNativeValues 25 own
 TestJITBindingCopies 24 own
-TestBuiltinsTellOfWhatTheyStore 24
 TestJITDepthLimitViews 23 own
 TestJITLoopCallbackOwnName 23 own
 TestJITAnswerUnderAView 21 own

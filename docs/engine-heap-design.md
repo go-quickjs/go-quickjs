@@ -2004,6 +2004,10 @@ slower.
 - **An entry of the host's inside a running script** holds them off unless the
   calls it was made under are [known to hold nothing](#calls-that-hold-nothing), on
   its goroutine or another.
+- **What a memory limit stopped goes later.** `Runtime.ClearStop` is not among the
+  functions listed, so that the collection it makes elsewhere before the next call
+  ([roots](#roots)) is not made here: what the script filled goes at the next
+  safepoint where a collection is due.
 
 What it costs is memory: a program that spends its life in one `forEach`
 collects nothing until that returns. A loop, calls, methods and promises

@@ -65,6 +65,7 @@ TestJITGeneratorUnderLoopFrames 28
 TestJITLoopCallbackOwnNameRandom 28
 TestJITCallStateLive 26
 TestJITLengthLearnedAgain 26
+TestCompiledCodeTellsOfWhatItStores 26
 TestJITProtoElementsMidLoop 25
 TestJITDepthLimitOrdinaryStack 24
 TestJITLearnsScratchOperands 24
@@ -89,7 +90,6 @@ TestJITIdleBurstsCompile 19
 TestJITInlinedCalleesFunction 19
 TestJITLiteralsUpvalueAddsPushes 19
 TestJITRegExpGlueMatchSplitSearchSemantics 19
-TestBuiltinsTellOfWhatTheyStore 19
 TestStackGrows 19
 TestJITGlobalCells 18
 TestJITOperatorSweep 18
@@ -100,6 +100,7 @@ TestJITAddNumbersOfStringSites 16
 TestJITGlobalCellsEqualWrites 16
 TestJITRangeErrorAtInterpretersDepth 16
 TestJITTypedOwnLength 16
+TestBuiltinsTellOfWhatTheyStore 16
 TestJITArgumentsElementWrites 15
 TestJITOddKeyOften 15
 TestArgumentsOutRandom 14

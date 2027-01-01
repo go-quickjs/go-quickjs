@@ -9,8 +9,8 @@
 # for one of their seconds here: one that comes to take less needs its new line, or
 # the whole run looks longer.
 TestGoCodeHoldsWhatItReads 29
+TestBuiltinsTellOfWhatTheyStore 27
 TestNumberFormattingMatchesExactDigits 21
-TestBuiltinsTellOfWhatTheyStore 19
 TestStoreCacheKeepsNoLooseLayout 14
 TestFirstRuntimeInABubble 12
 TestGoCycleIsSeenBesideCalls 11
