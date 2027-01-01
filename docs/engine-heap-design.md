@@ -3009,7 +3009,8 @@ away](#a-collection-while-the-host-is-away) for some milliseconds.
    barrier told of. At the end the heap is marked a second time, at a stroke, and
    what that reaches the steps must have reached (`checkSteps`); how much more
    they kept is counted. `TestMarkInSteps` runs scripts that write in each way of
-   the [table](#marking-in-steps), a CI job all the VM's short tests.
+   the [table](#marking-in-steps), CI jobs all the VM's short tests, and those
+   of the packages around the engine.
 8. **Panics:** `strBorrowGo` where `noGC` is 0, `Safepoint` where it is not; an
    entry that ends with more held than it began with, in every test.
 

@@ -573,7 +573,9 @@ function gtk(n) { let c = 0; do { c++ } while ((n -= 3) > 0); return c }
 // builder took the site for one that never ran and left it to Go: a host
 // exit at every call of Octane's Gameboy's DMAWrite. With the collector
 // marking and not; under QJS_NONATIVE no lattice is made, and the builder
-// speculates numbers.
+// speculates numbers. The runtimes have no baseline tier, whose code records
+// more of some (TestJITLatticeStepPartnerBaseline) and takes the functions over
+// at the polls, wherever those come.
 func TestJITLatticeStepPartner(t *testing.T) {
 	t.Parallel()
 	for _, marking := range []bool{false, true} {
@@ -581,7 +583,7 @@ func TestJITLatticeStepPartner(t *testing.T) {
 			if marking {
 				jitMarkingForTest(t)
 			}
-			r := newTestRuntime(t, Config{JIT: true})
+			r := newTestRuntime(t, Config{JIT: true, JITNoBaseline: true})
 			t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 			r.jitStress = jitStressConfig{}
 			r.SetJITWarmUp(1<<16, 1<<16)
@@ -674,6 +676,99 @@ func TestJITLatticeStepPartner(t *testing.T) {
 						}
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestJITLatticeStepPartnerBaseline is TestJITLatticeStepPartner in baseline
+// code, compiled of a site whose byte is each of latticeFromForTest's. It
+// records what the handlers do but where the byte had kinds other than numbers'
+// alone and BigInts' alone, and the counter or the bound is no number. The
+// comparison is then Go's (nativeBLCompare), which adds the kinds of both, a
+// number's though the byte has an int32's.
+func TestJITLatticeStepPartnerBaseline(t *testing.T) {
+	t.Parallel()
+	if !regNativeDefault {
+		t.Skip("no baseline code without the native handlers")
+	}
+	type operand struct {
+		v Value
+		n float64
+	}
+	run := func(t *testing.T, name string, op, partner bytecode.ROp, k float64, binary bool, from abi.Operands) {
+		jitTestSwitch(t, func(c *jitTestConfig) { c.baselineTier, c.blBatch, c.blCount = true, -1, true })
+		r := newTestRuntime(t, Config{JIT: true})
+		r.jitStress = jitStressConfig{}
+		r.SetJITWarmUp(1<<16, 1<<16)
+		if _, err := r.Run(compileForTest(t, latticeStepSrc)); err != nil {
+			t.Fatal(err)
+		}
+		fv, err := r.GetProp(Obj(r.Global()), r.Intern(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl := r.objFn(fv.Object()).closure
+		cl.jitRegRefused = true
+		r.Call(fv, Undefined, []Value{Float(0), Float(0)})
+		rpc := slices.IndexFunc(cl.reg.rc.Code, func(w bytecode.RInstr) bool { return w.Op() == op }) + 1
+		if rpc == 0 || cl.reg.rc.Code[rpc].Op() != partner {
+			t.Fatalf("%s: no %v before %v", name, op, partner)
+		}
+		cl.jitRegOps[rpc] = uint8(from)
+		if r.blDueOf(cl.closureCode); cl.closureCode.jitBL == nil {
+			t.Fatalf("%s has no baseline code", name)
+		}
+		str := func(s string) Value { return keepValue(t, r, Str(r.newString(s))) }
+		counters := []operand{
+			{Float(4), 4}, {Float(1), 1}, {Float(4.5), 4.5}, {Float(-2147483648), -2147483648}, {Float(2147483647), 2147483647},
+			{Float(math.NaN()), math.NaN()}, {str("4"), 4}, {str("-2147483648"), -2147483648}, {str("2147483647"), 2147483647},
+		}
+		bounds := []Value{Float(0), Float(2.5), Float(-2147483649), str("1"), Undefined}
+		if !binary {
+			// The instruction's own, an int32.
+			bounds = []Value{Float(0)}
+		}
+		for i, x := range counters {
+			if x.v == Float(x.n) && (k < 0 && x.n > 4.5 || k > 0 && x.n < 0) || k < 0 && x.n == 2147483647 || k > 0 && x.n == -2147483648 {
+				// Too many turns.
+				continue
+			}
+			for j, y := range bounds {
+				cl.jitRegOps[rpc] = uint8(from)
+				compares := r.jit.blGoCompares
+				if _, err := r.Call(fv, Undefined, []Value{x.v, y}); err != nil {
+					t.Fatal(err)
+				}
+				byGo := from&^abi.OperandsNumber != 0 && from&^abi.OperandsBigInt != 0 && (!x.v.IsNumber() || !y.IsNumber())
+				want := from | jitLatticeKind(Float(x.n+k)) | jitLatticeKind(y)
+				if !byGo {
+					want = latticeAddForTest(from, jitLatticeKind(Float(x.n+k)))
+					if binary {
+						want = latticeAddForTest(want, jitLatticeKind(y))
+					} else {
+						want |= abi.OperandInt32
+					}
+				}
+				if got := abi.Operands(cl.jitRegOps[rpc]); got != want || r.jit.blGoCompares != compares != byGo {
+					t.Errorf("%s(counters[%d], bounds[%d]) from %#x: partner's lattice %#x, want %#x; %d comparisons by Go, want any: %v", name, i, j, from, got, want, r.jit.blGoCompares-compares, byGo)
+				}
+			}
+		}
+	}
+	for _, marking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marking=%v", marking), func(t *testing.T) {
+			t.Parallel()
+			if marking {
+				jitMarkingForTest(t)
+			}
+			for _, from := range latticeFromForTest {
+				run(t, "gti", bytecode.RStepJGtI, bytecode.RJGtI, -1, false, from)
+				run(t, "gei", bytecode.RStepJGeI, bytecode.RJGeI, -1, false, from)
+				run(t, "gtk", bytecode.RStepJGtI, bytecode.RJGtI, -3, false, from)
+				run(t, "lti", bytecode.RStepJLtI, bytecode.RJLtI, 1, false, from)
+				run(t, "lt", bytecode.RStepJLt, bytecode.RJLt, 1, true, from)
+				run(t, "le", bytecode.RStepJLe, bytecode.RJLe, 1, true, from)
 			}
 		})
 	}

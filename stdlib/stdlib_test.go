@@ -1678,14 +1678,15 @@ func TestCryptoRandomReaderRunsScript(t *testing.T) {
 				if got.String() != c.want {
 					t.Errorf("%s, want %s", got, c.want)
 				}
+				holds := c.holds
 				if c.name == "grown to other memory" {
 					got, err = rt.Eval(`String(new Uint8Array(b, 0, 8)) + " " + b.byteLength`)
-					c.holds = sevens + ",0,0,0,0 4096"
+					holds = sevens + ",0,0,0,0 4096"
 				} else {
 					got, err = rt.Eval(`String(new Uint8Array(held))`)
 				}
-				if err != nil || got.String() != c.holds {
-					t.Errorf("the memory holds %s, %v, want %s", got, err, c.holds)
+				if err != nil || got.String() != holds {
+					t.Errorf("the memory holds %s, %v, want %s", got, err, holds)
 				}
 				// What the reader was handed is no memory of the script's.
 				for i := range random.kept {

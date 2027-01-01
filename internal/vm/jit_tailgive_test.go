@@ -632,6 +632,8 @@ function run(n) { var t = tree(3), s = 0; for (var k = 0; k < n; k++) s += deep(
 // table, the collector idle and marking: 8, the interpreter's answer.
 func TestJITTailGivenCapturesClosed(t *testing.T) {
 	t.Parallel()
+	// Of frames that native code gives, a call no check is due at.
+	collectWhenDue(t)
 	test := func(t *testing.T) {
 		rts := regNativeRuntimes(t, tailGiveCapturesSrc)
 		regStressForTest(rts[0], jitStressConfig{})

@@ -1,0 +1,39 @@
+# The seconds of CPU that tests of the root package take in CI's job with a mark
+# in steps held open, by which internal/cmd/testslow shares them out between its
+# processes and counts their budget (-budget): each that takes 4 seconds or more,
+# in whole seconds, from the table of a run of the job's command (testslow's -n)
+# with this file, and those that are "alone", as in vm-stress-times.txt. The
+# seconds are a CI runner's, as that file's are: these were measured on a CPU
+# that takes 0.58 of one of its seconds, and divided by that.
+TestGoRecursionIsBounded 56
+TestMajorsForGo 42
+TestUnwoundRuntimeGivesItsMemoryBack 41
+TestASTsGoWithTheEnginesCycles 29
+TestEveryMethodBesideACollection 21
+TestLongAsyncGeneratorQueue 18
+TestCallbackWithNoScriptBetween 16
+TestEveryEntry 14
+TestNumericFolds 14
+TestEveryWayOutReleasesTheHeap 8
+TestContextStacks 8
+TestTreeTierMatchesInterpreter 8
+TestJITArrowThis 7
+TestBigIntSizeLimitOfText 6
+TestTypedArrayIterableSources 6
+TestMemoryLimit 6
+TestJITTailCalls 6
+TestHugeArrayLikesStaySmall 5
+TestStringLengthLimit 5
+TestDroppedValuesBesideACollection 5
+TestModuleChainLinksInLinearTime 5
+TestJITDestructuring 5
+TestJITCapturedLocals 5
+TestJITMemoryLimitOption 5
+TestPureRecursionDepth 5
+TestNoTestSetsAProcessSwitch 5
+TestJSONNestingIsBounded 4
+TestJITTopLevel 4
+TestCallThroughTree 4
+TestSlowTurnsAreInterruptible 4
+TestAsyncModuleLoaderGraph 1 alone
+TestWithGCYield 1 alone

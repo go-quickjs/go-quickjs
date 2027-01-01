@@ -12160,15 +12160,29 @@ func (c *compiler) edge(from, to, next *ssa.Block) {
 		c.setOut(false)
 	}
 	c.phiMoves(to, idx)
+	// Where nothing of the edge follows the poll, the turn's one jump is the
+	// poll's test, taken to the header, and past it the poll's: a jump each turn
+	// does not make.
+	last := to != next && (to_ < 0 || to_ == from_) && (toC2 < 0 || toC2 == fromC2)
 	if to.LoopHeader && to.Backedge[idx] && toC2 >= 0 && toC2 == fromC2 {
-		c.c2BackEdge(toC2, to)
+		if c.c2BackEdge(toC2, to, last); last {
+			return
+		}
 	} else if to.LoopHeader && to.Backedge[idx] && to_ >= 0 && to_ == from_ {
 		// Round a loop that counts its budget in a register: no memory's
 		// store and load on the turn's critical path. Run out, stored
 		// back for the poll, which gives it a new one, read again.
 		r := amd64.Reg(c.budgetReg(to_))
-		poll, turned := c.a.NewLabel(), c.a.NewLabel()
+		poll := c.a.NewLabel()
 		c.a.OpImm(amd64.Sub, r, 1, true)
+		if last {
+			header := c.labels[to.ID]
+			c.a.Jcc(amd64.CondG, header)
+			c.a.Jmp(poll)
+			c.addCold(amd64Cold{kind: amd64ColdEdgePollBudget, l0: poll, l1: header, r: r, b: to})
+			return
+		}
+		turned := c.a.NewLabel()
 		c.a.Jcc(amd64.CondLE, poll)
 		c.a.Bind(turned)
 		c.addCold(amd64Cold{kind: amd64ColdEdgePollBudget, l0: poll, l1: turned, r: r, b: to})
@@ -12176,6 +12190,13 @@ func (c *compiler) edge(from, to, next *ssa.Block) {
 		poll := c.a.NewLabel()
 		c.a.Load(scratchB, regCtx, abi.OffBackEdges)
 		c.a.DecMem(scratchB, 0)
+		if last {
+			header := c.labels[to.ID]
+			c.a.Jcc(amd64.CondG, header)
+			c.a.Jmp(poll)
+			c.addCold(amd64Cold{kind: amd64ColdEdgePoll, l0: poll, l1: header, b: to})
+			return
+		}
 		c.a.Jcc(amd64.CondLE, poll)
 		// Back from the poll to what follows it on the edge -- an entry's
 		// load of a loop's budget (below) -- not to the header.

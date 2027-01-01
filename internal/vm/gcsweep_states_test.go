@@ -33,8 +33,11 @@ function run(n, keep) {
 // once the collector has run, with the stack's stale slots, while the loop
 // that called it runs. Nor does a word an earlier call left in a slot of a frame
 // that is still there, from the second collection on
-// (TestWaitingFramesKeepNothing); what a collection on another goroutine's stack
-// leaves alive is held by something of the engine's.
+// (TestWaitingFramesKeepNothing), but for one that names one of the thousand by
+// chance, in some 3 of 100 runs. What a collection on another goroutine's stack
+// leaves alive is held by something of the engine's. What a state holds is the
+// closure's Go memory, which that collector does not read: the states are looked
+// at themselves (endedStatesLetGo).
 func TestSweepLetsEndedStatesGo(t *testing.T) {
 	// Serial: forces collections and waits for their count.
 	const levels = 1000
@@ -74,8 +77,15 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 				}
 				return n
 			}
-			byChance := 0
+			byChance, states := 0, 0
 			set("left", func(r *Runtime) Value {
+				for _, n := range r.nativeCtxs {
+					for d := int(n.depth); d < len(n.states); d++ {
+						if s := n.states[d]; s != nil && s.cl != nil {
+							states++
+						}
+					}
+				}
 				if byChance = left(); byChance != 0 {
 					collectApart(r)
 				}
@@ -97,8 +107,11 @@ func TestSweepLetsEndedStatesGo(t *testing.T) {
 			if n := v.Number(); n != 0 {
 				t.Errorf("%v of %d levels' objects are alive after a recursion that has returned and a loop with collections", n, levels)
 			}
-			if byChance != 0 {
-				t.Errorf("words of the goroutine's stack keep %d of %d levels' objects at the second collection after", byChance, levels)
+			if states > 3 { // but what the loop's last calls left
+				t.Errorf("the states of %d frames that have returned hold their closures", states)
+			}
+			if byChance > 3 {
+				t.Errorf("words of the goroutine's stack keep %d of %d levels' objects at the second collection after, want 3 at most", byChance, levels)
 			}
 		})
 	}

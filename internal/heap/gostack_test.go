@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,10 +332,7 @@ func TestStackScanForms(t *testing.T) {
 // TestStackScanValuesNameNothing: a value that is no reference, a small
 // negative number, an instruction of register code that jumps back and an
 // address outside the heap, each in a frame of the engine's, keep no large
-// object, which lie from the cage's end down. Every heap has such an object under
-// the same reference, which a test beside this one may have left on the memory
-// a goroutine is given: a value is at fault that keeps it on each of three
-// goroutines.
+// object, which lie from the cage's end down.
 func TestStackScanValuesNameNothing(t *testing.T) {
 	t.Parallel()
 	if goStackError() != nil {
@@ -350,18 +346,10 @@ func TestStackScanValuesNameNothing(t *testing.T) {
 		ShortBigIntBase | 5, math.Float64bits(math.Inf(-1)), ^uint64(0), uint64(math.MaxUint64 - 1<<19), 0xFFFF_FFF3,
 		0xFFF3_0008_0007_003A, 0x7F3A_FC12_3458, 0xFE00_0000_0000_0000,
 	} {
-		var kept []int
-		for len(kept) < 3 && !slices.Contains(kept, 0) {
-			var n int
-			var err error
-			together(1, func() { n, err = scanValue(w) })
-			if err != nil {
-				t.Fatal(err)
-			}
-			kept = append(kept, n)
-		}
-		if !slices.Contains(kept, 0) {
-			t.Errorf("%#x on the stack keeps %d bytes of large objects", w, kept)
+		if n, err := scanValue(w); err != nil {
+			t.Fatal(err)
+		} else if n != 0 {
+			t.Errorf("%#x on the stack keeps %d bytes of large objects", w, n)
 		}
 	}
 }
@@ -369,7 +357,7 @@ func TestStackScanValuesNameNothing(t *testing.T) {
 // scanValue returns how many bytes of large objects the word w on the stack
 // keeps of a heap that has all the references from the cage's end down to
 // 0xFF00_0000.
-func scanValue(w uint64) (int, error) {
+func scanValue(w uint64) (uint64, error) {
 	h, err := New(Config{})
 	if err != nil {
 		return 0, err
@@ -379,8 +367,7 @@ func scanValue(w uint64) (int, error) {
 	if err := scanFill(h); err != nil {
 		return 0, err
 	}
-	scanWipe()
-	return int(scanBeside(h, w)), nil
+	return scanKeeps(h, w), nil
 }
 
 // TestStackScanNumberBesideAddress: a number of 32 bits in a word whose upper
@@ -413,8 +400,7 @@ func TestStackScanNumberBesideAddress(t *testing.T) {
 			if off := uintptr(w) - h.cage.baseAddr; off < uintptr(h.cage.reservedSize) && !h.cage.noObjects(off) && !h.cage.unused(off) {
 				t.Errorf("%#x, %d beside %#x, is an address in the heap", w, n, at)
 			}
-			scanWipe()
-			if n := scanBeside(h, w); n != 0 {
+			if n := scanKeeps(h, w); n != 0 {
 				t.Errorf("%#x on the stack keeps %d bytes of large objects", w, n)
 			}
 		}
@@ -551,6 +537,43 @@ func scanBeside(h *Heap, w uint64) uint64 {
 
 //go:noinline
 func scanHold(*[4]uint64) {}
+
+// scanKeeps is how many bytes of h's large objects w keeps wherever it is asked.
+// One collection may keep them for another word: Go may move a stack once it is
+// wiped, as its collector halves one, to memory that has their reference, the
+// same in every heap, and a frame has slots that are not written when the scan
+// reads them. So it is asked again after another wipe, and on other goroutines,
+// whose first frames, laid on such memory too, no wipe reaches.
+func scanKeeps(h *Heap, w uint64) (n uint64) {
+	out := make(chan uint64)
+	for range 3 {
+		go scanAsk(h, w, out)
+		if n = <-out; n == 0 {
+			break
+		}
+	}
+	return n
+}
+
+// scanAsk has no slot that it does not write, and wipes where the frames of what
+// it calls will be.
+//
+//go:noinline
+func scanAsk(h *Heap, w uint64, out chan uint64) {
+	scanWipe()
+	out <- scanAsked(h, w)
+}
+
+//go:noinline
+func scanAsked(h *Heap, w uint64) (n uint64) {
+	for range 3 {
+		scanWipe()
+		if n = scanBeside(h, w); n == 0 {
+			break
+		}
+	}
+	return n
+}
 
 // TestStackScanSpare: a reference in the words above the goroutine's outermost
 // frame, where what ran on that memory before has left it, keeps nothing, and

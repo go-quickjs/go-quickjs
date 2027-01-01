@@ -579,8 +579,9 @@ jobs:
           # vm BUDGET TITLE ARGS...: the VM's tests, in processes, without
           # those of the source and the toolchain, which the Test and the
           # stress jobs run on Linux. BUDGET is the CPU seconds they may take,
-          # of the times' file's: about a quarter more than they took when it
-          # was set, on whichever runner took most (testslow's -budget).
+          # of the times' file's: 15 % more than they took when it was set, by
+          # the largest figure of any machine's, as the same tests' figure
+          # varies by 5 % from run to run (testslow's -budget).
           vm() {
             local budget=$1 title=$2
             shift 2
@@ -590,18 +591,18 @@ jobs:
             go test -tags quickjs_jit -count=1 -timeout=10m ./internal/jit &&
               go test -tags quickjs_jit -count=1 -timeout=10m ./internal/regexp -run Native &&
               go test -tags quickjs_jit -count=1 -timeout=10m . -run 'JIT|Native' &&
-              vm 3400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'
+              vm 4400 "native execution, the VM's" -tags quickjs_jit -run 'JIT|Native'
           }
           cross_checks() {
             local run='JIT|Native|SSA|Optimize|Build|Live|Verify|Contextify|BudgetsMatchReference|CheckCallStates'
             go test -tags quickjs_jit,quickjs_verify -count=1 -timeout=10m ./internal/jit/... -run "$run" &&
-              vm 3400 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+              vm 4050 "the compiler's cross-checks" -tags quickjs_jit,quickjs_verify -run "$run" -skip 'TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           checkptr() {
             local run='JIT|Native|Program|Validate|Lower|TestMemoryMeterRecordApart'
             local checked=(-tags quickjs_jit -gcflags=all=-d=checkptr=2 -gcflags=math=-d=checkptr=0)
             go test "${checked[@]}" -count=1 -timeout=15m ./internal/jit/... ./internal/regexp . -run "$run" -skip TestValidateAgreesWithParse &&
-              vm 2500 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
+              vm 3200 "native pointer lifetimes" "${checked[@]}" -run "$run" -skip 'TestRegNativeGenerated|TestJITCompileLinear|TestJITLongCodeCompilesARM64|TestJITLoweringsOnlyInRoom|TestJITRegRealmsWithinTheBudgetClocked'
           }
           failed=0 pid=
           trap 'trap "" INT TERM; [ -z "$pid" ] || kill -INT -- "-$pid"; sleep 3; exit 1' INT TERM
@@ -872,7 +873,7 @@ jobs:
   # jobs of the small nursery force no collection: one comes after each 64 KB
   # allocated and opens a mark, and code runs from one to the next, so that
   # the tests end too whose code would call Go all the time.
-  # The JIT's jobs are five, their tests shared out by what each takes there
+  # The JIT's jobs are six, their tests shared out by what each takes there
   # (vm-held-times.txt).
   gc-steps:
     name: Marks held open (${{ matrix.build }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
@@ -887,23 +888,27 @@ jobs:
           - build: interpreter
             tags: ""
           - build: JIT
-            shard: 1/5
+            shard: 1/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 2/5
+            shard: 2/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 3/5
+            shard: 3/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 4/5
+            shard: 4/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT
-            shard: 5/5
+            shard: 5/6
+            times: ",.github/vm-held-times.txt"
+            tags: quickjs_jit
+          - build: JIT
+            shard: 6/6
             times: ",.github/vm-held-times.txt"
             tags: quickjs_jit
           - build: JIT, small nursery
@@ -938,6 +943,39 @@ jobs:
       - name: Test the VM's short tests
         shell: bash
         run: go run ./internal/cmd/testslow -procs -1 -memory 14 ${{ matrix.shard && format('-shard {0}', matrix.shard) || '' }} -times .github/vm-stress-times.txt${{ matrix.times }} -title "marks held open, ${{ matrix.build }} ${{ matrix.shard }}" -- go test -json -tags "${{ matrix.tags }}" -short -count=1 -timeout 35m ./internal/vm
+
+      # The packages around the engine, whose Go code calls into it while it
+      # holds references in variables, which a collection at that call has to
+      # find on the goroutine's stack: the engine's own tests have few such
+      # callers. The root package's tests run in as many processes as the
+      # runner has CPUs, with a budget in the seconds of a times' file of
+      # their own, 15 % more than they took when it was set; the other
+      # packages' take a minute.
+      - name: Test the packages around the engine
+        if: ${{ !cancelled() && matrix.build == 'interpreter' }}
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
+          "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/root-held-times.txt -budget 560 -title "marks held open, the root package" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 15m .
+          "$RUNNER_TEMP/testslow" -title "marks held open, the other packages" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m ./stdlib ./wasm/wasmjs ./inspector ./cmd/qjs
+
+      # The same packages with every runtime collected on another goroutine each
+      # few milliseconds that no call of the host's is in it (QJS_GC_IDLE), which
+      # finds a reference they hold between two calls with no root. The root
+      # package's tests have no budget here: they take a third of what they do
+      # above, but for two of them, and the times' file only says which have a
+      # process of their own.
+      - name: Test the packages around the engine, collected while the host is away
+        if: ${{ !cancelled() && matrix.build == 'interpreter' }}
+        shell: bash
+        env:
+          QJS_GC_IDLE: eager
+          QJS_GC_STEPS: "1"
+          QJS_GC_STRESS: ""
+        run: |
+          go build -o "$RUNNER_TEMP/testslow" ./internal/cmd/testslow
+          "$RUNNER_TEMP/testslow" -procs -1 -memory 14 -times .github/root-held-times.txt -title "collected while idle, the root package" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m .
+          "$RUNNER_TEMP/testslow" -title "collected while idle, the other packages" -- go test -json -tags quickjs_wasm -short -count=1 -timeout 10m ./stdlib ./wasm/wasmjs ./inspector ./cmd/qjs
 
       - name: Upload the tests' events
         if: always()

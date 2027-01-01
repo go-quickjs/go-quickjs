@@ -365,7 +365,7 @@ func TestBridgedLevelCallsByTheHandlers(t *testing.T) {
 			// no poll takes over: a back-edge budget past the test's.
 			r.jitStress = jitStressConfig{}
 			r.jitState().stressBudget = 1 << 30
-			r.backEdges = 1 << 30
+			r.fillEdges(1 << 30)
 		}
 		r.objSetOwnRaw(r.global, r.atoms.intern("zap"), Obj(r.newNativeFunc("zap", 1,
 			func(r *Runtime, this Value, args []Value) (Value, error) {
@@ -618,7 +618,7 @@ function drive(n) {
 			r.SetJITBackground(false)
 			r.jitStress = jitStressConfig{}
 			r.jitState().stressBudget = 1 << 30
-			r.backEdges = 1 << 30
+			r.fillEdges(1 << 30)
 		}
 		if _, err := r.Run(compileForTest(t, src)); err != nil {
 			t.Fatal(err)

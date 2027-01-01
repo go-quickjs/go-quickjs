@@ -528,6 +528,9 @@ const (
 // where its compile was due as it first idled is it compiled a call later.
 func TestJITIdleBurstsCompile(t *testing.T) {
 	// Serial: collections, forced, between its bursts.
+	// And no others: the compile is due, and the sites are emptied, after so
+	// many runs.
+	collectWhenDue(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

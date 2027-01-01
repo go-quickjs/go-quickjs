@@ -677,6 +677,7 @@ func TestRegExpReplaceLiteralWide(t *testing.T) {
 	}
 	stopped := make(chan struct{})
 	close(stopped)
+	r.safepointGC() // what the heap asked for is made before the counter is set
 	r.abort, r.interruptCounter = stopped, 10
 	s := r.newString(strings.Repeat("😀ab", 16384))
 	_, err = r.regExpReplace(rx, []Value{Str(s), Str(emptyString)}, fl, true)

@@ -147,8 +147,10 @@ func TestWeakMapSetRehashFailureNoPanic(t *testing.T) {
 	r.heap.OnExhausted = nil
 	defer func() { r.heap.OnExhausted = prev }()
 	refuse = true
+	// On 32 bits a large object is a mapping of its own.
+	hooks.MapChunk = func(uint64) ([]byte, error) { return nil, heap.ErrMemoryLimit }
 	m.set(r, k, Int(1))
-	refuse = false
+	refuse, hooks.MapChunk = false, nil
 	if r.stopped != ErrMemoryLimit {
 		t.Errorf("the runtime goes on (stopped: %v), and the entry was never set", r.stopped)
 	}

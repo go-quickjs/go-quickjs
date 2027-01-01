@@ -81,6 +81,9 @@ func TestJITHostOnlyRefusedOnce(t *testing.T) {
 // calls work every other call, so that work warms on its own budget
 // after pick's is spent.
 func TestJITHostOnlyAskedOnNativeCall(t *testing.T) {
+	// step is a leaf, run with no frame: with a check due at
+	// each call its runs count, and work has code before pick is judged.
+	collectWhenDue(t)
 	r, s := reaskRuntimeForTest(t, `
 		function step(i) { return (i * 3 + 1) | 0 }
 		function work(x) {
@@ -291,6 +294,9 @@ func TestJITHostOnlyInvalidatedCheckedOnceABudget(t *testing.T) {
 // before or not: pick, once work, which it calls, has code.
 func TestJITHostOnlyInvalidatedAskedOnNativeCall(t *testing.T) {
 	t.Parallel()
+	// step is a leaf, run with no frame: with a check due at
+	// each call its runs count, and work has code before pick is judged.
+	collectWhenDue(t)
 	for _, invalidated := range []bool{false, true} {
 		r, s := reaskRuntimeForTest(t, `
 			var o = { n: 0 };

@@ -15,6 +15,10 @@ import (
 // are compiled, and no more once they have run than what they made.
 func TestMemoryMeasureIsTheScripts(t *testing.T) {
 	t.Parallel()
+	// The runtime lists the functions made since the last collection
+	// (someFns), which are measured: one forced at a call or a back edge falls
+	// elsewhere in a round with the JIT.
+	collectWhenDue(t)
 	// The process's first runtime has the names the later ones share.
 	newTestRuntime(t, Config{})
 	var small strings.Builder

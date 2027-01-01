@@ -274,7 +274,7 @@ func TestTurnLeavesNoLargeGarbage(t *testing.T) {
 			return
 		}
 	}
-	t.Errorf("%d MB of large objects are in use after each call", left>>20)
+	countErrorf(t, "%d MB of large objects are in use after each call", left>>20)
 }
 
 // TestGoCycleIsSeenBesideCalls has a host call in, again and again, while Go

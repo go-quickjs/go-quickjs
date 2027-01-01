@@ -237,19 +237,33 @@ const nativePairAttempts = 3
 // before. pair records what it compares for the caller to compare once
 // it returns; an answer that is wrong whatever the collector did it may
 // fail at once.
-func nativeStill(t testing.TB, what string, pair func()) int {
+//
+// same, if given, says whether the runs' own heaps were collected alike: a
+// collection costs a poll and a call through Go, and one run may have one more
+// where the process comes near its memory limit in between, or a mark in steps
+// ends later by the clock. Those runs are made again as well.
+func nativeStill(t testing.TB, what string, pair func(), same ...func() bool) int {
 	t.Helper()
 	for attempt := 1; ; attempt++ {
 		e := gcEpoch.Load()
 		pair()
-		if gcEpoch.Load() == e {
+		moved := ""
+		if gcEpoch.Load() != e {
+			moved = "the collector's count of cycles moved during the runs"
+		}
+		for _, same := range same {
+			if moved == "" && !same() {
+				moved = "one run's heap was collected more often than the other's"
+			}
+		}
+		if moved == "" {
 			return attempt
 		}
 		if attempt == nativePairAttempts {
-			countFatalf(t, "%s: the collector's count of cycles moved during the runs in each of %d attempts: their work cannot be compared", what, attempt)
+			countFatalf(t, "%s: %s in each of %d attempts: their work cannot be compared", what, moved, attempt)
 			return attempt
 		}
-		t.Logf("%s: attempt %d: the collector's count of cycles moved during the runs; running them again", what, attempt)
+		t.Logf("%s: attempt %d: %s; running them again", what, attempt, moved)
 		nativeSettled()
 	}
 }

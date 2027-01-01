@@ -174,7 +174,7 @@ out.join("|")`
 		}
 	})
 	if exits[0] != exits[1] {
-		t.Fatalf("%d exits, %d while marking", exits[0], exits[1])
+		countFatalf(t, "%d exits, %d while marking", exits[0], exits[1])
 	}
 	const forwarding = `
 function factory() { return function Forward(a, b) { FORWARD } }

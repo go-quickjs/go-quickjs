@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -60,16 +61,27 @@ func TestStringChain(t *testing.T) {
 // before, which the runtime's memo of short joins hands back (concatMemo).
 func TestStringChainAllocs(t *testing.T) {
 	skipUnlessAllocsOrdinary(t)
-	r := newTestRuntime(t, Config{})
+	// Its heap collects only what it is due: a collection at a call allocates.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}})
 	defer r.Close()
 	v, err := r.Run(compileForTest(t, `function f(a, b) { return 'key ' + a + ' and ' + b + ' end' }; for (let i = 0; i < 10; i++) f('x', 'y'); f`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// What a Go slice holds no collection finds, and a call may make one.
+	var roots []*heap.RootCell
+	rooted := func(vs ...Value) []Value {
+		for _, v := range vs {
+			roots = append(roots, r.NewHostRoot(v))
+		}
+		return vs
+	}
+	defer func() { runtime.KeepAlive(roots) }()
+	rooted(v)
 	// Every run's text new: AllocsPerRun's runs and its warm-up one.
 	var fresh [][]Value
 	for i := range 101 {
-		fresh = append(fresh, []Value{Str(r.newString(fmt.Sprint("x", i))), Str(r.newString("y"))})
+		fresh = append(fresh, rooted(Str(r.newString(fmt.Sprint("x", i))), Str(r.newString("y"))))
 	}
 	next, at := 0, r.heap.TotalAllocatedBytes()
 	if n := testing.AllocsPerRun(100, func() {
@@ -87,7 +99,7 @@ func TestStringChainAllocs(t *testing.T) {
 	if n := r.heap.TotalAllocatedBytes() - at; n != want {
 		t.Errorf("%d bytes of the engine's heap for 101 strings, want %d", n, want)
 	}
-	args := []Value{Str(r.newString("x")), Str(r.newString("y"))}
+	args := rooted(Str(r.newString("x")), Str(r.newString("y")))
 	at = r.heap.TotalAllocatedBytes()
 	if n := testing.AllocsPerRun(100, func() {
 		if _, err := r.Call(v, Undefined, args); err != nil {

@@ -714,15 +714,16 @@ func TestHeapFinalizationUnregisterQueuedToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Single queued cell with live token.
+	// Queued cells with a live token. They are held until the script that
+	// unregisters them, at whose end they would be delivered: a collection may
+	// be made anywhere (QJS_GC_STRESS).
 	mustEval(t, r, `
-		var log = [], token = {}, fr = new FinalizationRegistry(x => log.push(x));
-		fr.register({}, 42, token);
-		fr.register({}, 43, token);
+		var log = [], token = {}, fr = new FinalizationRegistry(x => log.push(x)), held = [{}, {}];
+		fr.register(held[0], 42, token);
+		fr.register(held[1], 43, token);
 		0
 	`)
-	r.GC()
-	if got := mustEval(t, r, "fr.unregister(token)").String(); got != "true" {
+	if got := mustEval(t, r, "held = null; collect(); fr.unregister(token)").String(); got != "true" {
 		t.Fatalf("first unregister = %s, want true", got)
 	}
 	if got := mustEval(t, r, "fr.unregister(token)").String(); got != "false" {

@@ -37,6 +37,10 @@
 // loop, or reaches it by a field's address, or it is
 // added to known with its reason.
 //
+// Before that it builds a sample (sampleSource) in the same way, which has
+// the loop the fault was found by, and fails unless each sum in it is
+// reported and a constant nil, which is moved too and is no sum, is not.
+//
 // It needs the toolchain's sources, which every Go distribution has, and
 // does nothing with a Go that has no loop invariant pass. It takes a few
 // minutes: the build cache is its own, so the standard library is compiled
@@ -66,10 +70,7 @@ var known = map[string]string{
 	// Neither Go's collector nor a stack's copy looks at an address in it,
 	// the first slot of no table (RefNull) included. Where the system maps
 	// none (os_other.go) the heap is one block of Go's, and the address in it.
-	"internal/vm/weakmap.go|(*weakMap).get|ek := *h.ValueArraySlotPtr(m.tbl, 2*slot)":                       "in the engine's heap",
-	"internal/vm/weakmap.go|(*weakMap).delete|ek := *h.ValueArraySlotPtr(m.tbl, 2*slot)":                    "in the engine's heap",
-	"internal/vm/weakmap.go|(*weakMap).rehash|for *h.ValueArraySlotPtr(newTbl, 2*slot) != heap.Undefined {": "in the engine's heap",
-	"internal/vm/weak_test.go|liveEphemeronEntries|ek := *h.ValueArraySlotPtr(m.tbl, 2*i)":                  "in the engine's heap",
+	"internal/vm/weak_test.go|liveEphemeronEntries|ek := *h.ValueArraySlotPtr(m.tbl, 2*i)": "in the engine's heap",
 	// A runtime's counters, at their offsets in it.
 	"stopwatch.go|pokeEngine|*field(vm.OffsetInterruptCounter), *field(vm.OffsetBackEdges) = 0, 0":     "rt is never nil",
 	"stopwatch.go|pokeEngine|if *field(vm.OffsetFrameDepth) == 0 && *field(vm.OffsetHostCalls) == 0 {": "rt is never nil",
@@ -79,10 +80,20 @@ var known = map[string]string{
 // it.
 const patchAnchor = "\t\t\tb.Values[i] = nil\n\t\t\tv.Block = dest\n"
 
-// patchReport reports a pointer-shaped value the pass moves.
+// patchReport reports a pointer-shaped value the pass moves. A constant nil,
+// as a func left out of a struct's literal, is no sum: it is reported in
+// other words, which only the sample's check reads. Any other constant is
+// one: that of a nil base and an offset.
 const patchReport = "\t\t\tif v.Type.IsPtrShaped() {\n" +
-	"\t\t\t\tf.Warnl(v.Pos, \"licm: hoisted %s %v from b%d to b%d in %s\", v.Op, v.Type, b.ID, dest.ID, f.Name)\n" +
+	"\t\t\t\tif len(v.Args) == 0 && v.AuxInt == 0 && v.Aux == nil {\n" +
+	"\t\t\t\t\tf.Warnl(v.Pos, \"" + nilReport + "\", f.Name)\n" +
+	"\t\t\t\t} else {\n" +
+	"\t\t\t\t\tf.Warnl(v.Pos, \"licm: hoisted %s %v from b%d to b%d in %s\", v.Op, v.Type, b.ID, dest.ID, f.Name)\n" +
+	"\t\t\t\t}\n" +
 	"\t\t\t}\n"
+
+// nilReport is the report of a constant nil that is moved.
+const nilReport = "licm: a nil moved in %s"
 
 // reportLine is one report: file:line:col: licm: hoisted OP TYPE from bN to bM in FUNC.
 var reportLine = regexp.MustCompile(`^(.+?):(\d+):\d+: licm: hoisted (\S+) (\S+) from b\d+ to b\d+ in (.+)$`)
@@ -194,6 +205,13 @@ func run(verbose bool, work string) error {
 		"HOISTCHECK_COMPILE=" + compiler,
 		"GOFLAGS=",
 	}
+	if found, err := checkSample(filepath.Join(work, "sample"), wrapper, env); err != nil {
+		return err
+	} else if !found {
+		fmt.Println("hoistcheck: this Go leaves pointer sums where the program has them; nothing to check")
+		return nil
+	}
+
 	sums := map[string]*sum{}
 	for _, tags := range []string{"", "quickjs_jit"} {
 		for _, gc := range []string{"", "all=-d=checkptr=2"} {
@@ -268,6 +286,55 @@ func run(verbose bool, work string) error {
 		os.Exit(1)
 	}
 	return nil
+}
+
+// faulty is the versions of Go whose pass moves pointer sums.
+var faulty = regexp.MustCompile(`^go1\.27(\.[0-4]|rc\d+)?( |-|$)`)
+
+// checkSample builds sampleSource in dir with the patched compiler and
+// says whether the pass moves any sum in it. It fails unless those reported
+// are the lines marked for it, all of them and no other, and a nil was moved
+// and let off; and if a Go that is known to move sums moves none.
+func checkSample(dir, wrapper string, env []string) (bool, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	for name, text := range map[string]string{"go.mod": "module sample\n\ngo 1.25\n", "sample.go": sampleSource} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			return false, err
+		}
+	}
+	sums, nils := map[string]*sum{}, 0
+	for _, gc := range []string{"", "-d=checkptr=2"} {
+		var log bytes.Buffer
+		if err := doTo(&log, dir, env, "go", "build", "-toolexec", wrapper, "-gcflags", gc, "."); err != nil {
+			return false, fmt.Errorf("building the sample: %v\n%s", err, log.String())
+		}
+		if err := collect(dir, log.String(), "sample", sums); err != nil {
+			return false, err
+		}
+		nils += strings.Count(log.String(), fmt.Sprintf(nilReport, "constants"))
+	}
+	version := strings.TrimSpace(output(exec.Command("go", "env", "GOVERSION")))
+	if len(sums) == 0 && !faulty.MatchString(version) {
+		return false, nil
+	}
+	found := map[string]bool{}
+	for _, s := range sums {
+		if !strings.HasSuffix(s.line, "// moved") {
+			return false, fmt.Errorf("the sample's %q (%s) is reported, and is no sum", s.line, s.fn)
+		}
+		found[s.line] = true
+	}
+	for _, line := range strings.Split(sampleSource, "\n") {
+		if line = strings.TrimSpace(line); strings.HasSuffix(line, "// moved") && !found[line] {
+			return false, fmt.Errorf("the sample's %q is not reported with %s: the check no longer finds what it is for", line, version)
+		}
+	}
+	if nils == 0 {
+		return false, fmt.Errorf("no nil is moved in the sample's constants with %s: it no longer shows that one is let off", version)
+	}
+	return true, nil
 }
 
 // collect adds the reports in log of the module's own code to sums.
@@ -365,5 +432,97 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+`
+
+// sampleSource is a package with sums the pass moves, each on a line marked
+// for it, and a nil that it moves too.
+const sampleSource = `package sample
+
+import (
+	"encoding/binary"
+	"math"
+	"unsafe"
+)
+
+// object and ext are an array and its elements, which follow it in its
+// allocation.
+type object struct{ w [4]uint64 }
+
+type ext struct{ elems []value }
+
+type value struct{ num float64 }
+
+type typed struct{ data []float64 }
+
+//go:noinline
+func (t *typed) at(i int) value { return value{t.data[i]} }
+
+func (o *object) ext() *ext {
+	return (*ext)(unsafe.Add(unsafe.Pointer(o), unsafe.Sizeof(*o)))
+}
+
+// sortCopy is the loop that golang/go#82865 was found by: with a typed array
+// given a is nil, and the sum nil+32, on the stack while at is called. The
+// pass moves it where checkptr's check has it as an operand.
+func sortCopy(t *typed, a *object, n int) []byte {
+	b := make([]byte, n<<3)
+	for i := range n {
+		var v value
+		if t != nil {
+			v = t.at(i)
+		} else {
+			v = a.ext().elems[i] // moved
+		}
+		binary.LittleEndian.PutUint64(b[i<<3:], math.Float64bits(v.num))
+	}
+	return b
+}
+
+//go:noinline
+func use(p unsafe.Pointer, i int) bool { return p != nil && i > 0 }
+
+// mayBeNil's base is nil wherever its caller says so.
+func mayBeNil(o *object, n int) (c int) {
+	for i := range n {
+		if o != nil && use(unsafe.Add(unsafe.Pointer(o), 32), i) { // moved
+			c++
+		}
+		use(nil, i)
+	}
+	return c
+}
+
+// ofNil's base is nil always, and the sum a constant with no operand.
+func ofNil(guard bool, n int) (c int) {
+	for i := range n {
+		if guard && use(unsafe.Add(unsafe.Pointer(nil), 32), i) { // moved
+			c++
+		}
+		use(nil, i)
+	}
+	return c
+}
+
+// config is made with its functions left out, and is too large for a
+// register each while it is made.
+type config struct {
+	rate       uint64
+	minor, all bool
+	seed       uint64
+	f, g       func()
+}
+
+//go:noinline
+func (o *object) start(c config) bool { return c.f == nil && c.rate == o.w[0] }
+
+// constants has no sum: what is moved is the nil of f and g.
+func constants(o *object, all []bool) (c int) {
+	for _, minor := range all {
+		if o.start(config{}) || o.start(config{minor: minor}) {
+			c++
+		}
+	}
+	return c
 }
 `

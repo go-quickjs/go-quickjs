@@ -177,6 +177,7 @@ TestJITPrimitiveCaseAtObjectSite 10
 TestJITPushKeepsElementsRead 10
 TestJITSuperPrototypeOrder 10
 TestJITTailGivesBridged 10
+TestCallbacksCollect 10
 TestAsmJITInlinedExits 9
 TestAsmStackPositions 9
 TestBridgeStackClosureHeld 9
@@ -217,6 +218,7 @@ TestJITTypeofNumberAdded 9
 TestJITViewlessCalls 9
 TestRegTailCallbacksInTailChains 9
 TestStrAppendRandom 9
+TestEveryBuiltinAsCallbackCollects 9
 TestBaselineCompareObjects 8
 TestBridgeOperationsTakeNothing 8
 TestFewSurvivorsShareLines 8

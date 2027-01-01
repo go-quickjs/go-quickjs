@@ -431,13 +431,20 @@ func (c *compiler) c2RtOf(l amd64.Label) bool {
 
 // c2BackEdge is the back edge of C2 loop k into header to, past the moves:
 // the turn's i, now in p's register, compared with the due turn, and there
-// the turns charged and the poll in amd64ColdC2Poll.
-func (c *compiler) c2BackEdge(k int, to *ssa.Block) {
+// the turns charged and the poll in amd64ColdC2Poll. last is whether the jump
+// to the header is all that is left of the edge: the comparison's then.
+func (c *compiler) c2BackEdge(k int, to *ssa.Block, last bool) {
 	r := amd64.Reg(c.locAt(c.c2s[k].p).reg)
-	poll, turned := c.a.NewLabel(), c.a.NewLabel()
+	poll, turned := c.a.NewLabel(), c.labels[to.ID]
 	c.a.CmpMem(r, regCtx, abi.OffC2Due, false)
-	c.a.Jcc(amd64.CondE, poll)
-	c.a.Bind(turned)
+	if last {
+		c.a.Jcc(amd64.CondNE, turned)
+		c.a.Jmp(poll)
+	} else {
+		turned = c.a.NewLabel()
+		c.a.Jcc(amd64.CondE, poll)
+		c.a.Bind(turned)
+	}
 	c.addCold(amd64Cold{kind: amd64ColdC2Poll, l0: poll, l1: turned, b: to, i0: int32(c2Ctx(k, c2AtP))})
 }
 

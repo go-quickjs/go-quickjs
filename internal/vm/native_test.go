@@ -142,7 +142,22 @@ func nativeRunSrc(t testing.TB, src string, native bool) string {
 	if r.frameDepth != 0 {
 		t.Fatalf("native %v: frame depth %d left", native, r.frameDepth)
 	}
+	if c := testConfigFor(t, Config{}).test; c != nil && c.counters != nil {
+		st := r.heap.MemoryStats()
+		nativeCollections.Store(c.counters, nativeCollectionsOf(t)+st.MinorGCs+st.MajorGCs)
+	}
 	return r.strGo(v.String())
+}
+
+// nativeCollections is, by a test's counters, how often the heaps of its
+// nativeRunSrc were collected.
+var nativeCollections sync.Map
+
+// nativeCollectionsOf is nativeCollections' count of t so far.
+func nativeCollectionsOf(t testing.TB) uint64 {
+	n, _ := nativeCollections.Load(nativeCountsOf(t))
+	c, _ := n.(uint64)
+	return c
 }
 
 // nativeWarmExits is how often a fast case's operation may exit while
@@ -159,10 +174,11 @@ func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
 	nativeCounting(t)
 	want := nativeRunSrc(t, src, false)
 	var exits [2][256]int64
+	var collected [2]uint64
 	nativeStill(t, "the runs marking and not", func() {
 		for i, marking := range []bool{false, true} {
 			nativeMarking(t, marking)
-			before := nativeExitOps(t)
+			before, was := nativeExitOps(t), nativeCollectionsOf(t)
 			if got := nativeRunSrc(t, src, true); got != want {
 				t.Errorf("native (marking %v):\n%s\nwant\n%s", marking, got, want)
 			}
@@ -170,8 +186,9 @@ func nativeCheck(t *testing.T, src, fastSrc string, fast ...bytecode.ROp) {
 			for op := range after {
 				exits[i][op] = after[op] - before[op]
 			}
+			collected[i] = nativeCollectionsOf(t) - was
 		}
-	})
+	}, func() bool { return collected[0] == collected[1] })
 	nativeMarking(t, false)
 	if exits[0] != exits[1] {
 		for op := range exits[0] {

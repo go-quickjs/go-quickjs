@@ -8302,6 +8302,11 @@ where its code runs natively; interpreted, it sweeps nothing before the
 turn's end, whichever tier called it. docs/calls.md, "What a returned call
 leaves", says what the engine keeps of a call in every tier.
 
+A back edge ends in its poll's test, which jumps to the header while the
+budget lasts, and past it a jump to the poll (mir's `edge`): a turn makes one
+jump. Where the edge has more to do after the poll, as on entering another loop
+that counts in a register, the test jumps to the poll instead.
+
 A loop with no other loop's header in its body, that makes no native call
 -- its calls, if any, all of Go (mir's `goCallOnly`) -- none of them a
 call of Go made on every turn, and whose turn is shorter than the

@@ -657,6 +657,8 @@ func learnCancelForTest(t *testing.T, r *Runtime) (*closure, func()) {
 // frameless only where pureCall is asked for it, so the test asks.
 func TestJITLearningPureMethodRead(t *testing.T) {
 	t.Parallel()
+	// pureCall leaves a call to a frame while a check is due.
+	collectWhenDue(t)
 	r := jitRuntimeForTest(t, Config{JIT: true}.withNative(false))
 	r.SetJITWarmUp(1<<20, 1<<20)
 	src := forgottenForTest + `function g(o) { return o.getZ() }; g(D); g(Q)`

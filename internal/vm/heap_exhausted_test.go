@@ -58,7 +58,9 @@ func TestHeapSpentEndsTheScript(t *testing.T) {
 			}
 			for i := range 2 {
 				r.ClearStop()
-				if live := r.heap.MemoryStats().LastMajorLiveBytes; i == 0 && live > 1<<20 {
+				// No collection under a test's own function, which may hold what
+				// it likes, where none reads its stack (mayCollect).
+				if live := r.heap.MemoryStats().LastMajorLiveBytes; i == 0 && r.heap.ScansStack() && live > 1<<20 {
 					t.Errorf("the next script starts with %d KB of the stopped one's", live>>10)
 				}
 				v, err := entryRun(t, r, `(() => { let a = []; for (let i = 0; i < 1e5; i++) a[i % 1e3] = {i}; return "" + a.length })()`)

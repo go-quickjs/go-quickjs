@@ -344,13 +344,19 @@ func (c *a64Compiler) c2RtOf(l arm64.Label) bool {
 
 // c2BackEdge is amd64's: the due turn loaded into B and compared with i,
 // in p's register.
-func (c *a64Compiler) c2BackEdge(k int, to *ssa.Block) {
+func (c *a64Compiler) c2BackEdge(k int, to *ssa.Block, last bool) {
 	r := arm64.Reg(c.locAt(c.c2s[k].p).reg)
-	poll, turned := c.a.NewLabel(), c.a.NewLabel()
+	poll, turned := c.a.NewLabel(), c.labels[to.ID]
 	c.a.LoadU32(a64B, a64Ctx, abi.OffC2Due)
 	c.a.Cmp(r, a64B, false)
-	c.a.BCond(arm64.EQ, poll)
-	c.a.Bind(turned)
+	if last {
+		c.a.BCond(arm64.NE, turned)
+		c.a.B(poll)
+	} else {
+		turned = c.a.NewLabel()
+		c.a.BCond(arm64.EQ, poll)
+		c.a.Bind(turned)
+	}
 	c.addCold(a64Cold{kind: a64ColdC2Poll, l0: poll, l1: turned, b: to, i0: int32(c2Ctx(k, c2AtP))})
 }
 

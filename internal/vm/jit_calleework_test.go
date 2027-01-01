@@ -56,6 +56,8 @@ function loop(c, n) { var s = 0; for (var j = 0; j < c; j++) s = (s + spin(n) + 
 // times the turns credits calls the same work.
 func TestJITCalleeWorkSinceLastCrossing(t *testing.T) {
 	t.Parallel()
+	// Counts the calls of Go that native callees make.
+	collectWhenDue(t)
 	for _, tc := range []struct {
 		entry string
 		// table and native say the entry is run with the Go table's

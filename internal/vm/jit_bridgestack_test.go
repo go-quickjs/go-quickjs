@@ -409,6 +409,8 @@ function drive(n) { return "" + down(n, 0) + "," + down(n, 40) }`
 // the interpreter's answers.
 func TestBridgeTailFramedUnmade(t *testing.T) {
 	t.Parallel()
+	// Of calls that the bridge enters, no check being due.
+	collectWhenDue(t)
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}

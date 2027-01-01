@@ -3306,14 +3306,27 @@ func (c *a64Compiler) edge(from, to, next *ssa.Block) {
 		c.setOut(false)
 	}
 	c.phiMoves(to, idx)
+	// As amd64's: the poll's test jumps to the header where nothing of the edge
+	// follows it.
+	last := to != next && (to_ < 0 || to_ == from_) && (toC2 < 0 || toC2 == fromC2)
 	if to.LoopHeader && to.Backedge[idx] && toC2 >= 0 && toC2 == fromC2 {
-		c.c2BackEdge(toC2, to)
+		if c.c2BackEdge(toC2, to, last); last {
+			return
+		}
 	} else if to.LoopHeader && to.Backedge[idx] && to_ >= 0 && to_ == from_ {
 		// As amd64's: round a budget loop, its register counted.
 		r := arm64.Reg(c.budgetReg(to_))
-		poll, turned := c.a.NewLabel(), c.a.NewLabel()
+		poll := c.a.NewLabel()
 		c.a.AddImm(r, r, -1, true)
 		c.a.CmpImm(r, 0, true)
+		if last {
+			header := c.labels[to.ID]
+			c.a.BCond(arm64.GT, header)
+			c.a.B(poll)
+			c.addCold(a64Cold{kind: a64ColdEdgePollBudget, l0: poll, l1: header, r: r, b: to})
+			return
+		}
+		turned := c.a.NewLabel()
 		c.a.BCond(arm64.LE, poll)
 		c.a.Bind(turned)
 		c.addCold(a64Cold{kind: a64ColdEdgePollBudget, l0: poll, l1: turned, r: r, b: to})
@@ -3324,6 +3337,13 @@ func (c *a64Compiler) edge(from, to, next *ssa.Block) {
 		c.a.AddImm(a64A, a64A, -1, true)
 		c.a.Store(a64B, 0, a64A)
 		c.a.CmpImm(a64A, 0, true)
+		if last {
+			header := c.labels[to.ID]
+			c.a.BCond(arm64.GT, header)
+			c.a.B(poll)
+			c.addCold(a64Cold{kind: a64ColdEdgePoll, l0: poll, l1: header, b: to})
+			return
+		}
 		c.a.BCond(arm64.LE, poll)
 		// As amd64's: back from the poll to what follows it on the edge.
 		polled := c.a.NewLabel()

@@ -913,8 +913,9 @@ and `big`, for one of gigabytes: it has half of `-memory`, where another's
 smaller share would start the collector though the test holds it off. A
 process that fails is followed by the command that repeats it. The jobs with
 a mark in steps held open have a second file after a comma,
-`.github/vm-held-times.txt`, of the CPU seconds the tests take there. The package
-comment has the rest.
+`.github/vm-held-times.txt`, of the CPU seconds the tests take there, and the
+root package's tests, which the first of those jobs runs too, one of their own,
+`.github/root-held-times.txt`. The package comment has the rest.
 
 `-together` has the tests that call `t.Parallel` in one process, as many at
 once as `go test` runs, and gives every process all the CPUs. CI runs the
@@ -1030,8 +1031,12 @@ how much work a run did, allocated or took in time (`countErrorf`). CI's
 "Marks held open" jobs set `minor`, with `QJS_GC_STEPS=every=N,objects=K,hold=M`,
 which has major collections mark in steps and holds each mark open, and one of
 them, in place of `minor`, `,nursery=64` after these: a collection for each 64 KB
-a script allocates. 1 has them mark so at their own pace
-(docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
+a script allocates. The first runs the packages around the engine so as well,
+with `-tags quickjs_wasm`: the root package, stdlib, wasmjs, the inspector and
+`qjs`, whose Go code holds references in variables where it calls into the
+engine. It runs them once more with every runtime collected each few
+milliseconds that its host is away (docs/writing-vm-code.md). 1 has them mark so
+at their own pace (docs/engine-heap-design.md, "Marking in steps"). With `QJS_HEAP_POISON=1`, by
 which the heap overwrites what died, one of the root package's leaves out a
 figure of memory: such a heap lists its objects, in Go's.
 `QJS_GC_VERIFY_MINOR=1` marks all there is after a minor collection to check

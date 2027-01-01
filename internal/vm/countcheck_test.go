@@ -1,6 +1,10 @@
 package vm
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // A check of how much work a run did -- native entries, compiles, exits,
 // calls of Go, a cache's fills, what a site has learned, allocations, the
@@ -51,4 +55,19 @@ func countSkipf(t testing.TB, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 	t.Skipf("count, not judged under stress; the rest of the test needs it: "+format, args...)
+}
+
+// collectWhenDue has the heaps of t's runtimes made from here on collect when
+// they are due and not at every safepoint, whatever the process's stress
+// (QJS_GC_STRESS); its other checks and its marks in steps are theirs too. It is
+// for a test whose subject is a path of native code, which a run under stress
+// does not come to: with a collection wanted at every call each call is left to
+// Go. The counts of such a test are judged in every lane.
+func collectWhenDue(t testing.TB) {
+	t.Helper()
+	setTestSwitch(t, func(c *testConfig) {
+		checks := heapChecksDefault
+		checks.Stress, checks.Every = heap.Stress(0), 0
+		c.heapChecks = &checks
+	})
 }

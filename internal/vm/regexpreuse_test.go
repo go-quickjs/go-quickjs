@@ -235,6 +235,7 @@ func TestRegExpReuseSites(t *testing.T) {
 		}
 	}
 	r := newTestRuntime(t, Config{})
+	noGoCycles(t, r) // a major collection lets go of the arrays, which are held weakly
 	defer r.Close()
 	src := strings.TrimSpace(regexpReuseTestSrc)
 	if _, err := r.Run(compileForTest(t, src[:strings.LastIndex(src, "\n")]+"\nall()")); err != nil {

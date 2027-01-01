@@ -84,31 +84,37 @@ func TestSplitFindsLostAndDoubled(t *testing.T) {
 // or other: a test of one system's alone is no fault.
 func TestTimesAreTests(t *testing.T) {
 	t.Parallel()
-	times, err := readTimesFile("../../../.github/vm-stress-times.txt,../../../.github/vm-held-times.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("../../vm/*_test.go")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("%d test files of internal/vm, %v", len(files), err)
-	}
 	decl := regexp.MustCompile(`(?m)^func ((?:Test|Example|Fuzz)[\pL\pN_]*)\(`)
-	have := map[string]bool{}
-	for _, name := range files {
-		b, err := os.ReadFile(name)
+	for _, c := range []struct{ dir, times string }{
+		{"internal/vm", "vm-stress-times.txt"},
+		{"internal/vm", "vm-held-times.txt"},
+		{".", "root-held-times.txt"},
+	} {
+		times, err := readTimesFile("../../../.github/" + c.times)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range decl.FindAllSubmatch(b, -1) {
-			have[string(m[1])] = true
+		files, err := filepath.Glob(filepath.Join("../../..", c.dir, "*_test.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%d test files of %s, %v", len(files), c.dir, err)
 		}
-	}
-	if len(times) == 0 {
-		t.Error("no times")
-	}
-	for _, x := range times {
-		if !have[x.name] && x.name != others {
-			t.Errorf("%s has a time in .github/vm-stress-times.txt or vm-held-times.txt and is no test of internal/vm: take its line out, or give it the test's new name", x.name)
+		have := map[string]bool{}
+		for _, name := range files {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range decl.FindAllSubmatch(b, -1) {
+				have[string(m[1])] = true
+			}
+		}
+		if len(times) == 0 {
+			t.Errorf("no times in %s", c.times)
+		}
+		for _, x := range times {
+			if !have[x.name] && x.name != others {
+				t.Errorf("%s has a time in .github/%s and is no test of %s: take its line out, or give it the test's new name", x.name, c.times, c.dir)
+			}
 		}
 	}
 }

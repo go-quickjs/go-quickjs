@@ -44,7 +44,11 @@ func TestASTsGoWithTheEnginesCycles(t *testing.T) {
 	src.Reset()
 	const objects = "/memory/classes/heap/objects:bytes" // Go's alone: the trees are
 	loaded := figure(objects)
-	if _, err := rt.Eval(`var kept; for (let i = 0; i < 25e6; i++) kept = {i, next: null}`); err != nil {
+	turns := 25_000_000
+	if strings.HasPrefix(os.Getenv("QJS_GC_STRESS"), "major") {
+		turns /= 1000 // each some turns marks the program whole: an hour was not enough
+	}
+	if _, err := rt.Eval(fmt.Sprintf(`var kept; for (let i = 0; i < %d; i++) kept = {i, next: null}`, turns)); err != nil {
 		t.Fatal(err)
 	}
 	after := figure(objects)

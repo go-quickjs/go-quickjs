@@ -115,7 +115,7 @@ function drive(n) { var s = 0; for (var j = 0; j < n; j++) s = (s + lvl(j)) | 0;
 			r.jitState().blFirst = true
 			r.jitStress = jitStressConfig{}
 			r.jitState().stressBudget = 1 << 30
-			r.backEdges = 1 << 30
+			r.fillEdges(1 << 30)
 		}
 		r.objSetOwnRaw(r.global, r.atoms.intern("host"), Obj(r.newNativeFunc("host", 1,
 			func(r *Runtime, this Value, args []Value) (Value, error) {

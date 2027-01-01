@@ -449,7 +449,7 @@ func nativeBLCompare(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativ
 	a := regs[w.A()]
 	b, _ := r.regCompareRight(w, regs[:], st.f.callee)
 	if r.jitOn() && w.Op().Lattice() != bytecode.LatticeNone {
-		// The operands' kinds, as the feedback dispatcher records them.
+		// The operands' kinds, both (TestJITLatticeStepPartnerBaseline).
 		cc := (*closureCode)(unsafe.Add(nativePtr(&ctx.cc), -int(ccBase)))
 		if pc < len(cc.jitRegOps) {
 			cc.jitRegOps[pc] |= uint8(jitLatticeKind(a) | jitLatticeKind(b))

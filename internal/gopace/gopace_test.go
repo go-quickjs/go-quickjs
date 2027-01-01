@@ -326,7 +326,9 @@ func TestIdleProcessGivesBack(t *testing.T) {
 		idleProcess(t, percent)
 		return
 	}
-	for _, percent := range []string{"1000", "off"} { // no cycle comes for 50 MB
+	// Go makes no cycle for the 54 MB of the child: its goal is 160. At 1000 it was
+	// 40, and the cycle for that was at times counted only once the child had begun.
+	for _, percent := range []string{"4000", "off"} {
 		t.Run("GOGC="+percent, func(t *testing.T) {
 			t.Parallel()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestIdleProcessGivesBack$", "-test.count=1")

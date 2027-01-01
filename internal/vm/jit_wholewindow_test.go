@@ -23,7 +23,9 @@ func TestJITWholeWindowCleared(t *testing.T) {
 		t.Skip("no SSA backend on this architecture")
 	}
 	const stale = 12345.678
-	r := jitRuntimeForTest(t, Config{JIT: true})
+	// A stack no larger than the frames here want: fill writes all of it that
+	// is free, at each of make's calls.
+	r := jitRuntimeForTest(t, Config{JIT: true, StackSize: collectingStack})
 	probes, past, found := 0, 0, 0
 	host := func(name string, fn func()) {
 		t.Helper()

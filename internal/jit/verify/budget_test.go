@@ -34,7 +34,7 @@ var budgetCorpus = []string{
 func TestMirBudgetInRegister(t *testing.T) {
 	enc := verifyEnc()
 	enc.CallGo = 0x72000
-	inRegister, inMemory, goCalls, entries := 0, 0, 0, 0
+	inRegister, inMemory, goCalls, entries, turns := 0, 0, 0, 0, 0
 	for _, src := range append(append([]string(nil), budgetCorpus...), jsCorpus...) {
 		for i, p := range lowered(t, src) {
 			f, err := ssa.BuildWith(p, calls{props{p: p}})
@@ -87,6 +87,13 @@ func TestMirBudgetInRegister(t *testing.T) {
 					}
 				}
 				if strings.HasPrefix(m.Tag, "edge ") {
+					// The poll's test, where it is the edge's last but one, jumps
+					// to the header itself and is passed where Go is polled.
+					if n := len(ins); n >= 2 && ins[n-1].Op == x86asm.JMP && (ins[n-2].Op == x86asm.JLE || ins[n-2].Op == x86asm.JG) {
+						if turns++; ins[n-2].Op != x86asm.JG {
+							t.Errorf("%s: %s makes each turn by a jump past its poll's: %v", name, m.Tag, ins)
+						}
+					}
 					for _, in := range ins {
 						if _, mem := in.Args[0].(x86asm.Mem); mem && in.Op == x86asm.DEC {
 							// A loop that calls nothing may count in memory
@@ -181,13 +188,16 @@ func TestMirBudgetInRegister(t *testing.T) {
 			t.Errorf("walk (%d): no back edge decrements the budget in memory", i)
 		}
 	}
+	if turns < 20 {
+		t.Errorf("%d back edges end in their polls, want 20 at least", turns)
+	}
 	if entries == 0 {
 		t.Error("no way into a loop counting in a register")
 	}
 	if inRegister == 0 || inMemory == 0 || goCalls == 0 {
-		t.Fatalf("back edges counting in registers %d, in memory %d; calls of Go storing a budget %d", inRegister, inMemory, goCalls)
+		t.Fatalf("back edges counting in registers %d, in memory %d; calls of Go storing a budget %d; back edges that end in their polls %d", inRegister, inMemory, goCalls, turns)
 	}
-	t.Logf("back edges counting in registers %d, in memory %d; calls of Go storing a budget %d", inRegister, inMemory, goCalls)
+	t.Logf("back edges counting in registers %d, in memory %d; calls of Go storing a budget %d; back edges that end in their polls %d", inRegister, inMemory, goCalls, turns)
 }
 
 func isLea(in x86asm.Inst) bool { return in.Op == x86asm.LEA }

@@ -133,6 +133,9 @@ func TestJITPeelKeptPastALevelsLeaveForACompile(t *testing.T) {
 // natively past each, not in the interpreter.
 func TestJITEntryLearnedPastALeaveThatStays(t *testing.T) {
 	peelModes(t, func(t *testing.T, c jitStressConfig) {
+		// The compile in the background is taken at the third check: with one at
+		// every call it comes at another turn, and a second entry is learned.
+		collectWhenDue(t)
 		const src = peelDueSrc + `
 function sum(x, k) { return x + (k > 0 ? RegExp.lastMatch.length + RegExp.leftContext.length : 0) }
 function calls(ss, re, t, n, k) { var len = 0; for (var i = 0; i < n; i++) { var s = ss[i % ss.length]; var v = s.replace(re, t); len += sum(v.length, i - n + k) } return len }

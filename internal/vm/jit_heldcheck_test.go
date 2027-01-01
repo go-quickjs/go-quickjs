@@ -182,34 +182,67 @@ func (h heldSet) object(r *Runtime, o Object) {
 
 func objectAddress(r *Runtime, o Object) uintptr { return r.heap.Base() + uintptr(o)<<3 }
 
-// fields adds what the pointers among v's own fields point to, and r's
-// objects.
-func (h heldSet) fields(r *Runtime, v reflect.Value) {
-	if v.Type() == reflect.TypeFor[Object]() {
-		h.object(r, Object(v.Uint()))
-		return
+// heldField is a field of a type, its structs' and arrays' own fields among
+// them, that holds a pointer (kind Pointer), an Object (Uint32) or a Value
+// (Uint64).
+type heldField struct {
+	off  uintptr
+	kind reflect.Kind
+}
+
+// heldFields has a type's heldFields, a []heldField, from the first question:
+// reflection finds them, and a Runtime has thousands of fields, looked
+// through for most codes the package's tests compile.
+var heldFields sync.Map
+
+func heldFieldsOf(t reflect.Type) []heldField {
+	if fs, ok := heldFields.Load(t); ok {
+		return fs.([]heldField)
 	}
-	if v.Type() == reflect.TypeFor[Value]() {
-		if x := *(*Value)(v.Addr().UnsafePointer()); x.IsObject() {
-			h.object(r, x.Object())
-		}
-		return
-	}
-	switch v.Kind() {
-	case reflect.Struct:
-		for i := range v.NumField() {
-			if v.Type() == reflect.TypeFor[runtimeTail]() && v.Type().Field(i).Name == "scratch" {
-				// scratchOf's cache holds nothing past its question.
-				continue
+	var fs []heldField
+	var walk func(t reflect.Type, off uintptr)
+	walk = func(t reflect.Type, off uintptr) {
+		switch {
+		case t == reflect.TypeFor[Object]():
+			fs = append(fs, heldField{off, reflect.Uint32})
+		case t == reflect.TypeFor[Value]():
+			fs = append(fs, heldField{off, reflect.Uint64})
+		case t.Kind() == reflect.Struct:
+			for i := range t.NumField() {
+				if t == reflect.TypeFor[runtimeTail]() && t.Field(i).Name == "scratch" {
+					// scratchOf's cache holds nothing past its question.
+					continue
+				}
+				walk(t.Field(i).Type, off+t.Field(i).Offset)
 			}
-			h.fields(r, v.Field(i))
+		case t.Kind() == reflect.Array:
+			for i := range t.Len() {
+				walk(t.Elem(), off+uintptr(i)*t.Elem().Size())
+			}
+		case t.Kind() == reflect.Pointer, t.Kind() == reflect.UnsafePointer:
+			fs = append(fs, heldField{off, reflect.Pointer})
 		}
-	case reflect.Array:
-		for i := range v.Len() {
-			h.fields(r, v.Index(i))
+	}
+	walk(t, 0)
+	heldFields.Store(t, fs)
+	return fs
+}
+
+// heldFieldsIn adds what the pointers among v's own fields point to, and r's
+// objects.
+func heldFieldsIn[T any](h heldSet, r *Runtime, v *T) {
+	for _, f := range heldFieldsOf(reflect.TypeFor[T]()) {
+		at := unsafe.Add(unsafe.Pointer(v), f.off)
+		switch f.kind {
+		case reflect.Uint32:
+			h.object(r, *(*Object)(at))
+		case reflect.Uint64:
+			if x := *(*Value)(at); x.IsObject() {
+				h.object(r, x.Object())
+			}
+		default:
+			h.add(*(*unsafe.Pointer)(at))
 		}
-	case reflect.Pointer, reflect.UnsafePointer:
-		h.add(v.UnsafePointer())
 	}
 }
 
@@ -293,9 +326,9 @@ func jitUnheld(r *Runtime, e *jitRegEntry) (bad []string) {
 			// The runtime's cells and caches and the realm's intrinsics,
 			// asked for by few codes.
 			more = true
-			h.fields(r, reflect.ValueOf(r).Elem())
-			h.fields(r, reflect.ValueOf(r.jit).Elem())
-			h.fields(r, reflect.ValueOf(re).Elem())
+			heldFieldsIn(h, r, r)
+			heldFieldsIn(h, r, r.jit)
+			heldFieldsIn(h, r, re)
 			if h[b] {
 				return
 			}

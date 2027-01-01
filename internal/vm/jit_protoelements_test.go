@@ -182,8 +182,14 @@ func protoElementsRun(t *testing.T, src, tier, way string, builtin bool) (got, n
 		return r.strGo(v.String())
 	}
 	noBreak = run("work(200, none) + ',' + calls")
+	// Runs enough for the tier's code to be made, which is checked below; the
+	// handlers want no more than their caches filled.
+	warm := 500
+	if !cfg.JIT {
+		warm = 10
+	}
 	for range 2 {
-		run("var t = 0; for (var j = 0; j < 500; j++) t += work(20, none); '' + t")
+		run(fmt.Sprintf("var t = 0; for (var j = 0; j < %d; j++) t += work(20, none); '' + t", warm))
 	}
 	switch tier {
 	case "baseline":

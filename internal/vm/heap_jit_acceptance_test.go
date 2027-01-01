@@ -139,6 +139,9 @@ func TestHeapOpenCellInNativeFrame(t *testing.T) {
 func TestHeapSavedRegisters(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
+	if !r.jitEnabled {
+		t.Skip("no code is compiled where no collection reads the goroutine's stack")
+	}
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	installHeapGC(t, r)
@@ -282,6 +285,9 @@ func TestHeapExitMakesObjects(t *testing.T) {
 func TestHeapInlinedCalleeInExit(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
+	if !r.jitEnabled {
+		t.Skip("no code is compiled where no collection reads the goroutine's stack")
+	}
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 	installHeapGC(t, r)
@@ -741,6 +747,9 @@ func TestHeapStackHighWaterNative(t *testing.T) {
 func TestHeapParkedCodeDeadShapeNotUnparked(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
+	if !r.jitEnabled {
+		t.Skip("no code is compiled where no collection reads the goroutine's stack")
+	}
 	t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
 	r.SetJITWarmUp(1, 1)
 
@@ -827,6 +836,9 @@ func TestHeapParkedCodeDeadShapeNotUnparked(t *testing.T) {
 func TestHeapSavedRegistersLeaveNoWord(t *testing.T) {
 	t.Parallel()
 	r := newTestRuntime(t, Config{JIT: true})
+	if !r.jitEnabled {
+		t.Skip("no code is compiled where no collection reads the goroutine's stack")
+	}
 	r.SetJITWarmUp(1, 1)
 	const word = uint64(heap.TagObject | 0x7654321)
 	v, err := r.Run(compileForTest(t, `

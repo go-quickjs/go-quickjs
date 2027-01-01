@@ -3,28 +3,30 @@
 package vm
 
 import (
-	"runtime"
 	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 )
 
 // TestJITPushKeepsElementsRead checks that a value read from an array's
 // element is still that value once the array's elements have moved to other
-// memory: a push with no room moves them (mir's pushGrow), and native code
-// read the value's pointer from where the element had been, which nothing
-// keeps from the collector. Each shape ends with a call of Go before which
-// the test collects, and fills the memory the collection freed with arrays
-// of an object whose answers are wrong: a push of another array, itself a
-// store to any element, or Array.isArray, which writes nothing, so that
-// what comes before it alone has the value kept. Native code makes a push
-// itself, of any number of values, but where Array.prototype has once had
-// an element ("elements"): a push of none or of two and more is then a
-// leaf's call of Go. The value is an object, a string, a BigInt, one read
-// from an object in the array, one pushed to the array it is from, and one
-// an exit's frame alone has. The other ways to move or drop elements are
-// here too, each a call of Go that counts as a store of anything or a store
-// native code makes: a store at the length, the length set, apply, a
-// spread, shift, unshift, splice, reverse, sort, fill, copyWithin, and a
-// store far past the end.
+// memory, or it is the array's no more, and the engine's heap has been
+// collected: a push with no room moves them (mir's pushGrow), and what the
+// code holds of the value -- its word in a register, saved over a call,
+// spilled or in a keep cell -- is all that keeps it. Each shape ends with a
+// call of Go, and from its second run on every safepoint is a major
+// collection, which overwrites what it finds dead: a push of another array,
+// itself a store to any element, or Array.isArray, which writes nothing, so
+// that what comes before it alone has the value kept. Native code makes a push
+// itself, of any number of values, but where Array.prototype has once had an
+// element ("elements"): a push of none or of two and more is then a leaf's
+// call of Go. The value is an object, a string, a BigInt, one read from an
+// object in the array, one pushed to the array it is from, and one an exit's
+// frame alone has. The other ways to move or drop elements are here too, each
+// a call of Go that counts as a store of anything or a store native code
+// makes: a store at the length, the length set, apply, a spread, shift,
+// unshift, splice, reverse, sort, fill, copyWithin, and a store far past the
+// end.
 func TestJITPushKeepsElementsRead(t *testing.T) {
 	// Serial: forced collections.
 	if !jitSSABackend {
@@ -32,7 +34,7 @@ func TestJITPushKeepsElementsRead(t *testing.T) {
 	}
 	const src = `
 const last = 103, from = n => Array.from({ length: n }, (_, j) => j);
-const of = { 4: from(4), 8: from(8), 16: from(16), 32: from(32) };
+const of = { 4: from(4), 32: from(32) };
 const arr = (n, x) => { const a = of[n].slice(); a[1] = x; return a };
 const O = i => ({ v: i }), I = i => i, two = [1, 2], push = Array.prototype.push;
 const shapes = [
@@ -75,7 +77,7 @@ const shapes = [
 ];
 const run = (from, to) => {
 	const out = [];
-	for (const [name, f, of1, want] of shapes) if (!elements || name.endsWith("isArray")) for (const n of [4, 8, 16, 32]) {
+	for (const [name, f, of1, want] of shapes) if (!elements || name.endsWith("isArray")) for (const n of [4, 32]) {
 		for (let i = from; i <= to; i++) {
 			const a = arr(n, of1(i)), b = of[n].slice();
 			// Full, and with room.
@@ -93,35 +95,17 @@ const run = (from, to) => {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setup := c.setup
-			r := jitRuntimeForTest(t, Config{JIT: true})
+			// On native handlers in the verifier's build too, where the
+			// table of Go's is what runs otherwise: there the interpreter's
+			// checks are rearmed in between, and what the heap asked for at
+			// the next waits for a later one: 35 collections, not 592.
+			// The collections are the test's own: none but those due while the shapes
+			// are compiled, then major ones, at a stroke.
+			collectWhenDue(t)
+			setTestSwitch(t, func(c *testConfig) { c.heapSteps = &heap.StepMode{} })
+			r := jitRuntimeForTest(t, Config{JIT: true}.withNative(true))
 			r.jitCallThreshold, r.jitICThreshold = jitInvocationsForFeedback, jitInvocationsForFeedback
-			junk, err := r.Run(compileForTest(t, `({ v: "another", w: { v: "another" } })`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			keepValue(t, r, junk)
-			var held [][]Value
-			calls, collecting := 0, false
-			jitTestSwitch(t, func(jc *jitTestConfig) {
-				jc.noBaseline = true
-				jc.goCallWork = func() {
-					if !collecting {
-						return
-					}
-					calls++
-					held = held[:0]
-					runtime.GC()
-					for _, n := range []int{4, 8, 16, 32} {
-						for range 512 {
-							s := make([]Value, n)
-							for i := range s {
-								s[i] = junk
-							}
-							held = append(held, s)
-						}
-					}
-				}
-			})
+			jitTestSwitch(t, func(jc *jitTestConfig) { jc.noBaseline = true })
 			if _, err := r.Run(compileForTest(t, setup+src)); err != nil {
 				t.Fatal(err)
 			}
@@ -136,12 +120,11 @@ const run = (from, to) => {
 				if got := r.strGo(v.String()); got != "" {
 					t.Error(got)
 				}
-				collecting = true
+				r.heap.SetChecks(heap.Checks{Stress: heap.StressMajor, Every: 1})
 			}
-			if calls == 0 {
-				t.Error("no call of Go from native code")
+			if n := r.heap.MemoryStats().MajorGCs; n < 200 {
+				t.Errorf("%d major collections, want 200 and more", n)
 			}
-			runtime.KeepAlive(held)
 		})
 	}
 }

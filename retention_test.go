@@ -88,18 +88,25 @@ func TestStaleStackSlotsAreSwept(t *testing.T) {
 	})
 	// waits is whether to give it another round: until a second major collection
 	// has ended, in ten rounds at most, or twice the eleven that a mark in steps
-	// was seen to take under the race detector.
-	rounds, ended := 0, uint64(0)
+	// was seen to take under the race detector. The first of the two is what
+	// has the stale slots cleared, at the next back edge. Where a mark was open
+	// as the array was let go of, the end of that one may be followed by a
+	// collection at a stroke at the same safepoint, no back edge between them,
+	// so that it takes a third.
+	rounds, ended, enough := 0, uint64(0), uint64(2)
 	rt.Set("waits", func() bool {
 		s, most := h.MemoryStats(), 10
 		if rounds == 0 {
 			ended = s.MajorGCs
+			if h.MarkOpen() {
+				enough = 3
+			}
 		}
 		if h.Steps().Opened != 0 {
 			most = 22
 		}
 		rounds++
-		return rounds <= most && s.MajorGCs < ended+2
+		return rounds <= most && s.MajorGCs < ended+enough
 	})
 	v, err := rt.Eval(`
 		var before = liveMB();
