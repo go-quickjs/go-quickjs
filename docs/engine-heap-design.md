@@ -3654,6 +3654,19 @@ CPUs taken is ten milliseconds or so, whichever is first, and not by what each h
 allocate until it looks itself, 4 MB for each (`TestMadeAmidACycle`). Not in the sum is what
 a heap has allocated of the piece it allocates from, 32 KB at the most for each heap.
 
+What has been allocated on Go's own heap since a cycle is counted the same way, by what Go
+has allocated there, ever, less what that was as the cycle was over. What there is on the
+heap beyond what the cycle found alive is no measure of it: Go sweeps by and by, on one
+processor for milliseconds, and until it has, all that died is among what there is. A look
+in that while took the dead for allocated since, and had another cycle run at once, which
+found what the last one had (`TestDeadNotSweptYet`).
+
+Go's figure is `/gc/heap/allocs:bytes`. Go reckons what there is from it, less what has been
+freed, so both come from one reading of the same sums and are late by the same: an object is
+counted once the span that a processor's cache has it from is full, or as a cycle ends and the
+caches are emptied. Not counted yet are the objects of one span for each processor and kind of
+size at the most. No more is read for it than before.
+
 ## Shapes, atoms, caches and compiled code
 
 ### Shapes and atoms

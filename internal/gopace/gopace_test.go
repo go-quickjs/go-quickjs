@@ -22,7 +22,7 @@ const mb = 1 << 20
 
 // figuresOf are Go's figures where the host has set no limit.
 func figuresOf(cycles, live, objects, percent uint64) figures {
-	return figures{cycles: cycles, live: live, objects: objects, percent: percent, memory: objects, limit: math.MaxInt64}
+	return figures{cycles: cycles, live: live, objects: objects, percent: percent, memory: objects, limit: math.MaxInt64, made: objects}
 }
 
 // limited is g with memory of the system's, under a limit of 160 MB.
@@ -50,44 +50,47 @@ func TestPacer(t *testing.T) {
 		g          figures
 		whole, due bool
 	}{
-		{name: "nothing allocated", p: pacer{objects: 50 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
-		{name: "the engine has allocated less than is live on both", p: pacer{made: 139 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
-		{name: "the engine has allocated what is live on both", p: pacer{made: 140 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100), whole: true},
-		{name: "both together have", p: pacer{made: 100 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 90*mb, 100), whole: true},
-		{name: "half of it at GOGC=50", p: pacer{made: 70 * mb, objects: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 50), whole: true},
-		{name: "Go has run a cycle since", p: pacer{made: 500 * mb, objects: 50 * mb, dropped: 40 * mb}, g: figuresOf(1, 50*mb, 50*mb, 100)},
-		{name: "however much the engine allocates, nothing being dropped", p: pacer{made: 9000 * mb, objects: 50 * mb}, g: figuresOf(0, 50*mb, 99*mb, 100), whole: true},
-		{name: "a little of what was live dropped", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100)},
-		{name: "past the goal without it", p: pacer{objects: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 190*mb, 100), whole: false, due: true},
-		{name: "half of what was live dropped, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100)},
-		{name: "as much allocated as is left", p: pacer{objects: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 150*mb, 100), due: true},
-		{name: "not as much as is left on both heaps", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 169*mb, 100)},
-		{name: "as much as is left on both", p: pacer{objects: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100), due: true},
-		{name: "a little dropped, less than lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 109 * mb, atWhole: 109 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
-		{name: "a little dropped, what lives on both allocated on them", p: pacer{objects: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100), due: true},
-		{name: "nothing dropped, the same allocated", p: pacer{objects: 100 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
-		{name: "half dropped by one to be left unused", p: pacer{objects: 100 * mb, dropped: 50 * mb, back: true}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
-		{name: "more dropped than was live, nothing allocated since", p: pacer{objects: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
-		{name: "half of what is live told dead, the first look after a cycle", p: pacer{objects: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
-		{name: "half of what is live told dead before the last cycle had marked", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
-		{name: "a little of it, more before the cycle began", p: pacer{objects: 100 * mb, dropped: 90 * mb, late: 10 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100)},
-		{name: "a small heap", p: pacer{objects: 3 * mb, dropped: 3 * mb}, g: figuresOf(0, 3*mb, 3*mb, 100)},
-		{name: "heaps grown by less than is live on both", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 389 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100)},
-		{name: "by what is live on both, Go's with them", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 390 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100), due: true},
-		{name: "by half of it at GOGC=50", p: pacer{objects: 300 * mb, held: 100 * mb, grown: 190 * mb}, g: figuresOf(0, 300*mb, 310*mb, 50), due: true},
-		{name: "heaps grown in a small process", p: pacer{objects: mb, grown: 2 * mb}, g: figuresOf(0, mb, mb, 100)},
-		{name: "in a small process, past Go's least", p: pacer{objects: mb, grown: 4 * mb}, g: figuresOf(0, mb, mb, 100), due: true},
-		{name: "GOGC=off, heaps grown", p: pacer{objects: 100 * mb, grown: 9000 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
-		{name: "GOGC=off", p: pacer{made: 9000 * mb, objects: 100 * mb, dropped: 100 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
-		{name: "near the limit, little allocated", p: pacer{objects: 20 * mb, grown: 5 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb)},
-		{name: "near the limit, heaps grown", p: pacer{objects: 20 * mb, grown: 6 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb), due: true},
-		{name: "near the limit, allocated on Go's heap", p: pacer{objects: 20 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb), due: true},
-		{name: "near the limit, the last cycle just over", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 81 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb))},
-		{name: "near the limit, the last cycle just over, as much grown as it found alive", p: pacer{objects: 20 * mb, grown: 90 * mb, held: 80 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)), due: true},
-		{name: "as much, not a sixteenth of the limit", p: pacer{objects: 2 * mb, grown: 9 * mb, all: 160 * mb}, g: tired(limited(figuresOf(0, 2*mb, 2*mb, off), 50*mb))},
-		{name: "near the limit, a sixteenth of it dead", p: pacer{objects: 20 * mb, dropped: 10 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 20*mb, off), 50*mb), due: true},
-		{name: "not near the limit", p: pacer{objects: 20 * mb, grown: 90 * mb, all: 99 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)},
-		{name: "near the limit at GOGC=100", p: pacer{objects: 100 * mb, grown: 10 * mb, all: 50 * mb}, g: limited(figuresOf(0, 100*mb, 100*mb, 100), 110*mb), due: true},
+		{name: "nothing allocated", p: pacer{goWhole: 50 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
+		{name: "the engine has allocated less than is live on both", p: pacer{made: 139 * mb, goWhole: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100)},
+		{name: "the engine has allocated what is live on both", p: pacer{made: 140 * mb, goWhole: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 100), whole: true},
+		{name: "both together have", p: pacer{made: 100 * mb, goWhole: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 90*mb, 100), whole: true},
+		{name: "half of it at GOGC=50", p: pacer{made: 70 * mb, goWhole: 50 * mb, inUse: 90 * mb}, g: figuresOf(0, 50*mb, 50*mb, 50), whole: true},
+		{name: "Go has run a cycle since", p: pacer{made: 500 * mb, goWhole: 50 * mb, dropped: 40 * mb}, g: figuresOf(1, 50*mb, 50*mb, 100)},
+		{name: "however much the engine allocates, nothing being dropped", p: pacer{made: 9000 * mb, goWhole: 50 * mb}, g: figuresOf(0, 50*mb, 99*mb, 100), whole: true},
+		{name: "a little of what was live dropped", p: pacer{goWhole: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100)},
+		{name: "past the goal without it", p: pacer{goWhole: 100 * mb, dropped: 10 * mb}, g: figuresOf(0, 100*mb, 190*mb, 100), whole: false, due: true},
+		{name: "half of what was live dropped, nothing allocated since", p: pacer{goWhole: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100)},
+		{name: "as much allocated as is left", p: pacer{goWhole: 100 * mb, dropped: 50 * mb}, g: figuresOf(0, 100*mb, 150*mb, 100), due: true},
+		{name: "not as much as is left on both heaps", p: pacer{goWhole: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 169*mb, 100)},
+		{name: "as much as is left on both", p: pacer{goWhole: 100 * mb, dropped: 50 * mb, inUse: 20 * mb}, g: figuresOf(0, 100*mb, 170*mb, 100), due: true},
+		{name: "a little dropped, less than lives on both allocated on them", p: pacer{goWhole: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 109 * mb, atWhole: 109 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "a little dropped, what lives on both allocated on them", p: pacer{goWhole: 100 * mb, dropped: 5 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100), due: true},
+		{name: "nothing dropped, the same allocated", p: pacer{goWhole: 100 * mb, inUse: 20 * mb, made: 110 * mb, atWhole: 110 * mb}, g: figuresOf(0, 100*mb, 110*mb, 100)},
+		{name: "half dropped by one to be left unused", p: pacer{goWhole: 100 * mb, dropped: 50 * mb, back: true}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
+		{name: "more dropped than was live, nothing allocated since", p: pacer{goWhole: 100 * mb, dropped: 500 * mb}, g: figuresOf(0, 100*mb, 100*mb, 100), due: true},
+		{name: "half of what is live told dead, the first look after a cycle", p: pacer{goWhole: 100 * mb, told: 50 * mb, over: 1, goOver: 100 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
+		{name: "the same, what there is beyond it not swept yet", p: pacer{goWhole: 100 * mb, told: 50 * mb, over: 1, goOver: 150 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100)},
+		{name: "nor is it known when the cycle was over", p: pacer{goWhole: 100 * mb, told: 50 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100)},
+		{name: "a runtime to be left unused told dead, what there is not swept yet", p: pacer{told: 20 * mb, back: true, over: 1, goOver: 150 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100)},
+		{name: "half of what is live told dead before the last cycle had marked", p: pacer{goWhole: 100 * mb, dropped: 90 * mb, late: 50 * mb, over: 1, goOver: 100 * mb}, g: figuresOf(1, 100*mb, 150*mb, 100), due: true},
+		{name: "a little of it, more before the cycle began", p: pacer{goWhole: 100 * mb, dropped: 90 * mb, late: 10 * mb}, g: figuresOf(1, 100*mb, 100*mb, 100)},
+		{name: "a small heap", p: pacer{goWhole: 3 * mb, dropped: 3 * mb}, g: figuresOf(0, 3*mb, 3*mb, 100)},
+		{name: "heaps grown by less than is live on both", p: pacer{goWhole: 300 * mb, held: 100 * mb, grown: 389 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100)},
+		{name: "by what is live on both, Go's with them", p: pacer{goWhole: 300 * mb, held: 100 * mb, grown: 390 * mb}, g: figuresOf(0, 300*mb, 310*mb, 100), due: true},
+		{name: "by half of it at GOGC=50", p: pacer{goWhole: 300 * mb, held: 100 * mb, grown: 190 * mb}, g: figuresOf(0, 300*mb, 310*mb, 50), due: true},
+		{name: "heaps grown in a small process", p: pacer{goWhole: mb, grown: 2 * mb}, g: figuresOf(0, mb, mb, 100)},
+		{name: "in a small process, past Go's least", p: pacer{goWhole: mb, grown: 4 * mb}, g: figuresOf(0, mb, mb, 100), due: true},
+		{name: "GOGC=off, heaps grown", p: pacer{goWhole: 100 * mb, grown: 9000 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
+		{name: "GOGC=off", p: pacer{made: 9000 * mb, goWhole: 100 * mb, dropped: 100 * mb}, g: figuresOf(0, 100*mb, 100*mb, off)},
+		{name: "near the limit, little allocated", p: pacer{goWhole: 20 * mb, grown: 5 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb)},
+		{name: "near the limit, heaps grown", p: pacer{goWhole: 20 * mb, grown: 6 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 24*mb, off), 50*mb), due: true},
+		{name: "near the limit, allocated on Go's heap", p: pacer{goWhole: 20 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb), due: true},
+		{name: "near the limit, the last cycle just over", p: pacer{goWhole: 20 * mb, grown: 90 * mb, held: 81 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb))},
+		{name: "near the limit, the last cycle just over, as much grown as it found alive", p: pacer{goWhole: 20 * mb, grown: 90 * mb, held: 80 * mb, all: 100 * mb}, g: tired(limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)), due: true},
+		{name: "as much, not a sixteenth of the limit", p: pacer{goWhole: 2 * mb, grown: 9 * mb, all: 160 * mb}, g: tired(limited(figuresOf(0, 2*mb, 2*mb, off), 50*mb))},
+		{name: "near the limit, a sixteenth of it dead", p: pacer{goWhole: 20 * mb, dropped: 10 * mb, all: 100 * mb}, g: limited(figuresOf(0, 20*mb, 20*mb, off), 50*mb), due: true},
+		{name: "not near the limit", p: pacer{goWhole: 20 * mb, grown: 90 * mb, all: 99 * mb}, g: limited(figuresOf(0, 20*mb, 30*mb, off), 50*mb)},
+		{name: "near the limit at GOGC=100", p: pacer{goWhole: 100 * mb, grown: 10 * mb, all: 50 * mb}, g: limited(figuresOf(0, 100*mb, 100*mb, 100), 110*mb), due: true},
 	} {
 		if whole, due := tc.p.look(tc.g); whole != tc.whole || due != tc.due {
 			t.Errorf("%s: a cycle of the whole %v, one of Go's asked for %v, want %v and %v", tc.name, whole, due, tc.whole, tc.due)
@@ -730,14 +733,14 @@ func TestPacerOverflow(t *testing.T) {
 	}
 	// Extreme percent must not wrap the goal below live and trigger a cycle.
 	for _, pct := range []uint64{math.MaxUint64 - 1, math.MaxUint64 / 2} {
-		p := pacer{cycles: 1, objects: 10 * mb, dropped: 5 * mb, grown: 5 * mb}
+		p := pacer{cycles: 1, goWhole: 10 * mb, dropped: 5 * mb, grown: 5 * mb}
 		g := figuresOf(1, 10*mb, 10*mb, pct)
 		if whole, due := p.look(g); whole || due {
 			t.Fatalf("pct=%d: whole=%v due=%v, want both false", pct, whole, due)
 		}
 	}
 	// Huge g.memory + p.all must saturate to near=true without wrapping below limit.
-	p := pacer{cycles: 1, objects: 10 * mb, all: math.MaxUint64 - 10}
+	p := pacer{cycles: 1, goWhole: 10 * mb, all: math.MaxUint64 - 10}
 	g := limited(figuresOf(1, 10*mb, 10*mb, 100), 100)
 	p.look(g)
 	if !p.near {

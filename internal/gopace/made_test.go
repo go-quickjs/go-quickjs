@@ -162,7 +162,7 @@ func (c *clock) cycle(noted bool) {
 	c.over = c.all
 	if noted {
 		c.p.count(c.heaps)
-		c.p.noteOver(c.cycles)
+		c.p.noteOver(c.cycles, 3*mb)
 	}
 }
 
@@ -233,6 +233,57 @@ func TestCyclesAskedOfManyHeaps(t *testing.T) {
 					}
 					t.Logf("%d asked for, %d due; passed over with %d KB at the most", c.asked, due, late>>10)
 				})
+			}
+		}
+	}
+}
+
+// TestDeadNotSweptYet counts the cycles asked for where Go has its own, which begins shortly
+// before its heap is the 4 MB that it lets any come to and is over shortly after, and sweeps
+// what died by and by. A look amid that, told of a little that has died, asks for no other:
+// the dead are among what there is, and not allocated since. Where Go has none of its own one
+// is asked for each time that the heap is 4 MB.
+func TestDeadNotSweptYet(t *testing.T) {
+	t.Parallel()
+	const live, piece, looks = 2 * mb, 64 << 10, 2000
+	for _, noted := range []bool{true, false} {
+		for _, goes := range []bool{true, false} { // Go has cycles of its own
+			var p pacer
+			cycles, made, over, unswept := uint64(0), uint64(live), uint64(live), uint64(0)
+			own, asked := 0, 0
+			end := func() {
+				cycles, unswept, over = cycles+1, made-over, made
+				if noted {
+					p.noteOver(cycles, made)
+				}
+			}
+			for range looks {
+				made += piece
+				unswept -= min(unswept, piece/2)
+				there := live + made - over
+				if goes && there >= goMinHeap+4*piece {
+					end()
+					own++
+					there = live
+				}
+				g := figuresOf(cycles, live, there+unswept, 100)
+				g.made = made
+				p.told += 1 << 10
+				if _, due := p.look(g); due && !(goes && there >= goMinHeap-8*piece) { // none while one marks
+					p.dropped, p.late = 0, 0
+					end()
+					asked++
+				}
+			}
+			want, wantOwn := 0, looks*piece/(goMinHeap+4*piece-live)
+			if !goes {
+				want, wantOwn = looks*piece/(goMinHeap-live), 0
+				if !noted { // from the first look after each
+					want = looks * piece / (goMinHeap - live + piece)
+				}
+			}
+			if asked != want || own != wantOwn {
+				t.Errorf("noted %v: %d cycles beside %d of Go's own, want %d beside %d", noted, asked, own, want, wantOwn)
 			}
 		}
 	}

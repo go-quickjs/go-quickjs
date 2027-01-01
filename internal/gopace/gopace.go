@@ -106,9 +106,11 @@ type pacer struct {
 	made    uint64 // what the engine heaps have allocated, ever, those that are gone too (count)
 	atCycle uint64 // what that was at Go's last cycle
 	atWhole uint64 // and at the last cycle of the whole
-	objects uint64 // Go's objects' bytes then
+	goCycle uint64 // what had been allocated on Go's heap at Go's last cycle
+	goWhole uint64 // and at the last cycle of the whole
 	over    uint64 // the cycle whose end has been noted (noteOver), by Go's count
 	overAt  uint64 // what made was then
+	goOver  uint64 // and what had been allocated on Go's heap
 	inUse   uint64 // what the engine heaps have in use
 	dropped uint64 // what has died of what Go's last cycle found live (Dropped)
 	held    uint64 // what the engine heaps there are had taken at Go's last cycle
@@ -328,12 +330,12 @@ func (p *pacer) add(o *Heap) {
 	o.seen = made
 }
 
-// noteOver notes the sum as a cycle of Go's is over, the cycles-th by Go's count, for who
-// first looks after: with many heaps that each allocate little, or none that looks for a
-// while, that may be long after.
-func (p *pacer) noteOver(cycles uint64) {
+// noteOver notes the sum, and onGo, what has been allocated on Go's heap, as a cycle of Go's
+// is over, the cycles-th by Go's count, for who first looks after: with many heaps that each
+// allocate little, or none that looks for a while, that may be long after.
+func (p *pacer) noteOver(cycles, onGo uint64) {
 	if cycles != p.cycles && cycles != p.over {
-		p.over, p.overAt = cycles, p.made
+		p.over, p.overAt, p.goOver = cycles, p.made, onGo
 	}
 }
 
@@ -742,11 +744,11 @@ func mulPercent64(a, pct uint64) uint64 {
 // been dropped, or may have been.
 func (p *pacer) look(g figures) (whole, due bool) {
 	if g.cycles != p.cycles {
-		p.atCycle = p.made
+		p.atCycle, p.goCycle = p.made, g.made
 		if p.over == g.cycles {
-			p.atCycle = p.overAt
+			p.atCycle, p.goCycle = p.overAt, p.goOver
 		}
-		p.cycles, p.atWhole, p.objects, p.dropped, p.late = g.cycles, p.atCycle, g.live, p.late, 0
+		p.cycles, p.atWhole, p.goWhole, p.dropped, p.late = g.cycles, p.atCycle, p.goCycle, p.late, 0
 		p.back = p.back && p.dropped+p.told != 0
 	}
 	p.dropped += p.told
@@ -754,7 +756,10 @@ func (p *pacer) look(g figures) (whole, due bool) {
 		p.late += p.told
 	}
 	p.told = 0
-	since := g.objects - min(g.objects, g.live) // allocated since Go's last cycle
+	// Allocated since Go's last cycle. What there is beyond what that found alive is more:
+	// until Go has swept, and on one processor that takes a while, the dead are among it.
+	since := min(g.made-p.goCycle, g.objects-min(g.objects, g.live))
+	there := addSat64(g.live, since)
 	p.near = addSat64(g.memory, p.all) >= g.limit-g.limit/16
 	if more := addSat64(addSat64(since, p.grown), min(p.dropped, g.live)); p.near && more >= g.limit/16 && (!g.tired || more >= addSat64(g.live, p.held)) {
 		due = true
@@ -763,8 +768,8 @@ func (p *pacer) look(g figures) (whole, due bool) {
 		return false, due
 	}
 	least := mulPercent64(goMinHeap, g.percent)
-	if addSat64(p.made-p.atWhole, g.objects-min(g.objects, p.objects)) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
-		p.atWhole, p.objects = p.made, g.objects
+	if addSat64(p.made-p.atWhole, g.made-p.goWhole) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least) {
+		p.atWhole, p.goWhole = p.made, g.made
 		whole = true
 	}
 	if p.grown != 0 {
@@ -773,7 +778,7 @@ func (p *pacer) look(g figures) (whole, due bool) {
 	if p.dropped != 0 {
 		left := g.live - min(g.live, p.dropped)
 		if p.back {
-			due = due || g.objects >= max(addSat64(left, mulPercent64(left, g.percent)), least)
+			due = due || there >= max(addSat64(left, mulPercent64(left, g.percent)), least)
 		} else {
 			// Go's own goal, had its last cycle found what is left. What has died does not
 			// count as allocated since: a cycle marks what lives, on both heaps in the end,
@@ -781,7 +786,7 @@ func (p *pacer) look(g figures) (whole, due bool) {
 			// a little by turns has one after another. Nor has it to wait for Go's heap to
 			// grow, which a script may not have it do: it is due as well once both heaps
 			// have allocated what lives on both. Where neither allocates Idle asks.
-			due = due || since >= mulPercent64(addSat64(left, p.inUse), g.percent) && g.objects >= least ||
+			due = due || since >= mulPercent64(addSat64(left, p.inUse), g.percent) && there >= least ||
 				addSat64(since, p.made-p.atCycle) >= max(mulPercent64(addSat64(g.live, p.inUse), g.percent), least)
 		}
 	}
@@ -1041,10 +1046,10 @@ func ended() {
 
 // noteCycle is noteOver as a cycle has just ended, with pace's lock held.
 func noteCycle() {
-	r := samples()[:1]
+	r := samples()
 	metrics.Read(r)
 	pace.count(pace.heaps)
-	pace.noteOver(r[0].Value.Uint64())
+	pace.noteOver(r[0].Value.Uint64(), r[7].Value.Uint64())
 }
 
 // cycleEnded has the cycle asked for that was due as another marked, now that this has
