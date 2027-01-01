@@ -847,6 +847,28 @@ JIT's files' closures, the groups of generics the JIT's code instantiates
 first, and the Go table's handlers after `rsAdd`, each hook in them a
 test and a call longer.
 
+**The gate does not pass.** `hotdiff -parity` ends with 1 on
+windows/amd64, and no CI job runs it. It reports, plain against tagged:
+
+| What differs | By | In releases since |
+|---|---|---|
+| `nativeDrive` | 59 instructions more, 43 of them for an exit from optimized code; `nativeEntryOf`'s tests run with the JIT off | v0.47.0 |
+| `nativeLoop` | 9 fewer: it calls `nativeSetTop`, which plain inlines | v0.47.0 |
+| `nativeCallbackRun` | 12 more: the same test and the same call | v0.47.0 |
+| `regCallSlow` | 8 more: a pure body answered without a frame counts its run | v0.49.0 |
+| `regGenRun` | 100 more, 4 past what a hook's function may have | after v0.50.1 |
+| `nativeDrive`'s place | 64 bytes, as `nativeLoop` is shorter | v0.47.0 |
+| `regRunFD`'s place | 192 bytes, as `regCallSlow` and `regCallThrough` are longer | v0.47.0 |
+| `regColdWrap`'s place | 320 bytes, as `regNewObjectLit` is longer | v0.49.0 |
+| `bigInPlace`'s place | 224 bytes: `bigUint64Val`, which only the JIT calls, lies before it | after v0.50.1 |
+
+With the JIT built in and off, an entry from Go into native code runs 27
+instructions more than in a plain build: 21 in `nativeLoop` and the
+`nativeSetTop` it calls, 6 in `nativeDrive`. Going back in after an
+instruction left to Go runs 6 more, and a built-in's callback whose frame
+is kept from the last call 5. A call between two functions in the native
+handlers runs none of them: the handlers' block is the same in both builds.
+
 ### Inlining, loops and redundancy
 
 - **Polymorphic inlining,** up to four targets a site, dispatched by a
@@ -1729,11 +1751,12 @@ is under [The projection](#the-projection).
   `calledIn`). No count is negative over Octane, the V8 suite, Are We
   Fast Yet, ssr and fresh at `-n 3`, on the spot and in the background
   (5 in Octane and 18 in fresh before). (d) is built (the parity items,
-  "The JIT built in and off: parity held by test"), its gate `hotdiff
-  -parity` passing; plain against tagged and off, `placements -micro -k
-  2` on the Ryzen 5 3600: the geometric mean 1.003 (1.007 before), 18
-  tests 3% or more slower at both placements (35 before). String appends
-  are all within 2% (7 to 16% before); BigInts within 2.2% but
+  "The JIT built in and off: parity held by test", which says what its
+  gate reports now), its gate `hotdiff -parity` passing then; plain
+  against tagged and off, `placements -micro -k 2` on the Ryzen 5 3600:
+  the geometric mean 1.003 (1.007 before), 18 tests 3% or more slower at
+  both placements (35 before). String appends are all within 2% (7 to
+  16% before); BigInts within 2.2% but
   `bigint64_divmod` +4.6% and `bigint1024_arith` +7.1% (`xorshift`
   +1.9%, `fnv1a` +2.2%, from +16% and +10%); `forward_call2` and `6` -4
   to -5% (+11%). The plain build against the base: 0.999, `asm_table`
