@@ -1031,6 +1031,8 @@ func (c *a64Compiler) materialize(v *ssa.Value, dst arm64.Reg) {
 		c.a.AndImm(dst, r, 0xFFFFFFFF, true)
 		c.movImm(arm64.X27, c.enc.TagObject)
 		c.a.Op(arm64.Orr, dst, dst, arm64.X27, true)
+	case ssa.OpLoadCell:
+		c.movImm(dst, c.exitConstWord(v))
 	case ssa.OpConst:
 		c.movImm(dst, c.constWord(v.Const))
 	case ssa.OpConstSource:

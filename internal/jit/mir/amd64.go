@@ -1431,6 +1431,8 @@ func (c *compiler) materialize(v *ssa.Value, dst amd64.Reg) {
 	case ssa.OpBoxObject:
 		c.ptrToRef(dst, c.addr(v.Args[1], dst))
 		c.a.OpMem(amd64.Or, dst, regCtx, abi.OffConsts, true) // Consts[0] == TagObject
+	case ssa.OpLoadCell:
+		c.movImm(dst, c.exitConstWord(v))
 	case ssa.OpConst:
 		c.movImm(dst, c.constWord(v.Const))
 	case ssa.OpConstSource:

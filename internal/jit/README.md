@@ -8554,7 +8554,10 @@ word directly. It needs neither the prototype's table nor a load from
 that table. A single-case read can take as its source a copy in the
 code's feedback (`MethodCell`). Like a constant's cell, the copy keeps
 the method reachable even if a call changes the prototype and breaks
-the chain. A return can read that cell directly. The load then needs
+the chain. When the load's only use outside frame states is the
+identity check that the chain protects, the states take the word as
+a constant. The load then needs no register, and the guard of the
+receiver still stands. A return can read that cell directly. The load then needs
 no per-frame keep or receiver to hold its source. A method without
 such a copy still takes a keep where a call could overwrite it.
 

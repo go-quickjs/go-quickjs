@@ -2054,6 +2054,10 @@ const methodWord byte = 1 << 4
 // otherSlot marks an entry load that cannot use its own slot as its spill.
 const otherSlot byte = 1 << 5
 
+// reusedLoad marks a cell load read by a control or more than one
+// operand. It shares a bit with otherSlot, used only on entry loads.
+const reusedLoad = otherSlot
+
 // directReceiver leaves the address in scratch A for the next property guard.
 const directReceiver byte = 1 << 6
 
@@ -2131,6 +2135,9 @@ func (c *core) findLazy() error {
 					// integer at the store, as an exit does.
 					continue
 				}
+				if a.Op == ssa.OpLoadCell && flags[id]&lazyUsed != 0 {
+					flags[id] |= reusedLoad
+				}
 				flags[id] |= fbit
 				if a.Op == ssa.OpLoadSlot && !(v.Op == ssa.OpUnboxF64 && (v.Block == a.Block || kept && chain[b.ID] == int32(a.Block.ID)+1)) {
 					// But its unboxing in its entry block, or in the
@@ -2167,6 +2174,9 @@ func (c *core) findLazy() error {
 			uses[cid]++
 			if b.Kind != ssa.BlockReturn {
 				flags[cid] |= lazyUsed
+			}
+			if b.Control.Op == ssa.OpLoadCell {
+				flags[cid] |= reusedLoad
 			}
 			if b.Control.Op == ssa.OpLoadSlot {
 				flags[cid] |= lazyElsewhere
@@ -2223,6 +2233,15 @@ func (c *core) findLazy() error {
 					if is := b.Values[i+1]; is.Op == ssa.OpSameObject && is.Index == 0 && is.Args[0] == v && is.State == v.State && is.Aux == v.Aux {
 						c.lazy[v.ID] = true
 						flags[v.ID] |= wordKnown
+						// If the identity check itself disappears, only
+						// frame states need this method. Its immutable
+						// copy keeps the object alive across calls.
+						if x := v.Args[0]; x.Op == ssa.OpLoadCell && flags[x.ID]&reusedLoad == 0 {
+							cell := x.Args[0]
+							if flags[cell.ID]&methodWord != 0 && cell.MethodCell() != 0 && uint64(cell.Holders().Method) == is.Const.Bits {
+								c.lazy[x.ID] = true
+							}
+						}
 					} else if (is.Op == ssa.OpPropRead || is.Op == ssa.OpPropCell) &&
 						is.Args[0] == v && is.Const.Bits != 0 && !is.Tries() && !is.Megamorphic() &&
 						is.Holders() == nil && len(is.Cases()) == 0 {
@@ -2452,8 +2471,8 @@ func methodReceiver(load, recv *ssa.Value) bool {
 
 // methodIs reports a load of exactly the object the call expects. A
 // write to the protected slot breaks the chain as a layout change does.
-// Keep the word for the call's operands and exits, which may need it even
-// after a write.
+// A call can still read the word after a write. Where only frame states
+// need it, the code holds a copy (findLazy).
 func (c *core) methodIs(load *ssa.Value, object uint64) bool {
 	if load.Op == ssa.OpKept {
 		// The keep changes where an exit finds the word, not which
@@ -9214,6 +9233,10 @@ func (c *core) exitValAt(x *ssa.Value, reg, spill uint8) (abi.ExitLoc, bool) {
 // spill slot, or what it is made from (materialize).
 func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 	switch v.Op {
+	case ssa.OpLoadCell:
+		if c.isLazy(v) && c.useFlags[v.Args[0].ID]&methodWord != 0 {
+			return abi.ExitLoc{Kind: abi.ExitConst}, true
+		}
 	case ssa.OpConst:
 		// Its word is the description's (exitDescriptor).
 		return abi.ExitLoc{Kind: abi.ExitConst}, true
@@ -9247,6 +9270,10 @@ func (c *core) exitValue(v *ssa.Value) (abi.ExitLoc, bool) {
 // A keep at a fixed frame offset has no address to keep in a register.
 // colorKeeps holds that slot over the guarded pointer's interval.
 func stateOperands(v *ssa.Value) []*ssa.Value {
+	if v.Op == ssa.OpLoadCell {
+		// A lazy load in a state is a method the code holds.
+		return nil
+	}
 	if v.Op == ssa.OpBoxObject && isKeepCell(v.Shadow) {
 		return v.Args[1:]
 	}
@@ -9255,6 +9282,9 @@ func stateOperands(v *ssa.Value) []*ssa.Value {
 
 // exitConstWord supplies a lazy constant's tag in a frame or a call.
 func (c *core) exitConstWord(v *ssa.Value) uint64 {
+	if v.Op == ssa.OpLoadCell {
+		return c.enc.TagObject | uint64(v.Args[0].Holders().Method)
+	}
 	if v.Op == ssa.OpBoxObject {
 		return c.enc.TagObject
 	}

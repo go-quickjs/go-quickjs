@@ -389,3 +389,39 @@ func TestJITHolderMethodArgument(t *testing.T) {
 		})
 	}
 }
+
+// The protected method must still be the one the call read when a
+// guard inside it exits. A later call must see the changed method.
+func TestJITHolderMethodExit(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	r, run := jitTierRuntimeForTest(t, 8, `
+		function D() { this.x = 1 }
+		function initial(n) { return this.x + n }
+		D.prototype.method = initial
+		for (var i = 0; i < 9; ++i) D.prototype["extra" + i] = initial
+		var obj = new D()
+		function use(o, n) { return o.method(n) }
+	`)
+	r.SetJITBackground(false)
+	for range 40 {
+		run("use(obj, 2)")
+	}
+	e := jitRegEntryForTest(r, "use")
+	if e == nil || e.code == nil || e.frameOnly || e.inlined == 0 || len(e.code.Cells()) == 0 {
+		t.Fatal("use did not inline the protected method")
+	}
+	v, err := r.Run(compileForTest(t, "D.prototype"))
+	if err != nil || !v.IsObject() || !r.objShape(v.Object()).pristine {
+		t.Fatalf("method table not protected: %v, %v", v, err)
+	}
+	before := e.code
+	jitCallForTest(t, r, `use(obj, { valueOf() {
+		D.prototype.method = function () { return 97 }
+		return 41
+	} })`, 42)
+	if !e.invalid && before == e.code {
+		t.Fatal("prototype write left the old method protected")
+	}
+	jitCallForTest(t, r, "use(obj, 2)", 97)
+}
