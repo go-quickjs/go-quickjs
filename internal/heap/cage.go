@@ -697,6 +697,9 @@ type cage struct {
 	owner    *mappingOwner
 	hooks    *ReserveHooks
 	collects *bool // its heap's busy, once it has one
+	// forChunk is asked, where addresses have 32 bits, before a chunk is mapped
+	// (Heap.roomForChunk).
+	forChunk func() error
 
 	alsoUnlocked func() // Heap.AlsoUnlocked
 	refusal      error  // Heap.Refusal
@@ -1116,6 +1119,11 @@ func (c *cage) acquireChunk() (*cageChunk, error) {
 	if !c.hasRoom(ChunkSize) {
 		return nil, ErrMemoryLimit
 	}
+	if c.forChunk != nil {
+		if err := c.forChunk(); err != nil {
+			return nil, err
+		}
+	}
 	raw, e, err := c.mapChunk(ChunkSize + BlockSize)
 	if err != nil {
 		return nil, err
@@ -1248,6 +1256,13 @@ func (s *chunkSlots) take(ch *cageChunk) {
 func (s *chunkSlots) leave(ch *cageChunk) {
 	s.bases[ch.slot] = 1
 	s.set(ch, uint16(ch.slot)+1, 0)
+}
+
+// trim forgets the free slots past the last that is taken.
+func (s *chunkSlots) trim() {
+	for n := len(s.bases); n > 0 && s.bases[n-1] == 1; n-- {
+		s.bases = s.bases[:n-1]
+	}
 }
 
 // set writes now for was wherever ch lies.

@@ -1117,10 +1117,10 @@ func TestCollectorsLists(t *testing.T) {
 	}
 	blocks := h.cage.committedBytes
 	starts := func() uint64 {
-		if is64Bit == 1 { // else the map stays as large as it was
-			blocks = h.cage.committedBytes
+		if is64Bit == 0 { // the map stays as large as it was, and the next mark has its table (roomForChunk)
+			return 2 * (blocks/64 + 16<<10)
 		}
-		return blocks/64 + 16<<10
+		return h.cage.committedBytes/64 + 16<<10
 	}
 	most := uint64(n * 4 * 5 / 4)
 	for name, l := range map[string][]Ref{"the mark's list": h.steps.work, "the list": h.worklist, "the remembered": h.remSet} {
@@ -1136,7 +1136,7 @@ func TestCollectorsLists(t *testing.T) {
 		}
 		h.GiveFree()
 		if got := h.listBytes(); got > starts() {
-			t.Errorf("%s: %d bytes of lists are left, want %d at most, a 64th of the blocks", what, got, starts())
+			t.Errorf("%s: %d bytes of lists are left, want %d at most, a 64th of the blocks for each table", what, got, starts())
 		}
 	}
 	alone("left alone")

@@ -378,9 +378,14 @@ func (h *Heap) roomForStarts() {
 		if look := &h.spans.look; len(m.starts) == 0 && n <= len(look.spare) {
 			m.starts, look.spare = look.spare, nil
 			clear(m.starts)
-		} else {
-			m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
+			return
 		}
+		if is64Bit == 0 && len(m.starts) == 0 {
+			if m.starts = h.spareStarts(n); m.starts != nil {
+				return
+			}
+		}
+		m.starts = append(m.starts, make([]uint64, n+n/8-len(m.starts))...)
 	}
 }
 

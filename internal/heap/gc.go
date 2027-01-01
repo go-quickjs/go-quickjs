@@ -1935,7 +1935,7 @@ func (h *Heap) listBytes() uint64 {
 		room(h.deadRecords) + room(h.ephemerons) + room(h.loose) + room(h.youngExterns) + room(h.oldExterns) +
 		room(m.work) + room(m.records) + room(m.ephemerons) + room(m.large) + room(m.tables) + room(m.walks) + room(m.noted) +
 		room(m.starts) + room(m.externs) +
-		room(s.words) + room(s.open) + room(s.found) + room(s.pointers) + room(s.owned) + room(s.near) + room(s.starts) +
+		room(s.words) + room(s.open) + room(s.found) + room(s.pointers) + room(s.owned) + room(s.near) + room(s.starts) + room(s.spare) +
 		room(s.before) + room(s.young) + room(s.blocks) + room(s.youngAt) + room(s.first) + room(s.next) + room(s.los)
 }
 
@@ -1986,8 +1986,7 @@ func (h *Heap) trimTables() (dead uint64) {
 			}
 		}
 		if n := int(blocks) * blockStarts; n+n/8 < len(h.goStack.starts) {
-			dead += uint64(len(h.goStack.starts)-n) * 8
-			h.goStack.starts = slices.Clone(h.goStack.starts[:n])
+			dead += h.trimStarts(n)
 		}
 	}
 	return dead

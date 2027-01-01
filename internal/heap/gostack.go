@@ -64,6 +64,9 @@ type goStack struct {
 	// those the marks since the last major collection met and, while one
 	// runs, those of the marks before it.
 	starts, before []uint64
+	// spare is, where addresses have 32 bits, the table that the next mark of the whole
+	// heap notes in (roomForChunk).
+	spare []uint64
 	// young has those allocated since the last collection, for each block
 	// with scanParsed at youngAt.
 	young       []uint64
@@ -508,10 +511,84 @@ func (h *Heap) beginGoStack(major bool) {
 	}
 	// A collection makes no chunk.
 	if n := h.cage.numBlocks() * blockStarts; n > len(s.starts) {
+		if is64Bit == 0 && major {
+			if s.starts = h.spareStarts(n); s.starts != nil {
+				return
+			}
+		}
 		b := make([]uint64, n+n/8)
 		copy(b, s.starts)
 		s.starts = b
 	}
+}
+
+// roomForChunk has the tables of where objects begin have room for the blocks of one more
+// chunk, where addresses have 32 bits: the one in use, and the one that the next mark of the
+// whole heap notes in, which is the one that the last left. A table is a sixty-fourth of the
+// heap in one piece. Go ends the process where the system has no such piece, and within a
+// collection there is no other way: so it is asked for before the chunk is, and the chunk
+// refused where it is not to be had.
+func (h *Heap) roomForChunk() error {
+	s, m := &h.goStack, &h.steps
+	if !s.on {
+		return nil
+	}
+	n := (len(h.cage.slots.bases) + 1) * (ChunkSize / BlockSize) * blockStarts
+	next := &s.spare
+	if len(m.starts) != 0 {
+		next = &m.starts
+	}
+	for _, table := range []*[]uint64{&s.starts, next} {
+		if n <= len(*table) {
+			continue
+		}
+		longer := MakeForGo[uint64](h, n+n/8, n+n/8, true)
+		if longer == nil {
+			if err := h.cage.refusal; err != nil {
+				return err
+			}
+			return ErrMemoryLimit
+		}
+		copy(longer, *table)
+		*table = longer
+	}
+	return nil
+}
+
+// spareStarts is the table that a mark of the whole heap notes in, all zero, for n words of
+// blocks where addresses have 32 bits: nil where there is none.
+func (h *Heap) spareStarts(n int) (table []uint64) {
+	s, m := &h.goStack, &h.steps
+	if n <= len(s.spare) {
+		table, s.spare = s.spare, nil
+	} else if !m.on && n <= len(m.starts) {
+		table, m.starts = m.starts, nil // of a mark that was given up
+	}
+	clear(table)
+	return table
+}
+
+// trimStarts lets go of what the tables of where objects begin have past their first n
+// words, which are all that have blocks, and returns its bytes. Where addresses have 32
+// bits they stay if there is no room for shorter ones beside them.
+func (h *Heap) trimStarts(n int) (dead uint64) {
+	s := &h.goStack
+	if is64Bit == 1 {
+		dead = uint64(len(s.starts)-n) * 8
+		s.starts = slices.Clone(s.starts[:n])
+		return dead
+	}
+	h.cage.slots.trim() // or the next collection has blocks past them
+	for _, table := range []*[]uint64{&s.starts, &s.spare} {
+		if n < len(*table) {
+			if shorter := MakeForGo[uint64](h, n, n, false); shorter != nil {
+				copy(shorter, *table)
+				dead += uint64(len(*table)-n) * 8
+				*table = shorter
+			}
+		}
+	}
+	return dead
 }
 
 // endGoStack is after a collection's marks: the next minor one waits until
@@ -522,8 +599,12 @@ func (h *Heap) beginGoStack(major bool) {
 func (h *Heap) endGoStack() {
 	s := &h.goStack
 	s.stale = true
-	if h.lists() && len(s.before) != 0 && len(s.starts) != 0 && &s.before[0] != &s.starts[0] { // Begins has them be one
-		h.spans.look.spare = s.before
+	if len(s.before) != 0 && len(s.starts) != 0 && &s.before[0] != &s.starts[0] { // Begins has them be one
+		if is64Bit == 0 {
+			s.spare = s.before
+		} else if h.lists() {
+			h.spans.look.spare = s.before
+		}
 	}
 	s.before = nil
 	if !h.lists() {

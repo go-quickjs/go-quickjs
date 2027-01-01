@@ -340,6 +340,9 @@ func New(cfg Config) (*Heap, error) {
 	}
 	c.owner.setPace(h.goPace)
 	c.collects = &h.busy
+	if is64Bit == 0 {
+		c.forChunk = h.roomForChunk
+	}
 	if cfg.Fences || fencesDefault {
 		c.startFences(h)
 	}

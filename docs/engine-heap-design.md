@@ -511,6 +511,13 @@ and not one by one (`Runtime.makeStates`, `forgetStates`,
   for a host to use on (`TestMapWithNoRoomToGrow`). An index that was to be shorter stays
   as long as it is. A smaller piece comes out of the 64 MB that every mapping leaves. A
   WeakMap's and a WeakSet's table are in the engine heap and are held to its limit.
+- *A collection makes no table of where objects begin* on 32-bit. Such a table
+  (`goStack.starts`) is a 64th of the heap in one piece of Go's memory, and a collection
+  can refuse nobody. So there are two: the one in use, and the one that the next mark of
+  the whole heap notes in, which is what the last such mark left. Both are made long
+  enough for a chunk before it is mapped, by `heap.MakeForGo`, and where there is no room
+  for them the chunk is refused as if the system had (`roomForChunk`,
+  `TestNoCollectionMakesATable`). On 64-bit each mark of the whole heap makes its own.
 - *What the system refuses to take back* waits with the rest and is given back
   again after each cycle (`TestReleaseRefused`).
 
