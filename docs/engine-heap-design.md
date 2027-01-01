@@ -3359,7 +3359,19 @@ drops each result would keep them all. So the engine looks after it:
    `TestOlderGroupsAreBrokenUpToo`). All are before a limit's error is told
    (`TestDroppedBesideKeptGoAtTheLimit`), and as the runtime is closed. What was broken out
    of a group counts as given just then: what it holds is
-   not known to be kept (`TestBrokenUpIsNotKnownToBeKept`). The cells in no group are in a
+   not known to be kept (`TestBrokenUpIsNotKnownToBeKept`).
+
+   A host that keeps one value in 32 has one kept in nearly each group of 32, each of which
+   costs a weak pointer for each of its cells, and would have it in one of eight groups of
+   4. So how many cells a group has at the most, from 4 to 32, is what costs the host the
+   fewest weak pointers ([groupfit.go](../internal/heap/groupfit.go)): what other sizes
+   would have come to is told by the first answer after a mark of each group and of each
+   cell broken out of one. 64 groups decide, and half of what they said is forgotten each
+   time, so that a host may change its ways (`TestGroupsFitTheHost`,
+   `TestGroupsGoSmallAndLarge`, `TestFewGroupsTellNothing`). A runtime begins with 4, 8 and
+   16, since most of a host with many runtimes are given next to nothing.
+
+   The cells in no group are in a
    list of their own, which a look goes through, and so costs by how many those are and not
    by how many slots there are (`TestLookBegunAnew`).
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes

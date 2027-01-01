@@ -22,6 +22,8 @@ const (
 	// groupMost is how many cells a group has at the most. A runtime's first have
 	// fewer, for most runtimes of a host with many are given next to nothing.
 	groupMost, groupFirst = 32, 4
+	// groupSizes is how many sizes there are from groupFirst to groupMost, each twice the last.
+	groupSizes = 4
 	// groupBytes is how much may be allocated from a group's first cell to its last, on
 	// both heaps: about what one kept value may hold for a cycle that the host has dropped.
 	// A value of more has a group to itself.
@@ -35,6 +37,7 @@ type groupEntry struct {
 	group       weak.Pointer[RootCell] // its first cell
 	first, last uint32                 // hostRootSlot.no
 	n           uint32
+	judged      bool // the answer of the first look after a mark is counted (groupFit)
 	slots       []uint32
 }
 
@@ -42,7 +45,8 @@ type groupEntry struct {
 type rootGroups struct {
 	list     []groupEntry
 	single   int  // how many slots in use are in none
-	size     int  // how many cells the next is to have
+	size     int  // how many cells the next is to have,
+	most     int  // and at the most, by what fit has counted
 	filling  bool // the last takes more cells,
 	from     uint64
 	inMark   bool // and was begun while Go marked, or not, with so many cycles counted and
@@ -56,10 +60,11 @@ type rootGroups struct {
 	before   groupSample // what had been as the host was last given a value before the last cycle ended, or earlier,
 	fresh    bool        // since which the slots have not been looked through (looked),
 	now      groupSample // and as it was last given one since
-	weaks    uint64      // how many weak pointers were made for the values,
-	share    uint64      // what those took of each value's bytes, of some thousands (noteWeaks),
-	shareAt  uint64      // how many values had been made by then,
-	weaksAt  uint64      // and weak pointers
+	fit      groupFit
+	weaks    uint64 // how many weak pointers were made for the values,
+	share    uint64 // what those took of each value's bytes, of some thousands (noteWeaks),
+	shareAt  uint64 // how many values had been made by then,
+	weaksAt  uint64 // and weak pointers
 }
 
 // groupSample is what had been as now of Go's cycles had ended and none marked: a cycle that
@@ -84,13 +89,13 @@ func (h *Heap) join(idx uint32, cell *RootCell) {
 	}
 	if first == nil {
 		if g.size == 0 {
-			g.size = groupFirst
+			g.size, g.most = groupFirst, groupMost
 		}
 		first = cell
 		cell.next = cell
 		t.at(idx).first = true
 		g.list = append(g.list, groupEntry{group: h.weakCell(cell), first: uint32(t.made - 1), slots: make([]uint32, g.size)})
-		g.size = min(2*g.size, groupMost)
+		g.size = min(2*g.size, g.most)
 		g.filling, g.from, g.inMark = true, made, marks
 		if marks {
 			g.passed = gopace.Passed()
@@ -166,6 +171,7 @@ func (h *Heap) lookAtGroups() (freed int) {
 		g.before, g.fresh = g.now, true
 		g.now = groupSample{n, t.made, h.madeAll()}
 	}
+	told := g.told(marks)
 	to, left := 0, 0
 	last := len(g.list) - 1
 	for i := range g.list {
@@ -176,7 +182,13 @@ func (h *Heap) lookAtGroups() (freed int) {
 		if e.n == 0 {
 			continue // broken up
 		}
-		if e.group.Value() == nil {
+		dead := e.group.Value() == nil
+		if !e.judged && i != last && (dead || int32(e.first-uint32(told)) < 0) {
+			if e.judged = true; int(e.n) == g.most {
+				g.fit.group(e.first, int(e.n), !dead)
+			}
+		}
+		if dead {
 			for j := range e.n {
 				if s := t.slotOf(e, j); s != nil && t.freeSlot(e.slots[j], s.gen) {
 					freed++
@@ -242,7 +254,7 @@ func (h *Heap) breakUp(e *groupEntry) {
 	for cell := first.next; cell != nil; { // the last one given first, and the first at the end
 		if s := t.at(cell.slot); s != nil && s.inUse && s.grouped && s.gen == cell.gen {
 			t.singles.add(singleCell{cell: h.weakCell(cell), idx: cell.slot, gen: s.gen})
-			s.grouped, s.no = false, no
+			s.grouped, s.judged, s.no = false, false, no
 			t.groups.single++
 		}
 		cell.next, cell = nil, cell.next

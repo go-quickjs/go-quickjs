@@ -217,6 +217,7 @@ type hostRootSlot struct {
 	inUse    bool
 	grouped  bool // the cell is in a group,
 	first    bool // whose weak pointer names it
+	judged   bool // of one in none: the first answer of its own weak pointer is counted (groupFit)
 }
 
 const (
@@ -909,6 +910,7 @@ func (h *Heap) looked(passed, cycles uint64) {
 	t.beginLook()
 	t.when.Made()
 	g := &t.groups
+	g.most = g.fit.best(g.most)
 	g.noteWeaks(t.made)
 	if g.fresh {
 		g.fresh = false
@@ -1012,7 +1014,8 @@ func (t *hostRootTable) single(e *singleCell) *hostRootSlot {
 // for another that begins anew, leaves none there twice.
 func (h *Heap) freeDropped(n int) (freed int, all bool) {
 	t := &h.hostRoots
-	told := t.groups.told(h.GoMarks != nil && h.GoMarks())
+	g := &t.groups
+	told := g.told(h.GoMarks != nil && h.GoMarks())
 	for ; t.lookFrom < t.singles.n && n > 0; n-- {
 		at := t.singles.at(t.lookFrom)
 		t.lookFrom++
@@ -1023,6 +1026,10 @@ func (h *Heap) freeDropped(n int) (freed int, all bool) {
 			continue
 		}
 		dead, known := e.cell.Value() == nil, int32(s.no-uint32(told)) < 0
+		if !s.judged && (dead || known) {
+			s.judged = true
+			g.fit.cell(s.no, !dead)
+		}
 		if dead {
 			t.freeSlot(e.idx, e.gen)
 			freed++
