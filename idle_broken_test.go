@@ -234,3 +234,101 @@ func closeWaits(t *testing.T) bool {
 	}
 	return true
 }
+
+// A function of Try's that panics between its calls into the runtime has it closed by who
+// has it: a collection of the runtime left alone comes to its step's end first, none
+// begins meanwhile, and the panic of one that has ended by one is the first, which Try
+// returns, with fn's own named after it.
+func TestTryPanicBesideACollection(t *testing.T) {
+	t.Parallel()
+	const fault = "a fault of the collector's"
+	// ends has rt end by fn's panic under Try, whose error is to begin with first, and to
+	// name that panic after it if then is set.
+	ends := func(t *testing.T, rt *Runtime, first string, then bool, fn func()) {
+		t.Helper()
+		err := rt.Try(func() error { fn(); panic("mine") })
+		if !errors.Is(err, ErrInternal) || !strings.HasPrefix(err.Error(), ErrInternal.Error()+": "+first+"\n") || strings.HasSuffix(err.Error(), "\nthen a panic of: mine") != then {
+			t.Errorf("Try gives %v, want ErrInternal of %q, and \"mine\" after it: %v", err, first, then)
+		}
+		if _, err := rt.Eval("1"); !errors.Is(err, ErrClosed) {
+			t.Errorf("a script after it gives %v, want ErrClosed", err)
+		}
+		if err := rt.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}
+	t.Run("begun before", func(t *testing.T) {
+		t.Parallel()
+		rt := New()
+		look, h := idleLook(rt), rt.rt.Heap()
+		roots, begun, done := h.TraceRoots, make(chan struct{}), make(chan struct{})
+		h.TraceRoots = func(v *heap.Visitor) {
+			select {
+			case <-begun:
+			default:
+				close(begun)
+				select {
+				case <-rt.Context().Done():
+					t.Error("the runtime was closed while it was collected")
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+			roots(v)
+		}
+		ends(t, rt, "mine", false, func() {
+			go func() { defer close(done); look() }()
+			<-begun
+		})
+		<-done
+	})
+	t.Run("due meanwhile", func(t *testing.T) {
+		t.Parallel()
+		rt := New()
+		told := false
+		rt.StartAsyncWork().Post(func(error) { // runs as the runtime's jobs are closed
+			if told = true; !rt.rt.InUse() {
+				t.Error("nobody has the runtime while it is closed")
+			}
+		})
+		ends(t, rt, "mine", false, func() {})
+		if !told {
+			t.Error("the runtime's jobs were not closed")
+		}
+	})
+	t.Run("broken before", func(t *testing.T) {
+		t.Parallel()
+		rt := New()
+		look := idleLook(rt)
+		rt.rt.Heap().RegisterWeakSweeper(func(bool, func(heap.Ref) bool) { panic(fault) })
+		ends(t, rt, fault, true, func() { look() })
+	})
+	t.Run("within a call", func(t *testing.T) {
+		t.Parallel()
+		rt := New()
+		var look func() bool
+		ran := false
+		rt.Set("f", func() {
+			if !look() {
+				t.Error("no look was due")
+			}
+			// Each Try has the runtime as the function has it, waits for nobody and leaves
+			// it to the function. The panic goes on to who called the script.
+			defer func() {
+				if ran = true; !rt.rt.InUse() {
+					t.Error("the function has the runtime no more")
+				}
+			}()
+			rt.Try(func() error {
+				return rt.Try(func() error { panic("mine") })
+			})
+		})
+		look = idleLook(rt) // one is due
+		_, err := rt.Eval("f()")
+		if !ran || !errors.Is(err, ErrInternal) || !strings.HasPrefix(err.Error(), ErrInternal.Error()+": mine\n") {
+			t.Errorf("the script gives %v, want ErrInternal of \"mine\"", err)
+		}
+		if err := rt.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+}

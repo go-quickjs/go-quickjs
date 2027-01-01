@@ -941,12 +941,21 @@ var ErrInternal = errors.New("quickjs: internal error")
 // job of the host's, or in a callback made between jobs, leaves no frames.
 // It is told by the frame depth too, which was depth as the call began and
 // is that again where the call ends normally.
+//
+// What ends abnormally may do so outside every entry, as a function of Try's
+// does between its calls: the runtime is taken for what is written here.
+// Where it finds that a collection has panicked meanwhile, that panic was the
+// first, and p is named after it.
 func (r *Runtime) guard(err *error, nested bool, depth int, ended *bool) {
 	p := recover()
+	if p == nil && *ended && (r.rt == nil || r.rt.FrameDepth() == depth) {
+		return
+	}
+	if rt := r.rt; rt != nil {
+		rt.BeginClose()
+		defer rt.EndUse()
+	}
 	if p == nil {
-		if *ended && (r.rt == nil || r.rt.FrameDepth() == depth) {
-			return
-		}
 		if r.rt != nil {
 			vm.HostUnwound(r.rt, "quickjs: the goroutine exited under a call into the runtime")
 		}
@@ -970,6 +979,9 @@ func (r *Runtime) guard(err *error, nested bool, depth int, ended *bool) {
 	}
 	r.closeBroken()
 	*err = fmt.Errorf("%w: %v\n%s", ErrInternal, u.Value, u.Stack)
+	if last := fmt.Sprint(p); last != fmt.Sprint(u.Value) {
+		*err = fmt.Errorf("%w\nthen a panic of: %s", *err, last)
+	}
 }
 
 // guarded is what run returns, a call that runs code, guarded.
@@ -996,10 +1008,12 @@ func hostReturned(rt *vm.Runtime, depth int) {
 
 // Try runs fn and returns its error. A panic inside fn, or in anything fn
 // calls, becomes an error wrapping ErrInternal, with the first panic's value
-// and stack, and closes the runtime: throw it away and make a new one. It is
-// for the calls that have no boundary of their own (ErrInternal says which),
-// one Try around as many of them as belong together. Exceptions the script
-// throws are ordinary errors, as they are without Try.
+// and stack, and closes the runtime: throw it away and make a new one. Where
+// fn ends by another panic than the first, which may have been the engine's
+// as it collected between two calls, the error's text ends with that one's
+// value. Try is for the calls that have no boundary of their own (ErrInternal
+// says which), one Try around as many of them as belong together. Exceptions
+// the script throws are ordinary errors, as they are without Try.
 //
 //   - A panic of your own Go code in fn counts too, even where fn has called
 //     no script: Try cannot tell whose panic it is safe to go on after.
