@@ -98,6 +98,7 @@ func TestEngineHeapApplyExit(t *testing.T) {
 	var ctx abi.Context
 	ctx.SetIns(&in)
 	ctx.CageBase = cageBase
+	ctx.ObjCageBase = cageBase - uintptr(enc.TagObject<<3)
 	ctx.ExitKind = abi.ExitTable
 	ctx.ExitDesc = uintptr(unsafe.Pointer(desc))
 	ctx.Regs[1] = 0x1234              // raw object Ref

@@ -654,8 +654,9 @@ func (c *core) refIntervals() ([]interval, []realUse, func(a, b *ssa.Value, incl
 // location that is read at p or later (past it where past is set) is named,
 // so that it lives, and nothing else is, whose location another value may
 // have.
-func (c *core) checkSafepoint(m *abi.SafepointMap, p int, past bool) {
+func (c *core) checkSafepoint(m *abi.SafepointBuilder, p int, past bool) {
 	var want abi.SafepointMap
+	var wantBuilder abi.SafepointBuilder
 	for id := range c.ivs {
 		x := c.ivs[id].v
 		if x == nil || x.ID >= len(c.locs) || !c.hasLoc[x.ID] || c.isLazy(x) || x.Type != ssa.Tagged && (x.Type != ssa.Ptr || !isRawHeapRef(x)) || !c.wantedRef(x, p, past) {
@@ -665,18 +666,32 @@ func (c *core) checkSafepoint(m *abi.SafepointMap, p int, past bool) {
 		switch {
 		case l.spill >= 0:
 			if raw {
-				want.SetRawSpill(l.spill)
+				wantBuilder.SetRawSpill(l.spill)
 			} else {
-				want.SetSpillLive(l.spill)
+				wantBuilder.SetSpillLive(l.spill)
 			}
 		case l.reg >= 0 && l.reg < 32:
-			want.RegMask |= 1 << l.reg
+			wantBuilder.RegMask |= 1 << l.reg
 			if raw {
-				want.RawRefMask |= 1 << l.reg
+				wantBuilder.RawRefMask |= 1 << l.reg
 			}
 		}
 	}
-	if m.Trim(); !m.Same(&want) {
+	wantBuilder.Trim()
+	want = abi.SafepointMap{
+		RegMask:      wantBuilder.RegMask,
+		RawRefMask:   wantBuilder.RawRefMask,
+		SpillMask:    wantBuilder.SpillMask,
+		RawSpillMask: wantBuilder.RawSpillMask,
+	}
+	if len(wantBuilder.SpillWords) > 0 || len(wantBuilder.RawSpillWords) > 0 {
+		packed := make([]uint64, 1+len(wantBuilder.SpillWords)+len(wantBuilder.RawSpillWords))
+		packed[0] = uint64(len(wantBuilder.SpillWords)) | uint64(len(wantBuilder.RawSpillWords))<<32
+		copy(packed[1:], wantBuilder.SpillWords)
+		copy(packed[1+len(wantBuilder.SpillWords):], wantBuilder.RawSpillWords)
+		want.Extra = &packed[0]
+	}
+	if m.Trim(); !m.SameMap(&want) {
 		panic(&AllocationError{fmt.Sprintf("the map of what is live at %d of %v is %+v, want %+v", p, c.blockAtPos(p), *m, want)})
 	}
 }

@@ -57,6 +57,11 @@ func TestKeepMap(t *testing.T) {
 	if c.keepMap(nil) != nil {
 		t.Error("no map is kept as one")
 	}
+	e1 := c.keepMap(c.newMap())
+	e2 := c.keepMap(c.newMap())
+	if e1 != &abi.EmptySafepoint || e2 != &abi.EmptySafepoint {
+		t.Fatalf("empty maps returned %p and %p, want shared %p", e1, e2, &abi.EmptySafepoint)
+	}
 }
 
 // TestUsedPast compares usedPast with a walk of every use, and holds its steps,

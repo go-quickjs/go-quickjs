@@ -1700,11 +1700,11 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		d := c.fdst(it.v)
 		if d != a64F0 {
-			c.typedRead(it.v, it.l1, false, d)
+			c.typedRead(it.v, it.l1, false, false, d)
 			break
 		}
 		fromTyped := c.a.NewLabel()
-		c.typedRead(it.v, fromTyped, false, a64F0)
+		c.typedRead(it.v, fromTyped, false, false, a64F0)
 		c.a.Bind(fromTyped)
 		c.setF(it.v, a64F0)
 		c.a.B(it.l1)
@@ -1760,7 +1760,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Bind(it.l0)
 		again := c.a.NewLabel()
 		c.a.Bind(again)
-		c.typedWrite(it.v, it.l1, it.l2, again, false, false)
+		c.typedWrite(it.v, it.l1, it.l2, again, false, false, false)
 	case a64ColdElemStoreTyped:
 		// A typed array's element: a number stored natively, as amd64's.
 		x := it.v.Args[2]
@@ -1778,7 +1778,7 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Cmp(tw, a64B, true)
 		c.a.BCond(arm64.HS, it.l2)
 		c.a.FMovToF(a64F2, tw)
-		c.typedWrite(it.v, it.l1, it.l2, again, true, false)
+		c.typedWrite(it.v, it.l1, it.l2, again, true, false, false)
 	case a64ColdElemStoreBarrier:
 		// As amd64's: the element's address in a64A.
 		c.a.Bind(it.l0)
@@ -1811,6 +1811,9 @@ func (c *a64Compiler) runCold(i int) {
 		fail := a64GuardLabel(c, it.l2)
 		c.a.Bind(it.l0)
 		fail.jump(arm64.NE)
+		c.a.FMovToF(a64F1, a64A)
+		c.arrayGuards(c.gpr(array, a64C), c.f.ArrayProtos, fail)
+		c.a.FMovFromF(a64A, a64F1)
 		c.refToPtr(a64C, c.gpr(array, a64C))
 		c.a.LoadU32(a64B, a64C, c.enc.ArrElems)
 		c.a.Cbz(a64B, it.l2, false)
@@ -1818,12 +1821,6 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.LoadU32(arm64.X27, a64B, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
 		c.a.Cmp(a64A, arm64.X27, false)
 		fail.jump(arm64.HS)
-		c.a.FMovToF(a64F1, a64A)
-		c.arrayGuards(c.gpr(array, a64C), c.f.ArrayProtos, fail)
-		c.a.FMovFromF(a64A, a64F1)
-		c.refToPtr(a64C, c.gpr(array, a64C))
-		c.a.LoadU32(a64B, a64C, c.enc.ArrElems)
-		c.refToPtr(a64B, a64B)
 		c.a.AddImm(arm64.X27, a64A, 1, false)
 		c.a.Store32(a64C, c.enc.ArrLen, arm64.X27)
 		c.a.Store32(a64C, c.enc.ArrArrayLen, arm64.X27)
@@ -2050,6 +2047,15 @@ func (c *a64Compiler) runCold(i int) {
 	case a64ColdEqStringUnits:
 		c.a.Bind(it.l0)
 		wx, wy := c.gpr(it.v.Args[0], a64A), c.gpr(it.v.Args[1], a64B)
+		var notStr arm64.Label
+		if it.flags != 0 {
+			notStr = c.a.NewLabel()
+			c.a.Op(arm64.Eor, a64C, wx, wy, true)
+			c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
+			c.a.Cbnz(a64C, it.l3, true)
+			c.heapCmpTag(wx, a64C, c.enc.TagString)
+			c.a.BCond(arm64.NE, notStr)
+		}
 		c.refToPtr(a64A, wx)
 		c.a.FMovToF(a64F1, a64A)
 		c.refToPtr(a64C, wy)
@@ -2058,6 +2064,12 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.Cmp(a64A, a64B, false)
 		c.a.BCond(arm64.NE, it.l3)
 		c.stringBytes(it.l1, it.l2, it.l3)
+		if it.flags != 0 {
+			c.a.Bind(notStr)
+			c.heapCmpShiftedTag(wx, a64C, c.enc.TagString, c.enc.TagHeapBigInt)
+			c.a.BCond(arm64.EQ, it.l1)
+			c.a.B(it.l3)
+		}
 	case a64ColdEqLoose:
 		v := it.v
 		x, y := v.Args[0], v.Args[1]
@@ -3740,35 +3752,24 @@ func (c *a64Compiler) eqTagged(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.a.B(yes)
 	c.a.Bind(differ)
 	if v.Op == ssa.OpEqWord || v.Index == 1 {
-		// Strict === of unequal bit patterns: equal only for +0/-0, or
-		// two distinct-Ref Strings or HeapBigInts (checked via GoEqual).
-		notNum := c.a.NewLabel()
-		c.movImm(a64C, abi.NumberLimit)
-		c.a.Cmp(wx, a64C, true)
-		c.a.BCond(arm64.HS, notNum)
-		c.a.Cmp(wy, a64C, true)
-		c.a.BCond(arm64.HS, no)
-		c.a.FMovToF(a64F0, wx)
-		c.a.FMovToF(a64F1, wy)
-		c.a.FCmp(a64F0, a64F1)
-		c.a.BCond(arm64.EQ, yes)
-		c.a.B(no)
-		c.a.Bind(notNum)
-		// Only same-tag String or HeapBigInt pairs can be strictly equal
-		// with different 64-bit words.
-		c.a.ShiftImm(arm64.Lsr, a64C, wx, 32, true)
-		c.a.ShiftImm(arm64.Lsr, a64D, wy, 32, true)
-		c.a.Cmp(a64C, a64D, true)
-		c.a.BCond(arm64.NE, no)
-		c.a.MovImm(a64D, c.enc.TagString>>32)
-		c.a.Cmp(a64C, a64D, true)
-		units := c.a.NewLabel()
-		c.a.BCond(arm64.EQ, units)
-		c.addCold(a64Cold{kind: a64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
-		c.a.MovImm(a64D, c.enc.TagHeapBigInt>>32)
-		c.a.Cmp(a64C, a64D, true)
-		c.a.BCond(arm64.EQ, exit)
-		c.jumpTo(t, no)
+		// Strict === of unequal 64-bit words: equal only for +0/-0
+		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts.
+		// All numbers, oddballs, and TagObject values are strictly below
+		// TagString, so only >= TagString jumps to the cold same-tag check.
+		sameTag := c.a.NewLabel()
+		c.addCold(a64Cold{kind: a64ColdEqStringUnits, v: v, l0: sameTag, l1: exit, l2: yes, l3: no, flags: 1})
+		if c.enc.TagString < c.enc.TagHeapBigInt {
+			c.movImm(a64C, c.enc.TagString)
+			c.a.Cmp(wx, a64C, true)
+			c.a.BCond(arm64.HS, sameTag)
+		} else {
+			c.a.Op(arm64.Eor, a64C, wx, wy, true)
+			c.a.ShiftImm(arm64.Lsr, a64C, a64C, 32, true)
+			c.a.Cbz(a64C, sameTag, true)
+		}
+		c.a.Op(arm64.Orr, a64C, wx, wy, true)
+		c.a.Op(arm64.Adds, arm64.ZR, a64C, a64C, true)
+		c.jumpIf(t, arm64.EQ)
 		c.setBool(v, to, t, 1)
 		return
 	}
@@ -3846,7 +3847,7 @@ func (c *a64Compiler) stringBytes(exit, yes, no arm64.Label) {
 
 // arrayOf finds the array a value is and checks its class, as amd64's.
 func (c *a64Compiler) arrayOf(v *ssa.Value, guard a64Guard) {
-	if !c.objectOf(v, guard) {
+	if !c.objectOf(v, a64C, guard) {
 		return
 	}
 	if v.Known {
@@ -3875,10 +3876,20 @@ func (c *a64Compiler) arrayOf(v *ssa.Value, guard a64Guard) {
 }
 
 // instanceOf is amd64's: whether its value has the object its second
-// argument is among its prototypes (OpInstanceOf). It uses A, B and C.
+// argument is among its prototypes (OpInstanceOf). It uses A, B, C, D and X27.
 func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	a := v.Args[0]
-	no, loop := c.a.NewLabel(), c.a.NewLabel()
+	if a.Shadow == nil && c.origin.At(a) < 0 {
+		// A primitive, never an instance.
+		if to != nil {
+			c.jumpTo(*to, to.no)
+			return
+		}
+		c.movImm(a64B, 0)
+		c.setG(v, a64B)
+		return
+	}
+	no, yes, have, loop := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	if to != nil {
 		no = to.no
 	}
@@ -3888,16 +3899,38 @@ func (c *a64Compiler) instanceOf(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 	c.a.CmpImm(a64C, 0, true)
 	guard.jump(arm64.EQ)
-	p := c.gpr(v.Args[1], a64A)
-	c.a.Bind(loop)
 	c.refToPtr(a64B, a64C)
-	c.a.LoadU8(a64B, a64B, c.enc.ObjectClass)
-	c.a.CmpImm(a64B, int64(c.enc.ClassProxy), false)
+	p := c.gpr(v.Args[1], a64A)
+	c.a.Load(arm64.X27, a64Ctx, abi.OffShapeTable)
+	c.a.Bind(loop)
+	c.a.LoadU8(a64C, a64B, c.enc.ObjectClass)
+	c.a.CmpImm(a64C, int64(c.enc.ClassProxy), false)
 	guard.jump(arm64.EQ)
-	c.loadProto(a64C, a64C)
+	if c.enc.FlagPoly != 0 {
+		poly := c.a.NewLabel()
+		c.a.LoadU8(a64C, a64B, c.enc.ObjectFlags+1)
+		c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
+		c.a.BCond(arm64.NE, poly)
+		c.cold = append(c.cold, func() {
+			// Slot 0 holds Obj(proto) or Null (whose low 32 bits are 0 == RefNull).
+			c.a.Bind(poly)
+			c.heapObjPropsPtr(a64C, a64B)
+			c.a.LoadU32(a64C, a64C, 0)
+			c.a.B(have)
+		})
+	}
+	c.a.LoadU32(a64C, a64B, c.enc.HeaderAux32)
+	c.a.AddLsl(a64D, arm64.X27, a64C, 3)
+	c.a.Load(a64C, a64D, 0)
 	c.a.Cbz(a64C, no, true)
+	c.a.LoadU32(a64C, a64C, c.enc.ShapeProto)
+	c.a.Bind(have)
 	c.a.Cmp(a64C, p, false) // the references, the value's low 32 bits
-	c.a.BCond(arm64.NE, loop)
+	c.a.BCond(arm64.EQ, yes)
+	c.a.Cbz(a64C, no, false)
+	c.refToPtr(a64B, a64C)
+	c.a.B(loop)
+	c.a.Bind(yes)
 	if to != nil {
 		c.jumpTo(*to, to.yes)
 		return
@@ -3958,9 +3991,14 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 		c.heapCmpTag(w, a64A, c.enc.TagString)
 		c.jumpIf(it, arm64.EQ)
 	case ir.TypeBoolean:
-		is(c.enc.True)
-		cmp(c.enc.False)
-		c.jumpIf(it, arm64.EQ)
+		if c.enc.True>>32 == c.enc.False>>32 {
+			c.heapCmpTag(w, a64A, c.enc.True)
+			c.jumpIf(it, arm64.EQ)
+		} else {
+			is(c.enc.True)
+			cmp(c.enc.False)
+			c.jumpIf(it, arm64.EQ)
+		}
 	case ir.TypeSymbol:
 		c.heapCmpTag(w, a64A, c.enc.TagSymbol)
 		c.jumpIf(it, arm64.EQ)
@@ -4006,15 +4044,15 @@ func (c *a64Compiler) typeIs(v *ssa.Value, guard a64Guard, to *a64Target) {
 	c.setBool(v, to, t, v.Const.Bits^1)
 }
 
-func (c *a64Compiler) objectOf(v *ssa.Value, guard a64Guard) bool {
+func (c *a64Compiler) objectOf(v *ssa.Value, dst arm64.Reg, guard a64Guard) bool {
 	w := c.gpr(v.Args[0], a64A)
 	if v.Known {
-		c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+		c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 		return true
 	}
 	c.heapCmpTag(w, a64B, c.enc.TagObject)
 	guard.jump(arm64.NE)
-	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+	c.a.AndImm(dst, w, 0xFFFFFFFF, true)
 	return true
 }
 
@@ -5079,9 +5117,14 @@ func (c *a64Compiler) objectPart(dst, obj, t arm64.Reg, cls uint8, off int32, fa
 
 // loadProtoPlain is amd64's: loadProto without the test of FlagPoly.
 func (c *a64Compiler) loadProtoPlain(dst, obj arm64.Reg) {
-	none := c.a.NewLabel()
 	c.refToPtr(dst, obj)
-	c.a.LoadU32(dst, dst, c.enc.HeaderAux32)
+	c.loadProtoPlainAt(dst, dst)
+}
+
+// loadProtoPlainAt is loadProtoPlain of the object at address objPtr.
+func (c *a64Compiler) loadProtoPlainAt(dst, objPtr arm64.Reg) {
+	none := c.a.NewLabel()
+	c.a.LoadU32(dst, objPtr, c.enc.HeaderAux32)
 	c.a.Load(arm64.X27, a64Ctx, abi.OffShapeTable)
 	c.a.AddLsl(arm64.X27, arm64.X27, dst, 3)
 	c.a.Load(dst, arm64.X27, 0)
@@ -5226,10 +5269,10 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 		// As amd64's: the shape the site knows inline, unless an earlier
 		// operation checked it (ssa.Value's Known); any other out of line.
 		p := c.gpr(v.Args[0], a64A)
-		c.refToPtr(a64D, p)
+		c.refToPtr(a64A, p)
 		if !v.Known {
 			scan := c.a.NewLabel()
-			c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
+			c.a.LoadU32(a64B, a64A, c.enc.HeaderAux32)
 			if id := c.constShapeID(uintptr(v.Const.Bits)); id != 0 {
 				c.a.CmpImm(a64B, int64(id), false)
 				if !v.Megamorphic() {
@@ -5261,20 +5304,19 @@ func (c *a64Compiler) property(v *ssa.Value, guard a64Guard) int32 {
 			// In the object, past ObjectHeader (ObjectRoom), as amd64's.
 			at := c.enc.ObjectRoom + int32(v.Index)*c.enc.ValueSize
 			if c.pairedCell(v) || c.tableCell(v) {
-				c.a.AddImm(a64A, a64D, int64(c.enc.ObjectRoom), true)
+				c.a.AddImm(a64A, a64A, int64(c.enc.ObjectRoom), true)
 				c.a.Bind(found)
 				return int32(v.Index) * c.enc.ValueSize
 			}
 			if slot {
-				c.a.MovRR(a64A, a64D)
 				c.a.Bind(found)
 				return at
 			}
-			c.a.AddImm(a64A, a64D, int64(at), true)
+			c.a.AddImm(a64A, a64A, int64(at), true)
 			c.a.Bind(found)
 			return 0
 		}
-		c.heapObjPropsPtr(a64A, a64D)
+		c.heapObjPropsPtr(a64A, a64A)
 		if slot {
 			c.a.Bind(found)
 			return int32(v.Index) * c.enc.ValueSize
@@ -5941,6 +5983,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			guard.jump(arm64.HI)
 		}
 	}
+	// As amd64's: past its sites, any other function (genericCheck), from
+	// the root's frame or an inlined one's.
+	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
+		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
+	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
+		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
 	if callee == nil {
 		c.movImm(a64C, uint64(site.Callee))
 	} else {
@@ -5948,16 +5996,14 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.B(stub)
 			return
 		}
-		w := c.gpr(callee, a64A)
-		c.heapCmpTag(w, a64B, c.enc.TagObject)
-		guard.jump(arm64.NE)
-		c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+		if !monoTagCmp {
+			w := c.gpr(callee, a64A)
+			c.heapCmpTag(w, a64B, c.enc.TagObject)
+			guard.jump(arm64.NE)
+			c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
+		}
 	}
 	checked := c.a.NewLabel()
-	// As amd64's: past its sites, any other function (genericCheck), from
-	// the root's frame or an inlined one's.
-	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
-		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
 		c.a.B(stub)
@@ -6014,7 +6060,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if t.Via != 0 {
 			want = t.Via
 		}
-		if t.ByCode != 0 {
+		if monoTagCmp {
+			w := c.gpr(callee, a64A)
+			c.movImm(a64B, c.enc.TagObject|uint64(uint32(want)))
+			c.a.Cmp(w, a64B, true)
+			c.a.BCond(arm64.NE, next)
+		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else if !(t.Super && len(sites) == 1) {
 			c.movImm(a64B, uint64(want))
@@ -6922,8 +6973,9 @@ func (c *a64Compiler) restoreSavesOf(v *ssa.Value, refused bool) {
 }
 
 // pushGuards checks a call of Array.prototype.push may append, as amd64's
-// does. It uses A, B, C and D. Leaves the receiver's engine-heap Object Ref
-// in a64C.
+// does. It uses A, B, C and D. For t.Argc == 1 it leaves a64D=arrPtr,
+// a64B=oldLen, a64A=elemsPtr, and a64C=elemsRef for push(); otherwise it
+// leaves the receiver's engine-heap Object Ref in a64C.
 func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, guard, room a64Guard) {
 	w := c.gpr(recv, a64A)
 	if !known {
@@ -6931,8 +6983,6 @@ func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, g
 		guard.jump(arm64.NE)
 	}
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
-	c.a.CmpImm(a64C, 0, true)
-	guard.jump(arm64.EQ)
 	c.refToPtr(a64D, a64C)
 	if !known {
 		c.a.LoadU8(a64B, a64D, c.enc.ObjectClass)
@@ -6945,25 +6995,32 @@ func (c *a64Compiler) pushGuards(t *ssa.CallSite, recv *ssa.Value, known bool, g
 	c.a.Op(arm64.And, a64B, a64B, a64A, false)
 	c.a.CmpImm(a64B, int64(want), false)
 	guard.jump(arm64.NE)
+	c.loadProtoPlainAt(a64B, a64D)
+	c.movImm(a64A, uint64(t.Protos[0].Object))
+	c.a.Cmp(a64B, a64A, true)
+	guard.jump(arm64.NE)
+	c.noElementsDep()
 	// Room for every argument, as amd64's.
-	if t.Argc > 0 {
+	if t.Argc == 1 {
+		c.a.LoadU32(a64C, a64D, c.enc.ArrElems)
+		c.a.CmpImm(a64C, 0, false)
+		room.jump(arm64.EQ)
+		c.refToPtr(a64A, a64C)
+		c.a.LoadU32(arm64.X27, a64A, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
+		c.a.LoadU32(a64B, a64D, c.enc.ArrLen)
+		c.a.Cmp(a64B, arm64.X27, true)
+		room.jump(arm64.HS)
+	} else if t.Argc > 1 {
 		c.a.LoadU32(a64A, a64D, c.enc.ArrElems)
 		c.a.CmpImm(a64A, 0, false)
 		room.jump(arm64.EQ)
 		c.refToPtr(a64A, a64A)
 		c.a.LoadU32(a64A, a64A, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
 		c.a.LoadU32(a64B, a64D, c.enc.ArrLen)
-		if t.Argc > 1 {
-			c.a.AddImm(a64B, a64B, int64(t.Argc-1), true)
-		}
+		c.a.AddImm(a64B, a64B, int64(t.Argc-1), true)
 		c.a.Cmp(a64B, a64A, true)
 		room.jump(arm64.HS)
 	}
-	c.loadProtoPlain(a64B, a64C)
-	c.movImm(a64A, uint64(t.Protos[0].Object))
-	c.a.Cmp(a64B, a64A, true)
-	guard.jump(arm64.NE)
-	c.noElementsDep()
 }
 
 // noElementsDep is amd64's: the code depends on the realm's no-elements
@@ -6979,8 +7036,6 @@ func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, gu
 		guard.jump(arm64.NE)
 	}
 	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
-	c.a.CmpImm(a64C, 0, true)
-	guard.jump(arm64.EQ)
 	c.refToPtr(a64D, a64C)
 	if !known {
 		c.a.LoadU8(a64B, a64D, c.enc.ObjectClass)
@@ -6992,7 +7047,7 @@ func (c *a64Compiler) popGuards(t *ssa.CallSite, recv *ssa.Value, known bool, gu
 	c.a.Op(arm64.And, a64B, a64B, a64A, false)
 	c.a.CmpImm(a64B, int64(c.enc.FlagLengthWritable), false)
 	guard.jump(arm64.NE)
-	c.loadProtoPlain(a64B, a64C)
+	c.loadProtoPlainAt(a64B, a64D)
 	c.movImm(a64A, uint64(t.Protos[0].Object))
 	c.a.Cmp(a64B, a64A, true)
 	guard.jump(arm64.NE)
@@ -7059,11 +7114,96 @@ func (c *a64Compiler) push(v *ssa.Value) {
 		}
 		return
 	}
-	for k, x := range xs {
-		if k == 0 && haveRecv {
-			// pushGuards left the receiver's Object Ref in a64C.
-			c.a.FMovToF(a64F2, a64C)
+	if len(xs) > 1 {
+		anyRef := false
+		for _, x := range xs {
+			if !c.plainStore(x) {
+				anyRef = true
+				break
+			}
 		}
+		if !haveRecv {
+			c.sourceRef(recv)
+		}
+		c.refToPtr(a64C, a64C)
+		c.a.LoadU32(a64B, a64C, c.enc.ArrLen)
+		c.a.AddImm(a64A, a64B, int64(len(xs)), true)
+		c.a.Store32(a64C, c.enc.ArrLen, a64A)
+		c.a.Store32(a64C, c.enc.ArrArrayLen, a64A)
+		c.a.LoadU32(a64C, a64C, c.enc.ArrElems)
+		if anyRef {
+			c.a.AddImm(a64D, a64C, -int64(c.enc.ValueArrayHdrSize/8), true)
+			c.a.Store(a64Ctx, abi.OffNumberTemps, a64D)
+			c.a.Store(a64Ctx, abi.OffNumberTemps+8, a64B)
+			c.a.Store(a64Ctx, abi.OffNumberTemps+16, a64A)
+		} else if !dropped {
+			c.a.Store(a64Ctx, abi.OffNumberTemps+16, a64A)
+		}
+		c.refToPtr(a64C, a64C)
+		c.a.Store32(a64C, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, a64A)
+		c.a.AddLsl(a64C, a64C, a64B, 3)
+		c.a.Store(a64Ctx, abi.OffNumberTemps+24, a64C)
+		for k, x := range xs {
+			var w arm64.Reg
+			if remat(x) && !c.held(x, v) {
+				c.materialize(x, a64A)
+				w = a64A
+			} else {
+				w = c.gpr(x, a64A)
+			}
+			c.a.Load(a64C, a64Ctx, abi.OffNumberTemps+24)
+			c.a.Store(a64C, int32(k)*8, w)
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			}
+		}
+		if !dropped {
+			c.a.Load(a64A, a64Ctx, abi.OffNumberTemps+16)
+			c.a.Scvtf(a64F0, a64A, true)
+			c.a.FMovFromF(a64A, a64F0)
+			c.a.Store(c.kvr(), at, a64A)
+		}
+		if anyRef {
+			c.a.Load(a64A, a64Ctx, abi.OffNumberTemps)
+			c.heapElemRangeBarrier(a64A, abi.OffNumberTemps+8, abi.OffNumberTemps+16)
+		}
+		return
+	}
+	if len(xs) == 1 && haveRecv && !(remat(xs[0]) && !c.held(xs[0], v)) {
+		// pushGuards left a64D=arrPtr, a64B=oldLen, a64A=elemsPtr, a64C=elemsRef.
+		x := xs[0]
+		noPtr := c.plainStore(x)
+		if !noPtr {
+			c.a.FMovToF(a64F1, a64C) // save elemsRef
+		}
+		c.a.AddImm(a64C, a64B, 1, true)
+		c.a.Store32(a64D, c.enc.ArrLen, a64C)
+		c.a.Store32(a64D, c.enc.ArrArrayLen, a64C)
+		c.a.Store32(a64A, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, a64C)
+		if !dropped {
+			c.a.Scvtf(a64F0, a64C, true)
+		}
+		c.a.AddLsl(a64C, a64A, a64B, 3)
+		w := c.gpr(x, a64D)
+		c.a.Store(a64C, 0, w)
+		if !dropped {
+			c.a.FMovFromF(a64A, a64F0)
+			c.a.Store(c.kvr(), at, a64A)
+		}
+		if noPtr {
+			c.checkPlain(x, w)
+		} else {
+			if w != a64D {
+				c.a.MovRR(a64D, w)
+			}
+			c.a.FMovFromF(a64A, a64F1)
+			c.a.AddImm(a64A, a64A, -int64(c.enc.ValueArrayHdrSize/8), true)
+			c.a.MovRR(a64C, a64B)
+			c.heapElemBarrier(a64A, a64C, a64D)
+		}
+		return
+	}
+	for k, x := range xs {
 		var w arm64.Reg
 		if remat(x) && !c.held(x, v) {
 			c.materialize(x, a64A)
@@ -7072,11 +7212,7 @@ func (c *a64Compiler) push(v *ssa.Value) {
 			w = c.gpr(x, a64A)
 		}
 		c.a.MovRR(a64D, w)
-		if k == 0 && haveRecv {
-			c.a.FMovFromF(a64C, a64F2)
-		} else {
-			c.sourceRef(recv)
-		}
+		c.sourceRef(recv)
 		noPtr := c.plainStore(x)
 		c.refToPtr(a64C, a64C)
 		c.a.LoadU32(a64B, a64C, c.enc.ArrLen)
@@ -8868,24 +9004,38 @@ func (c *a64Compiler) forInStart(v *ssa.Value, slow, join arm64.Label) {
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
-	// Go-heap pointer fields of *forInObject written with storeByFlag.
-	cursor := func(field int32) {
-		c.a.Load(a64A, a64Ctx, abi.OffHost)
-		c.a.Load(a64A, a64A, c.enc.HostForInLast)
-		c.a.AddImm(a64A, a64A, int64(in+field), true)
-	}
-	for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
-		c.a.MovRR32(a64B, c.gpr(x, a64B))
-		c.refToPtr(a64B, a64B)
-		c.a.LoadU32(a64B, a64B, c.enc.HeaderAux32)
-		c.heapShapePtr(a64C, a64B, a64A, slow)
-		c.a.Load(a64C, a64C, c.enc.ShapeSide)
-		c.a.Load(a64C, a64C, c.enc.SideForIn)
-		c.a.Load(a64C, a64C, f[0])
-		cursor(f[1])
-		c.storeByFlag()
-	}
+	// Fast path when not marking: a64D holds SideForIn, a64A holds HostForInLast.
+	marked := c.a.NewLabel()
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marked, false)
+	c.a.Load(a64C, a64D, c.enc.EnumKeys)
+	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
 	c.a.B(join)
+	c.cold = append(c.cold, func() {
+		// While the collector marks: each Go pointer word through refStore,
+		// which keeps no scratch register, reloading what it stores.
+		c.a.Bind(marked)
+		cursor := func(field int32) {
+			c.a.Load(a64A, a64Ctx, abi.OffHost)
+			c.a.Load(a64A, a64A, c.enc.HostForInLast)
+			c.a.AddImm(a64A, a64A, int64(in+field), true)
+		}
+		for _, f := range [][2]int32{{c.enc.EnumKeys, c.enc.ForInKeys}, {c.enc.EnumAtoms, c.enc.ForInAtoms}} {
+			c.a.MovRR32(a64B, c.gpr(x, a64B))
+			c.refToPtr(a64B, a64B)
+			c.a.LoadU32(a64B, a64B, c.enc.HeaderAux32)
+			c.heapShapePtr(a64C, a64B, a64A, slow)
+			c.a.Load(a64C, a64C, c.enc.ShapeSide)
+			c.a.Load(a64C, a64C, c.enc.SideForIn)
+			c.a.Load(a64C, a64C, f[0])
+			cursor(f[1])
+			c.ptrStore(true)
+		}
+		c.a.B(join)
+	})
 	c.cold = append(c.cold, func() { c.forInStartRecord(v, record, slow, join) })
 }
 
@@ -8961,6 +9111,18 @@ func (c *a64Compiler) forInStartRecord(v *ssa.Value, record, slow, join arm64.La
 	c.movImm(a64B, c.enc.TagObject)
 	c.a.Op(arm64.Orr, a64C, a64C, a64B, true)
 	c.a.Store(c.kvr(), keep, a64C)
+	// Fast path when not marking: a64D holds DictKeys, a64A holds HostForInLast.
+	marked := c.a.NewLabel()
+	c.movImm(a64B, c.enc.WriteBarrier)
+	c.a.LoadU8(a64B, a64B, 0)
+	c.a.Cbnz(a64B, marked, false)
+	c.a.Load(a64C, a64D, c.enc.EnumKeys)
+	c.a.Store(a64A, in+c.enc.ForInKeys, a64C)
+	c.a.Load(a64C, a64D, c.enc.EnumAtoms)
+	c.a.Store(a64A, in+c.enc.ForInAtoms, a64C)
+	c.a.Store(a64A, in+c.enc.ForInRec, arm64.ZR)
+	c.a.B(join)
+	c.a.Bind(marked)
 	cursor := func(field int32) {
 		c.a.Load(a64A, a64Ctx, abi.OffHost)
 		c.a.Load(a64A, a64A, c.enc.HostForInLast)
@@ -8971,11 +9133,11 @@ func (c *a64Compiler) forInStartRecord(v *ssa.Value, record, slow, join arm64.La
 		c.a.Load(a64C, a64C, dk+c.enc.DictKeys)
 		c.a.Load(a64C, a64C, f[0])
 		cursor(f[1])
-		c.storeByFlag()
+		c.ptrStore(true)
 	}
 	c.movImm(a64C, 0)
 	cursor(c.enc.ForInRec)
-	c.storeByFlag()
+	c.ptrStore(true)
 	c.a.B(join)
 }
 
@@ -9024,11 +9186,8 @@ func (c *a64Compiler) forInProtos(slow arm64.Label) {
 // forInPlain is amd64's: slow unless the object at cage pointer o has no
 // elements and its prototype is its layout's. It uses C.
 func (c *a64Compiler) forInPlain(o arm64.Reg, slow arm64.Label) {
-	c.a.LoadU8(a64C, o, c.enc.ObjectFlags+1)
-	c.a.TstImm(a64C, uint64(c.enc.FlagPoly), false)
-	c.a.BCond(arm64.NE, slow)
-	c.a.LoadU8(a64C, o, c.enc.ObjectFlags)
-	c.a.TstImm(a64C, uint64(c.enc.FlagExt), false)
+	c.a.LoadU16(a64C, o, c.enc.ObjectFlags)
+	c.a.TstImm(a64C, uint64(c.enc.FlagExt)|uint64(c.enc.FlagPoly)<<8, false)
 	c.a.BCond(arm64.NE, slow)
 }
 
@@ -11770,6 +11929,12 @@ func (c *a64Compiler) awaitReady(v *ssa.Value, guard a64Guard) {
 	c.a.Load(a64B, a64B, 0)
 	c.a.Cmp(a64A, a64B, true)
 	guard.jump(arm64.NE)
+	if c.heapNoRef(v.Args[0]) {
+		d := c.gdst(v)
+		c.movImm(d, 0)
+		c.setG(v, d)
+		return
+	}
 	w := c.gpr(v.Args[0], a64B)
 	c.heapCmpTag(w, a64A, c.enc.TagObject)
 	d := c.gdst(v)
@@ -12491,14 +12656,16 @@ func (c *a64Compiler) power(v *ssa.Value, guard a64Guard) {
 func (c *a64Compiler) length(v *ssa.Value, guard a64Guard) {
 	a := v.Args[0]
 	array, have, done := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
-	c.heapCmpTag(c.gpr(a, a64A), a64B, c.enc.TagString)
+	w := c.gpr(a, a64A)
+	c.heapCmpTag(w, a64B, c.enc.TagString) // upper 32 bits stay in a64B
 	c.a.BCond(arm64.NE, array)
-	c.reference(a, c.enc.TagString, guard)
-	c.refToPtr(a64C, a64C)
+	c.refToPtr(a64C, w)
 	c.a.LoadU32(a64C, a64C, c.enc.StrLength)
 	c.a.B(have)
 	c.a.Bind(array)
-	c.reference(a, c.enc.TagObject, guard)
+	c.heapCmpShiftedTag(w, a64B, c.enc.TagString, c.enc.TagObject)
+	guard.jump(arm64.NE)
+	c.a.AndImm(a64C, w, 0xFFFFFFFF, true)
 	c.refToPtr(a64A, a64C)
 	c.a.LoadU8(a64B, a64A, c.enc.ObjectClass)
 	if v.Index&ssa.LengthOfObject != 0 && v.IC != nil && len(v.IC.Cases) != 0 {
@@ -12829,32 +12996,70 @@ func (c *a64Compiler) typeofCell(v *ssa.Value) {
 		at[i] = c.a.NewLabel()
 	}
 	w := c.gpr(a, a64B)
-	cmp := func(word uint64) {
-		c.movImm(a64A, word)
-		c.a.Cmp(w, a64A, true)
-	}
-	cmp(abi.NumberLimit)
-	c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
-	for _, k := range []struct {
-		word uint64
-		i    int
-	}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
-		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
-		cmp(k.word)
-		c.a.BCond(arm64.EQ, at[k.i])
-	}
-	c.heapCmpTag(w, a64A, c.enc.TagString)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofString])
-	c.heapCmpTag(w, a64A, c.enc.TagSymbol)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
 	object := c.a.NewLabel()
-	c.heapCmpTag(w, a64A, c.enc.TagObject)
-	c.a.BCond(arm64.EQ, object)
-	cmp(c.enc.ShortBigBase)
-	c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
-	c.heapCmpTag(w, a64A, c.enc.TagHeapBigInt)
-	c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
-	c.a.B(none)
+	base := uint32(abi.NumberLimit >> 32)
+	addImm := uint32(0) - base
+	heapBase := (uint32(c.enc.TagObject>>32) - base) &^ 0xFFF
+	fitsAdd := func(x uint32) bool { return x < 4096 || (x&0xFFF == 0 && x < 1<<24) }
+	if uint64(abi.NumberLimit)&0xFFFFFFFF == 0 && c.enc.True>>32 == c.enc.False>>32 && uint32(c.enc.ShortBigBase) == 0 &&
+		base != 0 && uint32(c.enc.TagObject>>32) >= base && uint32(c.enc.ShortBigBase>>32) >= base &&
+		fitsAdd(addImm) && fitsAdd(heapBase) &&
+		fitsAdd(uint32(c.enc.Undefined>>32)-base) &&
+		fitsAdd(uint32(c.enc.Null>>32)-base) &&
+		fitsAdd(uint32(c.enc.True>>32)-base) &&
+		fitsAdd(uint32(c.enc.ShortBigBase>>32)-base) &&
+		fitsAdd(uint32(c.enc.TagString>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagObject>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagSymbol>>32)-base-heapBase) &&
+		fitsAdd(uint32(c.enc.TagHeapBigInt>>32)-base-heapBase) {
+		c.a.ShiftImm(arm64.Lsr, a64A, w, 32, true)
+		c.a.AddsImm(a64A, a64A, int64(addImm), false)
+		c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
+		c.a.SubsImm(a64C, a64A, int64(heapBase), false)
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagString>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofString])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagObject>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, object)
+		c.a.CmpImm(a64A, int64(uint32(c.enc.Undefined>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofUndefined])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.Null>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofObject])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.True>>32)-base), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBoolean])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagSymbol>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
+		c.a.CmpImm(a64A, int64(uint32(c.enc.ShortBigBase>>32)-base), false)
+		c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
+		c.a.CmpImm(a64C, int64(uint32(c.enc.TagHeapBigInt>>32)-base-heapBase), false)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
+		c.a.B(none)
+	} else {
+		cmp := func(word uint64) {
+			c.movImm(a64A, word)
+			c.a.Cmp(w, a64A, true)
+		}
+		cmp(abi.NumberLimit)
+		c.a.BCond(arm64.LO, at[ssa.TypeofNumber])
+		for _, k := range []struct {
+			word uint64
+			i    int
+		}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
+			{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
+			cmp(k.word)
+			c.a.BCond(arm64.EQ, at[k.i])
+		}
+		c.heapCmpTag(w, a64A, c.enc.TagString)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofString])
+		c.heapCmpTag(w, a64A, c.enc.TagSymbol)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofSymbol])
+		c.heapCmpTag(w, a64A, c.enc.TagObject)
+		c.a.BCond(arm64.EQ, object)
+		cmp(c.enc.ShortBigBase)
+		c.a.BCond(arm64.HS, at[ssa.TypeofBigInt])
+		c.heapCmpTag(w, a64A, c.enc.TagHeapBigInt)
+		c.a.BCond(arm64.EQ, at[ssa.TypeofBigInt])
+		c.a.B(none)
+	}
 	c.a.Bind(object)
 	c.refToPtr(a64C, w)
 	c.a.LoadU8(a64A, a64C, c.enc.ObjectFlags)
@@ -13467,7 +13672,7 @@ func (c *a64Compiler) elementPtr(guard a64Guard) {
 
 // indexedOf finds an array or a typed array (OpIndexedOf), as amd64's.
 func (c *a64Compiler) indexedOf(v *ssa.Value, guard a64Guard) {
-	if !c.objectOf(v, guard) {
+	if !c.objectOf(v, a64C, guard) {
 		return
 	}
 	if v.Known {
@@ -13505,10 +13710,11 @@ func (c *a64Compiler) typedArrayPtr(array *ssa.Value, typed arm64.Label) {
 
 // arrayClass jumps to array if the object of an element read or write of
 // a number compiled for a typed array's element type, from OpIndexedOf,
-// is an Array, as amd64's. It uses B.
+// is an Array, as amd64's. It uses B, and leaves the object's address in C
+// (typedElement's havePtr).
 func (c *a64Compiler) arrayClass(of *ssa.Value, array arm64.Label) {
-	c.refToPtr(a64B, c.gpr(of, a64B))
-	c.a.LoadU8(a64B, a64B, c.enc.ObjectClass)
+	c.refToPtr(a64C, c.gpr(of, a64C))
+	c.a.LoadU8(a64B, a64C, c.enc.ObjectClass)
 	c.a.CmpImm(a64B, int64(c.enc.ClassArray), false)
 	c.a.BCond(arm64.EQ, array)
 }
@@ -13527,7 +13733,7 @@ func (c *a64Compiler) typedClass(array *ssa.Value, fail a64Guard) {
 // store, with the byte after it. It uses A, B, C, D and F1. Once Go has
 // made the view's copy anew, it starts again at again, if not nil, as
 // amd64's.
-func (c *a64Compiler) typedElement(array, key *ssa.Value, store bool, fail a64Guard, again *arm64.Label) {
+func (c *a64Compiler) typedElement(array, key *ssa.Value, store, havePtr bool, fail a64Guard, again *arm64.Label) {
 	if c.enc.TypedEpoch == 0 {
 		// An encoding with no typed arrays.
 		if to, ok := fail.label(); ok {
@@ -13537,13 +13743,30 @@ func (c *a64Compiler) typedElement(array, key *ssa.Value, store bool, fail a64Gu
 	}
 	stale := c.a.NewLabel()
 	var retry arm64.Label
-	if again != nil {
-		retry = *again
+	if havePtr {
+		body := c.a.NewLabel()
+		if again != nil {
+			retry = *again
+		} else {
+			retry = c.a.NewLabel()
+		}
+		c.cold = append(c.cold, func() {
+			c.a.Bind(retry)
+			c.refToPtr(a64C, c.gpr(array, a64C))
+			c.a.B(body)
+		})
+		c.a.Bind(body)
+		c.a.Load(a64C, a64C, c.enc.ObjectData)
+		c.a.Load(a64C, a64C, c.enc.ExternSlotData+8)
 	} else {
-		retry = c.a.NewLabel()
-		c.a.Bind(retry)
+		if again != nil {
+			retry = *again
+		} else {
+			retry = c.a.NewLabel()
+			c.a.Bind(retry)
+		}
+		c.heapExoticData(a64C, c.gpr(array, a64C))
 	}
-	c.heapExoticData(a64C, c.gpr(array, a64C))
 	c.typedView(a64C, a64B, a64D, stale, fail)
 	// The key an integer -- FCMP of NaN is unordered, not equal -- below
 	// the length, compared unsigned.
@@ -13747,15 +13970,17 @@ func (c *a64Compiler) typedReadGeneric(v *ssa.Value, done, slow, again, stub arm
 
 // typedRead reads a typed array's element into d, as amd64's: inline
 // for the one element type its site met, if hot.
-func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot bool, d arm64.FReg) {
+func (c *a64Compiler) typedRead(v *ssa.Value, done arm64.Label, hot, havePtr bool, d arm64.FReg) {
 	stub := c.stubLabel(v.State, exitKind(v.Aux))
 	slow := stub
 	if c.enc.CallGo != 0 {
 		slow = c.a.NewLabel()
 	}
 	again := c.a.NewLabel()
-	c.a.Bind(again)
-	c.typedElement(v.Args[0], v.Args[1], false, a64GuardLabel(c, slow), &again)
+	if !havePtr {
+		c.a.Bind(again)
+	}
+	c.typedElement(v.Args[0], v.Args[1], false, havePtr, a64GuardLabel(c, slow), &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
 		c.typedReadGeneric(v, done, slow, again, stub, d)
@@ -13861,9 +14086,9 @@ func (c *a64Compiler) typedWriteGeneric(v *ssa.Value, done, slow, again arm64.La
 // The value is in F2 if inF2, else where fpr finds v's value operand;
 // again is where the store may start again, F2 made again there by the
 // caller where inF2.
-func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, inF2, hot bool) {
+func (c *a64Compiler) typedWrite(v *ssa.Value, done, slow, again arm64.Label, inF2, hot, havePtr bool) {
 	fail := a64GuardLabel(c, slow)
-	c.typedElement(v.Args[0], v.Args[1], true, fail, &again)
+	c.typedElement(v.Args[0], v.Args[1], true, havePtr, fail, &again)
 	kind := ssa.TypedKindOf(v)
 	if kind < 0 {
 		c.typedWriteGeneric(v, done, slow, again, inF2)
@@ -14200,8 +14425,9 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			c.setG(v, a64C)
 			break
 		}
-		if c.objectOf(v, c.guardFor(v)) {
-			c.setG(v, a64C)
+		d := c.gdst(v)
+		if c.objectOf(v, d, c.guardFor(v)) {
+			c.setG(v, d)
 		}
 	case ssa.OpInstanceOf:
 		c.instanceOf(v, c.guardFor(v), nil)
@@ -14654,7 +14880,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// A site that met typed arrays of one element type: theirs
 			// inline, an Array's out of line.
 			c.arrayClass(arg(0), typed)
-			c.typedRead(v, done, true, a64F0)
+			c.typedRead(v, done, true, true, a64F0)
 			c.a.Bind(done)
 			c.addCold(a64Cold{kind: a64ColdElemReadArray, l0: typed, l1: done, v: v})
 			c.setF(v, a64F0)
@@ -14700,8 +14926,7 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			// inline, an Array's out of line.
 			again := c.a.NewLabel()
 			c.arrayClass(arg(0), typed)
-			c.a.Bind(again)
-			c.typedWrite(v, done, slow, again, false, true)
+			c.typedWrite(v, done, slow, again, false, true, true)
 			c.addCold(a64Cold{kind: a64ColdElemWriteArray, l0: typed, l1: done, l2: slow, v: v})
 			c.a.Bind(done)
 			break
@@ -14727,8 +14952,12 @@ func (c *a64Compiler) value(v *ssa.Value, b *ssa.Block) {
 			fail.jump(arm64.NE)
 			c.elementPtr(fail)
 		}
-		c.boxF64(c.fpr(arg(2), a64F0), a64B)
-		c.a.Store(a64A, c.enc.NumOffset, a64B)
+		if x := arg(2); exactF64(x) {
+			c.a.StoreF(a64A, c.enc.NumOffset, c.fpr(x, a64F0))
+		} else {
+			c.boxF64(c.fpr(x, a64F0), a64B)
+			c.a.Store(a64A, c.enc.NumOffset, a64B)
+		}
 		c.a.Bind(done)
 	case ssa.OpBoxF64:
 		d := c.gdst(v)

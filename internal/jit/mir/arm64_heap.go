@@ -86,11 +86,49 @@ func (c *a64Compiler) loadGoArgObj(dst arm64.Reg, idx int32) {
 	c.a.AndImm(dst, dst, 0xFFFFFFFF, true)
 }
 
-// heapCmpTag compares the upper 32 bits of val against tag>>32, setting NZCV.
+// heapTagAsr40 reports whether tag can be checked in two instructions via
+// ASR #40 + CMN #neg (valid for 0xFFF9_xx00_0000_0000 heap reference tags
+// whose bits 32..39 are always zero and whose negated ASR #40 fits 12 bits).
+func heapTagAsr40(tag uint64) (int64, bool) {
+	if tag >= 0xFFF9_0000_0000_0000 && uint32(tag>>32)&0xFF == 0 {
+		if neg := -(int64(tag) >> 40); neg >= 0 && neg < 1<<12 {
+			return neg, true
+		}
+	}
+	return 0, false
+}
+
+// heapCmpTag compares val's tag against tag, setting NZCV for EQ/NE.
+// For 0xFFF9_xx00_0000_0000 heap reference tags it emits ASR #40 + CMN #neg
+// (2 instructions, leaving int64(val)>>40 in tmp); for other tags it compares
+// val>>32 against tag>>32 (leaving val>>32 in tmp).
 func (c *a64Compiler) heapCmpTag(val, tmp arm64.Reg, tag uint64) {
+	if neg, ok := heapTagAsr40(tag); ok {
+		c.a.ShiftImm(arm64.Asr, tmp, val, 40, true)
+		c.a.AddsImm(arm64.ZR, tmp, neg, true)
+		return
+	}
 	c.a.ShiftImm(arm64.Lsr, tmp, val, 32, true)
 	c.a.MovImm(arm64.X27, tag>>32)
 	c.a.Cmp(tmp, arm64.X27, true)
+}
+
+// heapCmpShiftedTag compares a shifted tag left in tmp by a previous
+// heapCmpTag(..., prevTag) against nextTag, falling back to val if the two
+// tags do not share the same shift mode.
+func (c *a64Compiler) heapCmpShiftedTag(val, shifted arm64.Reg, prevTag, nextTag uint64) {
+	_, prevAsr := heapTagAsr40(prevTag)
+	neg, nextAsr := heapTagAsr40(nextTag)
+	if prevAsr && nextAsr {
+		c.a.AddsImm(arm64.ZR, shifted, neg, true)
+		return
+	}
+	if !prevAsr && !nextAsr {
+		c.a.MovImm(arm64.X27, nextTag>>32)
+		c.a.Cmp(shifted, arm64.X27, true)
+		return
+	}
+	c.heapCmpTag(val, shifted, nextTag)
 }
 
 // heapExtractRef verifies val carries the 32-bit tag, leaving the
@@ -531,41 +569,45 @@ func (c *a64Compiler) heapElemRangeBarrier(storeRef arm64.Reg, startOff, endOff 
 	if storeRef != a64A {
 		c.a.MovRR(a64A, storeRef)
 	}
-	done, uncarded := c.a.NewLabel(), c.a.NewLabel()
+	done, carded, remember := c.a.NewLabel(), c.a.NewLabel(), c.a.NewLabel()
 	c.refToPtr(a64B, a64A)
 	c.a.LoadU8(a64B, a64B, c.enc.HeaderFlags)
 	c.a.TstImm(a64B, uint64(c.enc.FlagCarded), false)
-	c.a.BCond(arm64.EQ, uncarded)
-	// Carded: skip only if young (ColorMask == 0).
-	c.a.TstImm(a64B, 3, false)
-	c.a.BCond(arm64.EQ, done)
-	cardSlots := int64(1) << c.enc.CardShift
-	c.a.FMovToF(a64F0, a64A)
-	if startOff < 0 {
-		c.a.MovRR(a64C, arm64.ZR)
-	} else {
-		c.a.Load(a64C, a64Ctx, startOff)
-		c.a.AndImm(a64C, a64C, ^uint64(cardSlots-1), true)
-	}
-	c.a.Load(a64B, a64Ctx, endOff)
-	c.a.FMovToF(a64F2, a64B)
-	cardLoop := c.a.NewLabel()
-	c.a.Bind(cardLoop)
-	c.a.FMovToF(a64F1, a64C)
-	c.heapElemBarrierCall()
-	c.a.FMovFromF(a64C, a64F1)
-	c.a.AddImm(a64C, a64C, cardSlots, true)
-	c.a.FMovFromF(a64B, a64F2)
-	c.a.Cmp(a64C, a64B, true)
-	c.a.BCond(arm64.HS, done)
-	c.a.FMovFromF(a64A, a64F0)
-	c.a.B(cardLoop)
-	c.a.Bind(uncarded)
+	c.a.BCond(arm64.NE, carded)
 	c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
-	c.a.BCond(arm64.NE, done)
-	c.a.MovRR(a64C, a64A)
-	c.heapRememberObj()
+	c.a.BCond(arm64.EQ, remember)
 	c.a.Bind(done)
+	c.cold = append(c.cold, func() {
+		c.a.Bind(carded)
+		// Carded: skip only if young (ColorMask == 0).
+		c.a.TstImm(a64B, 3, false)
+		c.a.BCond(arm64.EQ, done)
+		cardSlots := int64(1) << c.enc.CardShift
+		c.a.FMovToF(a64F0, a64A)
+		if startOff < 0 {
+			c.a.MovRR(a64C, arm64.ZR)
+		} else {
+			c.a.Load(a64C, a64Ctx, startOff)
+			c.a.AndImm(a64C, a64C, ^uint64(cardSlots-1), true)
+		}
+		c.a.Load(a64B, a64Ctx, endOff)
+		c.a.FMovToF(a64F2, a64B)
+		cardLoop := c.a.NewLabel()
+		c.a.Bind(cardLoop)
+		c.a.FMovToF(a64F1, a64C)
+		c.heapElemBarrierCall()
+		c.a.FMovFromF(a64C, a64F1)
+		c.a.AddImm(a64C, a64C, cardSlots, true)
+		c.a.FMovFromF(a64B, a64F2)
+		c.a.Cmp(a64C, a64B, true)
+		c.a.BCond(arm64.HS, done)
+		c.a.FMovFromF(a64A, a64F0)
+		c.a.B(cardLoop)
+		c.a.Bind(remember)
+		c.a.MovRR(a64C, a64A)
+		c.heapRememberObj()
+		c.a.B(done)
+	})
 }
 
 // heapBigUnbox unboxes a tagged EngineHeap BigInt in int64 range into v:

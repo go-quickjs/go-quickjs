@@ -2200,6 +2200,16 @@ func (c *compiler) runCold(i int) {
 	case amd64ColdEqStringUnits:
 		c.a.Bind(it.l0)
 		wx, wy := c.gpr(it.v.Args[0], scratchA), c.gpr(it.v.Args[1], scratchB)
+		var notStr amd64.Label
+		if it.flags != 0 {
+			notStr = c.a.NewLabel()
+			c.a.MovRR(scratchC, wx)
+			c.a.Op(amd64.Xor, scratchC, wy, true)
+			c.a.ShiftImm(amd64.Shr, scratchC, 32, true)
+			c.a.Jcc(amd64.CondNE, it.l3)
+			c.heapCmpTag(wx, scratchC, c.enc.TagString)
+			c.a.Jcc(amd64.CondNE, notStr)
+		}
 		c.valueToPtr(scratchA, wx)
 		c.a.MovQToX(xScratch1, scratchA)
 		c.valueToPtr(scratchC, wy)
@@ -2208,6 +2218,12 @@ func (c *compiler) runCold(i int) {
 		c.a.Op(amd64.Cmp, scratchA, scratchB, false)
 		c.a.Jcc(amd64.CondNE, it.l3)
 		c.stringBytes(it.l1, it.l2, it.l3)
+		if it.flags != 0 {
+			c.a.Bind(notStr)
+			c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
+			c.a.Jcc(amd64.CondE, it.l1)
+			c.a.Jmp(it.l3)
+		}
 	case amd64ColdEqLoose:
 		v := it.v
 		x, y := v.Args[0], v.Args[1]
@@ -3561,24 +3577,6 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 			guard.jump(amd64.CondA)
 		}
 	}
-	// The callee is one of the functions, which has native code. A call
-	// through Function.prototype.call is made of its one function, its
-	// operands written where the callee has them (directOperand).
-	if callee == nil {
-		c.movImm(scratchC, uint64(site.Callee))
-	} else {
-		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
-			c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
-			return
-		}
-		w := c.gpr(callee, scratchA)
-		c.heapCmpTag(w, scratchB, c.enc.TagObject)
-		guard.jump(amd64.CondNE)
-		c.a.MovRR32(scratchC, w)
-	}
-	checked := c.a.NewLabel()
-	var grow amd64.Label
-	growUsed := false
 	// Past its sites, any other function, through its link
 	// (genericCheck), from the root's frame or an inlined one's, its
 	// callee's the next context (nextCtx) -- one left out at a call in
@@ -3589,6 +3587,28 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 	// code's (genWindowForward).
 	gen := generic && site.Generic && (site.Via == 0 || genericVia(site)) && site.Pool == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver &&
 		!site.Literal && (!site.Forward || site.Window != 0) && vs == 8 && c.enc.HintSlotSize == 32
+	monoTagCmp := callee != nil && len(sites) == 1 && !gen && sites[0].ByCode == 0 && !sites[0].Super && sites[0].Via == 0 &&
+		sites[0].Parent == 0 && sites[0].Pool == 0 && !sites[0].Alloc && !sites[0].Receiver && !sites[0].ArrowThis && sites[0].Callee != 0
+	// The callee is one of the functions, which has native code. A call
+	// through Function.prototype.call is made of its one function, its
+	// operands written where the callee has them (directOperand).
+	if callee == nil {
+		c.movImm(scratchC, uint64(site.Callee))
+	} else {
+		if site.Via != 0 && (len(sites) != 1 || site.Window == 0 && !c.operandsLive(s, calleeSlot-1)) {
+			c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
+			return
+		}
+		if !monoTagCmp {
+			w := c.gpr(callee, scratchA)
+			c.heapCmpTag(w, scratchB, c.enc.TagObject)
+			guard.jump(amd64.CondNE)
+			c.a.MovRR32(scratchC, w)
+		}
+	}
+	checked := c.a.NewLabel()
+	var grow amd64.Label
+	growUsed := false
 	genOnly := gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0
 	if !gen && len(sites) == 1 && site.Callee == 0 && site.ByCode == 0 && site.Table == 0 && !site.Push && !site.Pop && !site.Alloc && !site.Receiver && !site.Super && site.Accessor == ssa.AccessorNone {
 		c.a.Jmp(c.stubLabel(s, exitKind(v.Aux)))
@@ -3662,7 +3682,11 @@ func (c *compiler) call(v *ssa.Value, guard guardTo) {
 		if t.Via != 0 {
 			want = t.Via
 		}
-		if t.ByCode != 0 {
+		if monoTagCmp {
+			w := c.gpr(callee, scratchA)
+			c.cmpWord(w, c.enc.TagObject|uint64(uint32(want)))
+			c.a.Jcc(amd64.CondNE, next)
+		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
 		} else if !(t.Super && len(sites) == 1) {
 			c.cmpWord(scratchC, uint64(want))
@@ -9863,6 +9887,12 @@ func (c *compiler) awaitReady(v *ssa.Value, guard guardTo) {
 	c.a.Load(scratchB, regCtx, abi.OffJobCount)
 	c.a.CmpMem(scratchA, scratchB, 0, true)
 	guard.jump(amd64.CondNE)
+	if c.heapNoRef(v.Args[0]) {
+		d := c.gdst(v)
+		c.a.Op(amd64.Xor, d, d, false)
+		c.setG(v, d)
+		return
+	}
 	c.heapCmpTag(c.gpr(v.Args[0], scratchB), scratchB, c.enc.TagObject)
 	c.a.Setcc(amd64.CondE, scratchA)
 	c.a.MovZX8(scratchA, scratchA)
@@ -10585,11 +10615,92 @@ func (c *compiler) push(v *ssa.Value) {
 		}
 		return
 	}
+	if len(xs) > 1 {
+		anyRef := false
+		for _, x := range xs {
+			if !c.plainStore(x) {
+				anyRef = true
+				break
+			}
+		}
+		if !have {
+			c.receiverAddr(recv, true, guardTo{})
+		}
+		c.a.LoadU32(scratchB, scratchC, c.enc.ArrLen)
+		c.a.Lea32(scratchA, scratchB, int32(len(xs)))
+		c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+		c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+		if anyRef {
+			c.a.Store(regCtx, abi.OffNumberTemps+8, scratchB)
+			c.a.Store(regCtx, abi.OffNumberTemps+16, scratchA)
+		} else if !dropped {
+			c.a.Store(regCtx, abi.OffNumberTemps+16, scratchA)
+		}
+		c.a.LoadU32(scratchC, scratchC, c.enc.ArrElems)
+		if anyRef {
+			c.a.Lea(scratchA, scratchC, -c.enc.ValueArrayHdrSize/8)
+			c.a.Store(regCtx, abi.OffNumberTemps, scratchA)
+		}
+		c.refToPtr(scratchC, refC)
+		if anyRef {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps+16)
+		}
+		c.a.Store32(scratchC, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+		c.a.LeaIdx(scratchC, scratchC, scratchB, 8, 0)
+		c.a.Store(regCtx, abi.OffNumberTemps+24, scratchC)
+		for k, x := range xs {
+			w := scratchA
+			if remat(x) && !c.held(x, v) {
+				c.materialize(x, w)
+			} else {
+				w = c.gpr(x, w)
+			}
+			c.a.Load(scratchC, regCtx, abi.OffNumberTemps+24)
+			c.a.Store(scratchC, int32(k)*8, w)
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			}
+		}
+		if !dropped {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps+16)
+			c.a.Cvtsi2sd(xScratch2, scratchA, true)
+			c.a.StoreSD(c.kvr(), at, xScratch2)
+		}
+		if anyRef {
+			c.a.Load(scratchA, regCtx, abi.OffNumberTemps)
+			c.heapElemRangeBarrier(refA, abi.OffNumberTemps+8, abi.OffNumberTemps+16)
+		}
+		return
+	}
 	for k, x := range xs {
 		// A value made in more registers than one is made first, kept in
 		// xScratch0; it uses neither scratchC nor xScratch2.
 		boxed := remat(x) && !c.held(x, v)
 		early := c.isLazy(x) && x.Op == ssa.OpToInt32 || boxed && x.Op == ssa.OpBoxBool
+		if have && len(xs) == 1 && !early && !boxed {
+			// pushGuards -> roomFor left scratchC=arrPtr, scratchA=oldLen, scratchB=elemsPtr.
+			c.a.OpImm(amd64.Add, scratchA, 1, false)
+			c.a.Store32(scratchC, c.enc.ArrLen, scratchA)
+			c.a.Store32(scratchC, c.enc.ArrArrayLen, scratchA)
+			c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+			result := !dropped
+			if result {
+				c.a.Cvtsi2sd(xScratch2, scratchA, true)
+			}
+			c.a.MovRR(scratchC, scratchB)     // elemsPtr for StoreIdx & appendBarrier
+			c.a.Lea32(scratchB, scratchA, -1) // oldLen for StoreIdx & appendBarrier
+			w := c.gpr(x, scratchA)
+			c.a.StoreIdx(scratchC, scratchB, 8, 0, w)
+			if result {
+				c.a.StoreSD(c.kvr(), at, xScratch2)
+			}
+			if c.plainStore(x) {
+				c.checkPlain(x, w)
+			} else {
+				c.appendBarrier(w)
+			}
+			return
+		}
 		if early {
 			c.materialize(x, scratchA)
 			c.a.MovQToX(xScratch0, scratchA)
@@ -12353,9 +12464,14 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.heapCmpTag(w, scratchB, c.enc.TagString)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeBoolean:
-		is(c.enc.True)
-		c.cmpWord(w, c.enc.False)
-		c.jumpIf(it, amd64.CondE)
+		if c.enc.True>>32 == c.enc.False>>32 {
+			c.heapCmpTag(w, scratchA, c.enc.True)
+			c.jumpIf(it, amd64.CondE)
+		} else {
+			is(c.enc.True)
+			c.cmpWord(w, c.enc.False)
+			c.jumpIf(it, amd64.CondE)
+		}
 	case ir.TypeSymbol:
 		c.heapCmpTag(w, scratchB, c.enc.TagSymbol)
 		c.jumpIf(it, amd64.CondE)
@@ -12370,17 +12486,27 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 		c.heapCmpTag(w, scratchB, c.enc.TagObject)
 		c.jumpIf(it, amd64.CondE)
 	case ir.TypeUndefined, ir.TypeFunction, ir.TypeObject:
+		if c.enc.CPU.BMI2 {
+			c.a.Rorx(scratchA, w, 32)
+		} else {
+			c.a.MovRR(scratchA, w)
+			c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
+		}
 		switch v.Index {
 		case ir.TypeUndefined:
-			is(c.enc.Undefined)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Undefined>>32)), false)
+			c.a.Jcc(amd64.CondE, yes)
 		case ir.TypeObject:
-			is(c.enc.Null)
+			c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Null>>32)), false)
+			c.a.Jcc(amd64.CondE, yes)
 		}
-		c.heapCmpTag(w, scratchB, c.enc.TagObject)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagObject>>32)), false)
 		c.a.Jcc(amd64.CondNE, no)
-		if c.knownReference(v, a, guard) {
-			c.refToPtr(scratchB, refC)
-			c.a.TestMem8(scratchB, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
+		if a.Shadow == nil && c.origin.At(a) < 0 {
+			c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
+		} else {
+			c.objectAddr(scratchC, w)
+			c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
 			if v.Index == ir.TypeUndefined {
 				c.jumpIf(it, amd64.CondNE)
 			} else {
@@ -12389,9 +12515,10 @@ func (c *compiler) typeIs(v *ssa.Value, guard guardTo, to *target) {
 				if v.Index == ir.TypeObject {
 					fn, obj = no, yes
 				}
-				c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassFunction)
+				c.a.LoadU8(scratchA, scratchC, c.enc.ObjectClass)
+				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassFunction), false)
 				c.a.Jcc(amd64.CondE, fn)
-				c.a.CmpMem8(scratchB, c.enc.ObjectClass, c.enc.ClassProxy)
+				c.a.OpImm(amd64.Cmp, scratchA, int32(c.enc.ClassProxy), false)
 				guard.jump(amd64.CondE)
 				c.jumpTo(it, obj)
 			}
@@ -12523,18 +12650,6 @@ func (c *compiler) reference(v, a *ssa.Value, tag uint64, guard guardTo) bool {
 	c.heapCmpTag(w, scratchB, tag)
 	guard.jump(amd64.CondNE)
 	c.a.MovRR32(scratchC, w)
-	c.checkRefSet(scratchC)
-	return true
-}
-
-// knownReference is reference of a value whose tag the code has already
-// checked: extracts its low 32-bit Ref into scratchC.
-func (c *compiler) knownReference(v, a *ssa.Value, guard guardTo) bool {
-	if a.Shadow == nil && c.origin.At(a) < 0 {
-		c.a.Jmp(c.stubLabel(v.State, exitKind(v.Aux)))
-		return false
-	}
-	c.sourceRef(a)
 	c.checkRefSet(scratchC)
 	return true
 }
@@ -14814,36 +14929,63 @@ func (c *compiler) typeofCell(v *ssa.Value) {
 		at[i] = c.a.NewLabel()
 	}
 	w := c.gpr(a, scratchB)
-	c.cmpWord(w, abi.NumberLimit)
-	c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
-	for _, k := range []struct {
-		word uint64
-		i    int
-	}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
-		{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
-		c.cmpWord(w, k.word)
-		c.a.Jcc(amd64.CondE, at[k.i])
-	}
-	c.heapCmpTag(w, scratchA, c.enc.TagString)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
-	c.heapCmpTag(w, scratchA, c.enc.TagSymbol)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
-	c.heapCmpTag(w, scratchA, c.enc.TagHeapBigInt)
-	c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
 	object := c.a.NewLabel()
-	c.heapCmpTag(w, scratchA, c.enc.TagObject)
-	c.a.Jcc(amd64.CondE, object)
-	c.cmpWord(w, c.enc.ShortBigBase)
-	c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
-	c.a.Jmp(none)
+	if uint64(abi.NumberLimit)&0xFFFFFFFF == 0 && c.enc.True>>32 == c.enc.False>>32 && uint32(c.enc.ShortBigBase) == 0 {
+		if c.enc.CPU.BMI2 {
+			c.a.Rorx(scratchA, w, 32)
+		} else {
+			c.a.MovRR(scratchA, w)
+			c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
+		}
+		numHi := uint32(uint64(abi.NumberLimit) >> 32)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(numHi), false)
+		c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagString>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagObject>>32)), false)
+		c.a.Jcc(amd64.CondE, object)
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Undefined>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofUndefined])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.Null>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofObject])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.True>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBoolean])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagSymbol>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.ShortBigBase>>32)), false)
+		c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
+		c.a.OpImm(amd64.Cmp, scratchA, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
+		c.a.Jmp(none)
+	} else {
+		c.cmpWord(w, abi.NumberLimit)
+		c.a.Jcc(amd64.CondB, at[ssa.TypeofNumber])
+		for _, k := range []struct {
+			word uint64
+			i    int
+		}{{c.enc.Undefined, ssa.TypeofUndefined}, {c.enc.Null, ssa.TypeofObject},
+			{c.enc.True, ssa.TypeofBoolean}, {c.enc.False, ssa.TypeofBoolean}} {
+			c.cmpWord(w, k.word)
+			c.a.Jcc(amd64.CondE, at[k.i])
+		}
+		c.heapCmpTag(w, scratchA, c.enc.TagString)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofString])
+		c.heapCmpTag(w, scratchA, c.enc.TagSymbol)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofSymbol])
+		c.heapCmpTag(w, scratchA, c.enc.TagHeapBigInt)
+		c.a.Jcc(amd64.CondE, at[ssa.TypeofBigInt])
+		c.heapCmpTag(w, scratchA, c.enc.TagObject)
+		c.a.Jcc(amd64.CondE, object)
+		c.cmpWord(w, c.enc.ShortBigBase)
+		c.a.Jcc(amd64.CondAE, at[ssa.TypeofBigInt])
+		c.a.Jmp(none)
+	}
 	c.a.Bind(object)
 	if a.Shadow == nil && c.origin.At(a) < 0 {
 		// A primitive, never an object's reference.
 		c.a.Jmp(none)
 	} else {
-		c.sourceRef(a)
-		c.checkRefSet(scratchC)
-		c.refToPtr(scratchC, refC)
+		c.objectAddr(scratchC, w)
 		c.a.TestMem8(scratchC, c.enc.ObjectFlags, c.enc.FlagHTMLDDA)
 		c.a.Jcc(amd64.CondNE, at[ssa.TypeofUndefined])
 		c.a.CmpMem8(scratchC, c.enc.ObjectClass, c.enc.ClassFunction)
@@ -16096,16 +16238,13 @@ func (c *compiler) freshCell(array *ssa.Value, fail guardTo) {
 	c.a.Op(amd64.Test, scratchB, scratchB, false)
 	fail.jump(amd64.CondE)
 	c.refToPtr(scratchB, refB)
-	c.a.LoadU32(scratchC, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap)
-	c.a.Op(amd64.Cmp, scratchA, scratchC, true)
+	c.a.CmpMem(scratchA, scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAAllocCap, false)
 	fail.jump(amd64.CondAE)
-	c.a.Lea(scratchC, scratchA, 1)
-	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
-	c.a.ShiftImm(amd64.Shl, scratchA, 3, true)
-	c.a.Op(amd64.Add, scratchA, scratchB, true)
-	p = c.addr(array, scratchB)
-	c.a.Store32(p, c.enc.ArrLen, scratchC)
-	c.a.Store32(p, c.enc.ArrArrayLen, scratchC)
+	c.a.Lea(scratchA, scratchA, 1)
+	c.a.Store32(p, c.enc.ArrLen, scratchA)
+	c.a.Store32(p, c.enc.ArrArrayLen, scratchA)
+	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchA)
+	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, -8)
 }
 
 // guardFor is a guard of v's for code that may keep it: a jump to the stub
@@ -16895,15 +17034,23 @@ func (c *compiler) value(v *ssa.Value, b *ssa.Block) {
 			// The new cell holds a hole: writing the number's word is all,
 			// as for an existing numeric element.
 			c.freshCell(arg(0), fail)
-			c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
-			c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+			if x := arg(2); exactF64(x) {
+				c.a.StoreSD(scratchA, c.enc.NumOffset, c.xmm(x, xScratch0))
+			} else {
+				c.boxF64(c.xmm(x, xScratch0), scratchB)
+				c.a.Store(scratchA, c.enc.NumOffset, scratchB)
+			}
 		} else {
 			// Shared elements (FlagShared) are Go's to copy before the store.
 			p := c.addr(arg(0), scratchC)
 			c.a.TestMem8(p, c.enc.ObjectFlags, c.enc.FlagShared)
 			fail.jump(amd64.CondNE)
 			at := c.elementPtr(p, arg(1), fail)
-			c.boxF64(c.xmm(arg(2), xScratch0), scratchB)
+			if x := arg(2); exactF64(x) {
+				c.a.MovQFromX(scratchB, c.xmm(x, xScratch0))
+			} else {
+				c.boxF64(c.xmm(x, xScratch0), scratchB)
+			}
 			c.elementStore(at)
 		}
 		c.a.Bind(done)
@@ -17306,7 +17453,11 @@ func (c *compiler) strictConst(v *ssa.Value, to *target) bool {
 		return true
 	}
 	w := c.gpr(x, scratchA)
-	c.heapCmpTag(w, scratchB, c.enc.TagString)
+	tmp := scratchA
+	if w == scratchA {
+		tmp = scratchB
+	}
+	c.heapCmpTag(w, tmp, c.enc.TagString)
 	c.a.Jcc(amd64.CondNE, no)
 	// Most comparisons end at the length, asked for before the string's
 	// address is made: a switch compares with each of its cases.
@@ -17391,33 +17542,25 @@ func (c *compiler) eqTagged(v *ssa.Value, guard guardTo, to *target) {
 	// Unequal 64-bit words.
 	c.a.Bind(differ)
 	if v.Op == ssa.OpEqWord || v.Index == 1 {
-		// Strict === of unequal bit patterns: equal only for +0/-0, or
-		// two distinct-Ref Strings or HeapBigInts (checked via GoEqual).
-		notNum := c.a.NewLabel()
-		c.cmpWord(wx, abi.NumberLimit)
-		c.a.Jcc(amd64.CondAE, notNum)
-		c.cmpWord(wy, abi.NumberLimit)
-		c.a.Jcc(amd64.CondAE, no)
-		c.a.MovQToX(xScratch0, wx)
-		c.a.MovQToX(xScratch1, wy)
-		c.a.SSEOp(amd64.UcomiSD, xScratch0, xScratch1)
-		c.a.Jcc(amd64.CondP, no)
-		c.a.Jcc(amd64.CondE, yes)
-		c.a.Jmp(no)
-		c.a.Bind(notNum)
+		// Strict === of unequal 64-bit words: equal only for +0/-0
+		// ((wx|wy)<<1 == 0) or two distinct-Ref Strings or HeapBigInts.
+		// All numbers, oddballs, and TagObject values are strictly below
+		// TagString, so only >= TagString jumps to the cold same-tag check.
+		sameTag := c.a.NewLabel()
+		c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: sameTag, l1: exit, l2: yes, l3: no, flags: 1})
+		if c.enc.TagString < c.enc.TagHeapBigInt {
+			c.cmpWord(wx, c.enc.TagString)
+			c.a.Jcc(amd64.CondAE, sameTag)
+		} else {
+			c.a.MovRR(scratchC, wx)
+			c.a.Op(amd64.Xor, scratchC, wy, true)
+			c.a.ShiftImm(amd64.Shr, scratchC, 32, true)
+			c.a.Jcc(amd64.CondE, sameTag)
+		}
 		c.a.MovRR(scratchC, wx)
-		c.a.ShiftImm(amd64.Shr, scratchC, 32, true)
-		c.a.MovRR(scratchA, wy)
-		c.a.ShiftImm(amd64.Shr, scratchA, 32, true)
-		c.a.Op(amd64.Cmp, scratchC, scratchA, false)
-		c.a.Jcc(amd64.CondNE, no)
-		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagString>>32)), false)
-		units := c.a.NewLabel()
-		c.a.Jcc(amd64.CondE, units)
-		c.addCold(amd64Cold{kind: amd64ColdEqStringUnits, v: v, l0: units, l1: exit, l2: yes, l3: no})
-		c.a.OpImm(amd64.Cmp, scratchC, int32(uint32(c.enc.TagHeapBigInt>>32)), false)
-		c.a.Jcc(amd64.CondE, exit)
-		c.jumpTo(t, no)
+		c.a.Op(amd64.Or, scratchC, wy, true)
+		c.a.Op(amd64.Add, scratchC, scratchC, true)
+		c.jumpIf(t, amd64.CondE)
 		c.setBool(v, to, t, 1)
 		return
 	}

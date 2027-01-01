@@ -116,6 +116,7 @@ var ContextFieldKinds = map[string]FieldKind{
 	"LevelAt":          FieldAddr,
 	"In":               FieldAddr,
 	"CageBase":         FieldAddr,
+	"ObjCageBase":      FieldAddr,
 	"AllocCursor":      FieldAddr,
 	"AllocLimit":       FieldAddr,
 	"RememberObj":      FieldAddr,

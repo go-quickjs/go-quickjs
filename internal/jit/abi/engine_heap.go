@@ -12,6 +12,7 @@ const StrFlagBuilding = 1 << 3
 // Offsets of the engine-heap Context fields for mir/baseline emitters.
 const (
 	OffCageBase       = int32(unsafe.Offsetof(Context{}.CageBase))
+	OffObjCageBase    = int32(unsafe.Offsetof(Context{}.ObjCageBase))
 	OffAllocCursor    = int32(unsafe.Offsetof(Context{}.AllocCursor))
 	OffAllocLimit     = int32(unsafe.Offsetof(Context{}.AllocLimit))
 	OffRememberObj    = int32(unsafe.Offsetof(Context{}.RememberObj))
@@ -81,6 +82,10 @@ func UntagRef(word, base uint64) uint32 {
 	return 0
 }
 
+// EmptySafepoint is the immutable zero SafepointMap shared by every call with
+// no live reference registers or spill slots.
+var EmptySafepoint SafepointMap
+
 // SafepointMap describes which general-purpose registers (saved in Context.Regs
 // or InWords.InSave) and which of the frame's spill slots hold traceable
 // engine-heap references at a call. Calls at which the same are live share one,
@@ -89,19 +94,20 @@ func UntagRef(word, base uint64) uint32 {
 // Each bit i in RegMask means saved register i holds a tagged Value (when the
 // corresponding bit in RawRefMask is 0) or an untagged reference (when 1):
 // what UntagRef takes.
-// Each bit j in SpillMask, and in SpillWords for the slots from 64 on, means slot j
-// past the frame's SpillBase holds a tagged Value, or an untagged reference
-// where bit j of the raw mask is set. The keep cells follow the spill slots,
-// and are named as they are (docs/engine-heap-design.md, "Maps of native
-// frames"). Any other slot holds nothing live.
+// Each bit j in SpillMask, and in Extra's packed spill words for slots from 64
+// on, means slot j past the frame's SpillBase holds a tagged Value, or an
+// untagged reference where bit j of the raw mask is set. The keep cells follow
+// the spill slots, and are named as they are (docs/engine-heap-design.md,
+// "Maps of native frames"). Any other slot holds nothing live.
 type SafepointMap struct {
 	RegMask      uint32 // bit i = saved GPR i is a live reference
 	RawRefMask   uint32 // bit i = saved GPR i is an untagged reference (subset of RegMask)
 	SpillMask    uint64 // slots 0..63 with a live reference
 	RawSpillMask uint64 // those of them whose reference is untagged
-	// SpillWords and RawSpillWords are the same of the slots from 64 on, 64 a
-	// word, no longer than they need to be.
-	SpillWords, RawSpillWords []uint64
+	// Extra points to packed overflow words for slots from 64 on, or nil when
+	// none. Extra[0] packs uint64(spillLen) | uint64(rawLen)<<32, followed by
+	// spillLen spill words and rawLen raw-spill words.
+	Extra *uint64
 }
 
 // SpillLive reports whether spill slot i holds a traceable reference at m.
@@ -109,7 +115,16 @@ func (m *SafepointMap) SpillLive(i int) bool {
 	if uint(i) < 64 {
 		return m.SpillMask&(1<<uint(i)) != 0
 	}
-	return spillBit(m.SpillWords, i)
+	if m.Extra == nil || i < 0 {
+		return false
+	}
+	spillLen := int(uint32(*m.Extra))
+	w := i/64 - 1
+	if uint(w) >= uint(spillLen) {
+		return false
+	}
+	words := unsafe.Slice(m.Extra, 1+spillLen)
+	return words[1+w]&(1<<uint(i%64)) != 0
 }
 
 // SpillRaw reports whether spill slot i holds an untagged reference at m.
@@ -117,7 +132,71 @@ func (m *SafepointMap) SpillRaw(i int) bool {
 	if uint(i) < 64 {
 		return m.RawSpillMask&(1<<uint(i)) != 0
 	}
-	return spillBit(m.RawSpillWords, i)
+	if m.Extra == nil || i < 0 {
+		return false
+	}
+	hdr := *m.Extra
+	spillLen := int(uint32(hdr))
+	rawLen := int(hdr >> 32)
+	w := i/64 - 1
+	if uint(w) >= uint(rawLen) {
+		return false
+	}
+	words := unsafe.Slice(m.Extra, 1+spillLen+rawLen)
+	return words[1+spillLen+w]&(1<<uint(i%64)) != 0
+}
+
+// extraWords returns the packed spill and raw-spill overflow word slices of m.
+func (m *SafepointMap) extraWords() (spill, raw []uint64) {
+	if m.Extra == nil {
+		return nil, nil
+	}
+	hdr := *m.Extra
+	spillLen := int(uint32(hdr))
+	rawLen := int(hdr >> 32)
+	words := unsafe.Slice(m.Extra, 1+spillLen+rawLen)
+	return words[1 : 1+spillLen], words[1+spillLen : 1+spillLen+rawLen]
+}
+
+// SafepointBuilder is a reusable mutable builder for constructing compact
+// SafepointMap values.
+type SafepointBuilder struct {
+	RegMask       uint32
+	RawRefMask    uint32
+	SpillMask     uint64
+	RawSpillMask  uint64
+	SpillWords    []uint64
+	RawSpillWords []uint64
+}
+
+// Reset clears b while retaining its overflow slice capacity.
+func (b *SafepointBuilder) Reset() {
+	*b = SafepointBuilder{
+		SpillWords:    b.SpillWords[:0],
+		RawSpillWords: b.RawSpillWords[:0],
+	}
+}
+
+// Empty reports whether b (after Trim) names no live registers or spill slots.
+func (b *SafepointBuilder) Empty() bool {
+	return b.RegMask == 0 && b.RawRefMask == 0 && b.SpillMask == 0 && b.RawSpillMask == 0 &&
+		len(b.SpillWords) == 0 && len(b.RawSpillWords) == 0
+}
+
+// SpillLive reports whether spill slot i holds a traceable reference at b.
+func (b *SafepointBuilder) SpillLive(i int) bool {
+	if uint(i) < 64 {
+		return b.SpillMask&(1<<uint(i)) != 0
+	}
+	return spillBit(b.SpillWords, i)
+}
+
+// SpillRaw reports whether spill slot i holds an untagged reference at b.
+func (b *SafepointBuilder) SpillRaw(i int) bool {
+	if uint(i) < 64 {
+		return b.RawSpillMask&(1<<uint(i)) != 0
+	}
+	return spillBit(b.RawSpillWords, i)
 }
 
 // spillBit is the bit of slot i, 64 or a later one, in words.
@@ -127,36 +206,36 @@ func spillBit(words []uint64, i int) bool {
 }
 
 // SetSpillLive marks spill slot i, if it is one, as holding a traceable
-// reference in m.
-func (m *SafepointMap) SetSpillLive(i int) {
+// reference in b.
+func (b *SafepointBuilder) SetSpillLive(i int) {
 	switch {
 	case i < 0:
 	case i < 64:
-		m.SpillMask |= 1 << uint(i)
+		b.SpillMask |= 1 << uint(i)
 	default:
-		m.SpillWords = setSpillBit(m.SpillWords, i)
+		b.SpillWords = setSpillBit(b.SpillWords, i)
 	}
 }
 
-// SetRawSpill marks spill slot i as holding a live untagged reference in m.
-func (m *SafepointMap) SetRawSpill(i int) {
-	m.SetSpillLive(i)
+// SetRawSpill marks spill slot i as holding a live untagged reference in b.
+func (b *SafepointBuilder) SetRawSpill(i int) {
+	b.SetSpillLive(i)
 	switch {
 	case i < 0:
 	case i < 64:
-		m.RawSpillMask |= 1 << uint(i)
+		b.RawSpillMask |= 1 << uint(i)
 	default:
-		m.RawSpillWords = setSpillBit(m.RawSpillWords, i)
+		b.RawSpillWords = setSpillBit(b.RawSpillWords, i)
 	}
 }
 
-// ClearRawSpill has spill slot i, if it holds a reference in m, hold a tagged
+// ClearRawSpill has spill slot i, if it holds a reference in b, hold a tagged
 // one.
-func (m *SafepointMap) ClearRawSpill(i int) {
+func (b *SafepointBuilder) ClearRawSpill(i int) {
 	if uint(i) < 64 {
-		m.RawSpillMask &^= 1 << uint(i)
-	} else if spillBit(m.RawSpillWords, i) {
-		m.RawSpillWords[i/64-1] &^= 1 << uint(i%64)
+		b.RawSpillMask &^= 1 << uint(i)
+	} else if spillBit(b.RawSpillWords, i) {
+		b.RawSpillWords[i/64-1] &^= 1 << uint(i%64)
 	}
 }
 
@@ -170,9 +249,9 @@ func setSpillBit(words []uint64, i int) []uint64 {
 }
 
 // Trim has the words of slots from 64 on end with one that names a slot, as
-// Same has them.
-func (m *SafepointMap) Trim() {
-	m.SpillWords, m.RawSpillWords = trimWords(m.SpillWords), trimWords(m.RawSpillWords)
+// SameMap has them.
+func (b *SafepointBuilder) Trim() {
+	b.SpillWords, b.RawSpillWords = trimWords(b.SpillWords), trimWords(b.RawSpillWords)
 }
 
 func trimWords(words []uint64) []uint64 {
@@ -183,10 +262,15 @@ func trimWords(words []uint64) []uint64 {
 	return words[:n]
 }
 
-// Same reports whether m and o, both trimmed, name the same.
-func (m *SafepointMap) Same(o *SafepointMap) bool {
-	return m.RegMask == o.RegMask && m.RawRefMask == o.RawRefMask && m.SpillMask == o.SpillMask && m.RawSpillMask == o.RawSpillMask &&
-		slices.Equal(m.SpillWords, o.SpillWords) && slices.Equal(m.RawSpillWords, o.RawSpillWords)
+// SameMap reports whether trimmed b names the exact same registers and spill
+// slots as o.
+func (b *SafepointBuilder) SameMap(o *SafepointMap) bool {
+	if b.RegMask != o.RegMask || b.RawRefMask != o.RawRefMask ||
+		b.SpillMask != o.SpillMask || b.RawSpillMask != o.RawSpillMask {
+		return false
+	}
+	spill, raw := o.extraWords()
+	return slices.Equal(b.SpillWords, spill) && slices.Equal(b.RawSpillWords, raw)
 }
 
 // The forms of a string that is not flat but whose text lies in one place all

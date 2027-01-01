@@ -24,9 +24,8 @@ var wordCorpus = []string{
 // A word is compared with a kind's in one instruction, the constant read
 // from the context's table where it is one, not loaded into a register
 // first (mir's cmpWord); and a value whose word was just compared with
-// the kind's is not compared again before its reference is read
-// (knownReference): x === y of two objects compares x's word, once, and
-// y's none, the two words being one.
+// the kind's is not compared again before its reference is read: x === y of
+// two objects compares x's word, once, and y's none, the two words being one.
 func TestMirWordsComparedOnce(t *testing.T) {
 	enc := verifyEnc()
 	enc.CallGo = 0x72000

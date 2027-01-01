@@ -227,7 +227,7 @@ func (c *a64Compiler) bigRebox(v *ssa.Value) arm64.Reg {
 // amd64's.
 func (c *a64Compiler) bigElemRead(v *ssa.Value, fail a64Guard) {
 	c.typedClass(v.Args[0], fail)
-	c.typedElement(v.Args[0], v.Args[1], false, fail, nil)
+	c.typedElement(v.Args[0], v.Args[1], false, false, fail, nil)
 	kind := int64(abi.ElemBigInt64)
 	if v.Type == ssa.Uint64 {
 		kind = abi.ElemBigUint64
@@ -245,7 +245,7 @@ func (c *a64Compiler) bigElemRead(v *ssa.Value, fail a64Guard) {
 // element, as amd64's.
 func (c *a64Compiler) bigElemWrite(v *ssa.Value, fail a64Guard) {
 	c.typedClass(v.Args[0], fail)
-	c.typedElement(v.Args[0], v.Args[1], true, fail, nil)
+	c.typedElement(v.Args[0], v.Args[1], true, false, fail, nil)
 	kind := int64(abi.ElemBigInt64)
 	if v.Index == 1 {
 		kind = abi.ElemBigUint64

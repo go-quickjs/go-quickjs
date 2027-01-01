@@ -247,7 +247,7 @@ type core struct {
 	refTree       bool
 	// keepIvs is such a tree of the keep cells, each entry a stretch
 	// that cell spill's word is read in (colorKeeps).
-	keepIvs []refIv
+	keepIvs []keepIv
 	// placeMaps has the maps of the calls made at the last places asked for,
 	// of places, the most there are (mapAt): in pairs, a place's number and
 	// 1 plus the map's index in the table. mapBlock is where in order
@@ -1345,7 +1345,7 @@ func prepare(w *Workspace, f *ssa.Func, enc abi.Encoding, opts Options, regs reg
 		// The lists of the calls' states and of the cells are built in
 		// the workspace's buffers, which finishExits copies out.
 		*c = core{f: f, enc: enc, opts: opts, registerFile: regs, ws: w, sched: &w.sched, cs: &w.calls,
-			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0]}
+			goCalls: w.goCallsBuf[:0], calls: w.callsBuf[:0], cells: w.cellsBuf[:0], told: w.toldBuf[:0]}
 		c.cs.records = c.cs.records[:0]
 		c.cs.out = c.cs.out[:0]
 		c.cs.ranges = c.cs.ranges[:0]
@@ -2164,27 +2164,9 @@ func (c *core) findLazy() error {
 	// The registers past the parameters the code reads in memory, found in
 	// the same walk (layRegHomes).
 	homes := c.homesBegin()
-	// An int32's conversion only lazy boxes use is made by none (i32Boxed):
-	// boxUses counts such uses, allocated only when a lazy BoxF64(I32ToF64)
-	// appears, and boxCands lists the conversions it counts, each once.
-	var boxUses []int32
-	var boxBuf [16]*ssa.Value
-	boxCands := boxBuf[:0]
-	// And so a constant only element reads and writes name, as the key: a
-	// part of their instructions (constIndex), whose double a call of Go
-	// takes as its bits (keyBits).
-	key := func(v *ssa.Value) {
-		if x := v.Args[1]; x.Op == ssa.OpConstF64 {
-			if _, ok := constIndex(x); ok {
-				if boxUses == nil {
-					boxUses = c.int32s(n)
-				}
-				if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-					boxCands = append(boxCands, x)
-				}
-			}
-		}
-	}
+	// An int32's conversion or constant element key that only lazy boxes or
+	// element accesses use is made by none (i32Boxed, constIndex): decrement
+	// uses directly and mark the value lazy once no other use remains.
 	for _, b := range f.Blocks {
 		for i, v := range b.Values {
 			switch v.Op {
@@ -2238,16 +2220,22 @@ func (c *core) findLazy() error {
 				if flags[v.ID]&lazyUsed == 0 {
 					c.lazy[v.ID] = true
 					if x := v.Args[0]; x.Op == ssa.OpI32ToF64 {
-						if boxUses == nil {
-							boxUses = c.int32s(n)
-						}
-						if boxUses[x.ID]++; boxUses[x.ID] == 1 {
-							boxCands = append(boxCands, x)
+						if uses[x.ID]--; uses[x.ID] == 0 {
+							c.lazy[x.ID] = true
 						}
 					}
 				}
 			case ssa.OpElemRead, ssa.OpElemWrite, ssa.OpElemStore, ssa.OpBigElemRead, ssa.OpBigElemWrite:
-				key(v)
+				// A constant only element reads and writes name, as the key:
+				// a part of their instructions (constIndex), whose double a
+				// call of Go takes as its bits (keyBits).
+				if x := v.Args[1]; x.Op == ssa.OpConstF64 {
+					if _, ok := constIndex(x); ok {
+						if uses[x.ID]--; uses[x.ID] == 0 {
+							c.lazy[x.ID] = true
+						}
+					}
+				}
 			case ssa.OpConstI32:
 				// Made where it is used, as an immediate where it can be
 				// (truncInts' constants, shifts' counts); a phi's needs
@@ -2272,11 +2260,6 @@ func (c *core) findLazy() error {
 			case ssa.OpCall, ssa.OpTailSelf, ssa.OpAwaitReady:
 				c.noteHeaderOp(v)
 			}
-		}
-	}
-	for _, x := range boxCands {
-		if boxUses[x.ID] == uses[x.ID] {
-			c.lazy[x.ID] = true
 		}
 	}
 	c.layRegHomes(homes)
@@ -3906,7 +3889,7 @@ func (c *core) allocate() error {
 				kv = append(kv, v)
 				if keeps {
 					for _, a := range v.Args {
-						if a.Type == ssa.Source || a.Type == ssa.Ptr {
+						if trackedSource(a) {
 							c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a)
 						}
 					}
@@ -3958,18 +3941,15 @@ func (c *core) allocate() error {
 			}
 			args := v.Args
 			if v.Op == ssa.OpKept && len(args) > 0 && isKeepCell(args[0]) {
-				if keeps {
-					c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), args[0])
-				}
 				args = args[1:]
 			}
 			isJoinCheck := v.Op == ssa.OpJoinCheck
 			for ai, a := range args {
 				if keeps {
-					if a.Type == ssa.Source || a.Type == ssa.Ptr {
+					if trackedSource(a) {
 						c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a)
 					}
-					if isJoinCheck && a.Shadow != nil {
+					if isJoinCheck && a.Shadow != nil && trackedSource(a.Shadow) {
 						// The check reads it from there (joinCheck).
 						c.srcUses = c.appendValue(c.appendValue(c.srcUses, v), a.Shadow)
 					}
@@ -4462,7 +4442,7 @@ func (c *core) allocate() error {
 			continue
 		}
 		if wideMap == nil {
-			wideMap = make([]int32, spills)
+			wideMap = c.int32s(spills)
 		}
 		mapped := wideMap[l.spill]
 		if mapped == 0 {
@@ -4818,10 +4798,10 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 		}
 	}
 	// read is extend for a cell whose word is read from a to b.
-	c.keepIvs = c.refIvSlice(2 * nk)[:0]
+	c.keepIvs = c.keepIvSlice(2 * nk)[:0]
 	read := func(k int, a, b int32) {
 		extend(k, a, b)
-		c.keepIvs = append(c.keepIvs, refIv{start: a, end: b, spill: int32(k)})
+		c.keepIvs = c.appendKeepIv(c.keepIvs, keepIv{start: a, end: b, spill: int32(k)})
 	}
 	nf := f.NumValues()
 	// cell is, by value ID, 1 plus the cell an address is of; for a cell
@@ -5325,13 +5305,38 @@ func (c *core) colorKeeps(iv []interval, all []*interval, pos []int, kv []*ssa.V
 	for i := range c.keepIvs {
 		c.keepIvs[i].spill = phys[c.keepIvs[i].spill]
 	}
-	slices.SortFunc(c.keepIvs, func(a, b refIv) int { return cmp.Compare(a.start, b.start) })
-	buildRefTree(c.keepIvs, 0, len(c.keepIvs))
+	keepSorted := true
+	for i := 1; i < len(c.keepIvs); i++ {
+		if c.keepIvs[i].start < c.keepIvs[i-1].start {
+			keepSorted = false
+			break
+		}
+	}
+	if !keepSorted {
+		slices.SortFunc(c.keepIvs, func(a, b keepIv) int { return cmp.Compare(a.start, b.start) })
+	}
+	buildKeepTree(c.keepIvs, 0, len(c.keepIvs))
 	for _, v := range writers {
 		v.Index = int(phys[v.Index])
 	}
 	f.Keeps, c.keeps = n, n
 	return nil
+}
+
+// trackedSource reports whether a is an ssa.Source value that colorKeeps may
+// ask sourceReads about: a source phi, or a held cell whose holder may come
+// from a keep cell.
+func trackedSource(a *ssa.Value) bool {
+	if a.Type != ssa.Source {
+		return false
+	}
+	switch a.Op {
+	case ssa.OpPhi:
+		return true
+	case ssa.OpElemCell, ssa.OpPropCell, ssa.OpCursorCell, ssa.OpUpvalueCell:
+		return keepHeld(a)
+	}
+	return false
 }
 
 // sourceReads is, by value ID, the last place an operation reads what a
@@ -5346,7 +5351,7 @@ func (c *core) sourceReads(pos []int) []int32 {
 	}
 	var todo []*ssa.Value // the phis read, whose arguments are then
 	use := func(x *ssa.Value, b *ssa.Block, p int) {
-		if x == nil || x.Type != ssa.Source && x.Type != ssa.Ptr || reads[x.ID] == math.MaxInt32 {
+		if x == nil || x.Type != ssa.Source || reads[x.ID] == math.MaxInt32 {
 			return
 		}
 		to := int32(math.MaxInt32)
@@ -8721,7 +8726,52 @@ func (c *core) safepointAt(p int, atBlock bool) *abi.SafepointMap {
 	if atBlock {
 		return c.keepMap(c.safepointAtMode(p, true, false))
 	}
-	return c.mapAt(p, false, func() *abi.SafepointMap { return c.safepointAtMode(p, false, false) })
+	return c.mapAt(p, false, func() *abi.SafepointBuilder { return c.safepointAtMode(p, false, false) })
+}
+
+// keepIv is an entry in core.keepIvs's start-sorted implicit interval tree.
+type keepIv struct {
+	start  int32
+	end    int32
+	subMax int32
+	spill  int32
+}
+
+// buildKeepTree fills subMax for the implicit binary search tree over a[lo:hi].
+func buildKeepTree(a []keepIv, lo, hi int) int32 {
+	if lo >= hi {
+		return -1
+	}
+	mid := lo + (hi-lo)/2
+	m := a[mid].end
+	if l := buildKeepTree(a, lo, mid); l > m {
+		m = l
+	}
+	if r := buildKeepTree(a, mid+1, hi); r > m {
+		m = r
+	}
+	a[mid].subMax = m
+	return m
+}
+
+// queryKeepTree calls fn for every entry in a[lo:hi] with start <= maxStart and
+// end >= minEnd.
+func queryKeepTree(a []keepIv, lo, hi int, maxStart, minEnd int32, fn func(*keepIv)) {
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if a[mid].subMax < minEnd {
+			return
+		}
+		if a[mid].start <= maxStart {
+			if a[mid].end >= minEnd {
+				fn(&a[mid])
+			}
+			queryKeepTree(a, lo, mid, maxStart, minEnd, fn)
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
 }
 
 // refIv is an entry in core.refIvs's start-sorted implicit interval tree.
@@ -8800,6 +8850,7 @@ func (c *core) eachRefIv(p, maxStart, minEnd int32, fn func(*refIv)) {
 		return
 	}
 	live, n := c.cs.maps.live, 0
+	c.steps += len(live)
 	for _, i := range live {
 		if ri := &ivs[i]; ri.end >= p {
 			live[n] = i
@@ -8824,11 +8875,16 @@ func (c *core) eachRefIv(p, maxStart, minEnd int32, fn func(*refIv)) {
 }
 
 // buildRefIvs collects all non-lazy engine-heap reference intervals into c.refIvs
-// sorted by their starts, allocated from the workspace arena.
+// directly from the start-sorted non-float scan order, allocated from the
+// workspace arena.
 func (c *core) buildRefIvs() {
 	c.refIvsBuilt = true
+	ord := c.scanSt.ord[:c.scanSt.n-c.scanSt.floats]
+	if len(ord) == 0 {
+		return
+	}
 	n := 0
-	for _, iv := range c.ivs {
+	for _, iv := range ord {
 		x := iv.v
 		if x == nil {
 			continue
@@ -8849,7 +8905,7 @@ func (c *core) buildRefIvs() {
 		return
 	}
 	out := c.refIvSlice(n)[:0]
-	for _, iv := range c.ivs {
+	for _, iv := range ord {
 		x := iv.v
 		if x == nil {
 			continue
@@ -8884,28 +8940,19 @@ func (c *core) buildRefIvs() {
 			isRaw: isRaw,
 		})
 	}
-	// By their starts, the places being few: a count of each start's, then
-	// each entry to its own.
-	at := c.int32s(c.places + 1)
-	for i := range out {
-		at[out[i].start+1]++
+	if c.opts.PoisonSpills || c.opts.CheckAllocations {
+		for i := 1; i < len(out); i++ {
+			if out[i].start < out[i-1].start {
+				panic(&AllocationError{fmt.Sprintf("refIvs out of order at %d: %d < %d", i, out[i].start, out[i-1].start)})
+			}
+		}
 	}
-	for i := 1; i < len(at); i++ {
-		at[i] += at[i-1]
-	}
-	sorted := c.refIvSlice(len(out))
-	for i := range out {
-		k := &at[out[i].start]
-		sorted[*k] = out[i]
-		*k++
-	}
-	out = sorted
 	c.refIvs = out
 }
 
 // safepointAtMode is safepointAt, past p where across is set, in the map that
 // newMap gives.
-func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointMap {
+func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointBuilder {
 	if p < 0 || c.vpos == nil {
 		// No place of the allocation's: finishCalls refuses the call.
 		return nil
@@ -8919,7 +8966,8 @@ func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointMap {
 	}
 	// The keep cells begin where the spill slots end. The one a call writes
 	// its result to is not live at the call: it holds an earlier value's word.
-	queryRefTree(c.keepIvs, 0, len(c.keepIvs), int32(p-1), int32(p), func(ri *refIv) {
+	queryKeepTree(c.keepIvs, 0, len(c.keepIvs), int32(p-1), int32(p), func(ri *keepIv) {
+		c.steps++
 		m.SetSpillLive(c.spills + int(ri.spill))
 	})
 	return m
@@ -8927,7 +8975,7 @@ func (c *core) safepointAtMode(p int, atBlock, across bool) *abi.SafepointMap {
 
 // mapValues names in m, the map of place p, the registers and the spill slots
 // of the values live there.
-func (c *core) mapValues(m *abi.SafepointMap, p int, atBlock, across bool) {
+func (c *core) mapValues(m *abi.SafepointBuilder, p int, atBlock, across bool) {
 	cur := c.blockAtPos(p)
 	var note *mapNote
 	if c.opts.PoisonSpills {
@@ -9008,11 +9056,11 @@ func (c *core) safepointForSaves(v *ssa.Value) *abi.SafepointMap {
 	if v == nil || v.ID >= len(c.vpos) {
 		return c.keepMap(c.savesMap(v))
 	}
-	return c.mapAt(c.vpos[v.ID], true, func() *abi.SafepointMap { return c.savesMap(v) })
+	return c.mapAt(c.vpos[v.ID], true, func() *abi.SafepointBuilder { return c.savesMap(v) })
 }
 
 // savesMap is safepointForSaves, in the map that newMap gives.
-func (c *core) savesMap(v *ssa.Value) *abi.SafepointMap {
+func (c *core) savesMap(v *ssa.Value) *abi.SafepointBuilder {
 	p := c.safePos
 	if v != nil && v.ID < len(c.vpos) && c.vpos[v.ID] >= 0 {
 		p = c.vpos[v.ID]

@@ -7457,6 +7457,8 @@ func (r *Runtime) jitShareContexts(idx int, f *frame) {
 		}
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = uintptr(sh.strProto), unsafe.Pointer(sh.strShape), sh.ccOffset
 		c.CageBase, c.ShapeTable = cageBase, shapeTable
+		tagObj := heap.TagObject
+		c.ObjCageBase = cageBase - uintptr(tagObj<<3)
 		c.RememberObj, c.ElemBarrier = rememberObj, elemBarrier
 		c.AllocCursor, c.AllocLimit = uintptr(unsafe.Pointer(cursor)), uintptr(unsafe.Pointer(limit))
 		c.Consts[0], c.Consts[1] = heap.TagObject, heap.TagString
@@ -7665,6 +7667,7 @@ func (r *Runtime) jitAddContexts(add int) bool {
 		c.CharCodeAt = last.CharCodeAt
 		c.StringProto, c.StringShape, c.CharCodeAtOffset = last.StringProto, last.StringShape, last.CharCodeAtOffset
 		c.CageBase, c.ShapeTable = last.CageBase, last.ShapeTable
+		c.ObjCageBase = last.ObjCageBase
 		c.RememberObj, c.ElemBarrier = last.RememberObj, last.ElemBarrier
 		c.AllocCursor, c.AllocLimit = last.AllocCursor, last.AllocLimit
 		c.Consts[0], c.Consts[1] = last.Consts[0], last.Consts[1]

@@ -13,7 +13,7 @@ import (
 // makes and ends no value are. By head, a map's hash leads to the last of its
 // chain in made, 1 plus its index, or 0.
 type mapTable struct {
-	m    abi.SafepointMap
+	m    abi.SafepointBuilder
 	head []int32
 	made []madeMap
 	live []int32 // eachRefIv's
@@ -39,43 +39,56 @@ func (t *mapTable) bytes() int {
 }
 
 // newMap is an empty map to make, good until the next is made.
-func (c *core) newMap() *abi.SafepointMap {
+func (c *core) newMap() *abi.SafepointBuilder {
 	m := &c.cs.maps.m
-	*m = abi.SafepointMap{SpillWords: m.SpillWords[:0], RawSpillWords: m.RawSpillWords[:0]}
+	m.Reset()
 	return m
 }
 
 // keepMap returns the map that the code keeps for m, which newMap gave: one
 // like it that another call has, or a copy; nil for nil.
-func (c *core) keepMap(m *abi.SafepointMap) *abi.SafepointMap {
-	m, _ = c.keepMapAt(m)
-	return m
+func (c *core) keepMap(m *abi.SafepointBuilder) *abi.SafepointMap {
+	kept, _ := c.keepMapAt(m)
+	return kept
 }
 
-// keepMapAt is keepMap, with 1 plus the map's index in the table, 0 for nil.
-func (c *core) keepMapAt(m *abi.SafepointMap) (*abi.SafepointMap, int32) {
+// keepMapAt is keepMap, with -1 for the shared EmptySafepoint, 1 plus the
+// map's index in the table for a non-empty map, or 0 for nil.
+func (c *core) keepMapAt(m *abi.SafepointBuilder) (*abi.SafepointMap, int32) {
 	if m == nil {
 		return nil, 0
 	}
 	m.Trim()
+	if m.Empty() {
+		return &abi.EmptySafepoint, -1
+	}
 	t := &c.cs.maps
 	h := mapHash(m)
 	if len(t.head) != 0 {
 		for i := t.head[h&uint64(len(t.head)-1)]; i != 0; i = t.made[i-1].next {
-			if e := &t.made[i-1]; e.hash == h && e.m.Same(m) {
+			if e := &t.made[i-1]; e.hash == h && m.SameMap(e.m) {
 				return e.m, i
 			}
 		}
 	}
 	if len(c.mapSlab) == cap(c.mapSlab) {
-		c.mapSlab = make([]abi.SafepointMap, 0, max(min(2*cap(c.mapSlab), 32), 4))
+		c.mapSlab = make([]abi.SafepointMap, 0, max(min(2*cap(c.mapSlab), 64), 2))
 	}
-	c.mapSlab = append(c.mapSlab, *m)
+	var extra *uint64
+	if len(m.SpillWords) > 0 || len(m.RawSpillWords) > 0 {
+		extra = c.ownPackedWords(m.SpillWords, m.RawSpillWords)
+	}
+	c.mapSlab = append(c.mapSlab, abi.SafepointMap{
+		RegMask:      m.RegMask,
+		RawRefMask:   m.RawRefMask,
+		SpillMask:    m.SpillMask,
+		RawSpillMask: m.RawSpillMask,
+		Extra:        extra,
+	})
 	kept := &c.mapSlab[len(c.mapSlab)-1]
-	kept.SpillWords, kept.RawSpillWords = c.ownWords(m.SpillWords), c.ownWords(m.RawSpillWords)
 	t.made = append(t.made, madeMap{hash: h, m: kept})
 	if len(t.made) > len(t.head) {
-		t.head = append(t.head[:0], make([]int32, max(2*len(t.head), 16))...)
+		t.head = make([]int32, max(2*len(t.head), 16))
 		for i := range t.made {
 			t.chain(i)
 		}
@@ -85,16 +98,49 @@ func (c *core) keepMapAt(m *abi.SafepointMap) (*abi.SafepointMap, int32) {
 	return kept, int32(len(t.made))
 }
 
-// placesKept is how many places at most mapAt has the maps of.
+// placesKept is how many places at most mapAt hashes when direct indexing is
+// skipped for very large functions.
 const placesKept = 512
+
+// placesDirect is the place count up to which mapAt direct-indexes placeMaps
+// so cold stubs do not collide and re-sweep refIvs.
+const placesDirect = 4096
 
 // mapAt is the map of the calls made at place p, make's, kept: the one made for
 // the last such call, as an operation's calls come one after another, its cold
 // ones after all the code. Of the calls that save the registers which live past
 // them (saves) it is another than of those whose routine does.
-func (c *core) mapAt(p int, saves bool, make func() *abi.SafepointMap) *abi.SafepointMap {
+func (c *core) mapAt(p int, saves bool, make func() *abi.SafepointBuilder) *abi.SafepointMap {
 	if p < 0 || p >= c.places {
 		return c.keepMap(make())
+	}
+	if c.places <= placesDirect {
+		if c.placeMaps == nil {
+			c.placeMaps = c.int32s(2 * c.places)
+		}
+		slot := 2 * p
+		if saves {
+			slot++
+		}
+		if k := c.placeMaps[slot]; k != 0 {
+			m := &abi.EmptySafepoint
+			if k > 0 {
+				m = c.cs.maps.made[k-1].m
+			}
+			if c.opts.PoisonSpills {
+				if again := make(); again == nil {
+					panic(&AllocationError{fmt.Sprintf("a call at %d has no map, where one before it has", p)})
+				} else if again.Trim(); !again.SameMap(m) {
+					panic(&AllocationError{fmt.Sprintf("the maps of two calls at %d are %+v and %+v", p, *m, *again)})
+				}
+			}
+			return m
+		}
+		m, k := c.keepMapAt(make())
+		if m != nil {
+			c.placeMaps[slot] = k
+		}
+		return m
 	}
 	if c.placeMaps == nil {
 		n := 16
@@ -110,11 +156,14 @@ func (c *core) mapAt(p int, saves bool, make func() *abi.SafepointMap) *abi.Safe
 	i := int(key) & (len(c.placeMaps)/2 - 1)
 	at := c.placeMaps[2*i : 2*i+2]
 	if at[0] == key {
-		m := c.cs.maps.made[at[1]-1].m
+		m := &abi.EmptySafepoint
+		if at[1] > 0 {
+			m = c.cs.maps.made[at[1]-1].m
+		}
 		if c.opts.PoisonSpills {
 			if again := make(); again == nil {
 				panic(&AllocationError{fmt.Sprintf("a call at %d has no map, where one before it has", p)})
-			} else if again.Trim(); !again.Same(m) {
+			} else if again.Trim(); !again.SameMap(m) {
 				panic(&AllocationError{fmt.Sprintf("the maps of two calls at %d are %+v and %+v", p, *m, *again)})
 			}
 		}
@@ -127,17 +176,22 @@ func (c *core) mapAt(p int, saves bool, make func() *abi.SafepointMap) *abi.Safe
 	return m
 }
 
-// ownWords is a copy of words for the code to keep.
-func (c *core) ownWords(words []uint64) []uint64 {
-	if len(words) == 0 {
+// ownPackedWords packs spill and raw overflow words into c.mapWords as
+// [uint64(len(spill))|uint64(len(raw))<<32, spill..., raw...] and returns a
+// pointer to the header word.
+func (c *core) ownPackedWords(spill, raw []uint64) *uint64 {
+	total := 1 + len(spill) + len(raw)
+	if total == 1 {
 		return nil
 	}
-	if cap(c.mapWords)-len(c.mapWords) < len(words) {
-		c.mapWords = make([]uint64, 0, max(min(2*cap(c.mapWords), 128), len(words)))
+	if cap(c.mapWords)-len(c.mapWords) < total {
+		c.mapWords = make([]uint64, 0, max(min(2*cap(c.mapWords), 256), total, 8))
 	}
 	at := len(c.mapWords)
-	c.mapWords = append(c.mapWords, words...)
-	return c.mapWords[at:len(c.mapWords):len(c.mapWords)]
+	c.mapWords = append(c.mapWords, uint64(len(spill))|uint64(len(raw))<<32)
+	c.mapWords = append(c.mapWords, spill...)
+	c.mapWords = append(c.mapWords, raw...)
+	return &c.mapWords[at]
 }
 
 // chain puts made[i] at the head of its chain.
@@ -147,7 +201,7 @@ func (t *mapTable) chain(i int) {
 }
 
 // mapHash is FNV-1a's hash, a word at a time, folded for the table's low bits.
-func mapHash(m *abi.SafepointMap) uint64 {
+func mapHash(m *abi.SafepointBuilder) uint64 {
 	const prime = 1099511628211
 	h := (14695981039346656037 ^ uint64(m.RegMask) ^ uint64(m.RawRefMask)<<32) * prime
 	h = (h ^ m.SpillMask) * prime

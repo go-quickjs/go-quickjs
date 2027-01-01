@@ -597,11 +597,9 @@ type Context struct {
 	// count as Go leaves it (C2Give) as it goes back into the code. C2Turn
 	// is in the word Upvalues had, C2Base in Open's and C2Due in Loop's.
 	C2Turn uint64
-	// ExitKind is the exit record's kind, which every exit writes; the rest
-	// of the record is past the constants. An exit at a native call
-	// (ExitLazy, ExitJoinLeft) has its kind here until Go has taken it, and
-	// no longer: while the run's levels run on, none is here.
-	ExitKind uint64
+	// ObjCageBase is CageBase - TagObject<<3, kept within a byte's
+	// displacement for amd64's objectAddr.
+	ObjCageBase uintptr
 	// Ret is a return's word.
 	Ret uint64
 	// A native call (mir's): a caller's code sets up its callee's frame in
@@ -658,6 +656,11 @@ type Context struct {
 	// object is at CageBase + ref<<3). Here, within a byte's displacement,
 	// since amd64's code adds it to each Ref it follows.
 	CageBase uintptr
+	// ExitKind is the exit record's kind, which every exit writes; the rest
+	// of the record is past the constants. An exit at a native call
+	// (ExitLazy, ExitJoinLeft) has its kind here until Go has taken it, and
+	// no longer: while the run's levels run on, none is here.
+	ExitKind uint64
 	// The rest of the exit record, but for ExitPC (below). ExitSite is the
 	// slot IR PC of the operation whose guard or exit this was, or -1 (all
 	// ones) for a block's entry or loop header state -- an entry's
@@ -2103,16 +2106,26 @@ const NumConsts = 8
 
 // ConstWords are the words a context holds as constants, in Consts'
 // order: the tags native code makes most, by how many sites a corpus of
-// npm packages' code makes each at; then the write-barrier flag's address,
-// which every store and keep of a pointer reads before it writes, ten bytes
-// of instruction each as an immediate, among the code's hottest.
+// npm packages' code makes each at (with Hole in slot 2 when set for the
+// engine heap); then the write-barrier flag's address, which every store
+// and keep of a pointer reads before it writes, ten bytes of instruction
+// each as an immediate, among the code's hottest.
 func (e *Encoding) ConstWords() [NumConsts]uint64 {
-	return [NumConsts]uint64{e.TagObject, e.TagString, e.Uninitialized, NumberLimit, e.Undefined, e.True, e.False, e.WriteBarrier}
+	slot2 := e.Uninitialized
+	if e.Hole != 0 {
+		slot2 = e.Hole
+	}
+	return [NumConsts]uint64{e.TagObject, e.TagString, slot2, NumberLimit, e.Undefined, e.True, e.False, e.WriteBarrier}
 }
 
 // SetConsts fills c's constants from e, which the code run in c was
 // compiled for (Context.Consts).
-func (c *Context) SetConsts(e *Encoding) { c.Consts = e.ConstWords() }
+func (c *Context) SetConsts(e *Encoding) {
+	c.Consts = e.ConstWords()
+	if e.CageBase != 0 {
+		c.ObjCageBase = uintptr(e.CageBase - e.TagObject<<3)
+	}
+}
 
 // Slot is room for a VM value in a context: its word, Num. Ref is spare, a
 // pointer Go's collector sees.
