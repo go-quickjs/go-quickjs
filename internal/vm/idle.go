@@ -292,6 +292,7 @@ var resting struct {
 	mu    sync.Mutex
 	list  []weak.Pointer[Runtime]
 	going bool // the goroutine runs
+	again bool // a cycle has ended since it began: it is to look once more
 	at    int  // where it goes on
 	looks heap.Looks
 
@@ -349,11 +350,19 @@ func cycleOver() bool {
 	if len(resting.list) == 0 && len(resting.settling) == 0 {
 		return false
 	}
-	if !resting.going {
-		resting.going = true
+	if looksBegin() {
 		go lookAtResting()
 	}
 	return true
+}
+
+// looksBegin reports whether lookAtResting is to be begun, with resting's lock held. One
+// that is under way is to look once more: it may have stopped as the cycle that has ended
+// now began to mark.
+func looksBegin() bool {
+	resting.again = resting.going
+	resting.going = true
+	return !resting.again
 }
 
 // lookAtResting looks through what the resting runtimes' hosts have been given. A weak
@@ -361,6 +370,13 @@ func cycleOver() bool {
 // that is as seldom as with the values themselves (heap.Looks), and the list is
 // gone on with at the next cycle.
 func lookAtResting() {
+	for more := true; more; {
+		more = lookAtRestingOnce()
+	}
+}
+
+// lookAtRestingOnce is lookAtResting for one cycle. It reports whether another has ended.
+func lookAtRestingOnce() (more bool) {
 	lookAtSettling()
 	passed := gopace.Passed()
 	resting.mu.Lock()
@@ -392,8 +408,10 @@ func lookAtResting() {
 		r = nil
 		resting.mu.Lock()
 	}
-	resting.going = false
+	more, resting.again = resting.again, false
+	resting.going = more
 	resting.mu.Unlock()
+	return more
 }
 
 // settle has the runtime collected once nobody has used it for a whole turn of the

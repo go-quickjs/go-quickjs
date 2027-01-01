@@ -7,12 +7,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "unsafe" // linkname
 )
 
-// marks has the pace take it that Go marks, for a test.
+// marks has the pace take it that Go marks, for a test. When Go does it is told so as well,
+// or the end of a cycle that marked as it was last looked would be told to nobody.
 var marks atomic.Bool
 
-func init() { Marks = marks.Load }
+// goMarks is set while Go marks.
+//
+//go:linkname goMarks runtime.writeBarrier
+var goMarks struct {
+	enabled bool
+	_       [3]byte
+	_       uint64
+}
+
+// whenArmed is called once, by who asks whether Go marks as the next cycle is counted
+// (passedArmed): between two lines of who has it counted.
+var whenArmed atomic.Pointer[func()]
+
+func init() {
+	Marks = func() bool {
+		if f := whenArmed.Load(); f != nil && passed.state.Load()&passedArmed != 0 && whenArmed.CompareAndSwap(f, nil) {
+			(*f)()
+		}
+		return marks.Load() || goMarks.enabled
+	}
+}
 
 // quiet waits until no cycle asked for is under way.
 func quiet(t *testing.T) {

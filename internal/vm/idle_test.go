@@ -2,10 +2,12 @@ package vm
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -897,6 +899,334 @@ func TestSettledByTheTurns(t *testing.T) {
 		}
 		goTurn(t, func() {})
 	}
+}
+
+// TestDroppedGoThoughCyclesMeet: a cycle that began to mark as Go told of the one before is
+// told of as it ends. A host drops what it had of a runtime that is at rest and has Go run a
+// cycle, with another goroutine's just before; no other comes, and no clock has the runtime
+// looked at before some are found, as where its host has left it alone for minutes. And no
+// cycle is counted twice.
+func TestDroppedGoThoughCyclesMeet(t *testing.T) {
+	// Serial: forces collections, and holds the collector.
+	defer holdCollectorNow(t)()
+	cycles := func() uint64 { n, _, _ := gopace.Now(); return n }
+	began := cycles()
+	first := gopace.Passed()
+	rounds, apart := 300, []time.Duration{0, 50 * time.Microsecond, 200 * time.Microsecond, time.Millisecond, 2 * time.Millisecond}
+	if testing.Short() {
+		rounds = 60
+	}
+	left, long, clocked := 0, 0, 0
+	for i := range rounds {
+		r := newTestRuntime(t, Config{}) // one that has been looked at waits for its clock
+		var clocks atomic.Int32
+		r.IdleClock(func(d time.Duration, f func()) {
+			if d == idleDrop { // some have been found, and the rest are for this look
+				clocks.Add(1)
+				go func() { f(); clocks.Add(-1) }()
+			}
+		}, false)
+		// held is how many the heap has, once nobody looks.
+		held := func() int {
+			for ; ; time.Sleep(50 * time.Microsecond) {
+				resting.mu.Lock()
+				if !resting.going && clocks.Load() == 0 {
+					defer resting.mu.Unlock()
+					return r.heap.HostRootsLiveCount()
+				}
+				resting.mu.Unlock()
+			}
+		}
+		if _, err := entryRun(t, r, `globalThis.few = 1`); err != nil {
+			t.Fatal(err)
+		}
+		live := held()
+		func() {
+			r.BeginUse()
+			defer r.EndUse()
+			for range 2000 {
+				r.NewHostRoot(Obj(r.NewPlainObject()))
+			}
+		}()
+		if r.idle.rest.Load() == nil {
+			clocked++ // it is to be collected once its clock says so, which here never does
+			r.Close()
+			r.ReleaseClosed()
+			continue
+		}
+		other := make(chan struct{})
+		go func() {
+			defer close(other)
+			runtime.GC()
+		}()
+		time.Sleep(apart[i%len(apart)])
+		runtime.GC()
+		<-other
+		start := time.Now()
+		for held() > live+20 && time.Since(start) < 2*time.Second {
+			time.Sleep(50 * time.Microsecond)
+		}
+		if n := held() - live; n > 20 { // the stack may name some
+			left++
+			long = n
+		}
+		r.Close()
+		r.ReleaseClosed()
+		// One that had ended before may have been counted since.
+		if n, most := gopace.Passed()-first, cycles()-began+1; n > most {
+			t.Fatalf("%d cycles counted of %d", n, most)
+		}
+		if left == 3 {
+			t.Fatalf("%d of 2000 dropped values are left two seconds after the host's cycle in 3 of %d rounds", long, i+1)
+		}
+	}
+	if clocked > rounds/10 {
+		t.Errorf("%d of %d runtimes were not at rest", clocked, rounds)
+	}
+	if left != 0 {
+		t.Errorf("%d of 2000 dropped values are left two seconds after the host's cycle in %d of %d rounds", long, left, rounds)
+	}
+}
+
+// TestRestWakesForNoMark: what looks for the end of a mark wakes the process no more once
+// that is over, whether its runtimes are at rest or closed meanwhile, and not at all for a
+// cycle by itself.
+func TestRestWakesForNoMark(t *testing.T) {
+	// Serial: forces collections, and counts the process's looks.
+	defer holdCollectorNow(t)()
+	still := func(when string) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); ; {
+			was := gopace.MissedLooks()
+			time.Sleep(100 * time.Millisecond)
+			if gopace.MissedLooks() == was {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: the process wakes without end", when)
+			}
+		}
+		was := gopace.MissedLooks()
+		time.Sleep(500 * time.Millisecond)
+		if n := gopace.MissedLooks() - was; n != 0 {
+			t.Errorf("%s: the process woke %d times at rest", when, n)
+		}
+	}
+	still("before")
+	var rs []*Runtime
+	for range 20 {
+		r := newTestRuntime(t, Config{})
+		r.IdleClock(func(time.Duration, func()) {}, false)
+		if _, err := entryRun(t, r, `globalThis.few = 1`); err != nil {
+			t.Fatal(err)
+		}
+		rs = append(rs, r)
+	}
+	was := gopace.MissedLooks()
+	for range 20 {
+		had := gopace.Passed()
+		for runtime.GC(); gopace.Passed() == had; {
+			runtime.Gosched()
+		}
+		time.Sleep(5 * time.Millisecond) // who counts it makes the next one's object yet
+	}
+	if n := gopace.MissedLooks() - was; n > 5 { // a busy machine may bring two together
+		t.Errorf("the process woke %d times for 20 cycles one after another", n)
+	}
+	for range 100 {
+		other := make(chan struct{})
+		go func() {
+			defer close(other)
+			runtime.GC()
+		}()
+		time.Sleep(200 * time.Microsecond)
+		runtime.GC()
+		<-other
+	}
+	n := gopace.MissedLooks() - was
+	if t.Logf("%d looks for 100 pairs of cycles", n); n == 0 {
+		t.Error("no cycle began to mark as another was told of: the test sees nothing")
+	}
+	still("with the runtimes at rest")
+	go runtime.GC()
+	time.Sleep(200 * time.Microsecond)
+	runtime.GC()
+	for _, r := range rs {
+		r.Close()
+		r.ReleaseClosed()
+	}
+	still("with the runtimes closed")
+}
+
+// droppedObject makes an object, lets go of it, and returns how many cycles were counted then.
+//
+//go:noinline
+func droppedObject() (w weak.Pointer[[4]uint64], passed uint64) {
+	w = weak.Make(new([4]uint64))
+	return w, gopace.Passed()
+}
+
+// readAgain reads the object, which keeps it for a mark that is under way, lets go of it,
+// and returns how many cycles were counted then.
+//
+//go:noinline
+func readAgain(w weak.Pointer[[4]uint64]) (passed uint64) {
+	sinkWord = w.Value() != nil
+	return gopace.Passed()
+}
+
+var sinkWord bool
+
+// TestTwoCountsHoldAMark: what was let go of, or last read by its weak pointer, as n cycles
+// were counted is dead once two more are, those among them that are counted as they end and
+// not as their object is found dead: what heap.Looks goes by. Cycles come in pairs, so that
+// one marks as the other is told of. It runs in a process of its own in which Go stops a
+// goroutine at its calls alone. Where one is stopped anywhere, Go takes each word of its
+// last frame for a pointer, those that an earlier call left there too, and what such a word
+// names lives for one cycle more, here once in some hundred thousand objects: that is the
+// stopped frame's doing, and says nothing of the count.
+func TestTwoCountsHoldAMark(t *testing.T) {
+	// Serial: forces collections.
+	least := uint64(200)
+	switch os.Getenv(droppedChild) {
+	case "":
+		child := "long"
+		if testing.Short() {
+			child = "short"
+		}
+		runAlone(t, t.Name(), child, "GODEBUG="+strings.TrimPrefix(os.Getenv("GODEBUG")+",asyncpreemptoff=1", ","))
+		return
+	case "short":
+		least = 100
+	}
+	defer holdCollectorNow(t)()
+	r := newTestRuntime(t, Config{}) // whose heap has every cycle told of
+	stop, wg := make(chan struct{}), sync.WaitGroup{}
+	for g := range 2 {
+		wg.Go(func() {
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					runtime.GC()
+					time.Sleep(time.Duration((i*(3+4*g))%7) * 100 * time.Microsecond)
+				}
+			}
+		})
+	}
+	type object struct {
+		w      weak.Pointer[[4]uint64]
+		passed uint64
+		again  bool
+	}
+	var held []object
+	seen, was := 0, gopace.MissedLooks()
+	for end := time.Now().Add(20 * time.Second); gopace.MissedLooks()-was < least && time.Now().Before(end); runtime.Gosched() {
+		if len(held) < 5000 {
+			w, passed := droppedObject()
+			held = append(held, object{w, passed, false})
+		}
+		now, left := gopace.Passed(), held[:0]
+		for _, o := range held {
+			switch {
+			case now >= o.passed+2:
+				if seen++; o.w.Value() != nil {
+					t.Errorf("an object lives that was let go of (read again: %v) as %d cycles were counted, and now %d are", o.again, o.passed, now)
+				}
+			case now == o.passed+1 && !o.again && len(left)%2 == 0:
+				left = append(left, object{o.w, readAgain(o.w), true})
+			default:
+				left = append(left, o)
+			}
+		}
+		held = left
+	}
+	close(stop)
+	wg.Wait()
+	if n := gopace.MissedLooks() - was; n == 0 || seen == 0 {
+		t.Errorf("%d looks for a mark's end, %d objects: the test sees nothing", n, seen)
+	} else {
+		t.Logf("%d looks for a mark's end, %d objects", n, seen)
+	}
+	runtime.KeepAlive(r)
+}
+
+// TestToldTwiceAtOnce: who is told of cycles is told of two at once, by a timer's goroutine
+// beside Go's for cleanups, as runtimes come to rest, are dropped and are closed.
+func TestToldTwiceAtOnce(t *testing.T) {
+	// Serial: forces collections, and has the process's looks begin.
+	defer holdCollectorNow(t)()
+	stop, wg := make(chan struct{}), sync.WaitGroup{}
+	for range 3 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					cycleOver()
+					time.Sleep(50 * time.Microsecond)
+				}
+			}
+		})
+	}
+	for range 2 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					runtime.GC()
+					time.Sleep(200 * time.Microsecond)
+				}
+			}
+		})
+	}
+	for i := range 30 {
+		r := newTestRuntime(t, Config{})
+		if _, err := entryRun(t, r, `globalThis.few = Array.from({ length: 50 }, (_, i) => ({ i }))`); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(time.Millisecond)
+		if i%3 != 0 {
+			r.Close()
+			r.ReleaseClosed()
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
+// TestCycleAmidALook: a cycle that ends while the resting runtimes are looked through for the
+// one before, which may have stopped as this one began to mark, has them looked through once
+// more.
+func TestCycleAmidALook(t *testing.T) {
+	// Serial: has the process's look as it is amid one.
+	defer holdCollectorNow(t)()
+	r := newTestRuntime(t, Config{})
+	r.IdleClock(func(time.Duration, func()) {}, false)
+	if _, err := entryRun(t, r, `globalThis.few = 1`); err != nil {
+		t.Fatal(err)
+	}
+	for free := false; !free; runtime.Gosched() {
+		resting.mu.Lock()
+		if free = !resting.going; free && !looksBegin() {
+			t.Error("a look is to begin amid none")
+		}
+		resting.mu.Unlock()
+	}
+	if !cycleOver() {
+		t.Error("no runtime is at rest")
+	}
+	if !lookAtRestingOnce() {
+		t.Error("the look ends though another cycle has")
+	}
+	if lookAtRestingOnce() {
+		t.Error("the look goes on though no other cycle has ended")
+	}
+	runtime.KeepAlive(r)
 }
 
 // TestNeverLookedAt: a runtime that is not to be looked at is left alone as Go's cycles end

@@ -3263,6 +3263,10 @@ drops each result would keep them all. So the engine looks after it:
    who looks between marks looks in none (`TestDroppedGoThoughLookedForInMarksAlone`,
    `TestLookBetweenMarksKeepsOffTheNext`). That a cycle has gone by is told by one small
    object of the process's, whose cleanup counts it and makes the next (`gopace.Passed`).
+   Go calls the cleanup when it comes to, and another cycle may mark by then, which finds
+   the next object alive: whoever is told of each cycle (`gopace.EachCycle`) is told of
+   that one's end too, for which a timer looks while it marks and no longer
+   (`TestDroppedGoThoughCyclesMeet`).
    No count that was there does: Go's own (`MemStats.NumGC`) stops the world to be read,
    and those of the cycles that heaps have asked for (`gopace.Begun`, `gopace.Ended`)
    leave out all others.

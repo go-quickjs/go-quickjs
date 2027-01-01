@@ -2,31 +2,44 @@ package gopace
 
 import (
 	"runtime"
+	"runtime/metrics"
 	"sync/atomic"
+	"time"
 )
 
 // passed counts Go's cycles by a cleanup, for who may not read a weak pointer to learn of
 // one: a read while Go marks keeps what it names for that cycle.
 var passed struct {
 	n     atomic.Uint64
-	armed atomic.Bool // there is an object whose cleanup is to count
-	asked atomic.Bool // somebody has asked since the last was counted
+	state atomic.Uint32 // passedAsked, passedArmed
+	wait  atomic.Uint64 // how many waits for a cycle's end are over (cyclePassed)
+	begun atomic.Uint64 // how many cycles had begun to mark as the last was counted
 	then  []func() (more bool)
 	over  []func() // EachOver's
 }
 
+// The state of passed, in one word: who asks as the last that anybody wanted is told of
+// finds that the next is counted, or has it counted.
+const (
+	passedAsked = 1 << iota // somebody has asked since the last was counted
+	passedArmed             // there is an object whose cleanup is to count, or is to be
+)
+
 // Passed is how many of Go's cycles are known to have ended since the process first asked.
-// It may be fewer than there were, and never more: each is counted by an object made as
-// the one before was, which the cycle has found dead. So between the time at which Passed
-// is n and that at which it is n+2 lies the whole mark of a cycle at the least. While
-// nobody asks nothing is counted, but where there is an engine heap: a cycle that is due
-// while another marks is asked for as that one has ended (cycleEnded).
+// It may be fewer than there were, and never more. Between the time at which Passed is n
+// and that at which it is n+2 lies the whole mark of a cycle at the least: each is counted
+// only where its mark has begun since the count before. While nobody asks nothing is
+// counted, but where there is an engine heap: a cycle that is due while another marks is
+// asked for as that one has ended (cycleEnded).
 func Passed() uint64 {
-	if !passed.asked.Load() {
-		passed.asked.Store(true)
-	}
-	if !passed.armed.Load() && passed.armed.CompareAndSwap(false, true) {
-		awaitCycle()
+	const both = passedAsked | passedArmed
+	if passed.state.Load() != both {
+		// Counted before the flag is set. Who asks after that leaves it to this one, and the
+		// cycle that one waits for may end before there is an object for it: with a count
+		// read then it would be taken for one before, and told to nobody.
+		if had, _ := cyclesNow(); passed.state.Or(both)&passedArmed == 0 {
+			awaitCycle(had)
+		}
 	}
 	return passed.n.Load()
 }
@@ -35,9 +48,10 @@ func Passed() uint64 {
 // heap every cycle is counted.
 func Counted() uint64 { return passed.n.Load() }
 
-// EachCycle has f called as each cycle is counted, on Go's goroutine for cleanups, and as
-// long as it returns true they are counted though nobody asks. It is called as the program
-// is initialized.
+// EachCycle has f called as each cycle has ended, counted or not, on Go's goroutine for
+// cleanups or one of its own (missed), and as long as it returns true they are counted though
+// nobody asks. No two of these calls are under way at once. EachCycle is called as the
+// program is initialized.
 func EachCycle(f func() (more bool)) { passed.then = append(passed.then, f) }
 
 // EachOver has f called as each cycle that was asked for is over, its sweep with it: the
@@ -45,29 +59,114 @@ func EachCycle(f func() (more bool)) { passed.then = append(passed.then, f) }
 // nobody else to say so. It is called as the program is initialized.
 func EachOver(f func()) { passed.over = append(passed.over, f) }
 
-// awaitCycle has the next cycle counted. The object is not of those Go puts together with
-// others in one of 16 bytes, which would keep it.
-func awaitCycle() {
-	runtime.AddCleanup(new([4]uint64), func(struct{}) { cyclePassed() }, struct{}{})
-}
-
-func cyclePassed() {
-	passed.n.Add(1)
-	more := passed.asked.Swap(false)
-	if cycleEnded() {
+// cyclePassed is as a cycle has ended, for who waited for it: once for each wait, whoever
+// comes first. dead says that it has found the object of the wait dead, so that its mark has
+// begun since the last count; one that has not is counted only if its mark has so too.
+//
+// Go calls it when it comes to, and by then another may mark: the object made here for the
+// next is found alive by that one, which has its end told all the same (missed). Who waits
+// for it may have nothing else to wait for: what a host drops of a runtime that it has left
+// alone is looked for as a cycle ends, and where that was the last one it stayed until the
+// runtime's own clock had it looked for, half a minute later, or until the host's next call.
+func cyclePassed(wait uint64, dead bool) {
+	if !passed.wait.CompareAndSwap(wait, wait+1) {
+		return
+	}
+	if !dead {
+		ended, _ := cyclesNow()
+		dead = ended > passed.begun.Load()
+	}
+	if dead {
+		passed.n.Add(1)
+	}
+	had, marks := cyclesNow()
+	if dead { // and what begins to mark from here on does so since this count
+		begun := had
+		if marks {
+			begun++
+		}
+		passed.begun.Store(begun)
+	}
+	more := passed.state.And(^uint32(passedAsked))&passedAsked != 0
+	if tellPassed() {
 		more = true
 	}
+	if !more && passed.state.CompareAndSwap(passedArmed, 0) {
+		return
+	}
+	awaitCycle(had) // also for who has asked meanwhile
+}
+
+// awaitCycle has cyclePassed called once the next cycle after had has ended, for the wait
+// that there is now. That one finds an object dead that is made here, or has begun to mark
+// before that was made. The object is not of those Go puts together with others in one of
+// 16 bytes, which would keep it.
+func awaitCycle(had uint64) {
+	wait := passed.wait.Load()
+	runtime.AddCleanup(new([4]uint64), func(wait uint64) { cyclePassed(wait, true) }, wait)
+	ended, marks := cyclesNow()
+	over := func() { cyclePassed(wait, false) }
+	if marks {
+		missed(func() bool { now, marks := cyclesNow(); return marks && now == ended }, over, missedFirst)
+	} else if ended != had {
+		go over()
+	}
+}
+
+// missedFirst is how long after it was found marking a cycle is looked at whose end Go
+// will not tell of, and missedLast the longest wait between two looks: it is given up
+// after that, some two minutes in all.
+const (
+	missedFirst = time.Millisecond
+	missedLast  = time.Minute
+)
+
+// missedLooks counts the looks of missed.
+var missedLooks atomic.Uint64
+
+// MissedLooks is how often a timer has gone off to see whether a mark is over (missed):
+// each is once that the process wakes.
+func MissedLooks() uint64 { return missedLooks.Load() }
+
+// missed calls tell once marks no longer says that the cycle marks: it looks once d has
+// gone by, then twice that, and so on, so that it is for as long again as it marks at the
+// most. No goroutine waits for it, and there is no timer once it has told.
+func missed(marks func() bool, tell func(), d time.Duration) {
+	time.AfterFunc(d, func() {
+		missedLooks.Add(1)
+		if !marks() {
+			tell()
+		} else if d < missedLast {
+			missed(marks, tell, 2*d)
+		}
+	})
+}
+
+// tellPassed tells who wants to know of each cycle that one has ended, and reports whether
+// any wants to know of the next.
+func tellPassed() (more bool) {
+	more = cycleEnded()
 	for _, f := range passed.then {
 		if f() {
 			more = true
 		}
 	}
-	if more {
-		awaitCycle()
-		return
+	return more
+}
+
+// cyclesNow is how many cycles Go has run, and whether another marks now. Where it is not
+// known whether one does (Marks) it is 0 and false, and the metric is not read: then none
+// is looked for that was missed.
+func cyclesNow() (ended uint64, marks bool) {
+	if Marks == nil {
+		return 0, false
 	}
-	passed.armed.Store(false)
-	if passed.asked.Load() {
-		Passed() // which found armed still set
+	r := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(r)
+	for {
+		ended, marks = r[0].Value.Uint64(), Marks()
+		if metrics.Read(r); r[0].Value.Uint64() == ended {
+			return ended, marks // as they were at one time
+		}
 	}
 }

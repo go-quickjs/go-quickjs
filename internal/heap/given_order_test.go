@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
+
+	"github.com/go-quickjs/go-quickjs/internal/gopace"
 )
 
 // TestGoHasNoAddressBeforeTheMarkIsOver: addresses go back once no mark of Go's can meet a
@@ -330,3 +332,7 @@ var goMarks struct {
 	_       [3]byte
 	_       uint64
 }
+
+// The pace is told so, as package vm tells it in a program: of a cycle that marks as another
+// is told of the end is told too, which a test may wait for.
+func init() { gopace.Marks = func() bool { return goMarks.enabled } }
