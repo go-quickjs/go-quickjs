@@ -2,6 +2,7 @@ package quickjs_test
 
 import (
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/go-quickjs/go-quickjs"
@@ -166,6 +167,50 @@ func TestStrictEqualNamesOneThing(t *testing.T) {
 					t.Fatalf("%s: a value made since is value %d, which was released", src, i)
 				}
 			}
+		}
+	}
+}
+
+// A generator that the host keeps past its runtime's end holds what a plain object
+// does, suspended or finished, though its registers may have what a call made there
+// before had left, which names the runtime's value stack (KI-116).
+func TestClosedRuntimesGeneratorHoldsLittle(t *testing.T) {
+	// Serial: forces collections.
+	const runtimes = 8
+	const fns = `
+		function down(n, a) { return n ? down(n - 1, a) + 1 : a }
+		function* values() { yield down(20, 1); yield down(20, 1); yield 3 }
+		function stepped(n) { const g = values(); for (let i = 0; i < n; i++) g.next(); return g }
+		stepped(2);` // the first call of a site leaves nothing
+	kept := func(src string) uint64 {
+		var values []quickjs.Value
+		var open []*quickjs.Runtime
+		for range runtimes {
+			r := quickjs.New()
+			v, err := r.Eval(fns + src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values, open = append(values, v), append(open, r)
+		}
+		for _, r := range open {
+			r.Close()
+		}
+		clear(open)
+		for range 5 {
+			runtime.GC()
+		}
+		var m runtime.MemStats
+		// Go's alone: a closed runtime has given its own heap back, and what a kept
+		// generator could hold of it, its stack, was Go's memory.
+		runtime.ReadMemStats(&m)
+		runtime.KeepAlive(values)
+		return m.HeapAlloc / runtimes
+	}
+	plain := kept("({})")
+	for name, src := range map[string]string{"suspended": "stepped(2)", "finished": "stepped(4)"} {
+		if n := kept(src); n > plain+1<<20 {
+			t.Errorf("a %s generator holds %d KB of a closed runtime, a plain object %d", name, n>>10, plain>>10)
 		}
 	}
 }

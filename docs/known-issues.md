@@ -2195,7 +2195,9 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Expected:** what a plain object kept holds.
 - **Note:** take the values out of the generator and drop it before, or as,
   the runtime is closed.
-- **Status:** open.
+- **Status:** fixed. The stack lies in the runtime's own memory, outside Go's
+  heap, which `Close` gives back whatever a register says
+  (`TestClosedRuntimesGeneratorHoldsLittle`).
 
 ### KI-118 Where the goroutine's stack cannot be read, a built-in's callbacks let go of nothing
 

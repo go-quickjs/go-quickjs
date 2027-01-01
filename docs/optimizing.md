@@ -154,7 +154,9 @@ about the code, the rest about where it and its data are.
   is only a pointer: take it over many periods, and prove what it says by
   taking the code out and counting the instructions (`perf stat`), with
   Go's collector off (`GOGC=off`) where the two sides allocate
-  differently.
+  differently. `internal/cmd/stepcount` gives an exact split, by stepping a
+  few turns under gdb: of instructions, not of time (docs/tools.md,
+  "Reading the compiled code").
 - **The hot functions.** `hotdiff` and `go tool nm` on the register
   interpreter's hot set: the loop, `runReg`; the calls, `rhCallW`,
   `regEnterW`, `regCallSlow`, `regRunFD` and `callObject`; the native

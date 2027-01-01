@@ -21,6 +21,7 @@ TestJITAnswerUnderAView 260
 TestJITConversionsBreakCode 232
 TestJITMixedConstructors 226
 TestJITBreakingFirstCalls 214
+TestDueCallbacksStayNative 176
 TestJITOperators 172
 TestJITAssignedParameterCopied 171
 TestEdgeClockFallsByEdgesRun 167
@@ -41,6 +42,7 @@ TestJITC2CountsExactly 103
 TestJITProtoElementsMidLoop 103
 TestJITDepthLimitInlined 91
 TestJITLengthLearnedAgain 91
+TestJITLearnsScratchOperands 88
 TestJITFinallyScope 87
 TestJITLoopCallbackShown 87
 TestJITRegDeepRecursion 85
@@ -116,6 +118,7 @@ TestJITOperandOrder 23
 TestJITTailGivenFrames 23
 TestJITDepthLimitOrdinaryStack 22
 TestJITDifferentialCallbacksRandom 22
+TestJITCursorTakenAgain 21
 TestAsmJITStackPositions 20
 TestJITInLeavesBrokenCode 20
 TestStringCutLoopStaysLinear 20

@@ -292,10 +292,19 @@ func uncollected(t testing.TB, r *Runtime, what string, run func()) {
 }
 
 // holdCollectorNow holds the process's collector off for t, nil for no
-// test, until the release it returns is called: defer
-// holdCollectorNow(t)() for a function's run.
+// test, until the release it returns is called, or t is done: defer
+// holdCollectorNow(t)() for a function's run. A test that skips or fails
+// before its release had left the collector off for all tests after it.
 func holdCollectorNow(t testing.TB) (release func()) {
-	return collector.hold(tbName(t))
+	return untilDone(t, collector.hold(tbName(t)))
+}
+
+// untilDone has release called once t is done, if there is a t, and returns it.
+func untilDone(t testing.TB, release func()) func() {
+	if t != nil {
+		t.Cleanup(release)
+	}
+	return release
 }
 
 // paceCollector has the process's collector run at percent for t while
@@ -306,9 +315,28 @@ func paceCollector(t testing.TB, percent int) {
 }
 
 // paceCollectorNow is paceCollector until the release it returns is
-// called.
+// called, or t is done.
 func paceCollectorNow(t testing.TB, percent int) (release func()) {
-	return collector.pace(tbName(t), percent)
+	return untilDone(t, collector.pace(tbName(t), percent))
+}
+
+// TestCollectorGateAfterASkip: a test that ends between its hold, or its pace, and
+// the release leaves neither.
+func TestCollectorGateAfterASkip(t *testing.T) {
+	// Serial: holds the collector.
+	var name string
+	t.Run("skips", func(t *testing.T) {
+		// Serial: holds the collector.
+		name = t.Name()
+		holdCollectorNow(t)
+		paceCollectorNow(t, 50)
+		t.Skip("as a test does whose counts say nothing")
+	})
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if anyRelated(collector.holders, name) || slices.ContainsFunc(collector.paces, func(p collectorPace) bool { return p.name == name }) {
+		t.Errorf("held by %q, paced by %v after the test's end", collector.holders, collector.paces)
+	}
 }
 
 // testGate is a collector gate over a percent of its own, starting at 100,

@@ -507,6 +507,18 @@ register backend's refusals by reason.
 in two builds, instruction by instruction, the native handlers' block
 included; its package comment gives its use.
 
+`internal/cmd/stepcount` counts the instructions a program runs from one
+arrival at a function to the next, function by function, by stepping them
+one at a time under gdb, and the 64-byte lines of code they lie on; given
+several builds it prints the change from the first to the last. It counts
+instructions, not time: it says where a change made more or fewer of them
+run, and a timing says what they cost. It needs gdb with Python.
+
+```sh
+go run ./internal/cmd/stepcount -at newRegGenerator -bin /tmp/a,/tmp/b -- \
+  -mode micro -suite generator_create -n 1
+```
+
 `opcache`, in internal/jit/verify's module, counts the entries of AMD Zen
 2's op cache that each micro-benchmark's loop takes without the JIT, and
 names the loops with more in one set than it holds (docs/optimizing.md, "The

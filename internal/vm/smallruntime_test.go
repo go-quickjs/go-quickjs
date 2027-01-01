@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,6 +139,21 @@ func TestDroppedRuntimesAreReleased(t *testing.T) {
 	t.Logf("%d runtimes of %d are held at most, with %d MB live before", most, made, before.HeapAlloc>>20)
 	if most > limit {
 		t.Errorf("%d dropped runtimes of %d are held at once, want at most %d", most, made, limit)
+		// What each release waits for: a cycle of Go's, and its cleanups' goroutines.
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		told := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/cleanups/queued:cleanups"}, {Name: "/gc/cleanups/executed:cleanups"}}
+		metrics.Read(told)
+		for _, s := range told {
+			if s.Value.Kind() == metrics.KindUint64 {
+				t.Logf("%s = %d", s.Name, int64(s.Value.Uint64()))
+			}
+		}
+		collector.mu.Lock()
+		t.Logf("%d cycles of Go's in the loop; its collector held off by %q, paced by %v", after.NumGC-before.NumGC, collector.holders, collector.paces)
+		collector.mu.Unlock()
+		stacks := make([]byte, 1<<20)
+		t.Logf("%s", stacks[:runtime.Stack(stacks, true)])
 	}
 }
 

@@ -26,6 +26,7 @@ TestJITRawNaNsOverACollection 55
 TestJITProgramsLeaveNoLearning 55
 TestJITArrowThisAllocate 52 own
 TestJITCallsKeepOperands 49 own
+TestJITPollSpares 47
 TestJITMeterLimitAtPoll 45 own
 TestStressedPrograms 45
 TestJITCallStateLiveInSets 43
@@ -56,16 +57,19 @@ TestJITBindingCopies 24
 TestJITDepthLimitViews 23
 TestJITLoopCallbackOwnName 23 own
 TestJITAnswerUnderAView 21
+TestJITCursorTakenAgain 21 own
 TestJITC2CountsExactly 20
 TestJITLoweringsOnlyInRoom 20
 TestJITFrameRoomAtLoopStart 19 own
 TestBridgeStackClosureHeld 18
 TestJITLoopCallbackOwnNameRandom 18
 TestJITLegacyArgumentsForms 18
+TestJITLearnsScratchOperands 18 own
 TestAsmJITInlinedExits 17
 TestJITSuperRetry 17 own
 TestRegNativeLinked 17
 TestJITProtoElementsMidLoop 17
+TestJITRegExpFillsCaptures 17 own
 TestJITRehomeAtPolls 16 own
 TestTypedArrayFromEndlessIterable 16 big
 TestJITSpreadCallRandom 16
