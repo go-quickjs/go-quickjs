@@ -132,6 +132,7 @@ func init() {
 			r.objSetOwnRaw(m.env, r.atoms.intern(moduleSourceBinding), h.Source, 0)
 		}
 		m.hostLocals = locals
+		r.touchModule(m)
 		m.hostEval = h.Evaluate
 		if r.modules == nil {
 			r.modules = make(map[string]*Module)

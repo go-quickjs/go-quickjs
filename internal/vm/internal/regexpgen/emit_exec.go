@@ -2488,11 +2488,13 @@ func (e *emitter) emitExecTest() (code []byte, offs []uint32, err error) {
 	m.MovImm(r1, 0)
 	m.Store32(r2, 0, r1) // clear pool.Refs[cnt] = 0
 	// Set grpObj.Aux32 = gl.shape.recordID before fillLoop may trigger GC.
+	// gl.shape != nil and gl.shape.recordID != 0 are validated before matching.
 	e.emitRefToPtr(r4, r3, r0)
 	m.Load(r1, r8, e.offGLShape)
 	m.LoadU32(r1, r1, e.offShapeRecID)
 	m.Store32(r4, e.offHdrAux32, r1)
 	m.Store32(rRX, e.offRxSaveGrpObj, r3)
+	e.emitObjBarrier(r3, r4)
 
 	// ------------------------------------------------------------------
 	// Commit side effects (100% infallible from here!)

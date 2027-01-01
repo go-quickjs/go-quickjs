@@ -662,6 +662,7 @@ func (r *Runtime) innerModuleEvaluation(m *Module, stack *[]*Module, index int) 
 			// rather than running now.
 			m.pendingAsync++
 			dep.asyncParents = append(dep.asyncParents, m)
+			r.touchModule(dep)
 		}
 	}
 
@@ -691,6 +692,7 @@ func (r *Runtime) innerModuleEvaluation(m *Module, stack *[]*Module, index int) 
 				last.state = ModuleEvaluated
 			}
 			last.cycleRoot = m
+			r.touchModule(last)
 			if last == m {
 				break
 			}

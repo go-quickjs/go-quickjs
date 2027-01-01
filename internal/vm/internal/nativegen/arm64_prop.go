@@ -110,10 +110,8 @@ func (g *armGen) addTransition(store ...Label) {
 	a.AddImm(r9, r9, 1, false)
 	a.Store8(rS, offObjValn, r9)
 	a.Store32(rS, offHdrAux32, rC)
-	// StickyImmix object barrier: objRef = (rS - cageBase) >> 3 in rD.
-	a.Op(Sub, rD, rS, rCage, true)
-	a.ShiftImm(Lsr, rD, rD, 3, true)
-	g.objBarrier(rS, rD, r8, done)
+	// The barrier of the layout, which is the value's too.
+	g.layoutBarrier(rS, done)
 	a.Bind(done)
 	g.next()
 
@@ -143,7 +141,22 @@ func (g *armGen) addTransition(store ...Label) {
 		a.AddImm(rT, r9, 1, false)
 		a.Store32(rW, offVAInitLen, rT)
 		a.Store32(rS, offHdrAux32, rC)
-		// StickyImmix property barrier (handles carded >512-slot PropStores).
+		// The layout's barrier, then the value's, as amd64's.
+		logged, back := a.NewLabel(), a.NewLabel()
+		a.LoadU8(rT, rS, offHdrFlags)
+		a.TstImm(rT, uint64(heapFlagLogged), false)
+		a.BCond(NE, logged)
+		a.Store(rCtx, scr(sKa), rS)
+		a.Store(rCtx, scr(sKind), r9)
+		a.Store(rCtx, scr(sV1), r8)
+		a.Op(Sub, rT, rS, rK, true)
+		a.ShiftImm(Lsr, rT, rT, 3, true)
+		g.callRememberObj(rT, back)
+		a.Bind(back)
+		a.Load(rS, rCtx, scr(sKa))
+		a.Load(r9, rCtx, scr(sKind))
+		a.Load(r8, rCtx, scr(sV1))
+		a.Bind(logged)
 		g.propBarrier(rS, r9, r8, done)
 		a.B(done)
 	})

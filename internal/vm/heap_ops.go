@@ -385,7 +385,27 @@ func (r *Runtime) objShape(o Object) *shape {
 }
 
 func (r *Runtime) objSetShape(o Object, s *shape) {
-	r.head(o).Aux32 = r.layoutNumber(s)
+	h := r.head(o)
+	h.Aux32 = r.layoutNumber(s)
+	r.layoutTold(o, h)
+}
+
+// keyTold tells the collector of s, a layout about to be given a key in place,
+// or another layout that it keeps: a mark that has been at s would not see the
+// key's name, or that layout, again.
+func (r *Runtime) keyTold(s *shape) {
+	if s.recordID != 0 {
+		r.heap.TouchRecord(heap.RecordShape, s.recordID)
+	}
+}
+
+// layoutTold runs the barrier of a layout just stored in h, the header of o,
+// whatever value came with it: a mark finds a layout by the objects of it
+// alone, and may have been at o already (docs/engine-heap-design.md, "Records").
+func (r *Runtime) layoutTold(o Object, h *heap.ObjectHeader) {
+	if h.Flags&heap.FlagLogged == 0 {
+		r.heap.RememberOwner(heap.Ref(o))
+	}
 }
 
 // layoutNumber is what the header of an object of layout s has for it: its

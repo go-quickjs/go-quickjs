@@ -41,6 +41,9 @@ type core struct {
 	// emitted is the value the emission has come to, for a crash's report
 	// (recovered).
 	emitted *ssa.Value
+	// told are the objects of the block being emitted that the collector is
+	// told of so far (isTold).
+	told []*ssa.Value
 	// inside are the shapes whose objects' values the code takes to be in
 	// the objects (insideDep): Code's Inside. insideCases counts the
 	// shapes' cases of property operations on an object's own properties
@@ -10155,6 +10158,66 @@ func (c *core) heapNoRef(x *ssa.Value) bool {
 		return true
 	}
 	return false
+}
+
+// madeRoot is the value that made the object x is, past the checks and the
+// copies of it.
+func madeRoot(x *ssa.Value) *ssa.Value {
+	for {
+		switch {
+		case x.Op == ssa.OpObjectOf:
+			x = x.Args[0]
+		case x.Op == ssa.OpKept:
+			x = x.Args[1]
+		case x.Op == ssa.OpLoadCell && x.Args[0].Op == ssa.OpCallCell:
+			x = x.Args[0].Args[0]
+		default:
+			return x
+		}
+	}
+}
+
+// isTold reports whether the collector is known to be told, where the value now
+// emitted stands, of the object x is: its block has made the object or run the
+// barrier for it, with nothing since in which a collection may begin (told).
+// The code of a heap that checks what is done to it asks (checkTold).
+func (c *core) isTold(x *ssa.Value) bool {
+	return slices.Contains(c.told, madeRoot(x))
+}
+
+// noteTold keeps told as it is past v, a value just emitted in its block. An
+// object taken from a pool has the bit the barrier asks for, which only a
+// collection takes away, as the barrier gives it to any other; one begins where
+// script or a poll runs, and so in no value named here.
+func (c *core) noteTold(v *ssa.Value) {
+	switch v.Op {
+	case ssa.OpCall:
+		if calls := v.Calls(); len(calls) == 1 && calls[0].Go == 0 && (calls[0].Literal || calls[0].Receiver) {
+			// A new object. Go, asked for more of them, runs no script.
+			c.told = append(c.told, v)
+			return
+		}
+	case ssa.OpPropWrite:
+		if add := v.Add(); add != nil && add.Define && len(v.Adds()) == 0 && v.Type != ssa.Bool {
+			// A literal's field: added here, by Go, or not past here.
+			if o := madeRoot(v.Args[0]); !slices.Contains(c.told, o) {
+				c.told = append(c.told, o)
+			}
+			return
+		}
+	case ssa.OpLoadSlot, ssa.OpConst, ssa.OpConstF64, ssa.OpConstI32, ssa.OpConstCell, ssa.OpUpvalueCell, ssa.OpUnboxF64,
+		ssa.OpNumberF64, ssa.OpOddballF64, ssa.OpCheckInit, ssa.OpCheckTrue, ssa.OpTruth, ssa.OpArrayOf, ssa.OpObjectOf,
+		ssa.OpTypeIs, ssa.OpSameObject, ssa.OpSameCode, ssa.OpPropRead, ssa.OpPropCell, ssa.OpLoadCell, ssa.OpGlobalCell,
+		ssa.OpLexCell, ssa.OpBindingCell, ssa.OpLocalCell, ssa.OpHolderCell, ssa.OpChainCheck, ssa.OpFreeze, ssa.OpBoxF64,
+		ssa.OpBoxBool, ssa.OpBoxObject, ssa.OpAddF64, ssa.OpSubF64, ssa.OpMulF64, ssa.OpDivF64, ssa.OpNegF64, ssa.OpCmpF64,
+		ssa.OpToInt32, ssa.OpAndI32, ssa.OpOrI32, ssa.OpXorI32, ssa.OpShlI32, ssa.OpSarI32, ssa.OpShrU32, ssa.OpNotI32,
+		ssa.OpI32ToF64, ssa.OpU32ToF64, ssa.OpAddI32, ssa.OpSubI32, ssa.OpAddI32Ov, ssa.OpSubI32Ov, ssa.OpCmpI32, ssa.OpCheckI32,
+		ssa.OpKeepRef, ssa.OpKeep, ssa.OpKept, ssa.OpCallCell, ssa.OpElemRead, ssa.OpElemCell, ssa.OpLength,
+		ssa.OpKeyIs, ssa.OpEqWord, ssa.OpSameBits, ssa.OpSameSymbol, ssa.OpCellNone, ssa.OpNumberIs, ssa.OpPrimitive,
+		ssa.OpStrictNullish, ssa.OpLooseNullish, ssa.OpTruthF64, ssa.OpNot:
+		return
+	}
+	c.told = c.told[:0]
 }
 
 // plainStore reports whether a store of x tells the engine heap's barrier of

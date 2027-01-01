@@ -390,6 +390,22 @@ func (g *armGen) objBarrier(objPtr, objRef, val Reg, done Label) {
 	})
 }
 
+// layoutBarrier is amd64's.
+func (g *armGen) layoutBarrier(objPtr Reg, done Label) {
+	a := g.a
+	slow := a.NewLabel()
+	a.LoadU8(rT, objPtr, offHdrFlags)
+	a.TstImm(rT, uint64(heapFlagLogged), false)
+	a.BCond(EQ, slow)
+	g.late = append(g.late, func() {
+		a.Bind(slow)
+		a.Load(rK, rCtx, ncCageBase)
+		a.Op(Sub, rT, objPtr, rK, true)
+		a.ShiftImm(Lsr, rT, rT, 3, true)
+		g.callRememberObj(rT, done)
+	})
+}
+
 func (g *armGen) propBarrier(objPtr, idx, val Reg, done Label) {
 	a := g.a
 	slow, ool := a.NewLabel(), a.NewLabel()

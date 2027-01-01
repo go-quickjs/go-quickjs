@@ -25,8 +25,9 @@ type barrierRules struct {
 	// barriers are the functions that tell the collector of a holder, or
 	// attach a payload to one, which tells of it.
 	barriers map[string]bool
-	// records are types a record number names, which no minor collection
-	// frees, and which tell of what they hold themselves.
+	// records are types a record number names, which tell of what they hold
+	// themselves. No minor collection frees one, but a major one does, and a
+	// mark made in steps may have been at who is given one.
 	records map[string]bool
 	// apart are tracers' functions whose state has another barrier, with a
 	// check of its own at each minor collection of the tests.
@@ -42,6 +43,10 @@ type barrierRules struct {
 	writers map[string]bool
 	// inside are the methods that give a part of their receiver.
 	inside map[string]bool
+	// swept are the types whose pointers to records a collection clears where
+	// it finds the record dead (SweepRecordWeak), as it ends: no barrier is
+	// owed them, whatever else the type has.
+	swept map[string]bool
 	// except are the functions that need no barrier, each with the reason.
 	except map[string]string
 	// blanks are the functions and variables whose values have no reference.
@@ -90,9 +95,12 @@ func (c *barrierChecker) holds1(t types.Type) bool {
 		name := n.Obj().Name()
 		switch {
 		case strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/heap"):
-			return name == "Ref" || name == "Value"
-		case c.records[name]:
+			return name == "Ref" || name == "Value" || name == "TracedRef"
+		case name == "Runtime":
 			return false
+		case c.records[name]:
+			// A record's number: a mark in steps finds the record by who has it.
+			return true
 		case c.refs[name] && (n.Obj().Pkg() == c.pkg || strings.HasSuffix(n.Obj().Pkg().Path(), "/internal/vm")):
 			return true
 		case n.Obj().Pkg() != c.pkg:
@@ -135,7 +143,8 @@ func (c *barrierChecker) findTraced() {
 				if s == nil || s.Kind() != types.FieldVal {
 					break
 				}
-				if v := s.Obj().(*types.Var); c.holds(v.Type()) && c.traced[v] == "" {
+				v := s.Obj().(*types.Var)
+				if c.holds(v.Type()) && c.traced[v] == "" && !c.weakly(x, v) {
 					c.traced[v] = from
 				}
 			case *ast.CallExpr:
@@ -160,6 +169,12 @@ func (c *barrierChecker) findTraced() {
 	}
 }
 
+// weakly reports whether x, which names the field v, is a pointer to a record
+// that a collection clears where the record is dead.
+func (c *barrierChecker) weakly(x *ast.SelectorExpr, v *types.Var) bool {
+	return c.swept[typeName(c.info.Types[x.X].Type)] && c.records[typeName(v.Type())]
+}
+
 // field is the traced field through which e reaches what it names, and the
 // variable that begins it; aliases are the local variables that name a part
 // of one.
@@ -168,8 +183,14 @@ func (c *barrierChecker) field(e ast.Expr, aliases map[types.Object]*types.Var) 
 		switch x := unparen(e).(type) {
 		case *ast.SelectorExpr:
 			if s := c.info.Selections[x]; s != nil && s.Kind() == types.FieldVal && f == nil {
-				if v := s.Obj().(*types.Var); c.traced[v] != "" {
+				v := s.Obj().(*types.Var)
+				if c.weakly(x, v) {
+					return nil, nil
+				}
+				if c.traced[v] != "" {
 					f = v
+				} else if t, ok := types.Unalias(c.info.Types[x.X].Type).(*types.Pointer); ok && c.records[typeName(t)] {
+					return nil, nil // the record's, and not of whoever has the record
 				}
 			}
 			e = x.X
@@ -252,6 +273,8 @@ func (c *barrierChecker) none(e ast.Expr, to string) bool {
 			if c.blanks[id.Name] {
 				return true
 			}
+		} else if s, ok := unparen(x.Fun).(*ast.SelectorExpr); ok && c.blanks[s.Sel.Name] {
+			return true
 		}
 	}
 	return !c.holds(c.info.Types[e].Type)
@@ -638,7 +661,7 @@ func vmBarrierRules() barrierRules {
 	return barrierRules{
 		rules:   vmRules(),
 		tracers: set("TracePayload", "TraceRecord"),
-		barriers: set("ObjectBarrier", "TouchRecord", "touchModule", "touchRealm", "popRealm", "StoreRef",
+		barriers: set("ObjectBarrier", "TouchRecord", "keyTold", "groupsTold", "touchModule", "touchRealm", "popRealm", "StoreRef",
 			"ObjSetExtern", "objSetData", "newObjWith", "newStateWith", "RegisterRecord",
 			// These tell of an object's payload.
 			"rememberHelper", "traceWritten", "watchForCollection", "holdRecord"),
@@ -651,10 +674,13 @@ func vmBarrierRules() barrierRules {
 		makers: set("newSlabFuncObject", "genAlloc", "newRecordRoom", "newUniqueShape", "newMemberCtor"),
 		writers: set("Runtime.addDisposableResource", "Runtime.addDisposeCallback", "generator.keep", "generator.saveWith",
 			"Runtime.suspendGenUpvalues", "regCopyWindow", "forInAgain", "ordElems.toDict", "ordElems.maybeDense", "ordElems.copyFrom",
-			"funcData.setHomeObject", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",
-			"legacyRegExpStatics.setSubject", "passSide"),
-		inside:  set("rareOf", "classPart"),
-		blanks:  set("Undefined", "Null", "elemHole", "Int", "Float", "Bool", "undefinedList"),
+			"funcData.setHomeObject", "funcData.setCtorShape", "funcData.setSuperCtor", "funcData.setFieldInit", "funcExtra.setNewTarget",
+			"legacyRegExpStatics.setSubject", "passSide", "setRoot", "keyProgramSites"),
+		swept:  set("propCache"),
+		inside: set("rareOf", "classPart"),
+		// A traced reference just made is one every collection visits until one
+		// has ended.
+		blanks:  set("AllocTracedRef", "Undefined", "Null", "elemHole", "noShape", "Int", "Float", "Bool", "undefinedList"),
 		current: "Realm",
 		except: map[string]string{
 			"Runtime.startForIn":           "the state is no object's until its cursor is made, and its keys are pinned",

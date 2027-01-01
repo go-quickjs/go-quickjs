@@ -197,7 +197,7 @@ func (h *Heap) ObjAppendInlineFast(obj Ref, val Value, shapeID uint32) (uint8, b
 		*(*Value)(unsafe.Add(h.cage.ptrAt(oh.Vals), uintptr(idx)*ValueSize)) = val
 		oh.Valn = idx + 1
 		oh.Aux32 = shapeID
-		if val.IsHeapRef() && oh.Flags&FlagLogged == 0 {
+		if oh.Flags&FlagLogged == 0 { // the layout's barrier too
 			h.RememberOwner(obj)
 		}
 		return idx + 1, true

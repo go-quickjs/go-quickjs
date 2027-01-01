@@ -3188,6 +3188,7 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 			}
 		}
 	}
+	c.told = c.told[:0]
 	for _, v := range b.Values {
 		if c.skipValue(v) {
 			continue
@@ -3197,6 +3198,7 @@ func (c *a64Compiler) block(b *ssa.Block, next *ssa.Block) {
 			c.safePos, c.safeAtBlock = c.vpos[v.ID], false
 		}
 		c.value(v, b)
+		c.noteTold(v)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).
 			if isFloat(v) {
@@ -4900,6 +4902,7 @@ func (c *a64Compiler) megaAdd(fail arm64.Label) {
 	c.a.Store32(a64D, c.enc.HeaderAux32, a64C)
 	c.heapObjPropsPtr(a64A, a64D)
 	c.a.AddLsl(a64A, a64A, a64B, 3)
+	c.megaLayoutBarrier()
 	c.megaBack()
 	// Out-of-line PropStore: VAInitLen < VAAllocCap.
 	c.a.Bind(ool)
@@ -4918,7 +4921,22 @@ func (c *a64Compiler) megaAdd(fail arm64.Label) {
 	c.a.Store32(a64A, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, arm64.X27)
 	c.a.Store32(a64D, c.enc.HeaderAux32, a64C)
 	c.a.AddLsl(a64A, a64A, a64B, 3)
+	c.megaLayoutBarrier()
 	c.megaBack()
+}
+
+// megaLayoutBarrier is heapLayoutBarrier in megaAdd: of the object whose
+// address is in a64D, the slot's in a64A kept, in a64F0.
+func (c *a64Compiler) megaLayoutBarrier() {
+	done := c.a.NewLabel()
+	c.a.LoadU8(arm64.X27, a64D, c.enc.HeaderFlags)
+	c.a.TstImm(arm64.X27, uint64(c.enc.FlagLogged), false)
+	c.a.BCond(arm64.NE, done)
+	c.a.FMovToF(a64F0, a64A)
+	c.ptrToRef(a64C, a64D)
+	c.heapRememberObj()
+	c.a.FMovFromF(a64A, a64F0)
+	c.a.Bind(done)
 }
 
 // genericCheck is amd64's: call v, of a function none of its sites is, the
@@ -10430,6 +10448,11 @@ func (c *a64Compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow arm64.Lab
 	c.a.Load(a64B, a64B, abi.CopyTo)
 	c.a.LoadU32(a64B, a64B, c.enc.ShapeRecordID)
 	c.a.Store32(a64A, c.enc.HeaderAux32, a64B)
+	if c.isTold(v.Args[0]) {
+		c.checkTold()
+	} else {
+		c.heapLayoutBarrier(false)
+	}
 	c.keepObject(v, tgt)
 }
 
@@ -10589,6 +10612,13 @@ func (c *a64Compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow arm64.La
 	// Commit next shape recordID and store the new property value.
 	c.a.FMovFromF(a64C, a64F0)
 	c.a.Store32(a64A, c.enc.HeaderAux32, a64C)
+	if c.isTold(v.Args[0]) {
+		c.checkTold()
+	} else {
+		c.a.FMovToF(a64F1, a64B)
+		c.heapLayoutBarrier(true)
+		c.a.FMovFromF(a64B, a64F1)
+	}
 	c.heapObjPropsPtr(a64C, a64A)
 	c.a.AddLsl(a64C, a64C, a64B, 3)
 	c.a.Load(a64A, a64Ctx, val)

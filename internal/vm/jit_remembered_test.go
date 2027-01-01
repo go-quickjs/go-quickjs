@@ -61,6 +61,35 @@ func TestJITPlantedStoresAreFound(t *testing.T) {
 	}
 }
 
+// TestLayoutsAreTold of the JIT's tiers.
+func TestJITLayoutsAreTold(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for _, tier := range []struct {
+		name, by string
+		cfg      jitTestConfig
+	}{
+		{"baseline", "vm.nativeRememberObjGo", jitTestConfig{baselineOnly: true, baselineTier: true}},
+		{"optimized", "vm.jitRememberObjGo", jitTestConfig{noBaseline: true}},
+	} {
+		for _, p := range layoutStores {
+			for _, lost := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, lost %v", tier.name, p.name, lost), func(t *testing.T) {
+					t.Parallel()
+					cfg := Config{JIT: true, test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}, jit: tier.cfg}}
+					if tier.cfg.baselineOnly {
+						cfg = cfg.withNative(true)
+					}
+					r := jitRuntimeForTest(t, cfg)
+					p.run(t, r, tier.name, tier.by, lost)
+				})
+			}
+		}
+	}
+}
+
 // Without a fault planted, optimized code's stores with no barrier are of what
 // is no reference: the code of a heap under a check asks (mir's checkPlain),
 // and traps.

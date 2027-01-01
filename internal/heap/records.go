@@ -170,6 +170,9 @@ func (h *Heap) visitRecord(table RecordTable, id uint32, v *Visitor) {
 	if h.OnVisitRecord != nil {
 		h.OnVisitRecord(table, id)
 	}
+	if v.remembered != nil {
+		v.remembered.name(uint64(table)<<32 | uint64(id))
+	}
 	t := &h.records[table]
 	if int(id) >= len(t.slots) {
 		return

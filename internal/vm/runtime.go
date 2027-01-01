@@ -479,6 +479,9 @@ type runtimeTail struct {
 	// funcSlab is what the data of the built-in functions are cut from
 	// while a realm is built.
 	funcSlab []funcData
+	// groupsMade is the groups' layouts made, or given their objects' layout,
+	// since the last major collection, which visits them (groupsTold).
+	groupsMade []*groupsLayout
 	// jobHead is where the microtasks still to run begin: those before it
 	// have run. The queue is reused from its start once it empties, rather
 	// than each job taken from the front of the slice, which made an append

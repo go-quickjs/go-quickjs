@@ -127,11 +127,8 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 	a.OpImm(Add, R9, 1, false)
 	a.Store8(RSI, offObjValn, R9)
 	a.Store32(RSI, offHdrAux32, RCX)
-	// StickyImmix object barrier: objRef = (RSI - cageBase) >> 3 in RDX.
-	a.MovRR(RDX, RSI)
-	a.Op(Sub, RDX, RAX, true)
-	a.ShiftImm(Shr, RDX, 3, true)
-	g.objBarrier(RSI, RDX, R8, RCX, done)
+	// The barrier of the layout, which is the value's too.
+	g.layoutBarrier(RSI, RSI, done)
 	a.Bind(done)
 	g.next()
 
@@ -143,7 +140,6 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 		a.LoadU32(RAX, RSI, offObjVals)
 		a.Op(Test, RAX, RAX, false)
 		a.Jcc(CondE, g.exit)
-		a.Store(RDI, scr(sE), RAX) // save Vals Ref
 		a.Load(R9, RDI, ncCageBase)
 		a.LeaIdx(RAX, R9, RAX, 8, -heapValueArrayHdrSize) // vaPtr in RAX
 		a.LoadU32(R9, RAX, offVAInitLen)
@@ -160,7 +156,24 @@ func (g *nativeGen) addTransition(early Label, store ...Label) {
 		a.Lea(RDX, R9, 1)
 		a.Store32(RAX, offVAInitLen, RDX)
 		a.Store32(RSI, offHdrAux32, RCX)
-		// StickyImmix property barrier (handles carded >512-slot PropStores).
+		// The layout's barrier, then the value's, which marks the card of a
+		// store that has cards.
+		logged := a.NewLabel()
+		a.TestMem8(RSI, offHdrFlags, heapFlagLogged)
+		a.Jcc(CondNE, logged)
+		a.Store(RDI, scr(sKa), RSI)
+		a.Store(RDI, scr(sKind), R9)
+		a.Store(RDI, scr(sV1), R8)
+		a.MovRR(RCX, RSI)
+		a.OpMem(Sub, RCX, RDI, ncCageBase, true)
+		a.ShiftImm(Shr, RCX, 3, true)
+		back := a.NewLabel()
+		g.callRememberObj(RCX, back)
+		a.Bind(back)
+		a.Load(RSI, RDI, scr(sKa))
+		a.Load(R9, RDI, scr(sKind))
+		a.Load(R8, RDI, scr(sV1))
+		a.Bind(logged)
 		g.propBarrier(RSI, R9, R8, RCX, done)
 		a.Jmp(done)
 	})

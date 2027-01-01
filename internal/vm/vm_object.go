@@ -850,6 +850,7 @@ func (r *Runtime) objInsertProp(o Object, at int, p Property) {
 	}
 	r.objInsertVal(o, at, p.value)
 	s := r.objShape(o)
+	r.keyTold(s)
 	s.keys = slices.Insert(s.keys[:s.n], at, propKey{p.key, p.flags})
 	s.n = int32(r.objValn(o))
 	if r.shapeIndex(o) != nil || int(r.objValn(o)) > linearScanLimit {
@@ -919,6 +920,7 @@ func (r *Runtime) objDropLast(o Object, h *heap.ObjectHeader, s *shape) {
 		r.objSetValn(o, uint32(i))
 	}
 	h.Aux32 = r.layoutNumber(s.parent)
+	r.layoutTold(o, h)
 	if headFlags(h)&objInlineProps == 0 {
 		r.noteApart(o, apartMoved)
 	}

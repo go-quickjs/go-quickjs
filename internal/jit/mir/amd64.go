@@ -6538,6 +6538,11 @@ func (c *compiler) copyProps(v *ssa.Value, site *ssa.CallSite, slow amd64.Label)
 	c.a.Bind(committed)
 	c.a.Load(scratchC, regCtx, nextID)
 	c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
+	if c.isTold(v.Args[0]) {
+		c.checkTold()
+	} else {
+		c.heapLayoutBarrier(false)
+	}
 	c.keepObject(v, tgt+goArgNum)
 }
 
@@ -6741,6 +6746,11 @@ func (c *compiler) defineNext(v *ssa.Value, site *ssa.CallSite, slow amd64.Label
 	c.a.Bind(committed)
 	c.a.Load(scratchC, regCtx, nextID)
 	c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
+	if c.isTold(v.Args[0]) {
+		c.checkTold()
+	} else {
+		c.heapLayoutBarrier(false)
+	}
 	c.a.LoadU32(scratchA, regCtx, obj+goArgNum)
 	c.a.Load(scratchB, regCtx, oldLen)
 	c.a.Load(scratchC, regCtx, val+goArgNum)
@@ -11779,6 +11789,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 	if c.stackFirst != nil && c.stackFirst[b.ID] != 0 {
 		runs = c.stackRuns[c.stackFirst[b.ID]-1:]
 	}
+	c.told = c.told[:0]
 	for _, v := range b.Values {
 		if c.skipValue(v) {
 			continue
@@ -11794,6 +11805,7 @@ func (c *compiler) block(b *ssa.Block, next *ssa.Block) {
 			c.safePos, c.safeAtBlock = c.vpos[v.ID], false
 		}
 		c.value(v, b)
+		c.noteTold(v)
 		if reg, slot, split := c.split(v); split {
 			// Its slot, which the frame states read (core's split).
 			if isFloat(v) {
@@ -13694,6 +13706,7 @@ func (c *compiler) megaAdd(fail amd64.Label) {
 	c.a.Op(amd64.Test, scratchC, scratchC, false)
 	c.a.Jcc(amd64.CondE, fail)
 	c.a.Store32(scratchB, c.enc.HeaderAux32, scratchC)
+	c.megaLayoutBarrier()
 	c.a.MovRR(scratchC, scratchA)
 	c.a.OpImm(amd64.Add, scratchC, 1, false)
 	c.a.Store8(scratchB, c.enc.ObjValn, scratchC)
@@ -13718,6 +13731,7 @@ func (c *compiler) megaAdd(fail amd64.Label) {
 	c.a.Jcc(amd64.CondE, fail)
 	c.a.MovQFromX(scratchB, xScratch0)
 	c.a.Store32(scratchB, c.enc.HeaderAux32, scratchC)
+	c.megaLayoutBarrier()
 	c.a.LoadU32(scratchB, scratchB, c.enc.ObjVals)
 	c.refToPtr(scratchB, refB)
 	c.a.MovRR(scratchC, scratchA)
@@ -13725,6 +13739,20 @@ func (c *compiler) megaAdd(fail amd64.Label) {
 	c.a.Store32(scratchB, -c.enc.ValueArrayHdrSize+c.enc.VAInitLen, scratchC)
 	c.a.LeaIdx(scratchA, scratchB, scratchA, 8, 0)
 	c.a.JmpMem(regCtx, abi.OffProbeBack)
+}
+
+// megaLayoutBarrier is heapLayoutBarrier in megaAdd: of the object whose
+// address is in scratchB and xScratch2, scratchA and scratchB kept.
+func (c *compiler) megaLayoutBarrier() {
+	done := c.a.NewLabel()
+	c.a.TestMem8(scratchB, c.enc.HeaderFlags, c.enc.FlagLogged)
+	c.a.Jcc(amd64.CondNE, done)
+	c.a.MovQToX(xScratch0, scratchA)
+	c.ptrToRef(scratchC, scratchB)
+	c.heapRememberObj()
+	c.a.MovQFromX(scratchA, xScratch0)
+	c.a.MovQFromX(scratchB, xScratch2)
+	c.a.Bind(done)
 }
 
 // keyAt checks that the object at the address in scratchA has a property at

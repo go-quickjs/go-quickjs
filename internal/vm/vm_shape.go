@@ -829,6 +829,7 @@ func (r *Runtime) rootIn(tree *shapeTree, c Class, p Object) *shape {
 		s = &shape{proto: p, loose: true, generic: true, rootClass: c}
 	}
 	setRoot[struct{}](ps, at, s)
+	r.keyTold(ps)
 	return s
 }
 
@@ -961,6 +962,7 @@ func (t *shapeTree) ctorRoot(o Object, fd *funcData, proto Object) *shape {
 	}
 	s := &shape{tree: t, num: t.nextNum(), proto: proto, rootClass: ctorRootClass}
 	t.rt.ownFn(o).setCtorShape(s)
+	t.rt.heap.ObjectBarrier(heap.Ref(o))
 	return s
 }
 
@@ -1515,6 +1517,7 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 			s = newLooseShape(s.proto, append(s.keys[:s.n:s.n], k))
 			r.objSetShape(o, s)
 		} else {
+			r.keyTold(s)
 			s.keys = append(s.keys[:s.n], k)
 			s.n = int32(n)
 		}
@@ -1535,6 +1538,7 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 			s = ns
 			r.objSetShape(o, s)
 		}
+		r.keyTold(s)
 		s.keys = append(s.keys[:s.n], k)
 		s.n = int32(n)
 		if s.index != nil && !s.borrowed {
@@ -1557,6 +1561,7 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 	if c := s.child(shapeEdge(k)); c != nil {
 		if id := c.recordID; id != 0 {
 			h.Aux32 = id
+			r.layoutTold(o, h)
 		} else {
 			r.objSetShape(o, c)
 		}

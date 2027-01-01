@@ -268,7 +268,7 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 	for i := range ballast {
 		ballast[i] = new([4]*int)
 	}
-	const rounds = 20
+	const rounds = 60
 	seen := 0
 	for range rounds {
 		slots := r.heap.HostRootsLiveCount()
@@ -290,8 +290,9 @@ func TestGoCycleIsSeenBesideCalls(t *testing.T) {
 	}
 	runtime.KeepAlive(ballast)
 	// The marking may begin between the look at the flag and that at the
-	// pointer.
-	if seen < rounds*3/4 {
+	// pointer, which this loop does little else than: about one cycle in ten.
+	// Without the look at the flag half of them and more are missed.
+	if seen < rounds*2/3 {
 		t.Errorf("%d of %d cycles of Go's collector were seen", seen, rounds)
 	}
 }

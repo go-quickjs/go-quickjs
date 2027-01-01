@@ -242,20 +242,23 @@ func relistSites[_ any](r *Runtime, p *programSites, cl *closure) *programSites 
 			kept[site{f, p.at[i]}] = p.roots[i]
 		})
 	}
-	n.roots = make([]*shape, len(n.at))
+	roots := make([]*shape, len(n.at))
 	var at, fn int
 	eachSite[struct{}](n, cl.fn, &at, &fn, func(f *bytecode.Function, i int) {
 		if root, ok := kept[site{f, n.at[i]}]; ok {
-			n.roots[i] = root
+			roots[i] = root
 		} else if keys := n.keys[i]; keys != 0 {
-			n.roots[i] = rootOfKeys[struct{}](r, keys)
+			roots[i] = rootOfKeys[struct{}](r, keys)
 		}
 		if n.keys[i] == noKeysHash && n.rooms == nil {
 			n.rooms = make([]siteRoom, len(n.at))
 		}
 	})
-	ps := sideOf[struct{}](r.ownLayout(r.proto.object)).programs
+	n.roots = roots
+	own := r.ownLayout(r.proto.object)
+	ps := sideOf[struct{}](own).programs
 	ps.byCode[weak.Make(cl.fn)] = n
+	r.keyTold(own)
 	return n
 }
 
@@ -278,11 +281,13 @@ func eachSite[_ any](p *programSites, fn *bytecode.Function, at, idx *int, visit
 // seedLiterals starts the caches of cl, a program just prepared, with the
 // roots the realm keeps for it, and is what it keeps.
 func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
-	side := sideOf[struct{}](r.ownLayout(r.proto.object))
+	own := r.ownLayout(r.proto.object)
+	side := sideOf[struct{}](own)
 	ps := side.programs
 	if ps == nil {
 		ps = &programTable{at: 32}
 		side.programs = ps
+		r.keyTold(own)
 	}
 	if ps.byCode == nil {
 		ps.byCode = map[weak.Pointer[bytecode.Function]]*programSites{}
@@ -296,6 +301,7 @@ func seedLiterals[_ any](r *Runtime, cl *closure) *programSites {
 	if p == nil {
 		p = newProgramSites[struct{}](r, cl)
 		ps.byCode[key] = p
+		r.keyTold(own)
 	}
 	if len(p.fns) != 0 {
 		var at, fn int

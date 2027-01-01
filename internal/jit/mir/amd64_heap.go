@@ -535,6 +535,39 @@ func (c *compiler) heapObjBarrier(ownerRef refReg, valReg amd64.Reg) {
 	c.a.Bind(done)
 }
 
+// heapLayoutBarrier runs the object barrier after a layout is stored in the
+// header of the object whose address is in scratchA, whatever value came with
+// it: the collector's mark finds a layout by the objects of it alone. An
+// object just made has the bit. It clobbers the scratch registers where the
+// barrier runs, scratchA kept as the address where keep.
+func (c *compiler) heapLayoutBarrier(keep bool) {
+	done := c.a.NewLabel()
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+	c.a.Jcc(amd64.CondNE, done)
+	if keep {
+		c.a.MovQToX(xScratch0, scratchA)
+	}
+	c.ptrToRef(scratchC, scratchA)
+	c.heapRememberObj()
+	if keep {
+		c.a.MovQFromX(scratchA, xScratch0)
+	}
+	c.a.Bind(done)
+}
+
+// checkTold traps where the object whose address is in scratchA is not told of
+// (isTold), in the code of a heap that checks what is done to it.
+func (c *compiler) checkTold() {
+	if !c.enc.CheckRefs {
+		return
+	}
+	ok := c.a.NewLabel()
+	c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+	c.a.Jcc(amd64.CondNE, ok)
+	c.a.Ud2()
+	c.a.Bind(ok)
+}
+
 // heapPropBarrierNoTag runs the StickyImmix property barrier after storing a
 // value already known to carry HeapRefPrefix into property slot slotIdx (or
 // idxReg if slotIdx < 0) of ownerRef. Clobbers scratchA, scratchB, scratchC
@@ -1050,7 +1083,7 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 	} else {
 		full = miss
 	}
-	noRef := c.plainStore(x)
+	noRef, told := c.plainStore(x), c.isTold(v.Args[0])
 	inside := c.insideAdd(add) && add.Slot < 255
 	if inside {
 		// Every object of add.From holds its properties inline (never out-of-line
@@ -1076,17 +1109,11 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 		c.a.Store(scratchA, c.enc.ObjectRoom+(add.Slot-1)*c.enc.ValueSize, w)
 		if noRef {
 			c.checkPlain(x, w)
+		}
+		if told {
+			c.checkTold()
 		} else {
-			barDone := c.a.NewLabel()
-			c.a.MovRR(scratchB, w)
-			c.a.ShiftImm(amd64.Shr, scratchB, 48, true)
-			c.a.OpImm(amd64.Cmp, scratchB, int32(c.enc.HeapRefPrefix), false)
-			c.a.Jcc(amd64.CondNE, barDone)
-			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
-			c.a.Jcc(amd64.CondNE, barDone)
-			c.ptrToRef(scratchC, scratchA)
-			c.heapRememberObj()
-			c.a.Bind(barDone)
+			c.heapLayoutBarrier(false) // the value's too
 		}
 	} else {
 		// Must have an existing backing buffer (Vals != 0); otherwise no room.
@@ -1121,8 +1148,18 @@ func (c *compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bool,
 			c.a.MovQFromX(scratchC, xScratch0)
 		}
 		c.a.Store32(scratchA, c.enc.HeaderAux32, scratchC)
-		if !noRef {
+		if !noRef || !told {
 			c.a.MovQToX(xScratch1, scratchB) // keep oldLen (slot index) in xScratch1
+		}
+		if told {
+			c.checkTold()
+		} else {
+			logged := c.a.NewLabel()
+			c.a.TestMem8(scratchA, c.enc.HeaderFlags, c.enc.FlagLogged)
+			c.a.Jcc(amd64.CondNE, logged)
+			c.heapLayoutBarrier(true)
+			c.a.MovQFromX(scratchB, xScratch1)
+			c.a.Bind(logged)
 		}
 		c.heapObjPropsPtr(scratchC, scratchA)
 		c.a.LeaIdx(scratchA, scratchC, scratchB, 8, 0)

@@ -322,6 +322,7 @@ func (g *nativeGen) initRun() {
 	a.Store32(RAX, offVAInitLen, RDX)
 	a.Bind(okSetShape)
 	a.Store32(RSI, offHdrAux32, R8)
+	g.layoutBarrier(RSI, RSI, made)
 	a.Bind(made)
 	a.Load(R8, RDI, scr(sRC))
 	a.MovImm(R9, 62)

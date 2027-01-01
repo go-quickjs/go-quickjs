@@ -302,7 +302,7 @@ func (t *atomTable) visitAtom(v *heap.Visitor, id uint32) {
 			t.deadAtom("visited", Atom(idx))
 		}
 		// Every minor collection visits the symbols of all atoms
-		// (traceRoots), so that a layout given a key needs no barrier.
+		// (traceRoots), whoever has them as keys.
 		if sym := t.entries[idx].sym; sym != 0 && !v.Remembering() {
 			v.VisitRef(heap.Ref(sym))
 		}

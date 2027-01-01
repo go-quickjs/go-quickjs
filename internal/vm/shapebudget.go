@@ -151,7 +151,7 @@ func rootAt[_ any](ps *shape, i int) *shape {
 }
 
 // setRoot makes s the root at position at of the roots ps keeps, or, for
-// at -1, adds it.
+// at -1, adds it. Its caller tells the collector of ps (keyTold).
 //
 //go:noinline
 func setRoot[_ any](ps *shape, at int, s *shape) {
@@ -649,6 +649,7 @@ func keptCtorRoot[_ any](s *shape) *shape {
 	}
 	if takeShape[struct{}](t, s.proto) {
 		setRoot[struct{}](ps, -1, s)
+		t.rt.keyTold(ps)
 	}
 	// Else no room to keep it, and its objects' layouts are their own
 	// (child).

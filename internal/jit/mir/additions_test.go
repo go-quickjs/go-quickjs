@@ -93,7 +93,7 @@ func TestAdditionsLoadTheLayoutOnce(t *testing.T) {
 			}
 			var w Workspace
 			w.init()
-			code, err := compile(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1, HeaderAux32: aux}, Settings())
+			code, err := compile(&w, f, abi.Encoding{ValueSize: 8, StoreRef: 1, CallGo: 1, HeaderAux32: aux, FlagLogged: 4}, Settings())
 			if err != nil {
 				t.Fatalf("%s, %s: %v", tc.name, arch, err)
 			}

@@ -342,6 +342,9 @@ func (rec *templateRecord) TraceRecord(v *heap.Visitor) {
 			// weakly (cacheSweep).
 			v.VisitRef(heap.Ref(cc.ic[i].p1))
 		}
+		if v.Remembering() {
+			continue // the sweep clears what a cache names of the dead
+		}
 		if sh := cc.ic[i].shape; sh != nil && sh != noShape && sh != dictShape && sh.recordID != 0 {
 			if (sh.parent == nil && !sh.generic && (sh.rootClass == emptyRootClass || (sh.rootClass == ClassObject && re != nil && re.proto.object != 0 && sh.proto == re.proto.object))) ||
 				isRealmProto(sh.proto) {
@@ -1008,12 +1011,7 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		if annex, ok := re.Annex().(*regexpAnnex); ok && annex != nil && annex.r == r {
 			v.VisitTracedRef(annex.source)
 			if annex.groups != nil {
-				for _, a := range annex.groups.names {
-					v.VisitAtom(uint32(a))
-				}
-				if annex.groups.shape != nil && annex.groups.shape.recordID != 0 {
-					v.VisitRecord(heap.RecordShape, annex.groups.shape.recordID)
-				}
+				annex.groups.trace(v)
 			}
 		}
 	}
@@ -1025,6 +1023,9 @@ func (r *Runtime) traceHeapRoots(v *heap.Visitor) {
 		}
 		for i := range r.regexpLits {
 			traceRegExp(r.regexpLits[i].re)
+		}
+		for _, g := range r.groupsMade {
+			g.trace(v)
 		}
 	}
 	// Cached runtime strings.

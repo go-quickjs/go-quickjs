@@ -1075,7 +1075,23 @@ func (r *Runtime) groupsLayoutOf(re *regexp.Regexp) *groupsLayout {
 		g.groups[i] = names[name]
 	}
 	a.groups = g
+	r.groupsTold(g)
 	return g
+}
+
+// groupsTold has the next major collection visit what g names itself. Its
+// pattern's RegExps have g, and none of them is known here: they may be old,
+// and a mark have been at them, before g was made or given its layout.
+func (r *Runtime) groupsTold(g *groupsLayout) { r.groupsMade = append(r.groupsMade, g) }
+
+// trace visits g's names and its layout.
+func (g *groupsLayout) trace(v *heap.Visitor) {
+	for _, a := range g.names {
+		v.VisitAtom(uint32(a))
+	}
+	if g.shape != nil && g.shape.recordID != 0 {
+		v.VisitRecord(heap.RecordShape, g.shape.recordID)
+	}
 }
 
 // groupsObject builds the object the named groups are read from, each group
@@ -1100,6 +1116,7 @@ func (r *Runtime) groupsObject(g *groupsLayout, vals []Value) Value {
 		if s := r.objShape(o); s != nil && s.loose && s.index == nil && int(s.n) == len(g.names) {
 			g.shape = &shape{proto: s.proto, loose: true, n: s.n, keys: slices.Clone(s.keys[:s.n])}
 			r.ensureShapeRecord(g.shape)
+			r.groupsTold(g)
 		}
 	}
 	return Obj(o)

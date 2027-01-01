@@ -3074,12 +3074,28 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.Jcc(CondAE, full)
 	a.Bind(idxok)
 	// The value's slot at valn, valn past it, then the shape's uint32
-	// recordID (no write barrier needed); the value is stored at R14.
+	// recordID and its barrier, whatever the value; the value is stored at R14.
 	c.propSlotAddr(RAX, RSI, RDX, R9)
 	a.OpImm(Add, RDX, 1, false)
 	a.Store8(RSI, l.ObjValn, RDX)
 	a.Store32(RSI, l.ObjShape, RBX)
+	tell := a.NewLabel()
+	a.TestMem8(RSI, l.ObjHdrFlags, l.HeapFlagLogged)
+	a.Jcc(CondE, tell)
 	a.JmpReg(R14)
+	// The collector is told of the object: the barrier's routine keeps no
+	// more than the cache's registers.
+	a.Bind(tell)
+	told := a.NewLabel()
+	a.Store(RDI, l.CtxScratch+32, RAX)
+	a.Store(RDI, l.CtxScratch+40, RSI)
+	a.Store(RDI, l.CtxScratch+48, R14)
+	a.LeaLabel(R14, told)
+	c.jmpTo(c.objBarrierRoutine())
+	a.Bind(told)
+	a.Load(RAX, RDI, l.CtxScratch+32)
+	a.Load(RSI, RDI, l.CtxScratch+40)
+	a.JmpMem(RDI, l.CtxScratch+48)
 	// No room: a miss, from the addition's own entry (setAdd) too,
 	// which is given no site's entry.
 	a.Bind(full)

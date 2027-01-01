@@ -268,6 +268,7 @@ func (g *armGen) initRun() {
 	a.Store32(rT, offVAInitLen, rD)
 	a.Bind(okSetShape)
 	a.Store32(rS, offHdrAux32, r8)
+	g.layoutBarrier(rS, made)
 	a.Bind(made)
 	a.Load(r8, rCtx, scr(sRC))
 	a.TstImm(r8, 1<<62, true)

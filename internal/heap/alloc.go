@@ -197,6 +197,7 @@ type Heap struct {
 	OnMinorVerify func(missing []Ref) // optional test hook
 	mistold       func(owner Ref) Ref // MisTell's
 	minorsAsked   int                 // the minor collections begun under Checks.Remembered
+	named         *namedAt            // what the last collection left named (Checks.Remembered)
 	// OnVisitedWhole tells the check of what is remembered (Checks) which
 	// records and which payloads every minor collection visits, remembered or
 	// not.

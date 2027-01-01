@@ -429,6 +429,26 @@ func (g *nativeGen) objBarrier(objPtr, objRef, val, tmp Reg, done Label) {
 	})
 }
 
+// layoutBarrier is the barrier of a layout just stored in the header of the
+// object at objPtr, whose reference is in objRef: the mark finds a layout by
+// the objects of it alone, so that an object it has been at is put back on its
+// list whatever value the layout came with. If the slow path runs, it clobbers
+// all scratch registers and goes on at done.
+func (g *nativeGen) layoutBarrier(objPtr, objRef Reg, done Label) {
+	a := g.a
+	slow := a.NewLabel()
+	a.TestMem8(objPtr, offHdrFlags, heapFlagLogged)
+	a.Jcc(CondE, slow)
+	g.late = append(g.late, func() {
+		a.Bind(slow)
+		if objRef == objPtr {
+			a.OpMem(Sub, objRef, RDI, ncCageBase, true)
+			a.ShiftImm(Shr, objRef, 3, true)
+		}
+		g.callRememberObj(objRef, done)
+	})
+}
+
 // propBarrier runs the StickyImmix property write barrier on objPtr after
 // storing val into property slot idx (uint32). Handles both inline/uncarded
 // objects and >512-slot carded PropStores (Valn == 255). Computes objRef

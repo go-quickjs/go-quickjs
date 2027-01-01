@@ -267,7 +267,7 @@ func TestBarrierSample(t *testing.T) {
 	r := barrierRules{
 		rules:   rules{refs: set("Value", "Object"), sinks: set("Runtime.collect")},
 		tracers: set("TracePayload", "TraceRecord"), barriers: set("barrier", "touch", "attach"), records: set("Realm"),
-		roots: set("Runtime"), makers: set("made"), writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
+		swept: set("site"), roots: set("Runtime"), makers: set("made"), writers: set("give", "payload.setOne"), blanks: set("None"), current: "Realm",
 		except: map[string]string{"Runtime.known": "a sample's"},
 	}
 	var wants, got []string

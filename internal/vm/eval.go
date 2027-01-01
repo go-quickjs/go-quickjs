@@ -90,6 +90,9 @@ func (r *Runtime) makeTables(cl *closure, names []string, consts []bytecode.Cons
 			made[i] = r.atoms.intern(name)
 		}
 		cl.names = made
+		if cl.recordID != 0 {
+			r.heap.TouchRecord(heap.RecordTemplate, cl.recordID)
+		}
 		grew += n * int(unsafe.Sizeof(Atom(0)))
 	}
 	if n := len(consts); len(cl.consts) < n {

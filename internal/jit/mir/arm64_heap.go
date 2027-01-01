@@ -352,6 +352,38 @@ func (c *a64Compiler) heapObjBarrier(ownerRef, valReg arm64.Reg) {
 	c.a.Bind(done)
 }
 
+// heapLayoutBarrier is amd64's, of the object whose address is in a64A, which
+// it keeps where keep, in a64F2. It uses X27, and the scratch
+// registers where the barrier runs.
+func (c *a64Compiler) heapLayoutBarrier(keep bool) {
+	done := c.a.NewLabel()
+	c.a.LoadU8(arm64.X27, a64A, c.enc.HeaderFlags)
+	c.a.TstImm(arm64.X27, uint64(c.enc.FlagLogged), false)
+	c.a.BCond(arm64.NE, done)
+	if keep {
+		c.a.FMovToF(a64F2, a64A)
+	}
+	c.ptrToRef(a64C, a64A)
+	c.heapRememberObj()
+	if keep {
+		c.a.FMovFromF(a64A, a64F2)
+	}
+	c.a.Bind(done)
+}
+
+// checkTold is amd64's, of the object whose address is in a64A. It uses X27.
+func (c *a64Compiler) checkTold() {
+	if !c.enc.CheckRefs {
+		return
+	}
+	ok := c.a.NewLabel()
+	c.a.LoadU8(arm64.X27, a64A, c.enc.HeaderFlags)
+	c.a.TstImm(arm64.X27, uint64(c.enc.FlagLogged), false)
+	c.a.BCond(arm64.NE, ok)
+	c.a.Word(0xD4200000) // BRK
+	c.a.Bind(ok)
+}
+
 // heapPropBarrierNoTag runs the StickyImmix property barrier after storing a
 // value already known to carry HeapRefPrefix into property slot slotIdx (or
 // idxReg if slotIdx < 0, one of a64C and the registers this leaves) of
@@ -794,7 +826,7 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 	} else {
 		full = miss
 	}
-	noRef := c.plainStore(x)
+	noRef, told := c.plainStore(x), c.isTold(v.Args[0])
 	inside := c.insideAdd(add) && add.Slot < 255
 	if inside {
 		// Every object of add.From holds its properties inline (never out-of-line
@@ -824,17 +856,11 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 		}
 		if noRef {
 			c.checkPlain(x, w)
+		}
+		if told {
+			c.checkTold()
 		} else {
-			barDone := c.a.NewLabel()
-			c.a.ShiftImm(arm64.Lsr, a64B, w, 48, true)
-			c.a.CmpImm(a64B, int64(c.enc.HeapRefPrefix), true)
-			c.a.BCond(arm64.NE, barDone)
-			c.a.LoadU8(a64B, a64A, c.enc.HeaderFlags)
-			c.a.TstImm(a64B, uint64(c.enc.FlagLogged), false)
-			c.a.BCond(arm64.NE, barDone)
-			c.ptrToRef(a64C, a64A)
-			c.heapRememberObj()
-			c.a.Bind(barDone)
+			c.heapLayoutBarrier(false) // the value's too
 		}
 	} else {
 		// Must have an existing backing buffer (Vals != 0); otherwise no room.
@@ -866,8 +892,19 @@ func (c *a64Compiler) heapAddAlong(v *ssa.Value, add *ssa.PropertyAdd, loaded bo
 			c.movImm(a64C, uint64(nextID))
 		}
 		c.a.Store32(a64A, c.enc.HeaderAux32, a64C)
-		if !noRef {
+		if !noRef || !told {
 			c.a.FMovToF(a64F1, a64B) // keep oldLen (slot index) in F1 for barrier
+		}
+		if told {
+			c.checkTold()
+		} else {
+			logged := c.a.NewLabel()
+			c.a.LoadU8(arm64.X27, a64A, c.enc.HeaderFlags)
+			c.a.TstImm(arm64.X27, uint64(c.enc.FlagLogged), false)
+			c.a.BCond(arm64.NE, logged)
+			c.heapLayoutBarrier(true)
+			c.a.FMovFromF(a64B, a64F1)
+			c.a.Bind(logged)
 		}
 		c.heapObjPropsPtr(a64C, a64A)
 		c.a.AddLsl(a64A, a64C, a64B, 3)

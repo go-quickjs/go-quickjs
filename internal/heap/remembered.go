@@ -3,6 +3,7 @@ package heap
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -26,6 +27,10 @@ import (
 //   - what the runtime has every minor collection visit, whole, because Go code
 //     or native code writes to it as it runs (OnVisitedWhole), and what it
 //     lists otherwise (Remembering);
+//   - the numbers of layouts and other records, and the names, that something
+//     old has: a minor collection frees none, so that it finds nothing by them.
+//     These have a check of their own, of what was written since the last
+//     collection (namedAt);
 //   - weak edges, which TracePayload and TraceRecord do not visit: the caches
 //     and the JIT's lists have checks of their own (OnBeforeMinor). An
 //     ephemeron table's are walked, since the collection reads its cards;
@@ -49,6 +54,126 @@ type remembered struct {
 	// in is where in the owner bad was, where the walk knows.
 	in    string
 	found []string
+
+	// noted says that names is to be given what the walk visits of records and
+	// atoms (name), and of the layout of an object.
+	noted bool
+	names []uint64
+}
+
+// namedAt is what the old objects and the records named when the last
+// collection ended: layouts and other records, by their numbers, and atoms. A
+// mark that is made in steps finds these by who names them alone, and may have
+// been at an owner that is given another; what gives it one so tells the
+// barrier, as it does of a reference, whether the value beside it is one or
+// not. No minor collection frees any, so that no program fails for it: the look
+// before one compares. An owner that names fewer needs no barrier, and what is
+// given one that dies in the sweep loses it there.
+type namedAt struct {
+	objects map[Ref][]uint64
+	records map[recordRef][]uint64
+}
+
+// atomName is what name is given for the atom id: no table has the number.
+func atomName(id uint32) uint64 { return 1<<63 | uint64(id) }
+
+func (c *remembered) name(n uint64) {
+	if c.noted {
+		c.names = append(c.names, n)
+	}
+}
+
+// namesOf are the names of the object ref, or of the record rr where ref is 0.
+func (c *remembered) namesOf(ref Ref, rr recordRef) []uint64 {
+	h := c.h
+	c.owner, c.rec, c.names, c.noted = ref, rr, c.names[:0], true
+	atoms := h.OnVisitAtom
+	h.OnVisitAtom = func(_ *Visitor, id uint32) { c.name(atomName(id)) }
+	if ref == RefNull {
+		h.records[rr.table].slots[rr.id].rec.TraceRecord(&c.v)
+	} else {
+		hdr := h.Header(ref)
+		if hasLayout(hdr.Kind) {
+			c.name(uint64(RecordShape)<<32 | uint64(hdr.Aux32))
+		}
+		if p := c.payload(); p != nil {
+			p.TracePayload(&c.v)
+		}
+	}
+	h.OnVisitAtom = atoms
+	c.noted, c.bad, c.in = false, RefNull, ""
+	slices.Sort(c.names)
+	c.names = slices.Compact(c.names)
+	return c.names
+}
+
+// hasLayout reports whether the header of an object of kind k has the number of
+// a layout: the kinds of what a script has as an object come first.
+func hasLayout(k Kind) bool { return k < KindValueArray }
+
+// noteNames has the look before the next minor collection know what is named
+// now, as a collection has ended, where that one is to look.
+func (h *Heap) noteNames() {
+	h.named = nil
+	if h.cfg.Remembered == 0 || !h.spans.whole || (h.minorsAsked+1)%h.cfg.Remembered != 0 {
+		return
+	}
+	n := &namedAt{objects: map[Ref][]uint64{}, records: map[recordRef][]uint64{}}
+	c := &remembered{h: h}
+	c.v = Visitor{h: h, onVisitRef: c.visit, remembered: c}
+	h.settleSpans()
+	h.eachListed(func(ref Ref) {
+		if h.Header(ref).Color() != ColorYoung {
+			n.objects[ref] = slices.Clone(c.namesOf(ref, recordRef{}))
+		}
+	})
+	for table := range h.records {
+		for id := 1; id < len(h.records[table].slots); id++ {
+			if s := &h.records[table].slots[id]; s.inUse && s.rec != nil {
+				rr := recordRef{RecordTable(table), uint32(id)}
+				n.records[rr] = slices.Clone(c.namesOf(RefNull, rr))
+			}
+		}
+	}
+	h.named = n
+}
+
+// eachListed calls f with each object the heap has listed.
+func (h *Heap) eachListed(f func(Ref)) {
+	for _, o := range h.spans.objs {
+		f(o.ref)
+	}
+	for _, l := range [2][]*losEntry{h.oldLOS, h.youngLOS} {
+		for _, e := range l {
+			f(e.ref)
+		}
+	}
+}
+
+// given looks for what the owner, the object ref or the record rr, which no
+// list has, names and did not when the last collection ended.
+func (c *remembered) given(ref Ref, rr recordRef) {
+	if c.h.named == nil {
+		return
+	}
+	had, ok := c.h.named.objects[ref]
+	if ref == RefNull {
+		had, ok = c.h.named.records[rr]
+	}
+	if !ok {
+		return // made old since, or the record since
+	}
+	for _, n := range c.namesOf(ref, rr) {
+		if _, ok := slices.BinarySearch(had, n); ok {
+			continue
+		}
+		what := fmt.Sprintf("record %d of table %d", uint32(n), n>>32)
+		if n>>63 != 0 {
+			what = fmt.Sprintf("atom %d", uint32(n))
+		}
+		c.fail("names " + what + " since the last collection, and no barrier told of it")
+		return
+	}
 }
 
 // lost is what the looks before minor collections found, in all heaps of the
@@ -124,14 +249,7 @@ func (h *Heap) Unremembered() []string {
 	}
 
 	h.settleSpans()
-	for _, o := range h.spans.objs {
-		c.object(o.ref)
-	}
-	for _, l := range [2][]*losEntry{h.oldLOS, h.youngLOS} {
-		for _, e := range l {
-			c.object(e.ref)
-		}
-	}
+	h.eachListed(c.object)
 	c.owner = RefNull
 	for table := range h.records {
 		for id := 1; id < len(h.records[table].slots); id++ {
@@ -142,6 +260,7 @@ func (h *Heap) Unremembered() []string {
 			}
 			s.rec.TraceRecord(&c.v)
 			c.report()
+			c.given(RefNull, c.rec)
 		}
 	}
 	c.rec = recordRef{}
@@ -179,6 +298,11 @@ func (c *remembered) object(ref Ref) {
 			return
 		}
 		h.scan(ref, &c.v)
+		c.report()
+		if p := c.payload(); p == nil || !c.payloads[dataOf(p)] {
+			c.given(ref, recordRef{})
+		}
+		return
 	}
 	c.report()
 }

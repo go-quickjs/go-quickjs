@@ -17,6 +17,7 @@ type Runtime struct {
 type Realm struct {
 	proto    Value
 	recordID uint32
+	count    Value // which no tracer reads
 }
 
 func (re *Realm) TraceRecord(v *Visitor) { v.VisitValue(re.proto) }
@@ -26,7 +27,15 @@ type member struct {
 	name string
 }
 
+// site is a cache, whose realm a collection clears where it is dead.
+type site struct {
+	realm *Realm
+	made  Value
+}
+
 type payload struct {
+	of    *Realm
+	sites []site
 	list  []member
 	one   Value
 	more  map[string]Value
@@ -39,6 +48,11 @@ type payload struct {
 func (p *payload) TracePayload(v *Visitor) {
 	for _, m := range p.list {
 		v.VisitValue(m.fn)
+	}
+	v.VisitValue(p.of.proto)
+	for _, s := range p.sites {
+		v.VisitValue(s.made)
+		v.VisitValue(s.realm.proto)
 	}
 	visitRest(v, p)
 }
@@ -152,6 +166,18 @@ func (r *Runtime) literal(o Object, v Value) {
 		r.data(o).one = v // want
 	})
 	r.barrier(o)
+}
+
+func (r *Runtime) records(o Object, re *Realm, v Value) {
+	p := r.data(o)
+	p.of = re // want
+	p.sites[0].realm = re
+	p.sites[0].made = v // want
+	s := &p.sites[1]
+	s.realm = re
+	s.made = v // want
+	p.of.count = v
+	p.of.proto = v // want
 }
 
 func (r *Runtime) realms(re *Realm, v Value) {

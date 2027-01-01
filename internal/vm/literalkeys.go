@@ -465,11 +465,13 @@ func rootOfKeys[_ any](r *Runtime, keys uint64) *shape {
 	if t.building {
 		return nil
 	}
-	side := sideOf[struct{}](r.ownLayout(p))
+	own := r.ownLayout(p)
+	side := sideOf[struct{}](own)
 	ps := side.programs
 	if ps == nil {
 		ps = &programTable{}
 		side.programs = ps
+		r.keyTold(own)
 	}
 	l := ps.roots
 	if l == nil {

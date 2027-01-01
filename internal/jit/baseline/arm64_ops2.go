@@ -970,11 +970,28 @@ func (c *Compiler) laySetRoutine(k *coldItem) {
 	a.BCond(HS, full)
 	a.Bind(idxok)
 	// The value's slot at valn, valn past it, then the shape's uint32
-	// recordID (no write barrier needed); the value is stored at lnk.
+	// recordID and its barrier, whatever the value; the value is stored at lnk.
 	c.propSlotAddr(x0, x3, x2, x5)
 	a.AddImm(x2, x2, 1, false)
 	a.Store8(x3, l.ObjValn, x2)
 	a.Store32(x3, l.ObjShape, x8)
+	tell := a.NewLabel()
+	a.LoadU8(x8, x3, l.ObjHdrFlags)
+	a.TstImm(x8, uint64(l.HeapFlagLogged), false)
+	a.BCond(EQ, tell)
+	a.Br(lnk)
+	// The collector is told of the object, as amd64's.
+	a.Bind(tell)
+	told := a.NewLabel()
+	a.Store(ctx, l.CtxScratch+32, x0)
+	a.Store(ctx, l.CtxScratch+40, x3)
+	a.Store(ctx, l.CtxScratch+48, lnk)
+	a.AdrJump(lnk, told)
+	c.jmpTo(c.objBarrierRoutine())
+	a.Bind(told)
+	a.Load(x0, ctx, l.CtxScratch+32)
+	a.Load(x3, ctx, l.CtxScratch+40)
+	a.Load(lnk, ctx, l.CtxScratch+48)
 	a.Br(lnk)
 	// No room: a miss, as amd64's.
 	a.Bind(full)

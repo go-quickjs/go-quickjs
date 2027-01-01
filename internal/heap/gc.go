@@ -1478,6 +1478,7 @@ func (h *Heap) collectMinor() {
 	if h.OnAfterMinor != nil {
 		h.OnAfterMinor(h.MemoryStats())
 	}
+	h.noteNames()
 
 	// Check major growth trigger: bytesInUse >= nextMajor().
 	forGo := h.goCycleNear()
@@ -1888,6 +1889,7 @@ func (h *Heap) collectMajor() {
 	if h.OnAfterMajor != nil {
 		h.OnAfterMajor(h.MemoryStats())
 	}
+	h.noteNames()
 }
 
 func (h *Heap) pruneFreeBlocksFromDecommitted() {
