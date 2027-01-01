@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/internal/wtf8"
 )
 
@@ -317,12 +318,12 @@ type jsonLayoutKey struct {
 	data bool
 }
 
-// jsonLayoutOf is the jsonLayout of o, an ordinary object or an array, or nil
-// for a layout only o has, which may change under it. Of an object with a
-// record of its index keys (ordelems.go) it is its names', which follow the
-// record's indices (writeRecord), or nil where its table has an index too.
-func (r *Runtime) jsonLayoutOf(o Object) *jsonLayout {
-	h := r.head(o)
+// jsonLayoutOf is the jsonLayout of o, an ordinary object or an array, whose
+// header is h, or nil for a layout only o has, which may change under it. Of an
+// object with a record of its index keys (ordelems.go) it is its names', which
+// follow the record's indices (writeRecord), or nil where its table has an
+// index too.
+func (r *Runtime) jsonLayoutOf(o Object, h *heap.ObjectHeader) *jsonLayout {
 	s := r.headShape(h)
 	if s == nil || s.unique || s.loose || headFlags(h)&objPolyProto != 0 {
 		return nil

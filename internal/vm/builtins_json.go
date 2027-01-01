@@ -756,7 +756,7 @@ func (e *jsonEncoder) encodeObject(buf []byte, v Value) ([]byte, bool, error) {
 		buf, err = e.encodeElements(buf, v, o)
 	case plain && !e.hasAllowed:
 		if l == nil {
-			l = e.rt.jsonLayoutOf(o)
+			l = e.rt.jsonLayoutOf(o, h)
 		}
 		if l != nil && l.ordinary {
 			// The layout's keys are read after what a value's getter or

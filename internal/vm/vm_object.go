@@ -177,17 +177,34 @@ func (r *Runtime) newObjWithRoom(proto Object, room uint8) Object {
 	return Object(ref)
 }
 
-// newCreated creates an ordinary object with prototype proto (Object.create).
+// newCreated creates an ordinary object with prototype proto (Object.create):
+// newObj's, but with the room the objects made on proto came to need.
 func (r *Runtime) newCreated(proto Object) Object {
-	if proto != 0 && !r.polyable(proto) {
-		if r.objFlags(proto)&objPolyProto != 0 || (r.objShape(proto) != nil && !r.objShape(proto).unique) {
-			r.optimizeAsPrototype(proto)
-		}
-		if root := r.rootFor(ClassObject, proto); root != nil && root.slack != 0 {
-			return r.newShapedLiteral(root, ClassObject, min(int(root.slack), maxSlack))
-		}
+	if proto == 0 {
+		return r.newObj(0, ClassObject)
 	}
-	return r.newObj(proto, ClassObject)
+	if r.polyable(proto) {
+		return r.newPolyObject(proto, 1)
+	}
+	h := r.head(proto)
+	met := headFlags(h)&objProtoMet != 0
+	if s := r.headShape(h); headFlags(h)&objPolyProto != 0 || s != nil && !s.unique {
+		r.optimizeAsPrototype(proto)
+	}
+	root := r.rootFor(ClassObject, proto)
+	switch {
+	case root != nil && root.slack != 0:
+		return r.newShapedLiteral(root, ClassObject, min(int(root.slack), maxSlack))
+	case root == nil || !met:
+		// A prototype met now for the first time: the root was a layout for
+		// one object alone (firstRoot), and is another when asked for again.
+		return r.newObj(proto, ClassObject)
+	}
+	ref, err := r.heap.AllocObjectWithFlags(r.layoutNumber(root), 0, uint16(objExtensible))
+	if err != nil {
+		return 0
+	}
+	return Object(ref)
 }
 
 // newObjExt returns an object with side fields (ArrayHeader, FunctionHeader, or ExoticHeader).

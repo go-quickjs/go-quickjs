@@ -426,6 +426,10 @@ func (r *Runtime) layoutNumber(s *shape) uint32 {
 	return r.layoutNumbered(s)
 }
 
+// layoutNumbered is layoutNumber of a layout without a number, or of nil: a
+// call, by which layoutNumber is none.
+//
+//go:noinline
 func (r *Runtime) layoutNumbered(s *shape) uint32 {
 	if id := r.ensureShapeRecord(s); id != 0 {
 		return id

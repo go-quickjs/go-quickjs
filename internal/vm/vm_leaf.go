@@ -40,19 +40,14 @@ func (r *Runtime) leafCall(cl *closure, o Object, args []Value) (Value, bool) {
 	// get_prop of this, the body's first instruction.
 	code := c.rc.Code
 	site := code[0].C()
-	name := cl.names[c.siteName[site]]
-	v, ok := r.plainOwn(o, name)
+	if c.rc.Leaf == bytecode.LeafGetThis {
+		return r.leafGet(cl, o, site, cl.names[c.siteName[site]])
+	}
+	v, ok := r.leafGet(cl, o, site, cl.names[c.siteName[site]])
 	if !ok {
-		learns := r.jitLearnsNow()
-		v, ok = r.cachedData(&cl.ic[site], o, name)
-		r.regFilled(cl, learns)
-		if !ok {
-			return Undefined, false
-		}
+		return Undefined, false
 	}
 	switch c.rc.Leaf {
-	case bytecode.LeafGetThis:
-		return v, true
 	case bytecode.LeafGetThisLength:
 		if v.IsString() {
 			return Int(r.strLen(v.String())), true
@@ -77,6 +72,37 @@ func (r *Runtime) leafCall(cl *closure, o Object, args []Value) (Value, bool) {
 		}
 	}
 	return Undefined, false
+}
+
+// leafGet is the read of o's property name by cl's site, if it is of plain data:
+// plainOwn, written out here, and the site's cache where that has no answer.
+func (r *Runtime) leafGet(cl *closure, o Object, site uint16, name Atom) (Value, bool) {
+	h := r.head(o)
+	if headClass(h) == ClassObject {
+		if s := r.headShape(h); s != nil && s.index == nil {
+			for i, p := range s.keys[:r.refs.PropsLen(h)] {
+				if p.key != name {
+					continue
+				}
+				if p.flags&(propAccessor|propPrivate|propDeleted) != 0 {
+					break
+				}
+				return r.headVal(h, int32(i)), true
+			}
+		}
+	}
+	return r.leafGetCached(cl, o, site, name)
+}
+
+// leafGetCached is leafGet by the site's cache, out of line, for few reads come
+// to it.
+//
+//go:noinline
+func (r *Runtime) leafGetCached(cl *closure, o Object, site uint16, name Atom) (Value, bool) {
+	learns := r.jitLearnsNow()
+	v, ok := r.cachedData(&cl.ic[site], o, name)
+	r.regFilled(cl, learns)
+	return v, ok
 }
 
 // leafStores does the writes of a body LeafSetThis marks -- this.k = p, for

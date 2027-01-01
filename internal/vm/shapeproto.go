@@ -28,14 +28,15 @@ import "unsafe"
 //go:noinline
 func (r *Runtime) protoTransition(o Object, s *shape, p Object) bool {
 	if s.unique || s.loose || s.tree == nil || s.tree.building || p == 0 ||
-		r.objFlags(o)&(objPolyProto|objGlobalBindings) != 0 {
+		headFlags(r.head(o))&(objPolyProto|objGlobalBindings) != 0 {
 		return false
 	}
-	if r.objFlags(p)&objProtoMet == 0 {
+	if headFlags(r.head(p))&objProtoMet == 0 {
 		r.objAddFlags(p, objProtoMet)
 		return false
 	}
-	root := r.rootFor(r.objClass(o), p)
+	h := r.head(o)
+	root := r.rootFor(headClass(h), p)
 	if root == nil || root.unique || root.loose || root.tree != s.tree || root.n != 0 {
 		return false
 	}
@@ -49,9 +50,12 @@ func (r *Runtime) protoTransition(o Object, s *shape, p Object) bool {
 	if verifyShapes || shapeCheck {
 		checkProtoTransition[struct{}](s, p, root, c)
 	}
-	r.objSetShape(o, c)
-	r.noteApart(o, apartMoved)
-	if c.index == nil && int(r.objValn(o)) > linearScanLimit {
+	h.Aux32 = r.layoutNumber(c)
+	r.layoutTold(o, h)
+	if !c.apart && !headHoldsValues(h) {
+		r.noteApartSlow(o, apartMoved)
+	}
+	if c.index == nil && c.n > linearScanLimit {
 		r.objBuildIndex(o)
 	}
 	if verifyShapes {

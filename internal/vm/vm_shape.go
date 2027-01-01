@@ -909,23 +909,24 @@ func (r *Runtime) optimizeAsPrototype(o Object) {
 }
 
 func (r *Runtime) objSetProto(o Object, p Object) {
-	if r.objFlags(o)&objElemsWatched != 0 && r.objProto(o) != p {
+	h := r.head(o)
+	if headFlags(h)&objElemsWatched != 0 && r.objProto(o) != p {
 		r.elemsBroken(o)
 	}
-	if r.objClass(o) == ClassTypedArray {
+	if headClass(h) == ClassTypedArray {
 		r.protoMoved(o)
 	}
-	s := r.objShape(o)
+	s, n := r.headShape(h), r.refs.PropsLen(h)
 	switch {
-	case (r.objFlags(o)&objPolyProto != 0 || r.objValn(o) == 0) && r.polySetProto(o, p):
+	case (headFlags(h)&objPolyProto != 0 || n == 0) && r.polySetProto(o, p):
 	case s == nil && p == 0 || s != nil && s.proto == p:
-	case r.objValn(o) == 0 && (s == nil || !s.unique):
-		if r.objFlags(o)&objInlineProps == 0 && r.objValc(o) != 0 {
+	case n == 0 && (s == nil || !s.unique):
+		if headFlags(h)&objInlineProps == 0 && r.objValc(o) != 0 {
 			oh := r.heap.ObjectHeader(heap.Ref(o))
 			oh.Vals = heap.RefNull
 			oh.Valn = 0
 		}
-		r.objSetShape(o, r.rootFor(r.objClass(o), p))
+		r.objSetShape(o, r.rootFor(headClass(h), p))
 	case !s.unique && r.protoTransition(o, s, p):
 	default:
 		pristine := s.pristine
@@ -1583,7 +1584,46 @@ func (r *Runtime) shapeIndex(o Object) *propIndex {
 	return nil
 }
 
+// shapeAdded brings the layout of o up to the property k, whose value was just
+// appended to its table: the last of its values.
+//
+// The objects a program makes nearly always have a layout of a tree, which
+// others share, and take the one it leads to by k. What else there is
+// (shapeAddedAlone) is a function of its own, for this one to have a small
+// frame.
 func (r *Runtime) shapeAdded(o Object, k propKey) {
+	h := r.head(o)
+	s := r.headShape(h)
+	if s == nil || s.unique || s.loose || headFlags(h)&objElemsWatched != 0 || s.tree.building || s.tree.keyed == o {
+		if r.shapeAddedAlone(o, k) {
+			return
+		}
+	}
+	c := s.child(shapeEdge(k))
+	if c == nil {
+		r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
+		if r.objValn(o) > linearScanLimit {
+			r.objBuildIndex(o)
+		}
+		return
+	}
+	h.Aux32 = r.layoutNumber(c)
+	r.layoutTold(o, h)
+	if !c.apart && !headHoldsValues(h) {
+		r.noteApartSlow(o, apartGrown)
+	}
+	if c.index == nil && c.n > linearScanLimit {
+		r.objBuildIndex(o)
+	}
+}
+
+// shapeAddedAlone is shapeAdded for an object whose layout is its own or no
+// tree's, or whose tree is being made or watches it, and reports whether it
+// did all there is to do. Where it did not, o takes the layout its own leads
+// to, as any object of a tree's.
+//
+//go:noinline
+func (r *Runtime) shapeAddedAlone(o Object, k propKey) bool {
 	h := r.head(o)
 	if headFlags(h)&objElemsWatched != 0 && k.key.IsIndex() {
 		r.elemsBroken(o)
@@ -1595,7 +1635,7 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 		if n > linearScanLimit {
 			r.objBuildIndex(o)
 		}
-		return
+		return true
 	}
 	if s.loose {
 		if !s.unique {
@@ -1612,7 +1652,7 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 			s.loose = false
 			r.objBuildIndex(o)
 		}
-		return
+		return true
 	}
 	if s.unique {
 		s.protoChanged()
@@ -1635,37 +1675,19 @@ func (r *Runtime) shapeAdded(o Object, k propKey) {
 		} else if s.index != nil || n > linearScanLimit {
 			r.objBuildIndex(o)
 		}
-		return
+		return true
 	}
 	if s.tree.building {
 		r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
-		return
+		return true
 	}
 	if s.tree.keyed == o && int(s.n) >= fastPropertiesSoftLimit && int(s.n) >= fastPropertiesSoftLimit+int(s.root().slack) {
 		s.tree.stats.Dictionary++
 		r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
 		r.objBuildIndex(o)
-		return
+		return true
 	}
-	if c := s.child(shapeEdge(k)); c != nil {
-		if id := c.recordID; id != 0 {
-			h.Aux32 = id
-			r.layoutTold(o, h)
-		} else {
-			r.objSetShape(o, c)
-		}
-		if !c.apart && !headHoldsValues(h) {
-			r.noteApartSlow(o, apartGrown)
-		}
-		if n > linearScanLimit && c.index == nil {
-			r.objBuildIndex(o)
-		}
-		return
-	}
-	r.objSetShape(o, newUniqueShape(s.tree, s.proto, append(s.keys[:s.n:s.n], k), nil))
-	if n > linearScanLimit {
-		r.objBuildIndex(o)
-	}
+	return false
 }
 
 func (r *Runtime) objTransition(o Object, key Atom, flags propFlags) *shape {
@@ -2721,7 +2743,8 @@ func (r *Runtime) setPropCached(c *propCache, o Object, key Atom, v Value, stric
 	}
 	gaveUp := c.fills >= maxCacheFills
 	if c.shape == dictShape && r.dictHead(o, h, os) || gaveUp && os != nil && headClass(h) == ClassObject {
-		if i := os.find(int(r.refs.PropsLen(h)), key); i >= 0 && os.keys[i].flags&plain == propWritable {
+		i := os.find(int(r.refs.PropsLen(h)), key)
+		if i >= 0 && os.keys[i].flags&plain == propWritable {
 			if os.unique {
 				r.written(o, i, v)
 			}
@@ -2729,6 +2752,16 @@ func (r *Runtime) setPropCached(c *propCache, o Object, key Atom, v Value, stric
 			return nil
 		}
 		if gaveUp && headFlags(h)&objPolyProto != 0 {
+			// What setProp does of a name, but for the look for it in o's
+			// table that setProp begins with, and that is made above.
+			if headClass(h) == ClassObject && !key.IsIndex() {
+				if i < 0 && headFlags(h)&objExtensible != 0 && r.noneHas(r.headProto(h, os), key) {
+					r.objAppendProp(o, Property{key: key, flags: propDefault, value: v})
+					return nil
+				}
+				_, err := r.setPropWalk(o, key, v, Obj(o), strict)
+				return err
+			}
 			_, err := r.setProp(o, key, v, Obj(o), strict)
 			return err
 		}

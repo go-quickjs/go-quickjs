@@ -16,7 +16,7 @@ func (r *Runtime) lacksToJSON(o Object) *jsonLayout {
 	if c := headClass(h); c != ClassObject && c != ClassArray {
 		return nil
 	}
-	l := r.jsonLayoutOf(o)
+	l := r.jsonLayoutOf(o, h)
 	if l == nil {
 		return nil
 	}

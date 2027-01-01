@@ -146,26 +146,33 @@ func init() {
 // reads its parent when it runs, and an object made for a parent that makes
 // its own, or none for one that is given it, is the same to a script.
 func (r *Runtime) extendsNative(o Object) bool {
-	for p := r.objProto(o); p != 0; p = r.objProto(p) {
-		fd := r.objFn(p)
-		if fd == nil || fd.ctorKind != ctorDerived {
+	for {
+		h := r.head(o)
+		if o = r.headProto(h, r.headShape(h)); o == 0 {
+			return false
+		}
+		if fd := r.objFn(o); fd == nil || fd.ctorKind != ctorDerived {
 			return fd != nil && fd.native != nil && !fd.bound
 		}
 	}
-	return false
 }
 
 // ownPrototype is o's prototype property where it is a function's own data
 // property, read from its table: a read that runs nothing.
 func (r *Runtime) ownPrototype(o Object) (Value, bool) {
-	if r.objClass(o) != ClassFunction {
+	if o == 0 {
 		return Undefined, false
 	}
-	p := r.objGetOwnVisible(o, atomPrototype)
-	if !p.ok() || p.flags()&propAccessor != 0 {
+	h := r.head(o)
+	if headClass(h) != ClassFunction {
 		return Undefined, false
 	}
-	return p.value(), true
+	s := r.headShape(h)
+	i := s.find(int(r.refs.PropsLen(h)), atomPrototype)
+	if i < 0 || s.keys[i].flags&(propPrivate|propAccessor) != 0 {
+		return Undefined, false
+	}
+	return r.headVal(h, i), true
 }
 
 // prototypeOf reads newTarget's prototype property, once.

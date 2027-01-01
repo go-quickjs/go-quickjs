@@ -1,0 +1,150 @@
+class true constructor,m  a,b true true true
+class true constructor,m  a,b true true true
+class true constructor,m  a,b true true true
+class target its own a [] its own a [] its own  [] its own  []
+class target its own a [] its own a [] its own  [] its own  []
+class target its own a [] its own a [] its own  [] its own  []
+derived true constructor  q,a,b true true true
+derived true constructor  q,a,b true true true
+derived true constructor  q,a,b true true true
+derived target its own a [] its own a [] its own  [] its own  []
+derived target its own a [] its own a [] its own  [] its own  []
+derived target its own a [] its own a [] its own  [] its own  []
+function true constructor  a,b true true true
+function true constructor  a,b true true true
+function true constructor  a,b true true true
+function target its own a [] its own a [] its own  [] its own  []
+function target its own a [] its own a [] its own  [] its own  []
+function target its own a [] its own a [] its own  [] its own  []
+functionUsed true constructor,m  a,b true true true
+functionUsed true constructor,m  a,b true true true
+functionUsed true constructor,m  a,b true true true
+functionUsed target its own a [] its own a [] its own  [] its own  []
+functionUsed target its own a [] its own a [] its own  [] its own  []
+functionUsed target its own a [] its own a [] its own  [] its own  []
+functionReplaced true m  a,b true true true
+functionReplaced true m  a,b true true true
+functionReplaced true m  a,b true true true
+functionReplaced target its own a [] its own a [] its own  [] its own  []
+functionReplaced target its own a [] its own a [] its own  [] its own  []
+functionReplaced target its own a [] its own a [] its own  [] its own  []
+prototypeNull true null  a,b true true true
+prototypeNull true null  a,b true true true
+prototypeNull true null  a,b true true true
+prototypeNull target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeNull target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeNull target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeNumber TypeError
+prototypeNumber TypeError
+prototypeNumber TypeError
+prototypeNumber target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeNumber target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeNumber target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeUndefined TypeError
+prototypeUndefined TypeError
+prototypeUndefined TypeError
+prototypeUndefined target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeUndefined target Object's a [] Object's a [] the class's  [] the class's  []
+prototypeUndefined target Object's a [] Object's a [] the class's  [] the class's  []
+bound TypeError
+bound TypeError
+bound TypeError
+bound target Object's a [] Object's a [] the class's  [] the class's  []
+bound target Object's a [] Object's a [] the class's  [] the class's  []
+bound target Object's a [] Object's a [] the class's  [] the class's  []
+boundGiven true m  a,b true true true
+boundGiven true m  a,b true true true
+boundGiven true m  a,b true true true
+boundGiven target its own a [] its own a [] its own  [] its own  []
+boundGiven target its own a [] its own a [] its own  [] its own  []
+boundGiven target its own a [] its own a [] its own  [] its own  []
+boundGetter true m get true a,b true true true
+boundGetter true m get true a,b true true true
+boundGetter true m get true a,b true true true
+boundGetter target m a [get true] m a [get true] m  [get true] m  [get true]
+boundGetter target m a [get true] m a [get true] m  [get true] m  [get true]
+boundGetter target m a [get true] m a [get true] m  [get true] m  [get true]
+boundThrows RangeError throws
+boundThrows RangeError throws
+boundThrows RangeError throws
+boundThrows target RangeError [throws] RangeError [throws] RangeError [throws] RangeError [throws]
+boundThrows target RangeError [throws] RangeError [throws] RangeError [throws] RangeError [throws]
+boundThrows target RangeError [throws] RangeError [throws] RangeError [throws] RangeError [throws]
+boundInherits true m inherited true a,b true true true
+boundInherits true m inherited true a,b true true true
+boundInherits true m inherited true a,b true true true
+boundInherits target m a [inherited true] m a [inherited true] m  [inherited true] m  [inherited true]
+boundInherits target m a [inherited true] m a [inherited true] m  [inherited true] m  [inherited true]
+boundInherits target m a [inherited true] m a [inherited true] m  [inherited true] m  [inherited true]
+proxy true constructor trap prototype true a,b true true true construct,trap Symbol(Symbol.hasInstance) false
+proxy true constructor trap prototype true a,b true true true construct,trap Symbol(Symbol.hasInstance) false
+proxy true constructor trap prototype true a,b true true true construct,trap Symbol(Symbol.hasInstance) false
+proxy target its own a [trap prototype true] its own a [trap prototype true] its own  [trap prototype true] its own  [trap prototype true]
+proxy target its own a [trap prototype true] its own a [trap prototype true] its own  [trap prototype true] its own  [trap prototype true]
+proxy target its own a [trap prototype true] its own a [trap prototype true] its own  [trap prototype true] its own  [trap prototype true]
+map true constructor,get,set,has  b true true true
+map true constructor,get,set,has  b true true true
+map true constructor,get,set,has  b true true true
+map target its own a [] its own a [] its own  [] its own  []
+map target its own a [] its own a [] its own  [] its own  []
+map target its own a [] its own a [] its own  [] its own  []
+array true length,constructor,at,concat  0,b true true true
+array true length,constructor,at,concat  0,b true true true
+array true length,constructor,at,concat  0,b true true true
+array target its own a [] its own a [] its own  [] its own  []
+array target its own a [] its own a [] its own  [] its own  []
+array target its own a [] its own a [] its own  [] its own  []
+error true constructor,name,message,toString  b true true true
+error true constructor,name,message,toString  b true true true
+error true constructor,name,message,toString  b true true true
+error target its own a [] its own a [] its own  [] its own  []
+error target its own a [] its own a [] its own  [] its own  []
+error target its own a [] its own a [] its own  [] its own  []
+object true constructor,__defineGetter__,__defineSetter__,hasOwnProperty  b true true true
+object true constructor,__defineGetter__,__defineSetter__,hasOwnProperty  b true true true
+object true constructor,__defineGetter__,__defineSetter__,hasOwnProperty  b true true true
+object target its own a [] its own a [] constructor,toExponential,toFixed,toPrecision,toString,valueOf,toLocaleString  [] its own  []
+object target its own a [] its own a [] constructor,toExponential,toFixed,toPrecision,toString,valueOf,toLocaleString  [] its own  []
+object target its own a [] its own a [] constructor,toExponential,toFixed,toPrecision,toString,valueOf,toLocaleString  [] its own  []
+null true null  TypeError
+null true null  TypeError
+null true null  TypeError
+null target TypeError [] TypeError [] TypeError [] TypeError []
+null target TypeError [] TypeError [] TypeError [] TypeError []
+null target TypeError [] TypeError [] TypeError [] TypeError []
+arrow TypeError
+arrow TypeError
+arrow TypeError
+arrow target TypeError [] TypeError [] TypeError [] TypeError []
+arrow target TypeError [] TypeError [] TypeError [] TypeError []
+arrow target TypeError [] TypeError [] TypeError [] TypeError []
+method TypeError
+method TypeError
+method TypeError
+method target TypeError [] TypeError [] TypeError [] TypeError []
+method target TypeError [] TypeError [] TypeError [] TypeError []
+method target TypeError [] TypeError [] TypeError [] TypeError []
+generator TypeError
+generator TypeError
+generator TypeError
+generator target TypeError [] TypeError [] TypeError [] TypeError []
+generator target TypeError [] TypeError [] TypeError [] TypeError []
+generator target TypeError [] TypeError [] TypeError [] TypeError []
+number TypeError
+number TypeError
+number TypeError
+number target TypeError [] TypeError [] TypeError [] TypeError []
+number target TypeError [] TypeError [] TypeError [] TypeError []
+number target TypeError [] TypeError [] TypeError [] TypeError []
+largeStatic true constructor  a,b true true true
+largeStatic true constructor  a,b true true true
+largeStatic true constructor  a,b true true true
+largeStatic target its own a [] its own a [] its own  [] its own  []
+largeStatic target its own a [] its own a [] its own  [] its own  []
+largeStatic target its own a [] its own a [] its own  [] its own  []
+staticPrototypeLike true constructor  a,b true true true
+staticPrototypeLike true constructor  a,b true true true
+staticPrototypeLike true constructor  a,b true true true
+staticPrototypeLike target its own a [] its own a [] its own  [] its own  []
+staticPrototypeLike target its own a [] its own a [] its own  [] its own  []
+staticPrototypeLike target its own a [] its own a [] its own  [] its own  []

@@ -833,8 +833,8 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	// made, or none, is read the general way.
 	var proto Object
 	var err error
-	if p := r.objGetOwnVisible(target, atomPrototype); p.ok() && r.objClass(target) == ClassFunction && p.flags()&propAccessor == 0 && p.value().IsObject() {
-		proto = p.value().Object()
+	if p, ok := r.ownPrototype(target); ok && p.IsObject() {
+		proto = p.Object()
 	} else if proto, err = r.prototypeFor(target, args); err != nil {
 		return Undefined, err
 	}
@@ -1584,11 +1584,11 @@ func (r *Runtime) linkClass(ctorVal, parent Value) error {
 	}
 	parentObj := parent.Object()
 
-	protoVal, err := r.getProp(ctor, atomPrototype, ctorVal)
+	protoVal, err := r.prototypeOf(ctorVal)
 	if err != nil {
 		return err
 	}
-	parentProtoVal, err := r.getProp(parentObj, atomPrototype, parent)
+	parentProtoVal, err := r.prototypeOf(parent)
 	if err != nil {
 		return err
 	}
