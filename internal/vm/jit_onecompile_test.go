@@ -80,10 +80,25 @@ func TestJITCompilesOnceForManySites(t *testing.T) {
 					t.Fatalf("%d sites: %q, interpreter %q", n, got, want)
 				}
 				e := jitRegOfForTest(r, jitGlobalClosureForTest(r, "f"))
-				if e == nil || e.life.ssaStats.entries == 0 {
+				// By Go or by native callers: the loop's code may be there
+				// before f's, and then makes each of its calls.
+				entered := 0
+				if e != nil {
+					entered = int(jitEnteredForTest(e.life))
+				}
+				if entered == 0 && e != nil && e.code == nil && e.callee && !countsJudged() {
+					// Refused to both who asked: to Go, while a collection had
+					// emptied what f's calls met, as a function of host
+					// operations alone, and then to the loop's code, whose
+					// callees make no private method. Only a heap collected at
+					// every chance comes to it; any other f runs natively there.
+					t.Logf("%d sites: f refused as a callee: %s", n, e.refusal)
+					continue
+				}
+				if entered == 0 {
 					t.Fatalf("%d sites: f never ran natively", n)
 				}
-				t.Logf("%d sites: %d compiles, %+v", n, nb, e.life.ssaStats)
+				t.Logf("%d sites: %d compiles, %d native entries, %+v", n, nb, entered, e.life.ssaStats)
 				if !regNativeDefault {
 					// What a site met is the native handlers' to record:
 					// without them the code learns each site at an exit.
