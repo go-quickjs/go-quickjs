@@ -2024,11 +2024,19 @@ length is settled, `newHeldList` one that grows, `holdPayload` the state of
 an object not made yet, `holdThrown` an exception's value, `heap.PinValue`
 one value. A structure that nothing is written into any more is held by
 `holdComplete`. What is held is kept until the scope it was held in is
-closed; a minor collection reads [what is new in it](#roots). A built-in's scope is that of its call: every call of one,
-from any tier, goes through `Runtime.callNative`
-(`TestBuiltinsRunInOnePlace`). Anything else opens a scope and closes it on
-every way out (`openHeld`, `closeHeld`); a host package does so by
-`OpenHeld` and `CloseHeld`.
+closed; a minor collection reads [what is new in it](#roots). Who holds
+something opens a scope and closes it on every way out (`openHeld`,
+`closeHeld`), a built-in too: nobody that calls one has a scope for it. A
+host package does so by `OpenHeld` and `CloseHeld`. `rootcheck -scopes`
+lists each built-in, each function that native code calls and each that a
+host does that may come back with something held; a job has a scope, and so
+has a function of the host's that a script calls (`hostFunc`).
+
+A method of `Array.prototype` works on a primitive as on an object that is
+made of it, which is in no frame. So that no array's call has a scope for
+that, `viewReceiver` makes no object of a primitive but refuses it, before
+anything a script can see, and `onPrimitive` has the same method run again
+on the object it makes, and holds (`TestArrayMethodsOnPrimitives`).
 
 What the public entries hold over a script's or a host's code:
 

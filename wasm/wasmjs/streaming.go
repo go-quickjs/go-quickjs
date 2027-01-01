@@ -245,6 +245,7 @@ func (a *api) streamCompile(t thrower, source, options vm.Value, p *vm.HostPromi
 
 // compileStreaming is WebAssembly.compileStreaming(source, options).
 func (a *api) compileStreaming(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
+	defer rt.CloseHeld(rt.OpenHeld())
 	t := a.thrower("WebAssembly.compileStreaming()")
 	p := rt.NewHostPromise()
 	err := a.streamCompile(t, arg(args, 0), arg(args, 1), p, func(md *moduleData) {
@@ -259,6 +260,7 @@ func (a *api) compileStreaming(rt *vm.Runtime, this vm.Value, args []vm.Value) (
 // instantiateStreaming is
 // WebAssembly.instantiateStreaming(source, imports, options).
 func (a *api) instantiateStreaming(rt *vm.Runtime, this vm.Value, args []vm.Value) (vm.Value, error) {
+	defer rt.CloseHeld(rt.OpenHeld())
 	t := a.thrower("WebAssembly.instantiateStreaming()")
 	p := rt.NewHostPromise()
 	ffi := arg(args, 1)

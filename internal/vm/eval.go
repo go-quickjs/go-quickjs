@@ -415,7 +415,9 @@ func (r *Runtime) NewFunction(name string, length int, fn NativeFunc) Value {
 //go:noinline
 func hostFunc[_ any](fn NativeFunc) NativeFunc {
 	return func(r *Runtime, this Value, args []Value) (Value, error) {
+		sc := r.openHeld()
 		v, err := fn(r, this, args)
+		r.closeHeld(sc)
 		r.edgeStamp = 0
 		return v, err
 	}

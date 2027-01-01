@@ -48,6 +48,7 @@ func (r *Runtime) initPromiseTry() {
 			// A throw becomes a rejection, which is the whole point: the
 			// capability is made only now, because a callback that returns is
 			// answered with its own value.
+			defer rt.closeHeld(rt.openHeld())
 			rt.holdThrown(callErr)
 			return rt.settledPromise(this, rt.thrownValue(callErr), true)
 		}

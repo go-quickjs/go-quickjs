@@ -1140,6 +1140,7 @@ func (r *Runtime) initReflectBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		defer rt.closeHeld(rt.openHeld())
 		rt.holdValues(callArgs)
 		return rt.constructWithTarget(target, callArgs, newTarget)
 	})

@@ -105,6 +105,7 @@ const maxText = 1<<29 - 24 - (64-bits.UintSize)/32*(1<<28-8)
 // meanwhile; only shared memory, which another agent may be writing, is copied
 // first, since what is found well formed must be what the text is made of.
 func (b *buffers) decodeText(r *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
+	defer r.CloseHeld(r.OpenHeld())
 	shared, err := b.shared(args[1])
 	if err != nil {
 		return vm.Undefined, err

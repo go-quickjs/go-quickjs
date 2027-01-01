@@ -42,9 +42,9 @@ func (r *Runtime) initArrayExtras2() {
 		if v, ok, err := rt.spliceDense(this, args); ok || err != nil {
 			return v, err
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		start, err := rt.relativeIndex64(arg(args, 0), a.n, 0)
 		if err != nil {
@@ -76,73 +76,17 @@ func (r *Runtime) initArrayExtras2() {
 		if err != nil {
 			return Undefined, err
 		}
-		rt.heap.PinRef(heap.Ref(a.o)) // until callNative's return
+		sc := rt.openHeld()
 		rt.heap.PinRef(heap.Ref(out.o))
-		for k := int64(0); k < removeCount; k++ {
-			v, present, err := a.at(rt, start+k)
-			if err != nil {
-				return Undefined, err
-			}
-			if !present {
-				if err := out.pushHole(); err != nil {
-					return Undefined, err
-				}
-				continue
-			}
-			if err := out.push(rt, v); err != nil {
-				return Undefined, err
-			}
-		}
-		if err := out.setLength(rt, removeCount); err != nil {
-			return Undefined, err
-		}
-
-		// The tail moves by the difference between what went and what came,
-		// left or right depending on the sign, so that the elements it passes
-		// over are never overwritten before they are read.
-		add := int64(len(inserted))
-		switch {
-		case add < removeCount:
-			for k := start; k < a.n-removeCount; k++ {
-				v, present, err := a.at(rt, k+removeCount)
-				if err != nil {
-					return Undefined, err
-				}
-				if err := a.put(rt, k+add, v, present); err != nil {
-					return Undefined, err
-				}
-			}
-			for k := a.n; k > a.n-removeCount+add; k-- {
-				if err := a.remove(rt, k-1); err != nil {
-					return Undefined, err
-				}
-			}
-		case add > removeCount:
-			for k := a.n - removeCount; k > start; k-- {
-				v, present, err := a.at(rt, k+removeCount-1)
-				if err != nil {
-					return Undefined, err
-				}
-				if err := a.put(rt, k+add-1, v, present); err != nil {
-					return Undefined, err
-				}
-			}
-		}
-		for i, v := range inserted {
-			if err := a.set(rt, start+int64(i), v); err != nil {
-				return Undefined, err
-			}
-		}
-		if err := a.setLength(rt, a.n-removeCount+add); err != nil {
-			return Undefined, err
-		}
-		return out.value(), nil
+		v, err := rt.spliceInto(a, out, start, removeCount, inserted)
+		rt.closeHeld(sc)
+		return v, err
 	})
 
 	r.defMethod(p, "copyWithin", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		target, err := rt.relativeIndex64(arg(args, 0), a.n, 0)
 		if err != nil {
@@ -296,9 +240,9 @@ func (r *Runtime) initArrayExtras2() {
 	// that. Each writes every element of the length it was given, which it
 	// reserves under a memory limit before writing them (reserveElems).
 	r.defMethod(p, "toReversed", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		out, err := rt.arrayCreate(a.n)
 		if err != nil {
@@ -327,9 +271,9 @@ func (r *Runtime) initArrayExtras2() {
 		if cmp := arg(args, 0); !cmp.IsUndefined() && !rt.isCallable(cmp) {
 			return Undefined, rt.throwTypeError("the comparator is not a function")
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		out, err := rt.arrayCreate(a.n)
 		if err != nil {
@@ -387,9 +331,9 @@ func (r *Runtime) initArrayExtras2() {
 	})
 
 	r.defMethod(p, "toSpliced", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		start, err := rt.relativeIndex64(arg(args, 0), a.n, 0)
 		if err != nil {
@@ -452,9 +396,9 @@ func (r *Runtime) initArrayExtras2() {
 	})
 
 	r.defMethod(p, "with", 2, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		i, err := rt.toInteger(arg(args, 0))
 		if err != nil {
@@ -1569,6 +1513,7 @@ func (r *Runtime) initPromiseExtras() {
 	r.defMethod(ctor, "withResolvers", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		// The promise is built with the constructor the method was reached
 		// through, so a subclass's withResolvers hands back one of its own.
+		defer rt.closeHeld(rt.openHeld())
 		cap, err := rt.newPromiseCapability(this)
 		if err != nil {
 			return Undefined, err
@@ -1581,15 +1526,79 @@ func (r *Runtime) initPromiseExtras() {
 	})
 }
 
+// spliceInto is splice of a from start on, which puts the removeCount elements it takes
+// away into out and inserted in their place.
+func (rt *Runtime) spliceInto(a *arrayLike, out *arrayOut, start, removeCount int64, inserted []Value) (Value, error) {
+	for k := int64(0); k < removeCount; k++ {
+		v, present, err := a.at(rt, start+k)
+		if err != nil {
+			return Undefined, err
+		}
+		if !present {
+			if err := out.pushHole(); err != nil {
+				return Undefined, err
+			}
+			continue
+		}
+		if err := out.push(rt, v); err != nil {
+			return Undefined, err
+		}
+	}
+	if err := out.setLength(rt, removeCount); err != nil {
+		return Undefined, err
+	}
+
+	// The tail moves by the difference between what went and what came,
+	// left or right depending on the sign, so that the elements it passes
+	// over are never overwritten before they are read.
+	add := int64(len(inserted))
+	switch {
+	case add < removeCount:
+		for k := start; k < a.n-removeCount; k++ {
+			v, present, err := a.at(rt, k+removeCount)
+			if err != nil {
+				return Undefined, err
+			}
+			if err := a.put(rt, k+add, v, present); err != nil {
+				return Undefined, err
+			}
+		}
+		for k := a.n; k > a.n-removeCount+add; k-- {
+			if err := a.remove(rt, k-1); err != nil {
+				return Undefined, err
+			}
+		}
+	case add > removeCount:
+		for k := a.n - removeCount; k > start; k-- {
+			v, present, err := a.at(rt, k+removeCount-1)
+			if err != nil {
+				return Undefined, err
+			}
+			if err := a.put(rt, k+add-1, v, present); err != nil {
+				return Undefined, err
+			}
+		}
+	}
+	for i, v := range inserted {
+		if err := a.set(rt, start+int64(i), v); err != nil {
+			return Undefined, err
+		}
+	}
+	if err := a.setLength(rt, a.n-removeCount+add); err != nil {
+		return Undefined, err
+	}
+	return out.value(), nil
+}
+
 // arrayToLocaleString joins an array-like by asking each element for its own
 // locale form.
 //
 // A hole or an element that is null or undefined contributes nothing, which is
 // what makes the result of [1, , 2] two separators and two numbers.
 func (r *Runtime) arrayToLocaleString(this Value, locale []Value) (Value, error) {
-	a, err := r.viewArrayLike(this)
+	a, err := r.viewReceiver(this)
 	if err != nil {
-		return Undefined, err
+		return r.onPrimitive(this, locale, err)
 	}
 	return r.arrayLikeToLocaleString(this, a.n, locale)
 }

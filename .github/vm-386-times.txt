@@ -43,6 +43,8 @@ TestLengthRaisedOverRoom 3
 TestBigIntStringLimit 2
 TestStrAppend 2
 TestStrAppendRandom 2
+TestArrayMethodsOnPrimitives 2
+TestArrayMethodsOnPrimitivesEveryWay 2
 TestCompilerApart 1
 TestDroppedRuntimesOfALargeHost 1
 TestEveryBuiltinAsCallbackCollects 1

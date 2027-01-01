@@ -13,11 +13,11 @@ import (
 // over a call that may run script, or reaches a safepoint, says so here, and
 // is read at each collection until the scope it said it in is closed.
 //
-// A built-in's scope is callNative's: what it holds goes when it returns.
-// Anything else opens one (openHeld) and closes it on every way out. A value
-// in a variable of its own is held by a handle (heap.PinValue), in the same
-// scope. internal/cmd/rootcheck finds what holds references and does not say
-// so.
+// Who holds something opens a scope for it (openHeld) and closes it on every
+// way out, a built-in too: who calls it has none for it. A value in a variable
+// of its own is held by a handle (heap.PinValue), in the same scope.
+// internal/cmd/rootcheck finds what holds references and does not say so, and
+// what comes back with something held (-scopes).
 
 // heldRefs is a structure that holds references in Go's memory: traceHeld
 // visits those it has as the collection comes.

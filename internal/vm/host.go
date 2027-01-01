@@ -384,6 +384,7 @@ func (r *Runtime) hostIterProto() Object {
 		v, ok, err := h.next()
 		h.running = false
 		if err != nil || !ok {
+			defer rt.closeHeld(rt.openHeld())
 			rt.holdThrown(err)
 			h.end()
 			if err != nil {

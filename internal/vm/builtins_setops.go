@@ -222,6 +222,7 @@ func (r *Runtime) newSetFrom(vals []Value) (Value, error) {
 
 func (r *Runtime) initSetOps(p Object) {
 	r.defMethod(p, "union", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.union")
 		if err != nil {
 			return Undefined, err
@@ -243,6 +244,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "intersection", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.intersection")
 		if err != nil {
 			return Undefined, err
@@ -290,6 +292,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "difference", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.difference")
 		if err != nil {
 			return Undefined, err
@@ -327,6 +330,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "symmetricDifference", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.symmetricDifference")
 		if err != nil {
 			return Undefined, err
@@ -361,6 +365,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "isSubsetOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.isSubsetOf")
 		if err != nil {
 			return Undefined, err
@@ -386,6 +391,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "isSupersetOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.isSupersetOf")
 		if err != nil {
 			return Undefined, err
@@ -417,6 +423,7 @@ func (r *Runtime) initSetOps(p Object) {
 	})
 
 	r.defMethod(p, "isDisjointFrom", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
+		defer rt.closeHeld(rt.openHeld())
 		m, rec, err := rt.setPair(this, args, "Set.prototype.isDisjointFrom")
 		if err != nil {
 			return Undefined, err

@@ -1088,7 +1088,7 @@ func vmBarrierRules() barrierRules {
 			"Runtime.startForIn, iterObject.TracePayload: keys":                        "the state is no object's until its cursor is made, and its keys are pinned",
 			"Runtime.startForIn, iterObject.TracePayload: keys (2)":                    "the state is no object's until its cursor is made, and its keys are pinned",
 			"Runtime.startForIn, iterObject.TracePayload: atoms":                       "the state is no object's until its cursor is made, and its keys are pinned",
-			"Runtime.readArrayLike, arrayIterData.TracePayload: o":                     "the view is its caller's own, attached to an object after",
+			"arrayLike.viewOf, arrayIterData.TracePayload: o":                          "the view is its caller's own, attached to an object after",
 			"disposeAsyncState.step, disposeAsyncState.TracePayload: completion":       held,
 			"disposeAsyncState.onRejected, disposeAsyncState.TracePayload: completion": held,
 			"Runtime.openAsyncSource, fromAsyncState.TracePayload: target":             held,

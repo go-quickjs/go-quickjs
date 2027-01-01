@@ -122,6 +122,10 @@ type graph struct {
 	// within, where it is set, says instead which parts of a function's text the calls
 	// asked about do not count in.
 	within func(b *ast.BlockStmt) stretches
+	// mayHold, where it is set, says which calls of the host's code count though that is
+	// cut, and reasoned for which there is a reason that they do not come to a function.
+	mayHold  func(c *callSite) bool
+	reasoned func(c *callSite, to *fn) bool
 }
 
 // A valueSet is what a variable, field, parameter or operand may be.
@@ -342,7 +346,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 			mark(f, f.name, nil, nil)
 		}
 		for _, c := range f.calls {
-			if cut[hostsCode] && strings.Contains(c.sink, hostsCode) {
+			if cut[hostsCode] && strings.Contains(c.sink, hostsCode) && (g.mayHold == nil || !g.mayHold(c)) {
 				c.sink = ""
 			}
 			if c.sink != "" && !c.quiet {
@@ -354,7 +358,7 @@ func (g *graph) link(sinks, cut map[string]bool) {
 		f := q[0]
 		q = q[1:]
 		for _, c := range callers[f] {
-			if !c.quiet {
+			if !c.quiet && (g.reasoned == nil || !g.reasoned(c, f)) {
 				mark(c.in, f.why, c, f)
 			}
 		}

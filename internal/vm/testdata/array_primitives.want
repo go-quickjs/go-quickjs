@@ -1,0 +1,231 @@
+at string: "a" | arg0
+at number: "y" | length arg0 1
+at boolean: "y" | length arg0 1
+at symbol: "y" | length arg0 1
+at bigint: "y" | length arg0 1
+at undefined: !TypeError: cannot convert undefined to an object
+at null: !TypeError: cannot convert null to an object
+copyWithin string: !TypeError: cannot assign to read-only property "0" | arg0 arg1
+copyWithin number: Number:3 | length arg0 arg1 1 set0="y" 2 set1="b"
+copyWithin boolean: Boolean:3 | length arg0 arg1 1 set0="y" 2 set1="b"
+copyWithin symbol: Symbol:3 | length arg0 arg1 1 set0="y" 2 set1="b"
+copyWithin bigint: BigInt:3 | length arg0 arg1 1 set0="y" 2 set1="b"
+copyWithin undefined: !TypeError: cannot convert undefined to an object
+copyWithin null: !TypeError: cannot convert null to an object
+every string: true | call:"c",0 call:"a",1 call:"b",2
+every number: true | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+every boolean: true | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+every symbol: true | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+every bigint: true | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+every undefined: !TypeError: cannot convert undefined to an object
+every null: !TypeError: cannot convert null to an object
+fill string: !TypeError: cannot assign to read-only property "1" | nothing
+fill number: Number:3 | length set1="z"
+fill boolean: Boolean:3 | length set1="z"
+fill symbol: Symbol:3 | length set1="z"
+fill bigint: BigInt:3 | length set1="z"
+fill undefined: !TypeError: cannot convert undefined to an object
+fill null: !TypeError: cannot convert null to an object
+filter string: Array["c","a","b"] | call:"c",0 call:"a",1 call:"b",2
+filter number: Array["x","y","b"] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+filter boolean: Array["x","y","b"] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+filter symbol: Array["x","y","b"] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+filter bigint: Array["x","y","b"] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+filter undefined: !TypeError: cannot convert undefined to an object
+filter null: !TypeError: cannot convert null to an object
+find string: undefined | call:"c",0 call:"a",1 call:"b",2
+find number: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+find boolean: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+find symbol: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+find bigint: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+find undefined: !TypeError: cannot convert undefined to an object
+find null: !TypeError: cannot convert null to an object
+findIndex string: -1 | call:"c",0 call:"a",1 call:"b",2
+findIndex number: -1 | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+findIndex boolean: -1 | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+findIndex symbol: -1 | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+findIndex bigint: -1 | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+findIndex undefined: !TypeError: cannot convert undefined to an object
+findIndex null: !TypeError: cannot convert null to an object
+findLast string: undefined | call:"b",2 call:"a",1 call:"c",0
+findLast number: undefined | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLast boolean: undefined | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLast symbol: undefined | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLast bigint: undefined | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLast undefined: !TypeError: cannot convert undefined to an object
+findLast null: !TypeError: cannot convert null to an object
+findLastIndex string: -1 | call:"b",2 call:"a",1 call:"c",0
+findLastIndex number: -1 | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLastIndex boolean: -1 | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLastIndex symbol: -1 | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLastIndex bigint: -1 | length 2 call:"b",2 1 call:"y",1 0 call:"x",0
+findLastIndex undefined: !TypeError: cannot convert undefined to an object
+findLastIndex null: !TypeError: cannot convert null to an object
+flat string: Array["c","a","b"] | nothing
+flat number: Array["x","y","b"] | length 0 1 2
+flat boolean: Array["x","y","b"] | length 0 1 2
+flat symbol: Array["x","y","b"] | length 0 1 2
+flat bigint: Array["x","y","b"] | length 0 1 2
+flat undefined: !TypeError: cannot convert undefined to an object
+flat null: !TypeError: cannot convert null to an object
+flatMap string: Array[true,true,true] | call:"c",0 call:"a",1 call:"b",2
+flatMap number: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+flatMap boolean: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+flatMap symbol: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+flatMap bigint: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+flatMap undefined: !TypeError: cannot convert undefined to an object
+flatMap null: !TypeError: cannot convert null to an object
+forEach string: undefined | call:"c",0 call:"a",1 call:"b",2
+forEach number: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+forEach boolean: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+forEach symbol: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+forEach bigint: undefined | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+forEach undefined: !TypeError: cannot convert undefined to an object
+forEach null: !TypeError: cannot convert null to an object
+includes string: true | nothing
+includes number: true | length 0 1 2
+includes boolean: true | length 0 1 2
+includes symbol: true | length 0 1 2
+includes bigint: true | length 0 1 2
+includes undefined: !TypeError: cannot convert undefined to an object
+includes null: !TypeError: cannot convert null to an object
+indexOf string: 2 | nothing
+indexOf number: 2 | length 0 1 2
+indexOf boolean: 2 | length 0 1 2
+indexOf symbol: 2 | length 0 1 2
+indexOf bigint: 2 | length 0 1 2
+indexOf undefined: !TypeError: cannot convert undefined to an object
+indexOf null: !TypeError: cannot convert null to an object
+join string: "c-a-b" | sep
+join number: "x-y-b" | length sep 0 1 2
+join boolean: "x-y-b" | length sep 0 1 2
+join symbol: "x-y-b" | length sep 0 1 2
+join bigint: "x-y-b" | length sep 0 1 2
+join undefined: !TypeError: cannot convert undefined to an object
+join null: !TypeError: cannot convert null to an object
+lastIndexOf string: 2 | nothing
+lastIndexOf number: 2 | length 2
+lastIndexOf boolean: 2 | length 2
+lastIndexOf symbol: 2 | length 2
+lastIndexOf bigint: 2 | length 2
+lastIndexOf undefined: !TypeError: cannot convert undefined to an object
+lastIndexOf null: !TypeError: cannot convert null to an object
+map string: Array[true,true,true] | call:"c",0 call:"a",1 call:"b",2
+map number: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+map boolean: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+map symbol: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+map bigint: Array[true,true,true] | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+map undefined: !TypeError: cannot convert undefined to an object
+map null: !TypeError: cannot convert null to an object
+pop string: !TypeError: cannot delete non-configurable property "2" | nothing
+pop number: !TypeError: cannot assign to "length", which has only a getter | length 2
+pop boolean: !TypeError: cannot assign to "length", which has only a getter | length 2
+pop symbol: !TypeError: cannot assign to "length", which has only a getter | length 2
+pop bigint: !TypeError: cannot assign to "length", which has only a getter | length 2
+pop undefined: !TypeError: cannot convert undefined to an object
+pop null: !TypeError: cannot convert null to an object
+push string: !TypeError: cannot assign to read-only property "length" | nothing
+push number: !TypeError: cannot assign to "length", which has only a getter | length
+push boolean: !TypeError: cannot assign to "length", which has only a getter | length
+push symbol: !TypeError: cannot assign to "length", which has only a getter | length
+push bigint: !TypeError: cannot assign to "length", which has only a getter | length
+push undefined: !TypeError: cannot convert undefined to an object
+push null: !TypeError: cannot convert null to an object
+reduce string: "b" | call:"c","a",1 call:"a","b",2
+reduce number: "b" | length 0 1 call:"x","y",1 2 call:"y","b",2
+reduce boolean: "b" | length 0 1 call:"x","y",1 2 call:"y","b",2
+reduce symbol: "b" | length 0 1 call:"x","y",1 2 call:"y","b",2
+reduce bigint: "b" | length 0 1 call:"x","y",1 2 call:"y","b",2
+reduce undefined: !TypeError: cannot convert undefined to an object
+reduce null: !TypeError: cannot convert null to an object
+reduceRight string: "c" | call:"b","a",1 call:"a","c",0
+reduceRight number: "x" | length 2 1 call:"b","y",1 0 call:"y","x",0
+reduceRight boolean: "x" | length 2 1 call:"b","y",1 0 call:"y","x",0
+reduceRight symbol: "x" | length 2 1 call:"b","y",1 0 call:"y","x",0
+reduceRight bigint: "x" | length 2 1 call:"b","y",1 0 call:"y","x",0
+reduceRight undefined: !TypeError: cannot convert undefined to an object
+reduceRight null: !TypeError: cannot convert null to an object
+reverse string: !TypeError: cannot assign to read-only property "0" | nothing
+reverse number: Number:3 | length 0 2 set0="b" set2="x"
+reverse boolean: Boolean:3 | length 0 2 set0="b" set2="x"
+reverse symbol: Symbol:3 | length 0 2 set0="b" set2="x"
+reverse bigint: BigInt:3 | length 0 2 set0="b" set2="x"
+reverse undefined: !TypeError: cannot convert undefined to an object
+reverse null: !TypeError: cannot convert null to an object
+shift string: !TypeError: cannot assign to read-only property "0" | nothing
+shift number: !TypeError: cannot assign to "length", which has only a getter | length 0 1 set0="y" 2 set1="b"
+shift boolean: !TypeError: cannot assign to "length", which has only a getter | length 0 1 set0="y" 2 set1="b"
+shift symbol: !TypeError: cannot assign to "length", which has only a getter | length 0 1 set0="y" 2 set1="b"
+shift bigint: !TypeError: cannot assign to "length", which has only a getter | length 0 1 set0="y" 2 set1="b"
+shift undefined: !TypeError: cannot convert undefined to an object
+shift null: !TypeError: cannot convert null to an object
+slice string: Array["a","b"] | arg0
+slice number: Array["y","b"] | length arg0 1 2
+slice boolean: Array["y","b"] | length arg0 1 2
+slice symbol: Array["y","b"] | length arg0 1 2
+slice bigint: Array["y","b"] | length arg0 1 2
+slice undefined: !TypeError: cannot convert undefined to an object
+slice null: !TypeError: cannot convert null to an object
+some string: false | call:"c",0 call:"a",1 call:"b",2
+some number: false | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+some boolean: false | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+some symbol: false | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+some bigint: false | length 0 call:"x",0 1 call:"y",1 2 call:"b",2
+some undefined: !TypeError: cannot convert undefined to an object
+some null: !TypeError: cannot convert null to an object
+sort string: !TypeError: cannot assign to read-only property "0" | cmp cmp cmp
+sort number: Number:3 | length 0 1 2 cmp cmp cmp set0="b" set1="x" set2="y"
+sort boolean: Boolean:3 | length 0 1 2 cmp cmp cmp set0="b" set1="x" set2="y"
+sort symbol: Symbol:3 | length 0 1 2 cmp cmp cmp set0="b" set1="x" set2="y"
+sort bigint: BigInt:3 | length 0 1 2 cmp cmp cmp set0="b" set1="x" set2="y"
+sort undefined: !TypeError: cannot convert undefined to an object
+sort null: !TypeError: cannot convert null to an object
+splice string: !TypeError: cannot assign to read-only property "1" | arg0 arg1
+splice number: !TypeError: cannot assign to "length", which has only a getter | length arg0 arg1 1 set1="s"
+splice boolean: !TypeError: cannot assign to "length", which has only a getter | length arg0 arg1 1 set1="s"
+splice symbol: !TypeError: cannot assign to "length", which has only a getter | length arg0 arg1 1 set1="s"
+splice bigint: !TypeError: cannot assign to "length", which has only a getter | length arg0 arg1 1 set1="s"
+splice undefined: !TypeError: cannot convert undefined to an object
+splice null: !TypeError: cannot convert null to an object
+toLocaleString string: "c,a,b" | nothing
+toLocaleString number: "x,y,b" | length 0 1 2
+toLocaleString boolean: "x,y,b" | length 0 1 2
+toLocaleString symbol: "x,y,b" | length 0 1 2
+toLocaleString bigint: "x,y,b" | length 0 1 2
+toLocaleString undefined: !TypeError: cannot convert undefined to an object
+toLocaleString null: !TypeError: cannot convert null to an object
+toReversed string: Array["b","a","c"] | nothing
+toReversed number: Array["b","y","x"] | length 2 1 0
+toReversed boolean: Array["b","y","x"] | length 2 1 0
+toReversed symbol: Array["b","y","x"] | length 2 1 0
+toReversed bigint: Array["b","y","x"] | length 2 1 0
+toReversed undefined: !TypeError: cannot convert undefined to an object
+toReversed null: !TypeError: cannot convert null to an object
+toSorted string: Array["a","b","c"] | cmp cmp cmp
+toSorted number: Array["b","x","y"] | length 0 1 2 cmp cmp cmp
+toSorted boolean: Array["b","x","y"] | length 0 1 2 cmp cmp cmp
+toSorted symbol: Array["b","x","y"] | length 0 1 2 cmp cmp cmp
+toSorted bigint: Array["b","x","y"] | length 0 1 2 cmp cmp cmp
+toSorted undefined: !TypeError: cannot convert undefined to an object
+toSorted null: !TypeError: cannot convert null to an object
+toSpliced string: Array["c","s","b"] | arg0 arg1
+toSpliced number: Array["x","s","b"] | length arg0 arg1 0 2
+toSpliced boolean: Array["x","s","b"] | length arg0 arg1 0 2
+toSpliced symbol: Array["x","s","b"] | length arg0 arg1 0 2
+toSpliced bigint: Array["x","s","b"] | length arg0 arg1 0 2
+toSpliced undefined: !TypeError: cannot convert undefined to an object
+toSpliced null: !TypeError: cannot convert null to an object
+unshift string: !TypeError: cannot assign to read-only property "2" | nothing
+unshift number: !TypeError: cannot assign to "length", which has only a getter | length 2 1 set2="y" 0 set1="x" set0="u"
+unshift boolean: !TypeError: cannot assign to "length", which has only a getter | length 2 1 set2="y" 0 set1="x" set0="u"
+unshift symbol: !TypeError: cannot assign to "length", which has only a getter | length 2 1 set2="y" 0 set1="x" set0="u"
+unshift bigint: !TypeError: cannot assign to "length", which has only a getter | length 2 1 set2="y" 0 set1="x" set0="u"
+unshift undefined: !TypeError: cannot convert undefined to an object
+unshift null: !TypeError: cannot convert null to an object
+with string: Array["c","w","b"] | nothing
+with number: Array["x","w","b"] | length 0 2
+with boolean: Array["x","w","b"] | length 0 2
+with symbol: Array["x","w","b"] | length 0 2
+with bigint: Array["x","w","b"] | length 0 2
+with undefined: !TypeError: cannot convert undefined to an object
+with null: !TypeError: cannot convert null to an object

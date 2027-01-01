@@ -169,6 +169,7 @@ func (r *Runtime) initIteratorHelpers() {
 	// up front, and opens each only when the one before it is exhausted.
 	r.defMethod(ctor, "concat", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
 		items := make([]concatItem, 0, len(args))
+		defer rt.closeHeld(rt.openHeld())
 		for _, item := range args {
 			if !item.IsObject() {
 				return Undefined, rt.throwTypeError("Iterator.concat requires iterable objects")
@@ -750,6 +751,7 @@ func (r *Runtime) initIteratorTerminals(p Object) {
 		if err := requireIterator(rt, this, "toArray"); err != nil {
 			return Undefined, err
 		}
+		defer rt.closeHeld(rt.openHeld())
 		out := rt.newHeldList()
 		err := each(rt, this, func(v Value, _ float64) (bool, error) {
 			out.add(v)

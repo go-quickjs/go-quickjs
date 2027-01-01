@@ -46,8 +46,10 @@ func (r *Runtime) initJSONBuiltins() {
 		if enc == nil {
 			enc = new(jsonEncoder)
 		}
+		sc := rt.openHeld()
 		rt.hold(enc)
 		v, err := enc.stringify(rt, arg(args, 0), arg(args, 1), arg(args, 2))
+		rt.closeHeld(sc)
 		enc.finish()
 		st.enc = enc
 		return v, err
@@ -69,6 +71,7 @@ func (r *Runtime) initJSONBuiltins() {
 		}
 		// The reviver walks the result bottom-up, so a nested value is already
 		// revived by the time its parent sees it.
+		defer rt.closeHeld(rt.openHeld())
 		root := rt.newObj(rt.proto.object, ClassObject)
 		rt.objSetOwnRaw(root, rt.atoms.intern(""), v, propDefault)
 		if rec != nil {

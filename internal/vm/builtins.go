@@ -1151,6 +1151,7 @@ func (r *Runtime) initArrayBuiltins() {
 		// nor callable is refused, as GetMethod refuses it, rather than
 		// taken for an array-like's absence of one.
 		method := Undefined
+		defer rt.closeHeld(rt.openHeld())
 		if !src.IsNullish() {
 			m, err := rt.getValueProp(src, rt.atoms.internSymbol(rt.wellKnown.iterator))
 			if err != nil {
@@ -1166,7 +1167,7 @@ func (r *Runtime) initArrayBuiltins() {
 			if err != nil {
 				return Undefined, err
 			}
-			rt.heap.PinRef(heap.Ref(o)) // until callNative's return
+			rt.heap.PinRef(heap.Ref(o))
 			rt.heap.PinValue(method.HeapValue())
 			a := arrayLike{r: rt, o: o}
 			k := int64(0)
@@ -1207,7 +1208,7 @@ func (r *Runtime) initArrayBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
-		rt.heap.PinRef(heap.Ref(from.o)) // until callNative's return
+		rt.heap.PinRef(heap.Ref(from.o))
 		rt.heap.PinRef(heap.Ref(o))
 		// Every index below the length is defined, a hole read as undefined.
 		if err := rt.reserveElems(from.n); err != nil {
@@ -1261,9 +1262,9 @@ func (r *Runtime) initArrayBuiltins() {
 			}
 			return Float(float64(len(rt.objElems(o)))), nil
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n+int64(len(args)) > maxArrayLength {
 			return Undefined, rt.throwTypeError("the array would be too long")
@@ -1286,9 +1287,9 @@ func (r *Runtime) initArrayBuiltins() {
 				return v, nil
 			}
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n == 0 {
 			// The length is still assigned, which is observable when it was
@@ -1317,9 +1318,9 @@ func (r *Runtime) initArrayBuiltins() {
 		if v, ok, err := rt.shiftDense(this); ok || err != nil {
 			return v, err
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n == 0 {
 			return Undefined, a.setLength(rt, 0)
@@ -1350,9 +1351,9 @@ func (r *Runtime) initArrayBuiltins() {
 		if v, ok, err := rt.unshiftDense(this, args); ok || err != nil {
 			return v, err
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		add := int64(len(args))
 		if a.n+add > maxArrayLength {
@@ -1390,9 +1391,9 @@ func (r *Runtime) initArrayBuiltins() {
 		if v, ok, err := rt.sliceDense(this, args); ok || err != nil {
 			return v, err
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		start, err := rt.relativeIndex64(arg(args, 0), a.n, 0)
 		if err != nil {
@@ -1437,9 +1438,9 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "indexOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n == 0 {
 			// An empty search converts nothing: the starting point cannot
@@ -1470,9 +1471,9 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "lastIndexOf", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n == 0 {
 			// An empty array answers before the second argument is converted,
@@ -1515,9 +1516,9 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "includes", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		if a.n == 0 {
 			// Nothing to search, and nothing to convert either: the starting
@@ -1563,66 +1564,27 @@ func (r *Runtime) initArrayBuiltins() {
 		if s := rt.joinStrings(this, arg(args, 0)); s != 0 {
 			return Str(s), nil
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
-		rt.heap.PinRef(heap.Ref(a.o)) // until callNative's return
-		sep := rt.commaString()
-		if s := arg(args, 0); !s.IsUndefined() {
-			if sep, err = rt.toString(s); err != nil {
-				return Undefined, err
-			}
+		s := arg(args, 0)
+		switch {
+		case s.IsUndefined():
+			return rt.joinWith(a, rt.commaString())
+		case s.IsString():
+			return rt.joinWith(a, s.String())
+		}
+		sc := rt.openHeld() // of the string made of it
+		sep, err := rt.toString(s)
+		if err != nil {
+			rt.closeHeld(sc)
+			return Undefined, err
 		}
 		rt.heap.PinRef(heap.Ref(sep))
-		if !rt.joinOnce(a.o) {
-			return Str(rt.newString("")), nil
-		}
-		defer rt.joinDone()
-		// The pieces are joined rather than merely appended: two elements can
-		// end and begin with the halves of one character.
-		sb := rt.newParts()
-		if err := sb.Grow(joinSize(rt, a, sep)); err != nil {
-			return Undefined, err
-		}
-		ascii := rt.strASCII(sep)
-		// The separator is asked what it is once, not at each element.
-		between, high, low := rt.strFlatView(sep), rt.strEndsHigh(sep), rt.strStartsLow(sep)
-		for i := int64(0); i < a.n; i++ {
-			if i > 0 && between != "" {
-				sb.write(between, high, low)
-			}
-			el, err := a.get(rt, i)
-			if err != nil {
-				return Undefined, err
-			}
-			// null and undefined contribute nothing, unlike String(el), but
-			// the separator before them is written all the same, and asked.
-			if el.IsNullish() {
-				if err := sb.check(); err != nil {
-					return Undefined, err
-				}
-				continue
-			}
-			s, err := rt.toString(el)
-			if err != nil {
-				return Undefined, err
-			}
-			sb.WriteStr(s)
-			ascii = ascii && rt.strASCII(s)
-			if err := sb.check(); err != nil {
-				return Undefined, err
-			}
-		}
-		if ascii {
-			// Every piece was ASCII, so the result is.
-			out := sb.String()
-			if err := sb.failed(); err != nil {
-				return Undefined, err
-			}
-			return Str(rt.asciiString(textBytes(out))), nil
-		}
-		return sb.built()
+		v, err := rt.joinWith(a, sep)
+		rt.closeHeld(sc)
+		return v, err
 	})
 	r.objFn(r.arrJoinFn).callOp = callOpArrJoin
 
@@ -1709,9 +1671,9 @@ func (r *Runtime) initArrayBuiltins() {
 	})
 
 	r.defMethod(p, "reverse", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		for lo, hi := int64(0), a.n-1; lo < hi; lo, hi = lo+1, hi-1 {
 			loVal, loHas, err := a.at(rt, lo)
@@ -1961,12 +1923,12 @@ func (r *Runtime) initArrayBuiltins() {
 		if !cmp.IsUndefined() && !rt.isCallable(cmp) {
 			return Undefined, rt.throwTypeError("the comparator is not a function")
 		}
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
-		sc := rt.heap.OpenHandleScope()
-		defer rt.heap.CloseHandleScope(sc)
+		sc := rt.openHeld()
+		defer rt.closeHeld(sc)
 		rt.heap.PinRef(heap.Ref(a.o))
 		sorted, err := rt.sortIndexed(a, cmp)
 		if err != nil {
@@ -2053,6 +2015,58 @@ func arrayForEach(rt *Runtime, this Value, args []Value) (Value, error) {
 	return Undefined, nil
 }
 
+// joinWith is join of a's elements, with sep between them, which the caller holds.
+func (rt *Runtime) joinWith(a *arrayLike, sep String) (Value, error) {
+	if !rt.joinOnce(a.o) {
+		return Str(rt.newString("")), nil
+	}
+	defer rt.joinDone()
+	// The pieces are joined rather than merely appended: two elements can
+	// end and begin with the halves of one character.
+	sb := rt.newParts()
+	if err := sb.Grow(joinSize(rt, a, sep)); err != nil {
+		return Undefined, err
+	}
+	ascii := rt.strASCII(sep)
+	// The separator is asked what it is once, not at each element.
+	between, high, low := rt.strFlatView(sep), rt.strEndsHigh(sep), rt.strStartsLow(sep)
+	for i := int64(0); i < a.n; i++ {
+		if i > 0 && between != "" {
+			sb.write(between, high, low)
+		}
+		el, err := a.get(rt, i)
+		if err != nil {
+			return Undefined, err
+		}
+		// null and undefined contribute nothing, unlike String(el), but
+		// the separator before them is written all the same, and asked.
+		if el.IsNullish() {
+			if err := sb.check(); err != nil {
+				return Undefined, err
+			}
+			continue
+		}
+		s, err := rt.toString(el)
+		if err != nil {
+			return Undefined, err
+		}
+		sb.WriteStr(s)
+		ascii = ascii && rt.strASCII(s)
+		if err := sb.check(); err != nil {
+			return Undefined, err
+		}
+	}
+	if ascii {
+		// Every piece was ASCII, so the result is.
+		out := sb.String()
+		if err := sb.failed(); err != nil {
+			return Undefined, err
+		}
+		return Str(rt.asciiString(textBytes(out))), nil
+	}
+	return sb.built()
+}
+
 // iterationFn is the body of an array method that takes a callback.
 type iterationFn func(rt *Runtime, a *arrayLike, cb Value, thisArg Value) (Value, error)
 
@@ -2063,9 +2077,9 @@ func (r *Runtime) defIterationMethod(p Object, name string, body iterationFn) {
 		// The receiver is coerced and its length read before the callback is
 		// checked, which is the order the specification observes: a getter on
 		// length runs even when the callback turns out to be missing.
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		cb := arg(args, 0)
 		if !rt.isCallable(cb) {
@@ -2133,9 +2147,9 @@ func (r *Runtime) reduceArray(this Value, args []Value, backwards bool) (Value, 
 	if backwards {
 		name = "reduceRight"
 	}
-	a, err := r.viewArrayLike(this)
+	a, err := r.viewReceiver(this)
 	if err != nil {
-		return Undefined, err
+		return r.onPrimitive(this, args, err)
 	}
 	cb := arg(args, 0)
 	if !r.isCallable(cb) {
@@ -2919,6 +2933,7 @@ func (r *Runtime) initErrorBuiltins() {
 			// options have been read: the iterator may run user code, and it
 			// runs after they do.
 			if kind == errAggregate {
+				defer rt.closeHeld(rt.openHeld())
 				errs := rt.newHeldList()
 				if err := rt.iterate(arg(args, 0), func(v Value) error {
 					errs.add(v)
@@ -3459,9 +3474,9 @@ func (r *Runtime) initArrayExtras() {
 	// frozen array whose elements have left the dense storage, and a typed
 	// array alike.
 	r.defMethod(p, "at", 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		i, err := rt.toInteger(arg(args, 0))
 		if err != nil {
@@ -3482,9 +3497,9 @@ func (r *Runtime) initArrayExtras() {
 		// freezing an array moves its elements out of that storage, and a
 		// frozen array is exactly where fill has to report that it cannot
 		// write.
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		v := arg(args, 0)
 		start, err := rt.relativeIndex64(arg(args, 1), a.n, 0)
@@ -3511,9 +3526,9 @@ func (r *Runtime) initArrayExtras() {
 	})
 
 	r.defMethod(p, "flat", 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		a, err := rt.viewArrayLike(this)
+		a, err := rt.viewReceiver(this)
 		if err != nil {
-			return Undefined, err
+			return rt.onPrimitive(this, args, err)
 		}
 		depth := 1.0
 		if d := arg(args, 0); !d.IsUndefined() {

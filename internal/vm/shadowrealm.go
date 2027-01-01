@@ -165,6 +165,7 @@ func shadowWrapFn(rt *Runtime, this Value, args []Value) (Value, error) {
 	if err != nil {
 		return Undefined, err
 	}
+	defer rt.closeHeld(rt.openHeld())
 	wrapped := rt.newHeldList()
 	for _, a := range args {
 		w, err := rt.wrappedValue(targetRealm, a)

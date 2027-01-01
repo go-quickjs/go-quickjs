@@ -461,6 +461,7 @@ func (r *Runtime) initStackTraces() {
 			until = fn.Object()
 		}
 		st := rt.captureTrace(until, true)
+		defer rt.closeHeld(rt.openHeld())
 		rt.holdPayload(&st)
 		ok, err := rt.defineProperty(o, atomStack, &propDesc{
 			getter: rt.stackGetter, hasGet: true,

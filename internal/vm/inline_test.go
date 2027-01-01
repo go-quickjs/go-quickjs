@@ -28,6 +28,9 @@ import (
 var intendedInlining = []string{
 	// Inlined, it leaves a typed array's first values on its caller's stack.
 	"(*Runtime).newTypedSource",
+	// Inlined, they leave the view of an array on the method's stack.
+	"(*Runtime).viewReceiver",
+	"(*Runtime).viewArrayLike",
 	"literalPrefix",
 	// What the register interpreter's handlers, callObject and runFD call
 	// for every property, element and call under the engine heap.

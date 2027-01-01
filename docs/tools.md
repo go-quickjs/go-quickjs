@@ -766,6 +766,21 @@ the sample. It does not see a write by a function that is called through a varia
 embedder's own Go function is given what the arguments are converted to, not the slice.
 
 ```sh
+go run ./internal/cmd/rootcheck -scopes -tags quickjs_jit,quickjs_wasm -outside .,stdlib,wasm/wasmjs,inspector,cmd/qjs
+```
+
+With `-scopes` it lists instead each function that may come back with a handle pinned or
+something held that it has opened no scope for, and the calls by which: the built-ins,
+what the host can call, and what nothing in Go calls, as native code does. A scope counts
+from where it is opened to where it is closed in the same block, and to the block's end
+where that is deferred; a `return` with one open is a finding of its own. A scope of the
+handles alone is none for what is held. A call of which it is not known what it calls is
+one that may hold something. The calls of which that is not so are reasons of
+`vmScopeRules` in scopes.go, each with the line of the module's code it rests on, which
+the test looks for, as it does for a reason that nothing needs. `testdata/scopes` is the
+sample.
+
+```sh
 go run ./internal/cmd/rootcheck -names -tags quickjs_jit
 ```
 

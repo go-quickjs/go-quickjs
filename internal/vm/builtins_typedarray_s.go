@@ -634,63 +634,28 @@ func (r *Runtime) constructTypedArray(kind elemType, proto Object, args []Value)
 	case first.IsObject():
 		// From an iterable when it has one, and from the array-like protocol
 		// otherwise -- the same order Array.from uses.
-		var items *typedSource
 		method, err := r.getValueProp(first, r.atoms.internSymbol(r.wellKnown.iterator))
 		if err != nil {
 			return Undefined, err
 		}
-		if !method.IsNullish() && !r.isCallable(method) {
+		if method.IsNullish() {
+			return r.typedFromArrayLike(proto, kind, first)
+		}
+		if !r.isCallable(method) {
 			// Something is there to iterate with and it cannot be called, which
 			// is a mistake rather than a reason to fall back to the array-like
 			// protocol.
 			return Undefined, r.throwTypeError("the source's Symbol.iterator is not a function")
 		}
-		if r.isCallable(method) {
-			if elems, ok := r.denseTypedSource(kind, first, method); ok {
-				o, t, err := r.newTypedArrayChecked(proto, kind, int64(len(elems)))
-				if err != nil {
-					return Undefined, err
-				}
-				t.storePrimitives(elems)
-				return Obj(o), nil
-			} else {
-				items = r.newTypedSource()
-				if err := r.iterateWith(first, method, items.add); err != nil {
-					return Undefined, err
-				}
-			}
-		} else {
-			// The array-like path allocates from the reported length before it
-			// reads anything, which is what stops {length: 2**32} from being
-			// walked -- and what makes the refusal a RangeError rather than an
-			// exhausted machine.
-			src, err := r.viewArrayLike(first)
+		if elems, ok := r.denseTypedSource(kind, first, method); ok {
+			o, t, err := r.newTypedArrayChecked(proto, kind, int64(len(elems)))
 			if err != nil {
 				return Undefined, err
 			}
-			o, t, err := r.newTypedArrayChecked(proto, kind, src.n)
-			if err != nil {
-				return Undefined, err
-			}
-			for i := int64(0); i < src.n; i++ {
-				v, err := src.get(r, i)
-				if err != nil {
-					return Undefined, err
-				}
-				if err := r.setElem(t, int(i), v); err != nil {
-					return Undefined, err
-				}
-			}
+			t.storePrimitives(elems)
 			return Obj(o), nil
 		}
-		o, t, err := r.newTypedArrayChecked(proto, kind, items.n)
-		if err != nil {
-			return Undefined, err
-		}
-		if err := items.store(t, nil); err != nil {
-			return Undefined, err
-		}
-		return Obj(o), nil
+		return r.typedFromIteration(proto, kind, first, method)
 
 	default:
 		n, err := r.toIndex(first)
@@ -703,6 +668,49 @@ func (r *Runtime) constructTypedArray(kind elemType, proto Object, args []Value)
 		}
 		return Obj(o), nil
 	}
+}
+
+// typedFromIteration is the typed array of what src's iteration by method gives.
+func (r *Runtime) typedFromIteration(proto Object, kind elemType, src, method Value) (Value, error) {
+	defer r.closeHeld(r.openHeld())
+	items := r.newTypedSource()
+	if err := r.iterateWith(src, method, items.add); err != nil {
+		return Undefined, err
+	}
+	o, t, err := r.newTypedArrayChecked(proto, kind, items.n)
+	if err != nil {
+		return Undefined, err
+	}
+	if err := items.store(t, nil); err != nil {
+		return Undefined, err
+	}
+	return Obj(o), nil
+}
+
+// typedFromArrayLike is the typed array of the elements of an array-like. It
+// allocates from the reported length before it reads anything, which is what
+// stops {length: 2**32} from being walked -- and what makes the refusal a
+// RangeError rather than an exhausted machine.
+func (r *Runtime) typedFromArrayLike(proto Object, kind elemType, like Value) (Value, error) {
+	defer r.closeHeld(r.openHeld())
+	src, err := r.viewArrayLike(like)
+	if err != nil {
+		return Undefined, err
+	}
+	o, t, err := r.newTypedArrayChecked(proto, kind, src.n)
+	if err != nil {
+		return Undefined, err
+	}
+	for i := int64(0); i < src.n; i++ {
+		v, err := src.get(r, i)
+		if err != nil {
+			return Undefined, err
+		}
+		if err := r.setElem(t, int(i), v); err != nil {
+			return Undefined, err
+		}
+	}
+	return Obj(o), nil
 }
 
 const typedSnapshot elemType = 255 // from collects before the result kind is known.
@@ -1048,6 +1056,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 			return Undefined, rt.setFromTypedArray(t, tlen, off, from)
 		}
 
+		defer rt.closeHeld(rt.openHeld())
 		a, err := rt.viewArrayLike(src)
 		if err != nil {
 			return Undefined, err
@@ -1588,6 +1597,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 			// [9, 10] here.
 			return this, rt.sortInto(t, t)
 		}
+		defer rt.closeHeld(rt.openHeld())
 		vals, err := snapshot(rt, t)
 		if err != nil {
 			return Undefined, err
@@ -1612,6 +1622,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 		if err != nil {
 			return Undefined, err
 		}
+		defer rt.closeHeld(rt.openHeld())
 		vals, err := snapshot(rt, t)
 		if err != nil {
 			return Undefined, err
@@ -1632,6 +1643,7 @@ func (r *Runtime) defineTypedArrayMethods(p Object) {
 			o, nt := rt.newTypedArray(rt.typedArrayProtoFor(t.kind), t.kind, t.count())
 			return Obj(o), rt.sortInto(nt, t)
 		}
+		defer rt.closeHeld(rt.openHeld())
 		vals, err := snapshot(rt, t)
 		if err != nil {
 			return Undefined, err
@@ -1722,15 +1734,6 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 		// of all -- is visible in where the values land.
 		source := arg(args, 0)
 		thisArg := arg(args, 2)
-		put := func(t *typedArrayData, i int64, el Value) error {
-			if mapped {
-				var err error
-				if el, err = rt.callDirect(mapFn, thisArg, []Value{el, Float(float64(i))}); err != nil {
-					return err
-				}
-			}
-			return rt.setElem(t, int(i), el)
-		}
 		method, err := rt.getValueProp(source, rt.atoms.internSymbol(rt.wellKnown.iterator))
 		if err != nil {
 			return Undefined, err
@@ -1739,43 +1742,7 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 			if !rt.isCallable(method) {
 				return Undefined, rt.throwTypeError("Symbol.iterator is not a function")
 			}
-			values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped)
-			rt.holdValues(values)
-			if ok && !mapped {
-				return rt.typedArrayFromValues(this, values, checked) // elems: unmapped, they go to an intrinsic constructor and need no conversion, or are a copy
-			}
-			items := rt.newTypedSource()
-			if ok {
-				items.current = values // elems: mapped, they are a copy
-				items.n = int64(len(values))
-			} else {
-				it, err := rt.call(method, source, nil)
-				if err != nil {
-					return Undefined, err
-				}
-				if !it.IsObject() {
-					return Undefined, rt.throwTypeError("Symbol.iterator must return an object")
-				}
-				iter, next, err := rt.getIteratorDirect(it)
-				if err != nil {
-					return Undefined, err
-				}
-				if err := rt.iterateSteps(iter, next, items.add); err != nil {
-					return Undefined, err
-				}
-			}
-			res, t, err := rt.typedArrayResultFor(this, items.n)
-			if err != nil {
-				return Undefined, err
-			}
-			var write func(int, Value) error
-			if mapped {
-				write = func(i int, el Value) error { return put(t, int64(i), el) }
-			}
-			if err := items.store(t, write); err != nil {
-				return Undefined, err
-			}
-			return res, nil
+			return rt.typedArrayFromIterable(this, source, method, mapFn, thisArg, mapped)
 		}
 		o, err := rt.toObject(source)
 		if err != nil {
@@ -1794,7 +1761,7 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 			if err != nil {
 				return Undefined, err
 			}
-			if err := put(t, i, el); err != nil {
+			if err := rt.typedArrayPutFrom(t, i, el, mapFn, thisArg, mapped); err != nil {
 				return Undefined, err
 			}
 			if err := rt.tick(); err != nil {
@@ -1803,6 +1770,61 @@ func (r *Runtime) initTypedArrayStatics(abstract Object) {
 		}
 		return res, nil
 	})
+}
+
+// typedArrayPutFrom puts el, mapped where there is a function to map it by, at i of t,
+// which %TypedArray%.from makes.
+func (rt *Runtime) typedArrayPutFrom(t *typedArrayData, i int64, el, mapFn, thisArg Value, mapped bool) error {
+	if mapped {
+		var err error
+		if el, err = rt.callDirect(mapFn, thisArg, []Value{el, Float(float64(i))}); err != nil {
+			return err
+		}
+	}
+	return rt.setElem(t, int(i), el)
+}
+
+// typedArrayFromIterable is %TypedArray%.from, called on this, of a source that is iterated
+// by method.
+func (rt *Runtime) typedArrayFromIterable(this, source, method, mapFn, thisArg Value, mapped bool) (Value, error) {
+	defer rt.closeHeld(rt.openHeld())
+	values, checked, ok := typedFromList[struct{}](rt, source, method, this.object(), mapped)
+	rt.holdValues(values)
+	if ok && !mapped {
+		return rt.typedArrayFromValues(this, values, checked) // elems: unmapped, they go to an intrinsic constructor and need no conversion, or are a copy
+	}
+	items := rt.newTypedSource()
+	if ok {
+		items.current = values // elems: mapped, they are a copy
+		items.n = int64(len(values))
+	} else {
+		it, err := rt.call(method, source, nil)
+		if err != nil {
+			return Undefined, err
+		}
+		if !it.IsObject() {
+			return Undefined, rt.throwTypeError("Symbol.iterator must return an object")
+		}
+		iter, next, err := rt.getIteratorDirect(it)
+		if err != nil {
+			return Undefined, err
+		}
+		if err := rt.iterateSteps(iter, next, items.add); err != nil {
+			return Undefined, err
+		}
+	}
+	res, t, err := rt.typedArrayResultFor(this, items.n)
+	if err != nil {
+		return Undefined, err
+	}
+	var write func(int, Value) error
+	if mapped {
+		write = func(i int, el Value) error { return rt.typedArrayPutFrom(t, int64(i), el, mapFn, thisArg, mapped) }
+	}
+	if err := items.store(t, write); err != nil {
+		return Undefined, err
+	}
+	return res, nil
 }
 
 // typedFromList borrows the dense input only when construction and

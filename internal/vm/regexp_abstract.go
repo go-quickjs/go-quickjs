@@ -641,10 +641,18 @@ func (r *Runtime) regExpSymbolSplit(rx Value, args []Value) (Value, error) {
 		return Undefined, err
 	}
 
-	r.heap.PinRef(heap.Ref(s)) // until callNative's return
+	sc := r.openHeld()
+	r.heap.PinRef(heap.Ref(s))
 	r.heap.PinValue(splitter.HeapValue())
+	v, err := r.splitBy(splitter, s, arg(args, 1), fullUnicode)
+	r.closeHeld(sc)
+	return v, err
+}
 
-	limit, err := r.splitLimit(arg(args, 1))
+// splitBy is Symbol.split of s by splitter, which the caller holds, with lim as the
+// most pieces.
+func (r *Runtime) splitBy(splitter Value, s String, lim Value, fullUnicode bool) (Value, error) {
+	limit, err := r.splitLimit(lim)
 	if err != nil {
 		return Undefined, err
 	}

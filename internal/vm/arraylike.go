@@ -1,7 +1,11 @@
 package vm
 
 import (
+	"errors"
+	"fmt"
 	"math"
+	"runtime"
+	"strings"
 	"unsafe"
 
 	"github.com/go-quickjs/go-quickjs/internal/heap"
@@ -101,8 +105,93 @@ func (r *Runtime) readArrayLike(a *arrayLike, this Value) error {
 	if err != nil {
 		return err
 	}
-	a.r, a.o, a.n = r, o, n
+	a.viewOf(r, o, n)
 	return nil
+}
+
+// viewOf makes a the view of o, of n elements.
+func (a *arrayLike) viewOf(r *Runtime, o Object, n int64) { a.r, a.o, a.n = r, o, n }
+
+// errPrimitive is viewReceiver's answer for a receiver that is no object and that one can
+// be made of. Nothing a script throws is this error, and nobody but onPrimitive is given it.
+var errPrimitive = errors.New("vm: the receiver is a primitive, and nothing made an object of it (onPrimitive)")
+
+// viewReceiver is viewArrayLike for a built-in's own receiver, before the built-in has done
+// anything a script can see. It holds nothing: of a primitive it makes no object, and its
+// error, errPrimitive there, is for onPrimitive, which has the built-in begin again with one.
+func (r *Runtime) viewReceiver(this Value) (*arrayLike, error) {
+	a := new(arrayLike) // gcroot: nothing is put in it before the last call that may collect
+	return a, r.readReceiver(a, this)
+}
+
+// readReceiver is viewReceiver's work, into a.
+func (r *Runtime) readReceiver(a *arrayLike, this Value) error {
+	if !this.IsObject() {
+		if this.IsNullish() {
+			_, err := r.toObject(this)
+			return err
+		}
+		return errPrimitive
+	}
+	o := this.Object()
+	n, err := r.lengthOf(o)
+	if err != nil {
+		return err
+	}
+	a.viewOf(r, o, n)
+	return nil
+}
+
+// onPrimitive is how a built-in returns where viewReceiver gave err: with the error, or, for
+// a primitive, with what the built-in itself makes of an object of it. That is in no frame,
+// and is pinned while the built-in runs.
+//
+// The built-in is the frame's, which so must be its own. A leaf that is applied without one
+// (leafChecks) is never one of these on a primitive: of Array.prototype's methods indexOf,
+// lastIndexOf, includes and join are leaves, whose checks take an array alone.
+//
+//go:noinline
+func (r *Runtime) onPrimitive(this Value, args []Value, err error) (Value, error) {
+	if err != errPrimitive {
+		return Undefined, err
+	}
+	defer r.closeHeld(r.openHeld())
+	o, err := r.toObject(this)
+	if err != nil {
+		return Undefined, err
+	}
+	r.heap.PinRef(heap.Ref(o))
+	fd := r.objFn(r.currentCallee())
+	if r.heap.Checked() {
+		checkUnderWay(fd)
+	}
+	return r.callNative(fd, Obj(o), args)
+}
+
+// checkUnderWay panics, in a heap that checks the code round it, where the function fd,
+// the frame's, is not the built-in that runs: one applied without a frame has come to what
+// it may not.
+func checkUnderWay(fd *funcData) {
+	want, ran := "no built-in's", ""
+	if fd != nil && fd.native != nil {
+		want = goFuncName(fd.native)
+	}
+	var pcs [32]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	for more := true; more; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		if f.Function == want {
+			return
+		}
+		if strings.HasSuffix(f.Function, ".callNative") || strings.HasSuffix(f.Function, ".jitLeafGo") {
+			break
+		}
+		if ran == "" {
+			ran = f.Function
+		}
+	}
+	panic(fmt.Sprintf("vm: %s came to a primitive receiver, and the frame is %s", ran, want))
 }
 
 // lengthOf reads an object's length as the specification's ToLength does:

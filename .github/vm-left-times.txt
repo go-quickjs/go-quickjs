@@ -269,6 +269,8 @@ TestJITRetiredLooks 2
 TestJITSortNative 2
 TestJITStrAppendRandom 2
 TestJITViewArgumentsUnderCollection 2
+TestArrayMethodsOnPrimitives 2
+TestArrayMethodsOnPrimitivesEveryWay 2
 TestBaselineDifferential 1
 TestBaselinePieceRoom 1
 TestBaselineRoutinesGenerated 1

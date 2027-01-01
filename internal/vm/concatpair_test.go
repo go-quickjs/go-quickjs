@@ -200,3 +200,50 @@ func TestRepeatMemoReleasesStorage(t *testing.T) {
 		t.Fatal("evicted repeat is still reachable")
 	}
 }
+
+// TestConcatOfEveryKind has concat of up to ten arguments, of each kind in each place:
+// what String makes of each, put together, the objects' converted in their order with a
+// collection in each. One past the argument that makes the string too long is not
+// converted, nor one past a symbol.
+func TestConcatOfEveryKind(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{true, false} {
+		r := newTestRuntime(t, Config{}.withNative(native))
+		defer r.Close()
+		if err := r.SetProp(Obj(r.Global()), r.Intern("collect"), r.NewFunction("collect", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+			r.heap.CollectMajor()
+			return Undefined, nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		v, err := r.Run(compileForTest(t, `
+			const bad = [], log = []
+			let made = 0
+			const object = k => ({ toString() { log.push(k); const s = 'made ' + made++; collect(); return s } })
+			const kinds = ['', 'a', '\ud83d', '\ude00', 'é', 'long '.repeat(60), 7, 1023, 1024, -0, 0.1, NaN, 1e21, true, false, null, undefined, 5n, [1, [2]], object]
+			const text = a => a === object ? 'made ' + made++ : String(a)
+			const receivers = ['', 'x', '\ud83d', 'y'.repeat(300), new String('held'), 12345.5, true]
+			for (const s of receivers) for (let n = 0; n <= 10; n++) for (let at = 0; at < kinds.length; at++) {
+				const args = Array.from({length: n}, (_, i) => kinds[(at + i * 7) % kinds.length])
+				const from = made
+				const want = args.reduce((x, a) => x + text(a), String(s))
+				made = from
+				log.length = 0
+				const got = ''.concat.apply(s, args.map((a, i) => a === object ? object(i) : a))
+				if (got !== want || got.length !== want.length) bad.push(got + ' for ' + want)
+				if (log.join() !== args.map((a, i) => a === object ? i : -1).filter(i => i >= 0).join()) bad.push('order ' + log)
+			}
+			let long = 'z'
+			for (;;) { try { long += long } catch { break } }
+			const fails = f => { log.length = 0; try { f(); return 'nothing' } catch (e) { return e.name + ' after ' + log.length } }
+			bad.push(fails(() => long.concat(long, object(0))), fails(() => long.concat(object(0), long, 1, object(1))),
+				fails(() => 'a'.concat(1, Symbol(), object(0))), fails(() => 'a'.concat(object(0), Symbol(), object(1))))
+			bad.join('\n')`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r.strGo(v.String()), "RangeError after 0\nRangeError after 1\nTypeError after 0\nTypeError after 1"; got != want {
+			t.Errorf("native %v: got %q, want %q", native, got, want)
+		}
+	}
+}

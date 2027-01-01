@@ -120,10 +120,13 @@ for {
   another value put there. A built-in that gives an argument a default or converts it
   does so in a variable, or in a list of its own; so does what it gives them to. An append
   to them writes past their end. `rootcheck -args` finds both (`docs/tools.md`).
-- **A built-in has a scope**, that of its call: every call of one goes through
-  `Runtime.callNative` (`TestBuiltinsRunInOnePlace`). A job and a host's entry
-  have one too. Anything else opens one and closes it on every way out: an
-  entry that ends with more held than it began with panics in every test.
+- **A built-in that holds something opens a scope** and closes it on every way
+  out, as anything else does: who calls one has none for it, and most hold
+  nothing. Where only a rare way through it holds something, the scope is that
+  way's, in a function of its own. `rootcheck -scopes` finds a built-in that may
+  come back with something held. A job and a function of the host's that a script
+  calls have a scope; an entry of the host's that ends with more held than it
+  began with panics in every test.
 - **A host package** (`stdlib`, `wasm/wasmjs`) uses `OpenHeld`, `HoldValue`,
   `HoldValues`, `HoldKeys` and `CloseHeld`.
 - **Do not hold without bound in a loop.** Where a turn needs its own
@@ -578,6 +581,7 @@ finds a breach of it for certain.
 |---|---|
 | Go's memory with references is held (2) | `rootcheck`; `QJS_GC_STRESS=major` with poison |
 | a scope is closed on every way out (2) | a panic as an entry ends, in every test |
+| a built-in leaves nothing held (2) | `rootcheck -scopes` |
 | a built-in is called through `callNative` (2) | `TestBuiltinsRunInOnePlace` |
 | a barrier for a write into a payload or a record, and nothing that may collect in between (3) | `rootcheck -barriers`, for Go's code |
 | a barrier for a store into an object, a cell or an element, native code's too (3, 10) | `QJS_GC_VERIFY_MINOR`; marks held open; `TestUnrememberedIsFound`, `TestLayoutsAreTold` and `TestJITLayoutsAreTold` hold the look to finding each kind |

@@ -77,6 +77,7 @@ func makeBuffers(rt *quickjs.Runtime, r *vm.Runtime) (*buffers, error) {
 	}
 	ask := func(f func(v vm.Value) (vm.Value, error)) any {
 		return hostaccess.Wrap(rt, r.NewFunction("", 1, func(_ *vm.Runtime, _ vm.Value, args []vm.Value) (vm.Value, error) {
+			defer r.CloseHeld(r.OpenHeld())
 			return f(args[0])
 		}))
 	}

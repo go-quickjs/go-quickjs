@@ -545,7 +545,14 @@ func (rt *Runtime) typedArrayCallback(this Value, args []Value, kind int, method
 		}
 		return mapped, nil
 	}
-	return rt.typedArrayTest(t, ready, cb, thisArg, this, n, kind)
+	if kind != tcFilter {
+		return rt.typedArrayTest(t, ready, cb, thisArg, this, n, kind, nil)
+	}
+	sc := rt.openHeld()
+	kept := rt.newHeldList()
+	v, err := rt.typedArrayTest(t, ready, cb, thisArg, this, n, kind, &kept)
+	rt.closeHeld(sc)
+	return v, err
 }
 
 // typedArrayEach is forEach's and map's loop over the n elements of t, each
@@ -585,12 +592,8 @@ func (rt *Runtime) typedArrayEach(t *typedArrayData, ready *regCallback, cb, thi
 // of t, as typedArrayEach calls the callback, and its answer. Only every
 // stops at a false result; the other predicates have nothing to do for
 // that element.
-func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n, kind int) (Value, error) {
+func (rt *Runtime) typedArrayTest(t *typedArrayData, ready *regCallback, cb, thisArg, this Value, n, kind int, kept *heldList) (Value, error) {
 	backwards := kind == tcFindLast || kind == tcFindLastIndex
-	var kept heldList
-	if kind == tcFilter {
-		kept = rt.newHeldList()
-	}
 	argv, direct := elementArgs(ready, this)
 	for k := 0; k < n; k++ {
 		i := k

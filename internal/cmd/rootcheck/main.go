@@ -79,6 +79,7 @@ func run(args []string, out, errs io.Writer) int {
 		{"names", "list the writes of names into what the JIT keeps of which nobody is told, instead"},
 		{"layouts", "list where a layout is kept for other objects without asking whether objects share it, instead"},
 		{"args", "list the writes of a built-in into the arguments it is given, and those into a list that grows, instead"},
+		{"scopes", "list the built-ins, and what native code and the host call, that may leave something pinned or held as they return, instead"},
 		{"off", "list where the packages outside hold collections off while a script may run, instead"},
 	} {
 		flags.BoolFunc(m.name, m.usage, func(v string) error {
@@ -260,6 +261,12 @@ func (to *report) list(p *pkgInfo, mode, of string, words bool, errs io.Writer) 
 		found, _, c := checkStorage(p, vmStorageRules())
 		for _, f := range found {
 			to.finds(f.String(c))
+		}
+		return nil
+	case "scopes":
+		found, _ := checkScopes(p, vmScopeRules())
+		for _, l := range found {
+			to.finds(l.String(p))
 		}
 		return nil
 	case "shares":

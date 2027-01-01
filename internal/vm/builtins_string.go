@@ -86,6 +86,7 @@ func (r *Runtime) initStringBuiltins() {
 		if err != nil {
 			return Undefined, err
 		}
+		defer rt.closeHeld(rt.openHeld())
 		raw, err := rt.viewArrayLike(rawVal)
 		if err != nil {
 			return Undefined, err
@@ -389,81 +390,17 @@ func (r *Runtime) initStringBuiltins() {
 		if len(args) == 0 {
 			return Str(s), nil
 		}
-		if !this.IsString() {
-			rt.heap.PinRef(heap.Ref(s))
-		}
 		if len(args) >= 8 && rt.meter == nil && rt.strASCII(s) {
 			if out := rt.joinASCII(rt.strFlatView(s), args, ""); out != 0 {
 				return Str(out), nil
 			}
 		}
-		var buf [8]String
-		parts := buf[:0] // gcroot: each is an argument, or pinned as it is made
-		if len(args) >= len(buf) {
-			parts = make([]String, 0, len(args)+1)
-		}
-		parts = append(parts, s)
-		n, size, pairs := rt.strLen(s), rt.strByteLen(s), false
-		endsHigh := rt.strEndsHigh(s)
 		for _, a := range args {
-			o, err := rt.toString(a)
-			if err != nil {
-				return Undefined, err
+			if !a.IsString() && !a.IsNumber() {
+				return rt.concatConverted(s, args)
 			}
-			if !a.IsString() {
-				rt.heap.PinRef(heap.Ref(o))
-			}
-			if n += rt.strLen(o); n > maxStringLength {
-				return Undefined, rt.throwStringLength()
-			}
-			if size < ropeThreshold {
-				size += rt.strByteLen(o)
-			}
-			if rt.strLen(o) != 0 {
-				pairs = pairs || endsHigh && rt.strStartsLow(o)
-				endsHigh = rt.strEndsHigh(o)
-			}
-			parts = append(parts, o)
 		}
-		if n == 0 {
-			return Str(emptyString), nil
-		}
-		if size >= ropeThreshold || pairs {
-			out := s
-			for _, o := range parts[1:] {
-				if out, err = rt.concat(out, o); err != nil {
-					return Undefined, err
-				}
-			}
-			return Str(out), nil
-		}
-		var tmp [ropeThreshold]byte
-		w, ascii := 0, true
-		startsLow, outEndsHigh := false, false
-		for _, o := range parts {
-			if rt.strLen(o) == 0 {
-				continue
-			}
-			if w == 0 {
-				startsLow = rt.strStartsLow(o)
-			}
-			w += copy(tmp[w:], rt.strFlatView(o))
-			outEndsHigh = rt.strEndsHigh(o)
-			ascii = ascii && rt.strASCII(o)
-		}
-		if ascii {
-			return Str(rt.asciiString(tmp[:w])), nil
-		}
-		var flags uint16
-		if outEndsHigh {
-			flags |= heap.StrFlagEndsHigh
-		}
-		if startsLow {
-			flags |= heap.StrFlagStartsLow
-		}
-		out, b := rt.newFlatUTF8(w, n, flags)
-		copy(b, tmp[:w])
-		return Str(out), nil
+		return rt.concatStrings(s, args)
 	})
 
 	r.defMethod(p, "repeat", 1, stringRepeat)
@@ -1611,4 +1548,123 @@ func stringSplit(rt *Runtime, this Value, args []Value) (Value, error) {
 		pos = i + rt.strLen(sep)
 	}
 	return rt.splitArray(out)
+}
+
+// concatWalk is what concat has found of its parts, up to one of them.
+type concatWalk struct {
+	n, size         int  // size past ropeThreshold is not added up
+	pairs, endsHigh bool // a surrogate pair has its halves in two parts; the last part ends with a high one
+}
+
+// concatStrings is s with args after it, which are strings and numbers. Nothing is held:
+// no call from here on collects, that which makes a number's string among them.
+func (r *Runtime) concatStrings(s String, args []Value) (Value, error) {
+	var buf [8]String
+	parts := buf[:0]
+	if len(args) >= len(buf) {
+		parts = make([]String, 0, len(args)+1)
+	}
+	parts = append(parts, s)
+	w := concatWalk{n: r.strLen(s), size: r.strByteLen(s), endsHigh: r.strEndsHigh(s)}
+	for _, a := range args {
+		var o String
+		if a.IsString() {
+			o = a.String()
+		} else {
+			o = r.numberString(a.Number())
+		}
+		if !r.concatNext(&w, o) {
+			return Undefined, r.throwStringLength()
+		}
+		parts = append(parts, o)
+	}
+	return r.concatJoin(parts, w)
+}
+
+// concatConverted is s with what args are converted to after it. An argument past the one
+// that makes the string too long is converted by nobody.
+func (r *Runtime) concatConverted(s String, args []Value) (Value, error) {
+	defer r.closeHeld(r.openHeld())
+	r.heap.PinRef(heap.Ref(s))
+	var buf [8]String
+	parts := buf[:0] // gcroot: each is an argument, or pinned as it is made
+	if len(args) >= len(buf) {
+		parts = make([]String, 0, len(args)+1)
+	}
+	parts = append(parts, s)
+	w := concatWalk{n: r.strLen(s), size: r.strByteLen(s), endsHigh: r.strEndsHigh(s)}
+	for _, a := range args {
+		o, err := r.toString(a)
+		if err != nil {
+			return Undefined, err
+		}
+		if !a.IsString() {
+			r.heap.PinRef(heap.Ref(o))
+		}
+		if !r.concatNext(&w, o) {
+			return Undefined, r.throwStringLength()
+		}
+		parts = append(parts, o)
+	}
+	return r.concatJoin(parts, w)
+}
+
+// concatNext goes on over o, and reports false where the string is too long with it.
+func (r *Runtime) concatNext(w *concatWalk, o String) bool {
+	n := r.strLen(o)
+	if w.n += n; w.n > maxStringLength {
+		return false
+	}
+	if w.size < ropeThreshold {
+		w.size += r.strByteLen(o)
+	}
+	if n != 0 {
+		w.pairs = w.pairs || w.endsHigh && r.strStartsLow(o)
+		w.endsHigh = r.strEndsHigh(o)
+	}
+	return true
+}
+
+// concatJoin is the string of parts, over which found has gone.
+func (r *Runtime) concatJoin(parts []String, found concatWalk) (Value, error) {
+	if found.n == 0 {
+		return Str(emptyString), nil
+	}
+	if found.size >= ropeThreshold || found.pairs {
+		out := parts[0]
+		for _, o := range parts[1:] {
+			var err error
+			if out, err = r.concat(out, o); err != nil {
+				return Undefined, err
+			}
+		}
+		return Str(out), nil
+	}
+	var tmp [ropeThreshold]byte
+	w, ascii := 0, true
+	startsLow, outEndsHigh := false, false
+	for _, o := range parts {
+		if r.strLen(o) == 0 {
+			continue
+		}
+		if w == 0 {
+			startsLow = r.strStartsLow(o)
+		}
+		w += copy(tmp[w:], r.strFlatView(o))
+		outEndsHigh = r.strEndsHigh(o)
+		ascii = ascii && r.strASCII(o)
+	}
+	if ascii {
+		return Str(r.asciiString(tmp[:w])), nil
+	}
+	var flags uint16
+	if outEndsHigh {
+		flags |= heap.StrFlagEndsHigh
+	}
+	if startsLow {
+		flags |= heap.StrFlagStartsLow
+	}
+	out, b := r.newFlatUTF8(w, found.n, flags)
+	copy(b, tmp[:w])
+	return Str(out), nil
 }

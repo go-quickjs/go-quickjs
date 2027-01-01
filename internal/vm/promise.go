@@ -904,6 +904,7 @@ func (r *Runtime) promiseThenSpecies(o Object, onFulfilled, onRejected Value) (V
 	if ctor.IsObject() && ctor.Object() == r.promiseCtor {
 		return Obj(r.promiseThen(o, onFulfilled, onRejected)), nil
 	}
+	defer r.closeHeld(r.openHeld())
 	cap, err := r.newPromiseCapability(ctor)
 	if err != nil {
 		return Undefined, err
@@ -1282,6 +1283,8 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 	// The receiver is the constructor, so a subclass's Promise.all yields an
 	// instance of the subclass. Anything that is not a constructor is refused
 	// before the iterable is touched.
+	sc := r.openHeld()
+	defer r.closeHeld(sc)
 	st := &combinatorState{
 		kind:      kind,
 		keyed:     keyed,
@@ -1296,8 +1299,6 @@ func (r *Runtime) combinePromises(ctor Value, iterable Value, kind combinatorKin
 		st.cap = *cap
 	}
 	result := st.cap.promise
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
 	owner := r.newObjExt(0, ClassObject, 0)
 	r.objSetData(owner, st)
 	r.heap.PinRef(heap.Ref(owner))
@@ -1492,6 +1493,7 @@ func (r *Runtime) settledPromise(ctor Value, v Value, reject bool) (Value, error
 		}
 		return Obj(o), nil
 	}
+	defer r.closeHeld(r.openHeld())
 	cap, err := r.newPromiseCapability(ctor)
 	if err != nil {
 		return Undefined, err

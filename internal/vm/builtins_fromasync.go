@@ -107,6 +107,7 @@ func (r *Runtime) initArrayFromAsync(ctor Object) {
 			mapper:  arg(args, 1),
 			thisArg: arg(args, 2),
 		}
+		defer rt.closeHeld(rt.openHeld())
 		rt.holdPayload(st)
 		if !st.mapper.IsUndefined() && !rt.isCallable(st.mapper) {
 			rt.rejectPromise(st.result, rt.thrownValue(

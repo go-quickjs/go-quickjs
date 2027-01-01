@@ -421,6 +421,7 @@ TestRegFarSwitch 5
 TestRegNativeCalls 5
 TestRegTypedProtoCalls 5
 TestViewsUnderCollection 5
+TestArrayMethodsOnPrimitives 5
 TestArrayRoomRandom 4
 TestJITArgumentsMadeReads 4
 TestJITCompareStubs 4
@@ -434,6 +435,7 @@ TestJITRegClosures 4
 TestJITRegGoCallDepth 4
 TestJITStrAppendRandom 4
 TestJITUnwoundLevelRecordCollected 4
+TestArrayMethodsOnPrimitivesEveryWay 4
 TestBridgeStackClosureHeldTail 3
 TestJITBuiltinFramePutOff 3
 TestJITCallStatesShared 3
