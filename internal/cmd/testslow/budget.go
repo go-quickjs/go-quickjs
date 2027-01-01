@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 )
@@ -16,11 +17,16 @@ import (
 // file's seconds: what the run took is divided by how many of its own the
 // tests the file names took for one there (speed), and a test's alone only
 // where that is more than one, so that a lane whose switches make most tests
-// quicker does not call one that they do not a slow one.
+// quicker does not call one that they do not a slow one. A test the file does not
+// have is judged by the CPU it takes in a process of its own too (byItself).
 const (
 	budgetGrown   = 3
 	budgetSlack   = 15
 	budgetUnnamed = 30
+	// budgetTold is the seconds from which a test that the file does not have is
+	// named in the run's output, which passes: it is near the limit above, and on
+	// another machine or with a few cases more past it.
+	budgetTold = 24
 	// budgetListed is the seconds from which the file has a test.
 	budgetListed = 4
 )
@@ -40,6 +46,32 @@ func speed(times []timed, spent map[string]float64) float64 {
 	}
 	slices.Sort(ratios)
 	return ratios[len(ratios)/2]
+}
+
+// byItself runs, by run, which gives the seconds of CPU that took, each test of
+// results that times does not have and that took more than budgetTold seconds. Such
+// a test ran in one process with others, so that its seconds are the clock's: with
+// parallel subtests they are the sum of these', the waits for a CPU in each. spent
+// and results then have those run gives, and w a line for each that takes as long by
+// them too. path is the times' file.
+func byItself(results []result, times []timed, spent map[string]float64, beside map[string]bool, path string, w io.Writer, run func(name string) (float64, error)) error {
+	by := max(1, speed(times, spent))
+	for i, r := range results {
+		_, own := spent[r.test]
+		if own || beside[r.test] || r.whole/by <= budgetTold || slices.ContainsFunc(times, func(t timed) bool { return t.name == r.test }) {
+			continue
+		}
+		s, err := run(r.test)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%s, %.1f s by the clock beside others, took %.1f s of CPU by itself\n", r.test, r.whole, s)
+		spent[r.test], results[i].whole = s, s
+		if s /= by; s > budgetTold && s <= budgetUnnamed {
+			fmt.Fprintf(w, "%s takes %.0f s of the %d that a test which %s does not have may take: have it find what it finds in less, or give it its line there\n", r.test, s, budgetUnnamed, path)
+		}
+	}
+	return nil
 }
 
 // overBudget is an error naming what is over the budget, with what it took,

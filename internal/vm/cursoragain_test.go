@@ -268,7 +268,7 @@ var cursorHeaps = map[string]testConfig{
 func TestCursorTakenAgain(t *testing.T) {
 	t.Parallel()
 	for name, c := range cursorHeaps {
-		for _, native := range []bool{true, false} {
+		for _, native := range nativeModes {
 			t.Run(fmt.Sprintf("%s/native=%v", name, native), func(t *testing.T) {
 				t.Parallel()
 				c := c
@@ -290,7 +290,7 @@ func TestLoopEndReleasesItsCursor(t *testing.T) {
 		{"generators", `for (const x of b) for (const y of g(x)) look()`, func(r *Runtime) *iterObject { return r.genLast }},
 		{"generators' patterns", `for (const x of b) { const [y] = g(x); look() }`, func(r *Runtime) *iterObject { return r.genLast }},
 	} {
-		for _, native := range []bool{true, false} {
+		for _, native := range nativeModes {
 			r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}}.withNative(native))
 			var last *iterObject
 			made := 0

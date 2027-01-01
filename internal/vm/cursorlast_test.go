@@ -70,7 +70,7 @@ func TestCursorSteppedLast(t *testing.T) {
 		"minors": {heapChecks: &heap.Checks{Stress: heap.StressMinor, Poison: true}},
 		"majors": {heapChecks: &heap.Checks{Stress: heap.StressMajor, Every: 3, Poison: true}},
 	} {
-		for _, native := range []bool{true, false} {
+		for _, native := range nativeModes {
 			t.Run(fmt.Sprintf("%s/native=%v", name, native), func(t *testing.T) {
 				t.Parallel()
 				c := c

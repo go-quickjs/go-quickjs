@@ -188,7 +188,10 @@ func TestCallbacksCollect(t *testing.T) {
 		name string
 		cfg  Config
 	}
-	modes := []mode{{"table", Config{}.withNative(false)}, {"native", Config{}.withNative(true)}}
+	modes := []mode{{"table", Config{}.withNative(false)}}
+	if regNativeBuilt {
+		modes = append(modes, mode{"native", Config{}.withNative(true)})
+	}
 	if jitBuilt {
 		modes = append(modes, mode{"jit", Config{JIT: true}.withNative(true)}, mode{"jit, table", Config{JIT: true}.withNative(false)})
 	}
@@ -425,7 +428,7 @@ func TestStandingRequestChecks(t *testing.T) {
 // have, be the callback the script's or another built-in.
 func TestCallbackGarbageUnderLimit(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		r := newTestRuntime(t, Config{MemoryLimit: 48 << 20}.withNative(native))
 		if !r.heap.ScansStack() {
 			t.Skip("callbacks let go of nothing where the goroutine's stack is not read (KI-118)")

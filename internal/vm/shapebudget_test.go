@@ -336,7 +336,7 @@ func TestShapesReclaimed(t *testing.T) {
 	// Serial: forces collections (runtime.GC), each a cycle over the
 	// whole process's heap, which beside the parallel tests scans
 	// theirs too and stalls them.
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			// Serial: forces collections (runtime.GC), each a cycle over the
 			// whole process's heap, which beside the parallel tests scans
@@ -380,7 +380,7 @@ func TestShapeSweepKeepsIdentity(t *testing.T) {
 	// Serial: forces collections (runtime.GC), each a cycle over the
 	// whole process's heap, which beside the parallel tests scans
 	// theirs too and stalls them.
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			// Serial: forces collections (runtime.GC), each a cycle over the
 			// whole process's heap, which beside the parallel tests scans

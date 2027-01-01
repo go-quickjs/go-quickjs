@@ -185,7 +185,7 @@ var microWork = []struct {
 	{"regexp_replace_named", 131072}, {"regexp_replace_all", 131072}, {"regexp_replace_utf16", 65536},
 	{"regexp_split_utf16", 65536}, {"regexp_match_utf16", 65536}, {"regexp_exec_url", 131072}, {"regexp_search", 262144},
 	{"list_walk", 4194304}, {"prop_write_object", 2097152}, {"array_write_object", 1048576}, {"method_moves", 2097152}, {"method_forEach", 2097152}, {"method_closure", 262144},
-	{"object_create_fresh", 524288}, {"object_create_shared", 1048576}, {"mega_read", 4194304}, {"mega_add", 1048576},
+	{"object_create_fresh", 524288}, {"object_create_shared", 1048576}, {"mega_read", 4194304}, {"mega_add", 1048576}, {"mega_add_setter", 262144}, {"mega_add_readonly", 262144},
 	{"proto_literal_fresh", 524288},
 	{"set_proto_fresh", 524288}, {"class_factory", 131072}, {"subclass_fresh", 131072},
 	{"scope_chain", 524288}, {"construct_new_target", 524288},

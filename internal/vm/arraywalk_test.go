@@ -162,6 +162,9 @@ var arrayWalkModes = []struct {
 func TestArrayIterationKept(t *testing.T) {
 	t.Parallel()
 	for _, m := range arrayWalkModes {
+		if notBuilt(m.cfg) {
+			continue
+		}
 		for heapName, checks := range cursorHeaps {
 			t.Run(m.name+"/"+heapName, func(t *testing.T) {
 				t.Parallel()

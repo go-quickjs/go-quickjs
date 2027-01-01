@@ -3,31 +3,36 @@
 # between its processes and counts their budget (-budget). Given beside
 # vm-stress-times.txt, which has the tests' kinds: the tests named there that
 # 386 has, and each other that takes 4 seconds or more, in whole seconds and at
-# least 1, from the table of a run of the job's command (testslow's -n) with
-# this file. The seconds are a CI runner's, as that file's are: these were
-# measured on a CPU that takes 0.58 of one of its seconds, and divided by that.
-TestGoCodeHoldsWhatItReads 54
-TestStringCutLoopStaysLinear 32
-TestStoreCacheKeepsNoLooseLayout 29
-TestStressedPrograms 28
-TestNumberFormattingMatchesExactDigits 26
-TestHandlersHoldWhatTheyRead 17
-TestArgumentsOutRandom 15
-TestApartLayoutsMarked 11
+# least 1, each by itself in a process. The seconds are a CI runner's, as that
+# file's are: these were measured on a CPU that takes 0.58 of one of its seconds,
+# and divided by that. What a run takes is divided by what these tests take there
+# for one of their seconds here: one that comes to take less needs its new line, or
+# the whole run looks longer.
+TestGoCodeHoldsWhatItReads 29
+TestNumberFormattingMatchesExactDigits 21
+TestStoreCacheKeepsNoLooseLayout 14
 TestGoCycleIsSeenBesideCalls 11
-TestCallbacksCollect 10
-TestMarkInSteps 10
-TestNoSiteLeft 10
-TestGCYieldAutoBacksOff 9
-TestViewsUnderCollection 9
-TestHeapSpentEndsTheScript 7
+TestMarkInSteps 11
+TestRefusedGarbageIsBounded 11
+TestGCYieldAutoBacksOff 10
+TestHandlersHoldWhatTheyRead 10
+TestStressedPrograms 10
+TestListsOverCollections 9
+TestArgumentsOutRandom 8
+TestHeapSpentEndsTheScript 8
+TestFewSurvivorsShareLines 7
 TestRuntimeNearTheGoLimit 7
-TestNoDeadNames 5
-TestOperandOrder 5
-TestRegJumpsAtTheLimit 5
+TestStackGrows 7
+TestStringCutLoopStaysLinear 7
+TestViewsUnderCollection 6
+TestCallbacksCollect 5
+TestDeadTemplatesWithoutGosCycles 4
 TestEarlyResult 4
-TestFewSurvivorsShareLines 4
+TestOperandOrder 4
+TestSpreadGetters 4
 TestStrAppendMentions 4
+TestTurnMeasuresAnew 4
+TestTypedArraySortsByNumber 4
 TestArrayRoomRandom 3
 TestLengthRaisedOverRoom 3
 TestBigIntStringLimit 2

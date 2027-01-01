@@ -66,7 +66,7 @@ func exoticSitesCheck(t *testing.T, r *Runtime, part string, rounds int) {
 // table.
 func TestExoticSites(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		for _, part := range exoticSites {
 			t.Run(part+map[bool]string{true: "/native", false: "/go"}[native], func(t *testing.T) {
 				t.Parallel()

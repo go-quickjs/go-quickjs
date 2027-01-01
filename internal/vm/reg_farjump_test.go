@@ -169,7 +169,7 @@ func TestRegJumpsAtTheLimit(t *testing.T) {
 // fails where its value, a string, is not want.
 func regFarAnswers(t *testing.T, src, want string) {
 	t.Helper()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		r := newTestRuntime(t, Config{}.withNative(native))
 		v, err := r.Run(compileForTest(t, src))
 		if err != nil {

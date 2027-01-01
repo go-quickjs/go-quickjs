@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -261,8 +262,11 @@ func without(names []string, times []timed, kinds string) (rest []string, left i
 // processes at once, and the tests to run once all of these have ended. A
 // test of times is a batch of its own, the big ones first, then the longest
 // first; the others, each short, are together in batches as many as keep the
-// processes busy to the end. Those of parallel, but for the big and the alone,
-// are one batch, the first of all, however long each takes.
+// processes busy to the end, and begin as evenly between those of times as these'
+// seconds allow: what a run takes is judged by the tests that have a time (speed),
+// and a machine is not as quick at one end of a run as at the other. Those of
+// parallel, but for the big and the alone, are one batch, the first of all,
+// however long each takes.
 func plan(names []string, times []timed, parallel map[string]bool, procs int) (batches []batch, last batch) {
 	of := map[string]timed{}
 	for _, t := range times {
@@ -298,8 +302,22 @@ func plan(names []string, times []timed, parallel map[string]bool, procs int) (b
 		}
 		return 0
 	})
-	n := max(1, len(rest)/(8*procs))
-	for c := range slices.Chunk(rest, n) {
+	chunks := slices.Collect(slices.Chunk(rest, max(1, len(rest)/(8*procs))))
+	all, begun, k := 0.0, 0.0, 0
+	for _, b := range batches {
+		all += b.seconds
+	}
+	var among []batch
+	for _, b := range batches {
+		// The k-th of n begins halfway through the k-th of n parts of the seconds.
+		for ; k < len(chunks) && begun*float64(2*len(chunks)) >= all*float64(2*k+1); k++ {
+			among = append(among, batch{names: chunks[k]})
+		}
+		among = append(among, b)
+		begun += b.seconds
+	}
+	batches = among
+	for _, c := range chunks[k:] {
 		batches = append(batches, batch{names: c})
 	}
 	if len(beside.names) != 0 {
@@ -701,6 +719,22 @@ func runTests(args []string, procs int, o procsOptions, r report, stdout io.Writ
 	err = errors.Join(rerr, <-done)
 	r.wall, r.cpu, r.procs = time.Since(start), u.cpu, procs
 	inSpent(results, b.spent)
+	if o.budget != 0 && code == 0 && err == nil {
+		s := share{parallel: 2, cpus: 2, memory: b.limit("", procs)}
+		err = byItself(results, times, b.spent, b.parallel, o.times, stdout, func(name string) (float64, error) {
+			t := batch{names: []string{name}}
+			var events bytes.Buffer
+			ps, err := b.run(t, s, &events)
+			if err != nil {
+				return 0, err
+			}
+			if ps.ExitCode() != 0 {
+				report{verbose: true}.relay(&events, stdout)
+				return 0, fmt.Errorf("%s passed, and failed as it was run once more, by itself, for its seconds: %s; to repeat it:\n\t%s", name, ps, b.repeat(t, s))
+			}
+			return (ps.UserTime() + ps.SystemTime()).Seconds(), nil
+		})
+	}
 	verdict := "ok  "
 	wrong := notRun(names, results)
 	if o.budget != 0 && code == 0 && err == nil && wrong == nil {

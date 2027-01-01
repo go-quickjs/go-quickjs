@@ -105,7 +105,7 @@ func superRetrySource(form, parent, around string) string {
 // field's second definition of a private name threw.
 func TestSuperRetry(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		t.Run(map[bool]string{true: "native", false: "gotable"}[native], func(t *testing.T) {
 			t.Parallel()
 			superRetryRun(t, func() *Runtime { return newTestRuntime(t, Config{}.withNative(native)) }, 40, nil)
@@ -170,7 +170,7 @@ func superRetryRun(t *testing.T, make func() *Runtime, n int, check func(t *test
 // the constructor's this.
 func TestSuperRetryAwait(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		for _, jit := range []bool{true, false} {
 			r := newTestRuntime(t, Config{JIT: jit}.withNative(native))
 			defer r.Close()
@@ -210,7 +210,7 @@ func TestSuperRetryAwait(t *testing.T) {
 // built-in's, on new.target's prototype.
 func TestSuperRetryNative(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		r := newTestRuntime(t, Config{}.withNative(native))
 		defer r.Close()
 		v, err := r.Run(compileForTest(t, `

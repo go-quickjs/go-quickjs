@@ -66,7 +66,10 @@ func stackRuntime(t *testing.T, cfg Config, ask func() error) *Runtime {
 }
 
 func stackConfigs() map[string]Config {
-	cfgs := map[string]Config{"go": Config{}.withNative(false), "native": Config{}.withNative(true)}
+	cfgs := map[string]Config{"go": Config{}.withNative(false)}
+	if regNativeBuilt {
+		cfgs["native"] = Config{}.withNative(true)
+	}
 	if jitBuilt {
 		cfgs["jit"] = Config{JIT: true}.withNative(true)
 	}

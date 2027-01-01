@@ -4542,6 +4542,43 @@ function mega_add(n)
     return n;
 }
 
+/* a store past its site's limit of layouts, to an object whose prototype
+   no other has, that ends at a setter two prototypes up; and one that a
+   read-only property there refuses */
+function extra_site_past_limit()
+{
+    var put = function(o, v) { o.x = v; }, j, o;
+    for (j = 0; j < 40; j++) {
+        o = {};
+        o["k" + j] = j;
+        put(o, j);
+    }
+    return put;
+}
+
+function mega_add_setter(n)
+{
+    var put = extra_site_past_limit(), s = 0, j;
+    var base = { set x(v) { s += v; } };
+    for (j = 0; j < n; j++)
+        put(Object.create(Object.create(base)), j & 7);
+    global_res = s;
+    return n;
+}
+
+function mega_add_readonly(n)
+{
+    var put = extra_site_past_limit(), s = 0, j, o;
+    var base = Object.freeze({ x: 3 });
+    for (j = 0; j < n; j++) {
+        o = Object.create(Object.create(base));
+        put(o, j);
+        s += o.x;
+    }
+    global_res = s;
+    return n;
+}
+
 /* reads and writes at sites that met objects of two layouts when their
    function was compiled and meet objects of 24 after: the sites give up
    their entries past the compile, and their misses are answered by the

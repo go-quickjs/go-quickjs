@@ -28,7 +28,7 @@ func TestSiblingFunctions(t *testing.T) {
 // that is shared too (verifyShared).
 func TestSharedFunctionsCollected(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		name := "table"
 		if native {
 			name = "native"

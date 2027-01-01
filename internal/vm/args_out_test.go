@@ -62,7 +62,7 @@ func argsOutAnswers(t *testing.T, r *Runtime, part []string) {
 func TestArgumentsOutRandom(t *testing.T) {
 	t.Parallel()
 	for i, part := range argsOutPrograms(t) {
-		for _, native := range []bool{true, false} {
+		for _, native := range nativeModes {
 			t.Run(fmt.Sprintf("native=%v/%d", native, i), func(t *testing.T) {
 				t.Parallel()
 				r := newTestRuntime(t, Config{}.withNative(native))

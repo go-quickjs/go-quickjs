@@ -77,8 +77,11 @@ func sites16Run(t *testing.T, filler func(i int) string) {
 	}{
 		{"native handlers", Config{}.withNative(true)},
 		{"Go handlers", Config{}.withNative(false)},
-		{"JIT", Config{JIT: jitBuilt}.withNative(true)},
+		{"JIT", Config{JIT: true}.withNative(true)},
 	} {
+		if notBuilt(c.cfg) {
+			continue
+		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, c.cfg)
@@ -159,7 +162,7 @@ func TestLiteralsPast16BitSites(t *testing.T) {
 			}
 			b.WriteString("]; function flat(x) { return typeof x === 'object' ? Object.values(x).flatMap(flat) : [x] }" +
 				"data.length + ' ' + data.reduce((s, x) => s + flat(x)[0], 0) + '|' + flat(data[0]) + '|' + flat(data[65999])")
-			for _, native := range []bool{true, false} {
+			for _, native := range nativeModes {
 				r := newTestRuntime(t, Config{}.withNative(native))
 				v, err := r.Run(compileForTest(t, b.String()))
 				if err != nil {

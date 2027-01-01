@@ -39,6 +39,10 @@ func newTestRuntime(tb testing.TB, cfg Config) *Runtime {
 		cfg = cfg.withReleaseCheck(tb, new(bool))
 	}
 	r := New(testConfigFor(tb, cfg))
+	if r.initErr != nil && cfg.HeapHooks == nil {
+		tb.Helper()
+		tb.Fatalf("the test's runtime was not made: %v", r.initErr)
+	}
 	r.IdleClock(nil, false) // a test collects by the heap, while no call is under way
 	e := testEntryOf(tb)
 	e.mu.Lock()
@@ -365,6 +369,23 @@ func (cfg Config) withNative(on bool) Config {
 	t.native = switchOf(on)
 	cfg.test = t
 	return cfg
+}
+
+// nativeModes is whether a runtime's register frames are run by the native handlers,
+// for a test of both: false alone where the build has none, which runs them by the Go
+// table's loop whatever a test asks.
+var nativeModes = func() []bool {
+	if regNativeBuilt {
+		return []bool{true, false}
+	}
+	return []bool{false}
+}()
+
+// notBuilt reports whether cfg asks for the native handlers or for the JIT in a build
+// without them, where it runs as a runtime that asks for neither: a test that has one
+// of those among its modes need not run it.
+func notBuilt(cfg Config) bool {
+	return cfg.JIT && !jitBuilt || !regNativeBuilt && cfg.test != nil && cfg.test.native == switchOn
 }
 
 // withTyped is cfg with typed code linked or not.

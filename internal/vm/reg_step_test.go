@@ -96,7 +96,7 @@ func TestRegStepAndBranch(t *testing.T) {
 		}
 	}
 	regRunBoth(t, regStepSrc, regStepWant, 30)
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		if got := regTableRunSrc(t, regStepSrc, native); got != regStepWant {
 			t.Errorf("native %v:\n%s\nwant\n%s", native, got, regStepWant)
 		}
@@ -122,7 +122,7 @@ function inTest() {
 inStep() + " " + inTest()`
 	const want = "at inStep (test:5:7) at inTest (test:10:7)@1"
 	regRunBoth(t, src, want, 2)
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		if got := regTableRunSrc(t, src, native); got != want {
 			t.Errorf("native %v: %s, want %s", native, got, want)
 		}
@@ -144,7 +144,7 @@ func TestRegStepInterrupt(t *testing.T) {
 	}
 	const finite = `(function () { var c = 0; for (var i = 0; i < 200000; i++) c++; var j = 200000; while (--j >= 0) c++;
 		var a = 199999; (function () { for (var u = 0; u <= a; u++) c++ })(); return String(c) })()`
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		var fns []*bytecode.Function
 		for _, src := range forever {
 			fns = append(fns, compileForTest(t, src))

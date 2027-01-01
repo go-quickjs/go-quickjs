@@ -206,7 +206,7 @@ func callThroughRounds(t *testing.T, r *Runtime) {
 // the native handlers and by the Go table (callThroughSites).
 func TestCallThroughAndDirect(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{false, true} {
+	for _, native := range nativeModes {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			t.Parallel()
 			callThroughRounds(t, newTestRuntime(t, Config{}.withNative(native)))

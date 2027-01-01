@@ -49,9 +49,11 @@ func TestPlanAndQueue(t *testing.T) {
 		t.Errorf("at the end %v", last.names)
 	}
 	var first []string
+	var timedOnes []batch
 	seen := slices.Clone(last.names)
-	for i, b := range batches {
-		if i < 4 {
+	for _, b := range batches {
+		if b.seconds != 0 {
+			timedOnes = append(timedOnes, b)
 			first = append(first, b.names...)
 		}
 		seen = append(seen, b.names...)
@@ -65,7 +67,7 @@ func TestPlanAndQueue(t *testing.T) {
 		t.Errorf("batches of %d tests for %d", len(seen), len(names))
 	}
 
-	q := &queue{batches: batches[:4]}
+	q := &queue{batches: timedOnes}
 	q.cond = sync.NewCond(&q.mu)
 	a, _ := q.next()
 	b, _ := q.next()
@@ -348,5 +350,43 @@ func TestOwnTestsRunInTheExecutionLane(t *testing.T) {
 	}
 	if owns == 0 {
 		t.Error("no test is \"own\"")
+	}
+}
+
+// The tests without a time begin all through a run, as many in each quarter of the
+// seconds that the others take, and in the same places each time.
+func TestPlanSpreadsTheRest(t *testing.T) {
+	t.Parallel()
+	var times []timed
+	var names []string
+	all := 0.0
+	for i := range 80 {
+		s := float64(80 - i)
+		all += s
+		times = append(times, timed{name: fmt.Sprintf("TestTimed%d", i), seconds: s})
+		names = append(names, fmt.Sprintf("TestTimed%d", i))
+	}
+	for i := range 640 {
+		names = append(names, fmt.Sprintf("Test%d", i))
+	}
+	batches, _ := plan(names, times, nil, 4)
+	var in [4]int
+	begun := 0.0
+	for _, b := range batches {
+		if begun += b.seconds; b.seconds == 0 {
+			in[min(3, int(4*begun/all))] += len(b.names)
+		}
+	}
+	for q, n := range in {
+		if n < 120 || n > 200 {
+			t.Errorf("%d of 640 tests without a time begin in quarter %d of the run: %v", n, q+1, in)
+		}
+	}
+	again, _ := plan(names, times, nil, 4)
+	if !reflect.DeepEqual(again, batches) {
+		t.Error("the same tests in another order")
+	}
+	if none, _ := plan(names[80:], times, nil, 4); len(none) != 32 {
+		t.Errorf("%d batches of 640 tests, none with a time", len(none))
 	}
 }

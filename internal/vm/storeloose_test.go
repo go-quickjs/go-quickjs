@@ -53,14 +53,12 @@ func TestStoreCacheKeepsNoLooseLayout(t *testing.T) {
 	}{
 		{"interpreter", Config{}.withNative(true)},
 		{"Go handlers", Config{}.withNative(false)},
-	}
-	if jitBuilt {
-		modes = append(modes, struct {
-			name string
-			cfg  Config
-		}{"JIT", Config{JIT: true}.withNative(true)})
+		{"JIT", Config{JIT: true}.withNative(true)},
 	}
 	for _, m := range modes {
+		if notBuilt(m.cfg) {
+			continue
+		}
 		t.Run(m.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTestRuntime(t, m.cfg)
@@ -93,7 +91,7 @@ func TestStoreCacheKeepsNoLooseLayout(t *testing.T) {
 // have.
 func TestStoreCacheGivesALooseObjectALayoutOnce(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		r := newTestRuntime(t, Config{}.withNative(native))
 		defer r.Close()
 		get := func(src string) Object {

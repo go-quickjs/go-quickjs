@@ -34,19 +34,20 @@ func (s Set) String() string {
 	return strings.Join(parts, ",")
 }
 
-// Parse reads a -cpus flag, saying how it found the groups: "auto", the
-// groups of the fastest cores' CPUs that share a level 3 cache, each in
-// one NUMA node, as the OS reports them (autoGroups), else those CPUs by
-// node, or in halves; "halves", all the CPUs in halves; or the groups
-// themselves, separated by semicolons, each a list of CPUs and ranges --
-// "0-5;6-11", "0-2,6-8;3-5,9-11".
+// Parse reads a -cpus flag, saying how it found the groups: "auto", of the
+// CPUs this process may run on, the groups of the fastest cores' that share
+// a level 3 cache, each in one NUMA node, as the OS reports them
+// (autoGroups), else those CPUs by node, or in halves; "halves", the CPUs
+// it may run on in halves; or the groups themselves, separated by
+// semicolons, each a list of CPUs and ranges -- "0-5;6-11",
+// "0-2,6-8;3-5,9-11".
 func Parse(spec string) ([]Set, string, error) {
 	switch spec {
 	case "", "auto":
-		g, how := autoGroups(cacheGroups(), numaNodes(), coreClasses(), allCPUs())
+		g, how := autoGroups(cacheGroups(), numaNodes(), coreClasses(), usableCPUs())
 		return g, how, nil
 	case "halves":
-		return halveSet(allCPUs()), "the CPUs in halves", nil
+		return halveSet(usableCPUs()), "the CPUs in halves", nil
 	}
 	var groups []Set
 	for _, g := range strings.Split(spec, ";") {
@@ -89,7 +90,18 @@ func Parse(spec string) ([]Set, string, error) {
 	return groups, "the groups -cpus gives", nil
 }
 
-// allCPUs is the machine's logical CPUs.
+// usableCPUs is the CPUs a run can be given: those this process may run on,
+// which a taskset or a container may have cut, and whose numbers then need
+// not begin at 0; where the OS does not say, as many as Go counts, from 0.
+func usableCPUs() Set {
+	if set, err := Allowed(); err == nil && len(set) > 0 {
+		return set
+	}
+	return allCPUs()
+}
+
+// allCPUs is as many logical CPUs as Go counts, from 0: the machine's, where
+// the process may run on them all.
 func allCPUs() Set {
 	all := make(Set, runtime.NumCPU())
 	for c := range all {
@@ -104,11 +116,11 @@ func halveSet(set Set) []Set {
 	return []Set{set[:len(set)/2], set[len(set)/2:]}
 }
 
-// autoGroups is -cpus auto: of the CPUs, the fastest cores' alone, where
-// classes says the cores differ -- a hybrid's P-cores, an Arm's big ones,
-// so that neither label runs on the slower kind -- in the groups that
-// share a level 3 cache, as cache has them, where two or more have them,
-// else by NUMA node, where two or more have them, else in halves. No
+// autoGroups is -cpus auto: of the CPUs all has, whatever others the caches
+// and the nodes list, the fastest cores' alone, where classes says the cores
+// differ -- a hybrid's P-cores, an Arm's big ones, so that neither label
+// runs on the slower kind -- in the groups that share a level 3 cache, as
+// cache has them, where two or more have them, else by NUMA node, where two or more have them, else in halves. No
 // group spans two nodes: each label's memory is then its node's, the
 // first two groups, the two labels', from two nodes where the machine has
 // them, so that neither shares the other's memory controller (the labels
@@ -175,7 +187,7 @@ func autoGroups(cache, nodes []Set, classes map[int]int, all Set) ([]Set, string
 	// The labels' two: the first, then the first of another node, if any.
 	nodeOf := func(g Set) int {
 		for i, n := range nodes {
-			if slices.Contains(n, g[0]) {
+			if len(g) > 0 && slices.Contains(n, g[0]) {
 				return i
 			}
 		}

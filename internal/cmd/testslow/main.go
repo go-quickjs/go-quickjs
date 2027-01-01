@@ -81,7 +81,7 @@
 //
 // With -budget S the run fails, too, where the tests have grown: one past
 // three times its seconds in the times' file, one not in the file past half a
-// minute, or all together past S seconds of CPU (budget.go). The message names
+// minute, by itself, or all together past S seconds of CPU (budget.go). The message names
 // each, with the number to put in its place where the growth is worth it.
 package main
 

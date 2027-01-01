@@ -430,7 +430,8 @@ code.
   where it chooses, in steps of 64 KB the layout lock does not hold.
 - `-parallel` runs both labels at once, each on a group of CPUs of its own
   -- the fastest cores', a level 3 cache's, one NUMA node's, found by
-  `-cpus auto` or given as `-cpus "0-5;6-11"` -- the groups swapped from
+  `-cpus auto` among the CPUs the tool itself may run on (a `taskset`'s, a
+  container's) or given as `-cpus "0-5;6-11"` -- the groups swapped from
   one run to the next. `-k 4` takes four of the eight placements.
 - `-micro` compares the micro-benchmarks, in parallel too: each
   placement's binary in micro mode, each test's best round, beside each
@@ -1097,7 +1098,8 @@ Most of these tests are serial, for something that is the process's: the
 collector's percent, a hook, a count. In one process they leave most of a
 machine's CPUs idle; in processes of their own they run at once. A test
 that takes long has a line in `.github/vm-stress-times.txt`, its seconds,
-which gives it a process, begun early. Two kinds of tests must have one,
+which gives it a process, begun early; the tests without one run a few to a
+process, spread over the run. Two kinds of tests must have one,
 with a third word: `alone`, for a test that reads time against a deadline
 or sets `GOMAXPROCS` (`TestClockTestsRunAlone` finds one that is missing),
 and `big`, for one of gigabytes: it has half of `-memory`, where another's
@@ -1125,11 +1127,16 @@ one of its runtimes still has a part of that stress; another in
 `-budget S` keeps the tests from growing unseen: a run that passed fails
 where a test took over three times its seconds in the file and 15 more, one
 that is not in the file over 30, or all of them together over S seconds of
-CPU, each limit in the file's seconds, whatever the machine. It names the
+CPU, each limit in the file's seconds, whatever the machine. A test that is not
+in the file ran beside others in one process, where only the clock is its own:
+one that took over 24 seconds by it is run once more by itself and judged by the
+CPU that takes, and the run says so of one that comes near its 30. It names the
 tests. Have the test find what it finds in less or, where the time is worth
 it, write its new seconds on its line in the file, a line for a new test, or
 raise the lane's budget in `.github/workflows/ci.yml`, and say why in the
-commit.
+commit. Give a test that comes to take much less its new seconds too: the tests
+with a line say how many of its own the machine takes for one of the file's, so
+that a line left as it was makes the whole run look longer.
 
 With `TESTSLOW_EVENTS` set to a directory it writes there, a file a run,
 which tests ran and which skipped, and what those said. CI's jobs that run

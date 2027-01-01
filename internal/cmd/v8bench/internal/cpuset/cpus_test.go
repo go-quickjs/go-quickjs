@@ -51,11 +51,11 @@ func TestParseCPUs(t *testing.T) {
 		t.Fatalf("auto: %v (%s), %v", a, how, err)
 	}
 	t.Logf("auto: %v, %s", a, how)
-	seen := map[int]bool{}
+	seen, usable := map[int]bool{}, usableCPUs()
 	for _, g := range a {
 		for _, c := range g {
-			if seen[c] || c >= runtime.NumCPU() {
-				t.Errorf("auto: CPU %d twice or past the machine's", c)
+			if seen[c] || !slices.Contains(usable, c) {
+				t.Errorf("auto: CPU %d twice or not of those a run may have, %s", c, usable)
 			}
 			seen[c] = true
 		}
@@ -159,9 +159,40 @@ func TestAutoGroupsNUMA(t *testing.T) {
 	}
 }
 
+// A process that may run on some CPUs alone has its groups of those, whichever
+// others share their caches and nodes: of a group it may have in part, that
+// part, and none of a group it may not have.
+func TestAutoGroupsOfSomeCPUs(t *testing.T) {
+	t.Parallel()
+	list := func(s string) []Set {
+		g, _, err := Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	// Four caches of eight cores in two nodes, a core's second thread 32 on.
+	cache := list("0-7,32-39;8-15,40-47;16-23,48-55;24-31,56-63")
+	nodes := list("0-15,32-47;16-31,48-63")
+	for _, c := range []struct{ name, all, want string }{
+		{"all", "0-63", "0-7,32-39;16-23,48-55"},
+		{"two whole groups' second threads", "40-55", "40-47;48-55"},
+		{"one whole group", "8-15,40-47", "8-15;40-47"},
+		{"half of one group and one whole", "44-55", "44-47;48-51"},
+		{"half of one group", "40-43", "40-41;42-43"},
+		{"one CPU", "40", ";"},
+	} {
+		g, how := autoGroups(cache, nodes, nil, list(c.all)[0])
+		if got := g[0].String() + ";" + g[1].String(); got != c.want {
+			t.Errorf("%s, %s: %s (%s), want %s", c.name, c.all, got, how, c.want)
+		}
+	}
+}
+
 // Start starts a process on the CPUs it is given, where the OS
 // gives a process its own -- the test binary again, which reports the
-// CPUs it may run on -- and starts it where the OS does not.
+// CPUs it may run on, and of which auto makes its groups there -- and
+// starts it where the OS does not.
 func TestStartPinned(t *testing.T) {
 	if os.Getenv("CPUSET_PINNED_CHILD") != "" {
 		set, err := Allowed()
@@ -169,6 +200,15 @@ func TestStartPinned(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Printf("allowed %s\n", set)
+		groups, how, err := Parse("auto")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			if len(intersect(g, set)) != len(g) {
+				t.Errorf("auto offers %s (%s), of which it may run on %s alone", g, how, set)
+			}
+		}
 		return
 	}
 	groups, how, err := Parse("auto")
@@ -176,6 +216,9 @@ func TestStartPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := groups[len(groups)-1]
+	if len(want) == 0 {
+		want = usableCPUs() // one, which makes no two groups
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

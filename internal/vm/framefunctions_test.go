@@ -190,7 +190,7 @@ var frameFunctionsWant = [][2]string{
 // the array of its CallSites, is, and must tell of it: collect() looks.
 func TestFrameFunctions(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{true, false} {
+	for _, native := range nativeModes {
 		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
 			t.Parallel()
 			checks := heapChecksDefault

@@ -192,6 +192,12 @@ var stressModes = []struct {
 	{"table", func(c Config) Config { c.test = &testConfig{native: switchOff}; return c }, nil},
 }
 
+func init() {
+	if !regNativeBuilt { // the first runs as the second does
+		stressModes = stressModes[1:]
+	}
+}
+
 // TestStressedPrograms runs each of stressPrograms with a collection at
 // every safepoint, of either kind, and what is dead overwritten, and so with
 // the blocks filled in the gaps between their objects (heap.Checks.Gaps),

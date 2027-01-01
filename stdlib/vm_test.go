@@ -2,10 +2,13 @@ package stdlib_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/internal/apitest"
+	"github.com/go-quickjs/go-quickjs/internal/heap"
 	"github.com/go-quickjs/go-quickjs/stdlib"
 )
 
@@ -256,6 +259,70 @@ func TestVMUnderAMemoryLimit(t *testing.T) {
 				for (let i = 0; i < 64; i++) { `+c.src+`; "x".repeat(1 << 18) /* has the limit looked at */ }`)
 			if stopped := errors.Is(err, quickjs.ErrMemoryLimit); stopped != c.stops || err != nil && !stopped {
 				t.Errorf("%v; stopped by the limit %v, want %v", err, stopped, c.stops)
+			}
+		})
+	}
+}
+
+// TestVMRegistryWithAContextsCallback pins that a FinalizationRegistry whose
+// callback is of another context is kept for its targets, with nothing else that has
+// it: it is called for each of them, once.
+func TestVMRegistryWithAContextsCallback(t *testing.T) {
+	t.Parallel()
+	for _, poison := range []bool{false, true} {
+		t.Run(fmt.Sprintf("poison %v", poison), func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New()
+			defer rt.Close()
+			if err := stdlib.Install(rt, stdlib.Config{}); err != nil {
+				t.Fatal(err)
+			}
+			h := apitest.Heap(rt)
+			if poison {
+				h.SetChecks(heap.Checks{Poison: true, VerifyMinor: true, VerifyHeap: true})
+			}
+			for name, collect := range map[string]func(){"minor": h.CollectMinor, "major": h.CollectMajor} {
+				if err := rt.Set(name, collect); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eval := func(src string) string {
+				t.Helper()
+				v, err := rt.Eval(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v.String()
+			}
+			eval(`
+				var called = Array(50).fill(0), targets = [], callback;
+				import("node:vm").then(({default: vm}) => {
+					callback = vm.runInNewContext("(function (called) { return function (i) { called[i]++ } })")(called);
+				});
+				function add(i) {
+					const target = {i};
+					targets.push(target);
+					new FinalizationRegistry(callback).register(target, i);
+				}`)
+			eval(`
+				for (let i = 0; i < 50; i++) {
+					add(i);
+					if (i % 10 === 9) minor();
+				}
+				major(); minor(); major();`)
+			if got := eval(`called.join("")`); got != strings.Repeat("0", 50) {
+				t.Fatalf("called for a target that is alive: %s", got)
+			}
+			eval(`targets = null`)
+			// A word that lies on the goroutine's stack may keep a target for a while.
+			for range 10 {
+				eval(`major()`)
+				if eval(`called.includes(0)`) == "false" {
+					break
+				}
+			}
+			if got := eval(`called.join("")`); got != strings.Repeat("1", 50) {
+				t.Errorf("called for the targets that died: %s", got)
 			}
 		})
 	}

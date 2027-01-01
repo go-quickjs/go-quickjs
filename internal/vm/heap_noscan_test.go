@@ -172,7 +172,7 @@ func TestHandlersHoldWhatTheyRead(t *testing.T) {
 			}
 			for _, noScan := range []bool{false, true} {
 				for _, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
-					for _, native := range []bool{false, true} {
+					for _, native := range nativeModes {
 						got := run(&testConfig{
 							noStackScan: noScan, heapChecks: &heap.Checks{Stress: stress, Poison: true},
 						}, native)
@@ -209,7 +209,7 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 	} {
 		t.Run(p[0], func(t *testing.T) {
 			t.Parallel()
-			for _, native := range []bool{false, true} {
+			for _, native := range nativeModes {
 				r := newTestRuntime(t, Config{test: &testConfig{
 					noStackScan: true, heapChecks: &heap.Checks{Stress: heap.StressMajor, Poison: true},
 				}}.withNative(native))
@@ -231,7 +231,7 @@ func TestCollectsWithoutTheScan(t *testing.T) {
 func TestUnknownFunctionHoldsCollections(t *testing.T) {
 	t.Parallel()
 	for _, noScan := range []bool{false, true} {
-		for _, native := range []bool{false, true} {
+		for _, native := range nativeModes {
 			r := newTestRuntime(t, Config{test: &testConfig{
 				noStackScan: noScan, heapChecks: &heap.Checks{Stress: heap.StressMajor, Poison: true},
 			}}.withNative(native))

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,5 +88,97 @@ func TestProcsBudget(t *testing.T) {
 		if (err != nil) != (c.want != "") || !strings.Contains(fmt.Sprint(err), c.want) || !strings.Contains(out.String(), verdict) {
 			t.Errorf("-budget %g: %v\n%s", c.budget, err, out.String())
 		}
+	}
+}
+
+// A test without a line in the times' file is judged by the CPU it takes by itself,
+// where the clock has it for a long one, and named where that comes near the limit.
+func TestByItself(t *testing.T) {
+	t.Parallel()
+	var times []timed
+	for i := range 12 {
+		times = append(times, timed{name: fmt.Sprintf("Test%d", i), seconds: 10})
+	}
+	for _, c := range []struct {
+		name         string
+		each         float64 // what the file's tests take
+		clock, takes float64 // TestNew's seconds
+		again        bool    // it is run once more
+		told, over   bool
+	}{
+		{"short", 10, 24, 0, false, false, false},
+		{"long by its waits", 10, 60, 13, true, false, false},
+		{"near the limit", 10, 60, 25, true, true, false},
+		{"over it", 10, 60, 31, true, false, true},
+		{"short on a slow machine", 20, 48, 0, false, false, false},
+		{"near the limit on a slow machine", 20, 90, 50, true, true, false},
+		{"over it on a slow machine", 20, 90, 62, true, false, true},
+	} {
+		spent := map[string]float64{}
+		results := []result{{test: "TestNew", action: "pass", whole: c.clock}, {test: "TestBeside", action: "pass", whole: 500}}
+		for _, x := range times {
+			spent[x.name] = c.each
+			results = append(results, result{test: x.name, action: "pass", whole: c.each})
+		}
+		beside := map[string]bool{"TestBeside": true}
+		var out strings.Builder
+		var ran []string
+		err := byItself(results, times, spent, beside, "F", &out, func(name string) (float64, error) {
+			ran = append(ran, name)
+			return c.takes, nil
+		})
+		if again := len(ran) != 0; err != nil || again != c.again || again && (len(ran) != 1 || ran[0] != "TestNew" || results[0].whole != c.takes) {
+			t.Errorf("%s: ran %q again, %v; its seconds are %g", c.name, ran, err, results[0].whole)
+		}
+		if told := strings.Contains(out.String(), "TestNew takes 25 s of the 30 that a test which F does not have may take"); told != c.told {
+			t.Errorf("%s: told %v: %s", c.name, told, out.String())
+		}
+		if err := overBudget(times, spent, beside, results, 0, 1000, "F"); (err != nil) != c.over {
+			t.Errorf("%s: over its time %v, want %v", c.name, err, c.over)
+		}
+	}
+	fails := errors.New("failed")
+	if err := byItself([]result{{test: "TestNew", whole: 60}}, times, map[string]float64{}, nil, "F", io.Discard, func(string) (float64, error) { return 0, fails }); err != fails {
+		t.Errorf("a test that fails as it is run again: %v", err)
+	}
+}
+
+// A test whose parallel subtests wait more than half a minute between them, and
+// take no CPU, is within its time.
+func TestWaitsAreNoTime(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	times := filepath.Join(dir, "times.txt")
+	others := "" // so many that TestWaits is not in a process of its own
+	for i := range 40 {
+		others += fmt.Sprintf("func Test%d(t *testing.T) {}\n", i)
+	}
+	for name, s := range map[string]string{"times.txt": "TestLong 5\n", "go.mod": "module p\n\ngo 1.25\n", "p_test.go": `package p
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+func TestLong(t *testing.T) {}
+func TestWaits(t *testing.T) {
+	for i := range 160 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			time.Sleep(250 * time.Millisecond)
+		})
+	}
+}
+` + others} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	args := []string{"go", "-C", dir, "test", "-json", "-parallel", "160", "-count=1", "-timeout", "60s", "."}
+	r := report{n: 1, path: filepath.Join(t.TempDir(), "summary")}
+	if _, err := runTests(args, 2, procsOptions{times: times, budget: 1000}, r, &out, new(atomic.Bool)); err != nil || !strings.Contains(out.String(), "TestWaits, 4") {
+		t.Errorf("%v\n%s", err, out.String())
 	}
 }

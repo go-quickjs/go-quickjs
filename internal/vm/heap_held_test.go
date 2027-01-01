@@ -27,10 +27,7 @@ func TestGoCodeHoldsWhatItReads(t *testing.T) {
 		t.Run(string(m[1]), func(t *testing.T) {
 			t.Parallel()
 			for _, noScan := range []bool{false, true} {
-				for _, native := range []bool{false, true} {
-					if native && runtime.GOARCH == "wasm" {
-						continue // has none; the cases take minutes there as they are
-					}
+				for _, native := range nativeModes {
 					r := newTestRuntime(t, Config{test: &testConfig{noStackScan: noScan, heapChecks: &heap.Checks{
 						Stress: heap.StressMajor, Poison: true,
 					}}}.withNative(native))
@@ -75,7 +72,10 @@ func TestViewsUnderCollection(t *testing.T) {
 			for _, c := range []struct {
 				name string
 				cfg  Config
-			}{{"Go", Config{}.withNative(false)}, {"native", Config{}.withNative(true)}, {"JIT", Config{JIT: jitBuilt}.withNative(true)}} {
+			}{{"Go", Config{}.withNative(false)}, {"native", Config{}.withNative(true)}, {"JIT", Config{JIT: true}.withNative(true)}} {
+				if notBuilt(c.cfg) {
+					continue
+				}
 				t.Run(fmt.Sprintf("stress=%d/leaves=%v/noScan=%v/%s", stress.Stress, stress.Leaves, noScan, c.name), func(t *testing.T) {
 					t.Parallel()
 					cfg := c.cfg

@@ -764,6 +764,26 @@ func TestMathOrFunctionMicrobenchmarks(t *testing.T) {
 	}
 }
 
+// TestStorePastLimitMicrobenchmarks checks the results of the tests of
+// stores that a prototype's setter or read-only property ends, Node's.
+func TestStorePastLimitMicrobenchmarks(t *testing.T) {
+	t.Parallel()
+	rt := quickjs.New()
+	defer rt.Close()
+	if _, err := rt.Eval("var global_res;\n" + microbenchExtra); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`mega_add_setter(24) + ':' + global_res`, "24:84"},
+		{`mega_add_readonly(24) + ':' + global_res`, "24:72"},
+	} {
+		v, err := rt.Eval(tc.src)
+		if err != nil || v.String() != tc.want {
+			t.Errorf("%s = %v, %v; want %q", tc.src, v, err, tc.want)
+		}
+	}
+}
+
 // TestArraySpreadHolesMicrobenchmark checks the result of the test of a
 // spread of holes, Node's.
 func TestArraySpreadHolesMicrobenchmark(t *testing.T) {
