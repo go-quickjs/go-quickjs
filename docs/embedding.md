@@ -390,15 +390,43 @@ Decoding into `any` produces the natural Go form: `nil`, `bool`, `float64`,
 
 ### What a read costs
 
+A host that wants more than a few values takes what is in them into Go, and does
+not keep the `Value`s:
+
+- Of many objects it takes the fields: `Decode` of the whole array into a slice
+  of structs.
+- Many numbers the script puts into a typed array, and the host copies them out of
+  its buffer, which `Bytes` gives.
+- What it needs only now and then stays in the script: it holds the one array, reads
+  an element with `Index` when it needs it, and keeps nothing of it.
+
+```go
+var people []struct {
+    ID   int    `js:"id"`
+    Name string `js:"name"`
+}
+list, err := rt.Eval(`people`)
+err = list.Decode(&people)
+```
+
 `Get`, `Index` and a call give a `Value`. A number or a boolean is in the `Value`
 itself and costs next to nothing. One that names a string or an object keeps it
 alive in the runtime for as long as the host has the `Value`, which costs some
 memory on Go's heap and, once the host has dropped it, some of the next
-collection's work: several times what the read does by itself. So a host that
-reads a lot keeps what it has read, and does not ask for it again.
+collection's work: several times what the read does by itself.
 
-`Decode` is for convenience: it fills in a Go type with one call, and takes about
-as long as the reads it stands for.
+Of an array of 100,000 objects with two numbers and a short string each, `Decode`
+takes 0.22 to 0.24 µs an object. To keep every object's `Value` and read the fields
+later takes 0.34 to 0.39 µs an object, and the process needs twice the memory, 95 to
+100 MB against 42 to 49. An element of the array the host holds gives its three
+fields in less than 0.2 µs, and the process stays at 27 to 32 MB, of which 23 are
+the runtime and the array. A number costs less than 1 ns copied out of a
+`Float64Array`'s buffer, and 8 ns by `Decode` of an array. (An AMD Ryzen
+Threadripper PRO 9985WX under Linux, one CPU and four, the array read a hundred times.)
+
+To take each object's fields with `Get` as it comes, and let the object go, is
+quicker than `Decode`, which fills in a Go type with one call: 0.16 to 0.21 µs an
+object there.
 
 A host that only passes a large answer on, as JSON, has the script make the text
 and reads one string:
