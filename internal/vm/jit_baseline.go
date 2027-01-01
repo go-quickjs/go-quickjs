@@ -327,7 +327,7 @@ func (r *Runtime) blDueAdd(cc *closureCode) {
 		// The next back edge's check and the next call's poll read the
 		// ring.
 		r.setBackEdges(1)
-		r.interruptCounter = 1
+		r.callsWithin(1)
 	}
 }
 

@@ -17,15 +17,19 @@ func Made(rt any) uint64 {
 }
 
 // Live is how many bytes are alive on Go's heap and on that of rt, a
-// *quickjs.Runtime, once both have been collected.
+// *quickjs.Runtime, once both have been collected. It is an entry, as Runtime.GC
+// is, and not a use: nothing here holds a reference, and a word that an earlier
+// call left on the goroutine's stack is not to keep a document alive.
 func Live(rt any) int64 {
-	VM(rt).BeginUse()
-	defer VM(rt).EndUse()
+	g := VM(rt).EnterEntry(true, nil)
+	defer g.Exit()
 	h := VM(rt).Heap()
 	h.CollectAll() // first: what it frees lets go of memory of Go's
 	runtime.GC()
 	runtime.GC()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	return int64(m.HeapAlloc-h.OfGos()) + int64(h.MemoryStats().LastMajorLiveBytes)
+	live := int64(m.HeapAlloc-h.OfGos()) + int64(h.MemoryStats().LastMajorLiveBytes)
+	g.Complete()
+	return live
 }

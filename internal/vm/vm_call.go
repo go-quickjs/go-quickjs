@@ -27,8 +27,10 @@ func (r *Runtime) callObject(o Object, this Value, args []Value, newTarget Value
 	// leaving one loop: deep recursion, or a loop whose every iteration calls
 	// something expensive. Both pass through here, and the count is nothing
 	// beside the cost of the call it is attached to.
-	if err := r.tick(); err != nil {
-		return Undefined, err
+	if r.interruptCounter--; r.interruptCounter <= 0 {
+		if err := r.checkInterruptCall(o, this, args, newTarget); err != nil {
+			return Undefined, err
+		}
 	}
 	if p := r.proxyOf(o); p != nil {
 		if !newTarget.IsUndefined() {
@@ -213,6 +215,13 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 			}
 			return r.regDirect(o, fd, fd.regCall, this, args)
 		}
+		if r.interruptCounter == 1 && fd != nil && fd.native != nil {
+			// The heap's request may stand (fillCalls), and what follows calls
+			// some built-ins uncounted.
+			if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+				return Undefined, err
+			}
+		}
 		if fd != nil && fd.mathOp != 0 {
 			// Math.floor(x) and its kind, given a number, and Math.max(a, b)
 			// and Math.min(a, b), given two, cannot throw or call anything,
@@ -279,8 +288,10 @@ func (r *Runtime) callDirect(callee, this Value, args []Value) (Value, error) {
 					return v, nil
 				}
 			}
-			if err := r.tick(); err != nil {
-				return Undefined, err
+			if r.interruptCounter--; r.interruptCounter <= 0 {
+				if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+					return Undefined, err
+				}
 			}
 			if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
 				return Undefined, err

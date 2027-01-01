@@ -65,7 +65,8 @@ func TestGeneratorValues(t *testing.T) {
 // locals is made in one allocation: its object, its state, and its
 // values.
 func TestGeneratorOneAllocation(t *testing.T) {
-	r := newTestRuntime(t, Config{})
+	// Its heap collects only what it is due: a collection at each call allocates.
+	r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{}}})
 	defer r.Close()
 	for _, src := range []string{
 		`(function* (a, b) { yield a; yield b })`,

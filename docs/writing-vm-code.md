@@ -13,7 +13,7 @@ collection happens to come between.
 
 ## Contents
 
-- [1. The golden rule: a call into script can collect](#1-the-golden-rule-a-call-into-script-can-collect)
+- [1. The golden rule: a call of a function can collect](#1-the-golden-rule-a-call-of-a-function-can-collect)
 - [2. What Go code holds](#2-what-go-code-holds)
 - [3. Write barriers when mutating engine-heap objects](#3-write-barriers-when-mutating-engine-heap-objects)
 - [4. Storing heap references in Go structs](#4-storing-heap-references-in-go-structs)
@@ -29,15 +29,17 @@ collection happens to come between.
 
 ---
 
-## 1. The golden rule: a call into script can collect
+## 1. The golden rule: a call of a function can collect
 
 An allocation never collects. It asks for a collection, and the collection
 comes at the next *safepoint*: a back edge, a call or a function's start of
 the script, a job's end, the end of a host's call. So references in Go's
 variables are safe across `newObj`, `newArrObj`, `concat`, `objAppendVal`,
-`heap.AllocTracedRef` and the like, and not across what may run script:
+`heap.AllocTracedRef` and the like, and not across what may call a function, the
+script's or a built-in: a call that Go makes is a safepoint itself, whatever the
+callee does (`callSafepoint`):
 
-- `r.call`, `r.getProp`, `r.setProp`, `r.toString`, `r.toPrimitive`,
+- `r.call`, `r.callDirect`, `r.getProp`, `r.setProp`, `r.toString`, `r.toPrimitive`,
   `r.stepIterator` and all else a getter, a `Proxy` trap, a conversion or a
   callback can come from;
 - a host function;
@@ -154,7 +156,8 @@ is written; only the look of `QJS_GC_VERIFY_MINOR` finds it, and only in a run
 that sets the flag.
 
 **Nothing that may collect lies between the write and its barrier,** in whichever
-order they come. An allocation does not collect; a call into script does.
+order they come. An allocation does not collect; a call of a function does, a
+built-in's too.
 
 **A name that keeps nothing alive** -- a cache's, a transition's, what the JIT
 learned -- needs no barrier for a minor collection, but while a mark is made in
@@ -458,6 +461,11 @@ go test ./internal/cmd/rootcheck                               # all of them, he
   collection under a function that `holdsNothing`
   ([heap_noscan.go](../internal/vm/heap_noscan.go)) does not list. With stress,
   it finds one that is listed and holds a reference after all.
+- **`QJS_GC_IDLE=eager`**: has every runtime be [collected on another
+  goroutine](engine-heap-design.md#a-collection-while-the-host-is-away) each few
+  milliseconds that no call of the host's is in it, whatever it allocated. With
+  poison it finds, in the packages around the engine, a reference held between
+  two calls with no root, and a read of the runtime without `BeginUse`.
 - **`QJS_HEAP_POISON=1`**: overwrites every dead object with `0xDEAD_B00F`
   (`kind=15, flags=0xb0`, on a big-endian machine `kind=222`), among live ones
   too, so that what a reference no root held leads to is no object: the read

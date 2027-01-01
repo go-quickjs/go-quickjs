@@ -49,7 +49,7 @@ func TestMajorsForGo(t *testing.T) {
 			cmd.Env = append(os.Environ(), child+"="+tc.runs, "GOGC=100", "GOMEMLIMIT=off", "GODEBUG=")
 			// It is about when collections are due: none are made to be, and
 			// no heap lists its objects, on Go's.
-			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=")
+			cmd.Env = append(cmd.Env, "QJS_GC_STRESS=", "QJS_HEAP_POISON=", "QJS_GC_IDLE=")
 			if strings.Contains(os.Getenv("QJS_GC_STEPS"), "every=") {
 				cmd.Env = append(cmd.Env, "QJS_GC_STEPS=1")
 			}

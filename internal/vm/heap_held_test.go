@@ -122,3 +122,145 @@ func TestPromiseConstructorHoldsItsPromise(t *testing.T) {
 		t.Errorf("the promises give %q, want %q", got, want)
 	}
 }
+
+// TestUseKeepsVariables: whatever collects between BeginUse and EndUse -- a script
+// run there, a job, a call -- finds what the caller holds in variables, and
+// afterwards a collection with nothing running reads no stack.
+func TestUseKeepsVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		if !r.heap.ScansStack() {
+			t.Skip("no collection is made there where the goroutine's stack is not read")
+		}
+		script := compileForTest(t, "Promise.resolve().then(() => 1); [1, 2].map(x => ({x})).length")
+		func() {
+			r.BeginUse()
+			defer r.EndUse()
+			for i := range 20 {
+				text := fmt.Sprint("held in a use ", i)
+				s := Str(r.newString(text))
+				before := r.heap.MemoryStats()
+				if _, err := r.Run(script); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.DrainJobs(); err != nil {
+					t.Fatal(err)
+				}
+				if after := r.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+					t.Fatal("no collection was made: the test tests nothing")
+				}
+				if got := r.StrCopyGo(s.String()); got != text {
+					t.Fatalf("the string held in a variable is %q, want %q", got, text)
+				}
+			}
+		}()
+		if r.uses != 0 || r.heap.InFrame() {
+			t.Errorf("%d uses under way after the last, and a stack to read: %v", r.uses, r.heap.InFrame())
+		}
+	}
+}
+
+// TestCallFromGoKeepsVariables: a call of a built-in that Go makes with no frame
+// running may collect, and what the caller holds in variables, as the standard
+// library does while it asks for a property's getter, is found on the
+// goroutine's stack then as it is while a frame runs.
+func TestCallFromGoKeepsVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		if !r.heap.ScansStack() {
+			t.Skip("no collection is made at such a call where the goroutine's stack is not read")
+		}
+		call, err := r.Run(compileForTest(t, "Object.keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := r.NewHostRoot(call)
+		for i := range 50 {
+			text := fmt.Sprint("held in a variable ", i)
+			s, o := Str(r.newString(text)), r.NewObject()
+			before := r.heap.MemoryStats()
+			if _, err := r.Call(call, Undefined, []Value{Obj(o)}); err != nil {
+				t.Fatal(err)
+			}
+			if after := r.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+				t.Fatal("no collection was made at the call: the test tests nothing")
+			}
+			if got := r.StrCopyGo(s.String()); got != text {
+				t.Fatalf("the string held over the call is %q, want %q", got, text)
+			}
+			if r.objClass(o) != ClassObject {
+				t.Fatalf("the object held over the call is of class %v", r.objClass(o))
+			}
+		}
+		runtime.KeepAlive(root)
+	}
+}
+
+// TestNestedRuntimesKeepVariables: a runtime that is called by a function of
+// another's, on one goroutine, finds in the stack what its own Go code holds in
+// variables below the other's frames, whether a frame of its own runs there or
+// only a use.
+func TestNestedRuntimesKeepVariables(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		made := func() *Runtime {
+			return newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Stress: kind, Every: 1, Poison: true}}})
+		}
+		a, b := made(), made()
+		if !b.heap.ScansStack() {
+			t.Skip("no collection is made there where the goroutine's stack is not read")
+		}
+		keys, err := b.Run(compileForTest(t, "Object.keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := b.NewHostRoot(keys)
+		define := func(r *Runtime, name string, f func() error) {
+			fn := r.NewFunction(name, 0, func(*Runtime, Value, []Value) (Value, error) { return Undefined, f() })
+			if err := r.SetProp(Obj(r.Global()), r.Intern(name), fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		define(a, "inner", func() error {
+			_, err := b.Call(keys, Undefined, []Value{Obj(b.NewObject())})
+			return err
+		})
+		script := compileForTest(t, "[1, 2, 3].forEach(() => { inner() })")
+		n := 0
+		held := func() error {
+			n++
+			text := fmt.Sprint("held below another runtime ", n)
+			s := Str(b.newString(text))
+			before := b.heap.MemoryStats()
+			if _, err := a.Run(script); err != nil {
+				return err
+			}
+			if after := b.heap.MemoryStats(); after.MinorGCs+after.MajorGCs == before.MinorGCs+before.MajorGCs {
+				t.Fatal("no collection was made: the test tests nothing")
+			}
+			if got := b.StrCopyGo(s.String()); got != text {
+				t.Fatalf("the string held in a variable is %q, want %q", got, text)
+			}
+			return nil
+		}
+		func() { // with no frame of b's
+			b.BeginUse()
+			defer b.EndUse()
+			for range 5 {
+				if err := held(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}()
+		define(b, "outer", held)
+		if _, err := b.Run(compileForTest(t, "[1, 2, 3, 4, 5].map(outer)")); err != nil {
+			t.Fatal(err)
+		}
+		if n != 10 {
+			t.Errorf("%d strings held, want 10", n)
+		}
+		runtime.KeepAlive(root)
+	}
+}

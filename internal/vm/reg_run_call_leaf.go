@@ -117,8 +117,10 @@ func (r *Runtime) regNative(o Object, w bytecode.RInstr, wb int) error {
 		v, ok = r.pureElemOp(op, this, args, true)
 	}
 	if !ok {
-		if err := r.tick(); err != nil {
-			return err
+		if r.interruptCounter--; r.interruptCounter <= 0 {
+			if err := r.checkInterruptCall(o, this, args, Undefined); err != nil {
+				return err
+			}
 		}
 		if err := r.nativeFrame(o, fd, this, args, Undefined); err != nil {
 			return err

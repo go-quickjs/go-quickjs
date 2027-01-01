@@ -776,14 +776,14 @@ func checkTypedSource[_ any](r *Runtime, kind elemType, list []Value) ([]Value, 
 			// first call returns the interrupt.
 			return nil, false
 		}
-		r.interruptCounter = budget
+		r.fillCalls(budget)
 		elems = elems[n:]
 		left += interruptCheckInterval - 2*n
 	}
 	if !kind.acceptsPrimitives(elems) {
 		return nil, false
 	}
-	r.interruptCounter = left - 2*len(elems) - 2
+	r.fillCalls(left - 2*len(elems) - 2)
 	return list, true
 }
 

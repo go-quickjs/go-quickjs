@@ -234,6 +234,10 @@ func New(cfg Config) *Runtime {
 	if cfg.RandomSeeded {
 		r.seedRandom(uint64(cfg.RandomSeed))
 	}
+	if idleEagerDefault {
+		r.idle.after, r.idle.eager = idleSoon, true
+		r.heap.WantIdle()
+	}
 	return r
 }
 

@@ -384,8 +384,16 @@ func (h *Heap) DrainHostRootCleanups() int {
 
 // SweepDroppedHostRoots drains queued cleanups AND sweeps every active slot
 // whose weak.Pointer has cleared (Rule 3: does not wait for cleanup goroutines).
+//
+// Not while Go's collector marks: a weak pointer read then keeps what it names
+// for that cycle, and where a sweep came in each of Go's cycles no dropped cell
+// was ever found dead. What the cycle finds is told by the cleanups, or by a
+// sweep after it.
 func (h *Heap) SweepDroppedHostRoots() int {
 	freed := h.DrainHostRootCleanups()
+	if h.GoMarks != nil && h.GoMarks() {
+		return freed
+	}
 	for i := 1; i < len(h.hostRoots.slots); i++ {
 		s := &h.hostRoots.slots[i]
 		if !s.inUse {

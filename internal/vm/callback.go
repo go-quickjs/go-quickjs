@@ -179,6 +179,7 @@ func (cb *regCallback) call(args []Value) (Value, error) {
 		if err := cb.poll(); err != nil {
 			return Undefined, err
 		}
+		r.callSafepoint(cb.o, cb.this, args, Undefined)
 	}
 	if c.leaf == regLeafCode && cb.cl.pureMiss < pureMissLimit {
 		// A short straight body of numbers and upvalues, run as its

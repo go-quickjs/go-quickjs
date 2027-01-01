@@ -628,7 +628,7 @@ func (r *Runtime) jitRegInlineLeft(f *frame, x *jitRegInlineLevel, owner *jitReg
 		pc = next
 	case abi.ExitPoll:
 		s.budgets++
-		r.setBackEdges(s.backEdgeBudget())
+		r.fillEdges(s.backEdgeBudget())
 		if err := r.checkInterruptPoll(); err != nil {
 			return Undefined, err, false
 		}

@@ -228,7 +228,7 @@ type Heap struct {
 	// not.
 	OnVisitedWhole   func(record func(table RecordTable, id uint32), payload func(p Payload))
 	OnRememberedScan func(owner Ref)             // optional test hook for scan counts
-	InFrame          func() bool                 // whether a frame runs, whose Go code may hold references in variables
+	InFrame          func() bool                 // whether a frame runs or a call of Go's is made, whose Go code may hold references in variables
 	StackAtom        func(v *Visitor, id uint32) // visits id, a word of the goroutine's stack, if it is an atom
 	goStack          goStack                     // the scans of the goroutine's stack (gostack.go)
 	spans            spanSet                     // where the objects lie, while dead ones are poisoned or the stack is scanned
@@ -236,6 +236,7 @@ type Heap struct {
 	stressSteps      int                         // safepoint steps seen since the last Checks.Stress collection
 	asked            int                         // the calls of Due under Checks.Stress
 	OnDue            func(within int)            // brings the runtime's next Safepoint about, a collection being due, within so many back edges, and calls
+	OnOverdue        func(since uint64)          // in a heap that poisons, told by an allocation that a collection has been due since an earlier one, and none made for since bytes
 	OnAfterMinor     func(MemoryStats)           // optional observer right after a minor GC
 	OnAfterMajor     func(MemoryStats)           // optional observer right after a major GC
 	OnExhausted      func()                      // an allocation found no memory at all (spaceSpent): need not return
@@ -254,6 +255,7 @@ type Heap struct {
 	givenBack  struct{ made, onGo uint64 }
 	idleAt     uint64
 	idleWanted bool
+	GoMarks    func() bool // whether Go's collector marks now, if it can be known
 
 	profiles []*Profile // those under way, nil for none
 	// payloadsAt is what the bytes allocated since the last collection are
@@ -357,8 +359,8 @@ func (h *Heap) LeaveNoGC() {
 func (h *Heap) leaveNoGCReconcile() {
 	h.noGCReconcile = false
 	h.reconcileLimit()
-	if h.gcDue {
-		h.setDue()
+	if h.wants() {
+		h.askNow()
 	} else if h.cfg.Stress != 0 {
 		h.askStress()
 	}
@@ -369,6 +371,13 @@ func (h *Heap) leaveNoGCReconcile() {
 // allocation made meanwhile asks again, so that a safepoint passed where the
 // runtime could not collect costs only the bytes up to the next.
 func (h *Heap) setDue() {
+	if h.gcDue && h.cfg.Poison && h.noGC == 0 && h.OnOverdue != nil {
+		h.OnOverdue(h.allocSinceMinor)
+	}
+	h.askNow()
+}
+
+func (h *Heap) askNow() {
 	h.gcDue = true
 	if h.noGC > 0 {
 		h.noGCReconcile = true

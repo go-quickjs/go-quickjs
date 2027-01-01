@@ -2517,7 +2517,7 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		}
 		return pc
 	}
-	r.setBackEdges(s.backEdgeBudget())
+	r.fillEdges(s.backEdgeBudget())
 	forced := false
 	if s != nil && s.regForced {
 		forced, s.regForced = true, false

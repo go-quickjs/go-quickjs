@@ -3719,7 +3719,7 @@ func (r *Runtime) jitRegLeftOn(f *frame, c *regCode, e *jitRegEntry, wb int, ctx
 		// until a sample a budget later.
 		s.budgets++
 		e.life.ssaStats.polls++
-		r.setBackEdges(s.backEdgeBudget())
+		r.fillEdges(s.backEdgeBudget())
 		if exitPC == 0 {
 			// The poll at the code's start (ssa.OpPoll), which the run
 			// going on there passes again: counted once. Under a stress

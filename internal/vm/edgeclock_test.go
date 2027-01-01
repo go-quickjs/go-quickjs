@@ -70,3 +70,92 @@ func budgetLeft(x ast.Expr) bool {
 	arg, sel := call.Args[0].(*ast.SelectorExpr)
 	return ok && sel && fn.Name == "int" && arg.Sel.Name == "budget"
 }
+
+// TestCountersFilled checks that nothing raises the calls' counter or the back
+// edges' (Runtime's interruptCounter and backEdges) but fillCalls and
+// fillEdges, which leave the heap's request standing. Any other write counts
+// one down, or makes a check due sooner: by setBackEdges with a constant of 0 or
+// 1 or with the min of what there is, by callsWithin. The native code's
+// generators only count down, or cut to 1 (setBackEdges).
+func TestCountersFilled(t *testing.T) {
+	t.Parallel()
+	may := map[string]string{
+		"fillCalls":            "",
+		"fillEdges":            "",
+		"setBackEdges":         "TestBackEdgesKeepClock's",
+		"callsWithin":          "lowers it",
+		"fillsHeld":            "what the two held back, the request having been taken",
+		"checkInterruptWithin": "1, what was held back paying for it",
+		"regexpLoopStop":       "a test's stop",
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	field := func(x ast.Expr, name string) bool {
+		s, ok := x.(*ast.SelectorExpr)
+		return ok && s.Sel.Name == name
+	}
+	small := func(x ast.Expr) bool {
+		if l, ok := x.(*ast.BasicLit); ok {
+			return l.Value == "0" || l.Value == "1"
+		}
+		c, ok := x.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		id, ok := c.Fun.(*ast.Ident)
+		return ok && id.Name == "min" && field(c.Args[0], "backEdges")
+	}
+	seen := map[string]bool{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn := ""
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				fn = fd.Name.Name
+			}
+			if _, ok := may[fn]; ok {
+				seen[fn] = true
+				continue
+			}
+			bad := func(n ast.Node, what string) {
+				t.Errorf("%s: %s in %s: use fillCalls or fillEdges, by which the heap's request for a collection stands", fset.Position(n.Pos()), what, fn)
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						if !field(l, "interruptCounter") || n.Tok == token.SUB_ASSIGN {
+							continue
+						}
+						if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) || !small(n.Rhs[i]) {
+							bad(n, "interruptCounter written")
+						}
+					}
+				case *ast.IncDecStmt:
+					if n.Tok == token.INC && (field(n.X, "interruptCounter") || field(n.X, "backEdges")) && !(fn == "jitRegLeftOn" && field(n.X, "backEdges")) {
+						bad(n, "a counter raised")
+					}
+				case *ast.CallExpr:
+					if field(n.Fun, "setBackEdges") && !small(n.Args[0]) {
+						bad(n, "setBackEdges of a budget")
+					}
+				}
+				return true
+			})
+		}
+	}
+	for _, fn := range []string{"fillCalls", "fillEdges", "setBackEdges", "callsWithin", "fillsHeld"} {
+		if !seen[fn] {
+			t.Errorf("%s not found: the test looks for the wrong names", fn)
+		}
+	}
+}

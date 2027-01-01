@@ -21,7 +21,8 @@ type Checks struct {
 	Every int
 	// Poison overwrites every object a collection finds dead, and every line
 	// it frees, so that what a reference no root held leads to is no object.
-	// Stress does too.
+	// Stress does too. Its heap also says at each allocation past the trigger
+	// that the collection asked for before has not been made (OnOverdue).
 	Poison bool
 	// Gaps has the blocks filled in the gaps between their objects from the
 	// first collection on, whatever is alive in them (gapsWanted).
@@ -141,6 +142,24 @@ func (h *Heap) OfGos() uint64 {
 func (h *Heap) Asked() bool {
 	return h.gcDue || h.majorDue || h.markDue || h.quietDue || h.stepDue() || h.cfg.Stress != 0 || h.bgGoGCDone.Load()
 }
+
+// Wants reports whether the heap has asked for a collection that the next
+// safepoint would make, and none has been made since. Within EnterNoGC and
+// LeaveNoGC none would, and the last LeaveNoGC asks again. It is not said of what
+// only a safepoint made anyway is to do: a step that has its time (stepDue),
+// what the host dropped, Checks' Stress.
+func (h *Heap) Wants() bool {
+	if !h.wants() {
+		return false
+	}
+	if h.noGC > 0 {
+		h.noGCReconcile = true
+		return false
+	}
+	return true
+}
+
+func (h *Heap) wants() bool { return h.gcDue || h.majorDue || h.markDue }
 
 // AskAgain says that the runtime could not collect at a safepoint: in a heap
 // under Checks' Stress the next one is wanted too. In any other the next slow

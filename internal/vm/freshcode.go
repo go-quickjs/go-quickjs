@@ -34,6 +34,7 @@ import (
 type templateSites struct {
 	fn      weak.Pointer[bytecode.Function]
 	objects []Object
+	dead    bool // goneFn's
 }
 
 // templateSitesAt is the fewest entries a realm's table is looked through at.

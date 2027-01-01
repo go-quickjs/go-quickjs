@@ -3650,7 +3650,7 @@ func (r *Runtime) searchElems(o Object, n, from int64, target Value, back, zero 
 		lo, hi = 0, min(from+1, hi)
 	}
 	for lo < hi {
-		k := min(hi-lo, int64(max(r.interruptCounter, 1)))
+		k := min(hi-lo, r.walkTurn())
 		var i int64
 		if back {
 			i = r.lastElem(e[hi-k:hi], target)
@@ -3822,6 +3822,11 @@ func (r *Runtime) fillArray(o Object, start, end int64, v Value) (int64, error) 
 	return start, nil
 }
 
+// walkTurn is how many elements a built-in's own walk takes until it next
+// counts them: what is left until a check, whether or not the heap has a
+// safepoint come sooner (fillCalls).
+func (r *Runtime) walkTurn() int64 { return int64(max(r.interruptCounter, r.callsHeld, 1)) }
+
 // fillElems writes v to the elements of o, an array, from start up to end,
 // which are in its storage or are added to it, in the room it has, as they
 // are written, and returns where it stopped.
@@ -3829,7 +3834,7 @@ func (r *Runtime) fillElems(o Object, start, end int64, v Value) (int64, error) 
 	for start < end {
 		r.objOwnElems(o)
 		e := r.objElemsRoom(o)
-		k := min(end-start, int64(max(r.interruptCounter, 1)))
+		k := min(end-start, r.walkTurn())
 		if start > int64(len(e)) || start+k > int64(cap(e)) {
 			return start, nil
 		}

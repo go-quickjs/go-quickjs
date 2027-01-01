@@ -770,6 +770,13 @@ func (h *Heap) AllocImmix(size uint64, kind Kind) (Ref, error) {
   (`setDue`), which makes the runtime's next poll come at once, and the
   collection runs at that safepoint. So Go code that allocates and calls no
   script may hold references in variables without a word to anyone.
+- **What was asked for stands until it is made** (`Heap.Wants`). The runtime's
+  two counters, of calls and of back edges, only carry it to a poll, and a poll
+  need not be a safepoint: a built-in counts its own work too. So whoever fills
+  a counter fills it by `fillCalls` or `fillEdges`, which leave it at 1 while
+  something is due and give it its fill once the safepoint has been
+  (`TestCountersFilled`). In a section without collections they fill it, and
+  the section's end asks again.
 - The JIT also has pools: a call of Go makes many objects of one site at once
   (`AllocObjectBatch` and its like), and native code takes them one by one. A
   collection lets go of what is left in most pools.
@@ -1324,12 +1331,14 @@ cannot read the goroutine's stack [has none](#where-the-stack-cannot-be-read).
 
 ### Go code and the collector
 
-No collection comes while Go code runs that calls no script: an allocation only
-asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
+No collection comes while Go code runs that calls no function: an allocation
+only asks for one. It comes at a *safepoint* of the script's: a back edge, a call,
 the start of a function, the end of a job or of a host's entry, wherever the
-runtime polls for an interrupt. A built-in that calls script, by `toString`, a
-getter, a `Proxy` trap or a callback, may so find that a collection has run
-when the call returns. What it holds meanwhile is found in one of these ways:
+runtime polls for an interrupt; and at any call that Go makes of a function
+(`checkInterruptCall`), be it another built-in, which has no safepoint of its
+own. A built-in that calls a function, by `toString`, a getter, a `Proxy` trap
+or a callback, may so find that a collection has run when the call returns.
+What it holds meanwhile is found in one of these ways:
 
 | A reference in | is found |
 |---|---|
@@ -1401,8 +1410,11 @@ A value that is held only as something made of it -- an index, a length, a
 slice of bytes in Go's memory -- is none of these. The audit finds that and not
 the scan: such code holds the value itself too, or a handle, or copies.
 
-- **When.** Only while a frame runs (`Heap.InFrame`): a job loop at rest has
-  nothing in variables.
+- **When.** While a frame runs, or a call is made from Go whose frame is not
+  there yet (`Heap.InFrame`, `callSafepoint`): the standard library's code that
+  calls a built-in with no script running has references in variables too
+  (`TestCallFromGoKeepsVariables`). And between `BeginUse` and `EndUse`, whatever
+  collects there (`TestUseKeepsVariables`). A job loop at rest has nothing there.
 - **A minor collection** looks for young objects alone. The part of the stack
   that is, word for word, what the last collection read has only old ones,
   and is compared and not looked up. A place where no object was is looked at
@@ -2422,6 +2434,10 @@ drops each result would keep them all. So the engine looks after it:
    starts a Go collection on a goroutine of its own, one at a time in the
    process, and what that found is freed at the next safepoint. A WebAssembly
    memory is such memory: it is unmapped only when Go finds it unreachable.
+   The slots are never looked through while Go marks: a weak pointer read then
+   keeps its cell for that cycle, and a host that called `Runtime.GC` within
+   each of Go's marks would keep all it dropped
+   (`TestDroppedGoThoughCollectedInEachMark`).
 2. **It looks at each cycle of Go's,** whoever asked for it, as the host comes
    in again (`PollGoGC`). The slots are looked through, and what they alone
    held is garbage as any other. Whether that is collected at once goes by the
@@ -2908,7 +2924,9 @@ Each check is a field of `heap.Checks`
 ([gc_checks.go](../internal/heap/gc_checks.go)), which a test gives its runtime
 (`testConfig`'s `heapChecks`, or `SetChecks` on a heap that stands);
 `QJS_GC_STRESS`, `QJS_HEAP_POISON`, `QJS_GC_VERIFY_MINOR`, `QJS_HEAP_VERIFY`
-and `QJS_GC_GAPS` only set the process's defaults, read once.
+and `QJS_GC_GAPS` only set the process's defaults, read once. `QJS_GC_IDLE=eager`
+has every runtime collected [whenever its host is
+away](#a-collection-while-the-host-is-away) for some milliseconds.
 
 1. **Stress** (`QJS_GC_STRESS=major` or `minor`): collect at every safepoint
    where `noGC` is 0, and have the runtime make as many safepoints as it can:
@@ -2923,7 +2941,11 @@ and `QJS_GC_GAPS` only set the process's defaults, read once.
    `0xDEAD_B00F_DEAD_B00F` each line a collection frees and each object it
    finds dead on a line that stays for a live neighbor. The heap keeps the
    stretches it allocated and the objects still alive (`spanSet`) to know
-   where the dead ones lie, which nothing else in it says.
+   where the dead ones lie, which nothing else in it says. Such a heap also
+   says, at each allocation past the trigger, that what it asked for has not
+   been made (`OnOverdue`), and the runtime panics where a counter was filled
+   without a look at the request, or where checks came and none was a safepoint
+   for 32 MB (`Runtime.overdue`).
 3. **The minor verifier** (`QJS_GC_VERIFY_MINOR`): after a minor collection has
    marked, and before it clears a weak entry or frees anything, trace
    everything from the roots with a visited set of its own, ignoring marks and

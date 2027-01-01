@@ -3365,7 +3365,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 				return false
 			}
 		}
-		r.setBackEdges(s.backEdgeBudget())
+		r.fillEdges(s.backEdgeBudget())
 		s.budgets++
 		if r.checkInterruptPoll() != nil {
 			return false

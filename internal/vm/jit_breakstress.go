@@ -651,12 +651,12 @@ func (b *jitBreaks) turnEnd(s *jitState) {
 func (r *Runtime) jitBreakPolled() {
 	if b := r.jitTest.breaks; b != nil {
 		if !jitBreakOwnPolls() {
-			r.interruptCounter = min(r.interruptCounter, jitBreakPolls)
+			r.callsWithin(jitBreakPolls)
 		}
 		b.visit(r, jitBreakPoll)
 	}
 	if n := r.jitStress.looks; n != 0 {
-		r.interruptCounter = min(r.interruptCounter, int(n))
+		r.callsWithin(int(n))
 		r.jitLimitLook()
 	}
 }

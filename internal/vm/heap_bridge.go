@@ -172,6 +172,7 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 	r.heap, r.refs = h, h.Refs()
 	r.armGoGCCanary()
 	h.TraceRoots = r.traceHeapRoots
+	h.OnOverdue = r.overdue
 	h.TraceLast = func(v *heap.Visitor, mark func()) {
 		r.traceJITKeptTemplates(v, mark)
 		r.keepCachedShapes(v, mark, true)
@@ -191,7 +192,8 @@ func (r *Runtime) initHeap(checks heap.Checks, steps heap.StepMode, stackSize in
 		h.AskAgain()
 	}
 	h.OnExhausted = func() { panic(ErrMemoryLimit) }
-	h.InFrame = func() bool { return r.frameDepth > 0 }
+	h.GoMarks = func() bool { return nativeWB.enabled }
+	h.InFrame = func() bool { return r.frameDepth > 0 || r.atCall || r.uses != 0 }
 	h.StackAtom = r.visitStackAtom
 	h.OnMajorStart = func() {
 		r.atoms.beginMark()
@@ -302,10 +304,147 @@ func (r *Runtime) collectSoon(within int) {
 	if r.stopped != nil {
 		return
 	}
+	r.asked = true
 	r.setBackEdges(min(r.backEdges, within))
 	ran := r.stressCallsRan()
-	r.interruptCounter = min(r.interruptCounter, within)
+	r.callsWithin(within)
 	r.stressCalls = r.interruptCounter + ran
+}
+
+// gcWanted reports whether what the heap asked for (collectSoon) still stands,
+// to be made at the next safepoint (heap.Heap.Wants). It is not said in a
+// runtime whose goroutine's stack is not read, where a safepoint may make none
+// (heap_noscan.go) and the heap asks again at its next slow allocation.
+func (r *Runtime) gcWanted() bool {
+	return r.heap != nil && !r.heapClosed && r.heap.Wants() && r.heap.ScansStack()
+}
+
+// fillCalls and fillEdges fill the calls' counter and the back edges' with n,
+// what is left until the next check, or with 1 while the heap wants a
+// collection. The counters only carry the heap's request to a poll, and many
+// polls are at no safepoint: a built-in's own work, counted (tick, countWalk),
+// or the rest of a callee that inlined code left. Filled whatever the heap
+// wanted, they lost it there, and a built-in that called a function for each of
+// a million elements ended with no collection made, all that the calls had
+// allocated in memory. So nothing else raises either counter
+// (TestCountersFilled), and only the safepoint gives it n (fillsHeld).
+func (r *Runtime) fillCalls(n int) {
+	r.callsHeld = 0
+	if n > 1 && r.gcWanted() {
+		r.callsHeld, n = n, 1
+		r.askedPolls++
+	}
+	r.interruptCounter = n
+}
+
+func (r *Runtime) fillEdges(n int) {
+	held := 0
+	if n > 1 && r.gcWanted() {
+		held, n = n, 1
+	}
+	r.setBackEdges(n)
+	r.edgesHeld = held
+}
+
+// callsWithin makes the next check of the calls' counter due within n counts,
+// for whatever reason, which a fill held back does not take from it.
+func (r *Runtime) callsWithin(n int) {
+	r.interruptCounter, r.callsHeld = min(r.interruptCounter, n), 0
+}
+
+// fillsHeld gives the counters what fillCalls and fillEdges held back, a
+// safepoint having taken the heap's request. A heap under Checks' Stress has
+// asked for its next.
+func (r *Runtime) fillsHeld() {
+	if r.gcWanted() {
+		return
+	}
+	calls, edges := r.callsHeld, r.edgesHeld
+	r.callsHeld, r.edgesHeld = 0, 0
+	if r.stopped != nil || r.heap.Stressed() {
+		return
+	}
+	if calls != 0 {
+		r.interruptCounter = calls
+	}
+	if edges != 0 {
+		r.setBackEdges(edges)
+	}
+}
+
+// checkInterruptCall is checkInterruptWithin at a call that Go makes of o, before
+// anything of it is done, and a safepoint (callSafepoint): a built-in that is
+// another's callback, or an accessor, allocates and calls no script, whose own
+// calls have one. callDirect also asks, a request standing, before it applies a
+// built-in without a frame, which counts no call.
+func (r *Runtime) checkInterruptCall(o Object, this Value, args []Value, newTarget Value) error {
+	if err := r.checkInterruptWithin(); err != nil {
+		return err
+	}
+	r.callSafepoint(o, this, args, newTarget)
+	return nil
+}
+
+// callSafepoint is a safepoint at a call that Go is about to make of o, which
+// the argument stack keeps meanwhile. Go's caller holds nothing else here that a
+// collection would not find, for the callee may be a function of the script's.
+// It may hold a reference in a variable, and the collection reads the
+// goroutine's stack for that whether or not a frame runs yet (atCall): the
+// callee's, in which a function of the script's would collect, is not made.
+// Nor may args lie on the argument stack past its end, where any call that the
+// callee makes would write.
+func (r *Runtime) callSafepoint(o Object, this Value, args []Value, newTarget Value) {
+	if r.heap == nil || !r.heap.Asked() {
+		return
+	}
+	i := len(r.argStack)
+	r.argStack = append(append(r.argStack, Obj(o), this, newTarget), args...)
+	at := r.atCall
+	r.atCall = true
+	r.safepointGC()
+	r.atCall = at
+	clear(r.argStack[i:])
+	r.argStack = r.argStack[:i]
+}
+
+// Of what a heap that poisons may allocate after it asked for a collection and
+// before one is made (overdue), but for its largest piece, which is had in one step
+// and may be a string as long as any: overduePolled where a check has come that was
+// at no safepoint, and overdueMost whatever came.
+const (
+	overduePolled = 32 << 20
+	overdueMost   = 512 << 20
+)
+
+// overdue is told by the allocations of a heap that poisons (heap.Heap.OnOverdue)
+// that what it asked for has not been made, since bytes allocated meanwhile. It
+// panics where the request was lost, a counter filled without a look at it; and
+// where so much was allocated that the checks that came should have made it. Until
+// a check comes, straight code or a built-in's own work goes on, and that has no
+// place for a collection (overdueMost). Where the goroutine's stack is not read
+// none may be made (heap_noscan.go).
+func (r *Runtime) overdue(since uint64) {
+	if !r.asked || r.stopped != nil || !r.heap.ScansStack() {
+		return
+	}
+	if since < r.overdueAt {
+		r.overdueAt, r.overduePiece = 0, 0 // one was made meanwhile
+	}
+	r.overduePiece = max(r.overduePiece, since-r.overdueAt)
+	r.overdueAt = since
+	why, more := "", since-r.overduePiece
+	switch {
+	case (r.interruptCounter > 1 || r.backEdges > 1) && !r.heap.Stressed():
+		why = "its request was lost"
+	case r.askedPolls > 1 && more > overduePolled:
+		why = "checks came at no safepoint"
+	case more > overdueMost:
+		why = "no check came"
+	default:
+		return
+	}
+	panic(fmt.Sprintf("vm: %d KB allocated since the heap asked for a collection: %s (%d checks; the next is %d calls or %d back edges on)",
+		since>>10, why, r.askedPolls, r.interruptCounter, r.backEdges))
 }
 
 // stressRan is how many back edges or calls, whichever were more, the runtime
@@ -350,6 +489,10 @@ func (r *Runtime) safepointGC() {
 		r.heap.SafepointAfter(r.stressRan())
 	} else {
 		r.heap.Safepoint()
+	}
+	r.asked, r.askedPolls = false, 0
+	if r.callsHeld|r.edgesHeld != 0 {
+		r.fillsHeld()
 	}
 	r.heap.ClearStack()
 }

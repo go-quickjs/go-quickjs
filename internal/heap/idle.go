@@ -54,6 +54,9 @@ func (h *Heap) IdleWanted() bool {
 	return w
 }
 
+// WantIdle has IdleWanted report now, whatever was allocated.
+func (h *Heap) WantIdle() { h.idleWanted = true }
+
 // IdleOver has IdleWanted report the next time.
 func (h *Heap) IdleOver() {
 	h.idleAt = h.TotalAllocatedBytes() + idleLeast

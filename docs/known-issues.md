@@ -2196,3 +2196,19 @@ Paths are relative to this repository; `go-intl:` paths are in
 - **Note:** take the values out of the generator and drop it before, or as,
   the runtime is closed.
 - **Status:** open.
+
+### KI-118 Where the goroutine's stack cannot be read, a built-in's callbacks let go of nothing
+
+- **Where:** `Runtime.mayCollect` (internal/vm/heap_noscan.go), in a program
+  whose Go lays out a goroutine's stack in a way the engine does not know: one
+  built with another compiler than Go's own or for an architecture the engine
+  has no assembly for, or with a Go release that changed it.
+- **Repro:** `QJS_NOSTACKSCAN=1 qjs -s x.js`, with
+  `new Array(60000).fill(1).forEach(x => { new Array(20000).fill(x) })`.
+- **Effect:** no collection runs from the built-in's start to its end, and all
+  that its callbacks allocate stays: 9.6 GB here, where otherwise 40 MB are in
+  use. Nothing bounds it but the memory limit and the heap's reserve, which end
+  the script. A loop of the script's own is collected.
+- **Expected:** what a callback let go of is freed while the built-in goes on.
+- **Cause:** the built-in may hold references in Go variables, which only the
+  stack's scan finds.

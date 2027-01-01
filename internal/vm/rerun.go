@@ -106,6 +106,9 @@ type programSites struct {
 	// otherwise; ran says that it has.
 	kept uint32
 	ran  bool
+	// dead says that a collection found the program collected and visited
+	// nothing of its roots (goneFn).
+	dead bool
 }
 
 // siteRoom is a {} site's record, its cache entry's idx -- its names'
@@ -184,6 +187,19 @@ func programTemplate[_ any](r *Runtime, fn *bytecode.Function) (*closure, *progr
 	return cl, p
 }
 
+// goneFn reports whether Go has collected fn, as a collection asks for what goes
+// with it. While Go marks it asks not and takes fn for alive: the weak pointer read
+// would keep fn for that cycle, and with a collection of the engine's in each nothing
+// dropped was ever found dead. dead keeps the answer yes, for who visits what goes
+// with fn and who sweeps it to agree though Go began to mark between the two: what
+// was not visited has to go.
+func goneFn(fn weak.Pointer[bytecode.Function], dead *bool) bool {
+	if !*dead && !nativeWB.enabled {
+		*dead = fn.Value() == nil
+	}
+	return *dead
+}
+
 // traceKept visits the templates kept of the programs that have run since the
 // last major collection, and the roots of the literals of each there still is:
 // of one for a literal's keys, the realm's table keeps a weak name alone
@@ -193,7 +209,7 @@ func traceKept[_ any](t *programTable, v *heap.Visitor) {
 		if p.kept != 0 && p.ran {
 			v.VisitRecord(heap.RecordTemplate, p.kept)
 		}
-		if fn.Value() == nil {
+		if goneFn(fn, &p.dead) {
 			continue
 		}
 		for _, root := range p.roots {
@@ -216,7 +232,7 @@ func sweepKept[_ any](t *programTable, isRecordLive func(heap.RecordTable, uint3
 			p.kept = 0
 		}
 		p.ran = false
-		if p.kept == 0 && fn.Value() == nil {
+		if p.kept == 0 && goneFn(fn, &p.dead) {
 			delete(t.byCode, fn)
 		}
 	}

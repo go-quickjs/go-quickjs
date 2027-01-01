@@ -125,6 +125,8 @@ func TestIdleRuntimeIsCollected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := quickjs.New()
 		defer rt.Close()
+		// The product's clock, whatever QJS_GC_IDLE says.
+		hostaccess.VM(rt).IdleClock(func(d time.Duration, f func()) { time.AfterFunc(d, f) }, false)
 		if _, err := rt.Eval(garbage); err != nil {
 			t.Fatal(err)
 		}

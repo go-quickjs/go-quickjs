@@ -684,7 +684,7 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 	visitObj(p.callSite)
 	visitObj(p.hostIter)
 	for _, ts := range re.templateCache {
-		if ts != nil && ts.fn.Value() != nil {
+		if ts != nil && !goneFn(ts.fn, &ts.dead) {
 			for _, o := range ts.objects {
 				visitObj(o)
 			}
@@ -731,7 +731,7 @@ func (rec *realmRecord) SweepRecordWeak(isMajor bool, isLive func(heap.Ref) bool
 	}
 	if isMajor {
 		for k, ts := range re.templateCache {
-			if ts == nil || ts.fn.Value() == nil {
+			if ts == nil || goneFn(ts.fn, &ts.dead) {
 				delete(re.templateCache, k)
 			}
 		}
