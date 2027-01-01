@@ -161,7 +161,6 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 	base := h.cage.basePtr
 	liveColor, lineMark, scanning := h.liveColor, h.lineMark, h.goStack.on
 	marked := uint32(1)<<liveColor | uint32(1)<<(h.alsoLive&ColorMask) | 1<<ColorImmortal
-	work := h.worklist
 	var bytes, count uint64
 	for i := 0; i < n && i < len(refs); i++ {
 		r := refs[i]
@@ -225,15 +224,12 @@ func (h *Heap) markBatch(refs *[aheadBatch]Ref, n int) {
 		bytes += uint64(sz)
 		count++
 		if push {
-			work = append(work, r)
+			h.worklist = append(h.worklist, r)
 		}
 		continue
 	other:
-		h.worklist = work
 		h.visit(r, v)
-		work = h.worklist
 	}
-	h.worklist = work
 	v.liveBytes += bytes
 	v.liveCount += count
 }
