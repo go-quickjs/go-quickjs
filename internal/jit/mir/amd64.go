@@ -14787,10 +14787,12 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 			guard.jump(cond)
 		}
 	}
-	c.addrInto(v.Args[0], scratchC)
+	// Read the shape through the receiver's register. Only a case
+	// using an own slot needs the address again.
+	receiver := c.addr(v.Args[0], scratchC)
 	// Only a dispatch among several shapes needs the ID again.
 	if ncases > 1 {
-		c.a.LoadU32(scratchA, scratchC, c.enc.HeaderAux32)
+		c.a.LoadU32(scratchA, receiver, c.enc.HeaderAux32)
 	}
 	for i := range ncases {
 		k := ssa.PropertyCase{Shape: uintptr(v.Const.Bits), Index: index, Holders: first.Holders, More: first.More, Table: first.Table}
@@ -14800,7 +14802,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 		next := c.a.NewLabel()
 		if id := c.constShapeID(k.Shape); id != 0 {
 			if ncases == 1 {
-				c.a.CmpMem32Imm(scratchC, c.enc.HeaderAux32, int32(id))
+				c.a.CmpMem32Imm(receiver, c.enc.HeaderAux32, int32(id))
 			} else {
 				c.a.OpImm(amd64.Cmp, scratchA, int32(id), false)
 			}
@@ -14819,7 +14821,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 				c.a.Jcc(amd64.CondE, next)
 			}
 			if ncases == 1 {
-				c.a.CmpMem(scratchB, scratchC, c.enc.HeaderAux32, false)
+				c.a.CmpMem(scratchB, receiver, c.enc.HeaderAux32, false)
 			} else {
 				c.a.Op(amd64.Cmp, scratchA, scratchB, false)
 			}
@@ -14838,7 +14840,7 @@ func (c *compiler) holder(v *ssa.Value, guard guardTo) int32 {
 			return 0
 		}
 		if k.Holders[0].Object == 0 {
-			c.a.MovRR(scratchA, scratchC)
+			c.a.MovRR(scratchA, receiver)
 			if c.insideDep(k.Shape) {
 				c.a.OpImm(amd64.Add, scratchA, c.enc.ObjectRoom+k.Index*c.enc.ValueSize, true)
 			} else {

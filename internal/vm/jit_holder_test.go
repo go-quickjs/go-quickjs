@@ -318,6 +318,27 @@ func TestJITHolderMethodCases(t *testing.T) {
 	}
 }
 
+// A guard that reads the shape through the receiver's register
+// must still find the receiver itself in an own-property case.
+func TestJITHolderReceiver(t *testing.T) {
+	t.Parallel()
+	jitMarkingForTest(t)
+	both := jitBothForTest(t, `
+		const proto = {x: 5}, a = Object.create(proto), b = {y: 1, x: 7}
+		function work(n) {
+			let sum = 0
+			for (let i = 0; i < n; i++) sum += (i & 1 ? a : b).x
+			return sum
+		}
+	`)
+	both.agree(t, "work(2000)", "work(2000)")
+	jitNativeForTest(t, both.jit, "work")
+	jitCallForTest(t, both.jit, "work(6)", 36)
+	jitCallForTest(t, both.jit, "b.x = 9; work(6)", 42)
+	jitCallForTest(t, both.jit, "a.x = 11; work(6)", 60)
+	jitCallForTest(t, both.jit, "delete a.x; proto.x = 13; work(6)", 66)
+}
+
 // Both cases have a prototype table, with the method at different
 // offsets. Each chain must protect the slot its case selected.
 func TestJITHolderMethodTables(t *testing.T) {
