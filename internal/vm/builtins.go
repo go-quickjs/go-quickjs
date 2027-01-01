@@ -1586,9 +1586,11 @@ func (r *Runtime) initArrayBuiltins() {
 			return Undefined, err
 		}
 		ascii := rt.strASCII(sep)
+		// The separator is asked what it is once, not at each element.
+		between, high, low := rt.strFlatView(sep), rt.strEndsHigh(sep), rt.strStartsLow(sep)
 		for i := int64(0); i < a.n; i++ {
-			if i > 0 {
-				sb.WriteStr(sep)
+			if i > 0 && between != "" {
+				sb.write(between, high, low)
 			}
 			el, err := a.get(rt, i)
 			if err != nil {
@@ -3950,7 +3952,7 @@ func fillValues(e []Value, v Value) {
 
 // compareForSort reports whether x sorts before y by the default
 // comparison or a comparator called through callDirect.
-func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) {
+func (r *Runtime) compareForSort(x, y, cmp Value, list **[2]Value) (bool, error) {
 	// undefined sorts after everything, and the comparator is not consulted
 	// about it -- which is what lets a comparator assume its arguments are
 	// values it put there.
@@ -3961,6 +3963,11 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) 
 		return true, nil
 	}
 	if r.isCallable(cmp) {
+		argv := *list
+		if argv == nil {
+			argv = new([2]Value)
+			*list = argv
+		}
 		argv[0], argv[1] = x, y
 		res, err := r.callDirect(cmp, Undefined, argv[:])
 		if err != nil {
@@ -3990,18 +3997,28 @@ func (r *Runtime) compareForSort(x, y, cmp Value, argv *[2]Value) (bool, error) 
 // createIndexed defines one element of a result the caller promised to produce,
 // so a define the object refuses is an error rather than something to ignore.
 func (r *Runtime) createIndexed(o Object, i int64, v Value) error {
-	if r.objClass(o) == ClassArray && i == int64(len(r.objElems(o))) && i < math.MaxUint32-1 && r.meter == nil &&
-		r.objFlags(o)&(objExtensible|objArrayLengthWritable|objHasSparseElements|objElemsWatched) == objExtensible|objArrayLengthWritable {
+	h := r.head(o)
+	if headClass(h) == ClassArray && i == int64(r.heap.ObjElemsLen(heap.Ref(o))) && i < math.MaxUint32-1 && r.meter == nil &&
+		headFlags(h)&(objExtensible|objArrayLengthWritable|objHasSparseElements|objElemsWatched) == objExtensible|objArrayLengthWritable {
 		// An element defined at the end of an extensible array's dense
 		// storage, whose length is writable, is appended, as the definition
 		// would append it: Array.from's result, built from an iterable, is
 		// made so, element after element.
+		if r.heap.ObjAppendElem(heap.Ref(o), v.HeapValue()) {
+			return nil
+		}
 		return r.appendResult(o, v)
 	}
-	sc := r.heap.OpenHandleScope()
-	defer r.heap.CloseHandleScope(sc)
-	r.heap.PinRef(heap.Ref(o))
-	r.heap.PinValue(v.HeapValue())
+	if headClass(h) == ClassArray &&
+		headFlags(h)&(objExtensible|objHasSparseElements|objSharedElems|objElemsWatched) == objExtensible {
+		if elems := r.objElems(o); uint64(i) < uint64(len(elems)) && IsHole(elems[i]) {
+			// One the array has only room for is written there, as the
+			// definition of a property it does not have would write it:
+			// Array.from's result of an array-like is made with its length.
+			r.storeElem(o, uint32(i), v)
+			return nil
+		}
+	}
 	ok, err := r.defineProperty(o, r.indexKey(i), &propDesc{
 		value: v, hasValue: true,
 		writable: true, hasWritable: true,

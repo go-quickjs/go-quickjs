@@ -31,8 +31,9 @@ type sorter struct {
 	buf  []Value
 	keep *Runtime     // whose collector may run in a comparison, or nil
 	cb   *regCallback // The kept comparator, or nil when less or cmp does the comparison.
-	r    *Runtime     // When non-nil, compares using r.compareForSort(..., cmp, &argv).
+	r    *Runtime     // When non-nil, compares using r.compareForSort.
 	cmp  Value
+	argv *[2]Value // compareForSort's, made at its first call of cmp: whoever is called copies what it keeps
 	less func(a, b Value) (bool, error)
 	err  error
 }
@@ -65,8 +66,7 @@ func (s *sorter) lessThan(a, b Value) bool {
 		return n < 0
 	}
 	if s.r != nil {
-		var argv [2]Value
-		lt, err := s.r.compareForSort(a, b, s.cmp, &argv)
+		lt, err := s.r.compareForSort(a, b, s.cmp, &s.argv)
 		if err != nil {
 			s.err = err
 			return false

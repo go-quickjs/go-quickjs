@@ -32,6 +32,11 @@ func TestJoinAndSplit(t *testing.T) {
 		  var many = "x,".repeat(3000).split(","); r.push(many.length, "f,g".split(",").join("+"))
 		  r.push("".split(",").length, "abc".split("").join("."), "a,b,c".split(",", 2).join())
 		  r.join(" ")`, "a,b,c d,e 3 2 3001 f+g 1 a.b.c a,b"},
+		{`var H = "\uD83D", L = "\uDE00", ps = ["", H, L, H + L, "x", "é", "x" + H, L + "x", "y".repeat(90) + H], bad = 0, n = 0
+		  for (var s of ps) for (var a of ps) for (var b of ps) for (var c of ps) {
+		    n++; if ([a, b, c].join(s) !== a + s + b + s + c || [a, 7, c].join(s) !== a + s + 7 + s + c) bad++
+		  }
+		  n + "/" + bad`, "6561/0"},
 		{`[(1.005).toFixed(2), (-1.5).toFixed(0), (0.5).toFixed(0), (-0).toFixed(2), (1e21).toFixed(2),
 		   (123.456).toFixed(10), (2.5).toFixed(0), (1.45).toFixed(1), (0.000001).toFixed(7)].join()`,
 			"1.00,-2,1,0.00,1e+21,123.4560000000,3,1.4,0.0000010"},

@@ -335,6 +335,81 @@ func TestDefinePropertyValueDefault(t *testing.T) {
 	}
 }
 
+// A comparison's arguments stay what they were for whoever keeps them, whatever
+// kind of function is given them: the engine has one list of them for the sort.
+func TestSortArgumentsKept(t *testing.T) {
+	t.Parallel()
+	const setup = `
+		var said = [], kept = [];
+		// f is given a comparison's arguments, and keeps what get reads later.
+		function keep(x, y, get) { said.push(x + "," + y); kept.push(get); return x - y }
+		function list() { "use strict"; const a = arguments; return keep(a[0], a[1], () => a[0] + "," + a[1]) }
+		function mapped(x, y) { const a = arguments; return keep(x, y, () => a[0] + "," + a[1] + (a.length == 2 ? "" : "!")) }
+		function lazily(P) { P.valueOf = function () { kept.push(() => this.next().value); return 0 } }
+	`
+	for _, tc := range []struct{ name, cmp string }{
+		{"arguments", `list.bind()`},
+		{"mapped arguments", `mapped.bind()`},
+		{"rest", `((...a) => keep(a[0], a[1], () => a.join())).bind()`},
+		{"parameters", `((x, y) => keep(x, y, () => x + "," + y)).bind()`},
+		{"bound twice", `list.bind().bind()`},
+		{"bound arguments", `(function (p, x, y) { const a = arguments; return keep(x, y, () => a[1] + "," + a[2]) }).bind(null, 0)`},
+		{"generator", `(() => {
+			function* g(x, y, z = said.push(x + "," + y)) { yield x + "," + y }
+			lazily(g.prototype); return g })()`},
+		{"bound generator's arguments", `(() => {
+			function* g(x, y, z = said.push(x + "," + y)) { yield arguments[0] + "," + arguments[1] }
+			lazily(g.prototype); return g.bind() })()`},
+		{"async", `async function (x, y) {
+			const i = kept.length; keep(x, y, () => "not run"); await null
+			const s = arguments[0] + "," + y; kept[i] = () => s }`},
+		{"bound async arrow", `(async (x, ...y) => {
+			const i = kept.length; keep(x, y[0], () => "not run"); await null
+			const s = x + "," + y; kept[i] = () => s }).bind()`},
+		{"proxy's trap", `new Proxy(() => 0, { apply(f, self, a) { return keep(a[0], a[1], () => a.join()) } })`},
+		{"proxy of no trap", `new Proxy(list, {})`},
+		{"call", `Function.prototype.call.bind(function (y) { "use strict"; const a = arguments; return keep(this, y, () => this + "," + a[0]) })`},
+		{"apply within", `(function () { return list.apply(null, arguments) }).bind()`},
+		{"Reflect.apply within", `(function () { return Reflect.apply(list, null, arguments) }).bind()`},
+		{"Promise.try", `Promise.try.bind(Promise, list)`},
+		{"host", `host`},
+		{"bound host", `host.bind()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rt := quickjs.New()
+			defer rt.Close()
+			var lists [][]quickjs.Value
+			if err := rt.Set("host", func(a ...quickjs.Value) float64 {
+				lists = append(lists, a)
+				return a[0].Float() - a[1].Float()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			mustEval(t, rt, setup)
+			mustEval(t, rt, `[5, 3, 9, 1, 7, 2, 8].sort(`+tc.cmp+`)`)
+			if strings.Contains(tc.name, "host") {
+				// Each comparison is of two values not compared before.
+				pairs := map[string]bool{}
+				for _, a := range lists {
+					pairs[a[0].String()+","+a[1].String()] = true
+				}
+				if len(lists) < 6 || len(pairs) != len(lists) {
+					t.Errorf("%d comparisons left %d pairs", len(lists), len(pairs))
+				}
+				return
+			}
+			said, kept := evalString(t, rt, `said.join(" ")`), evalString(t, rt, `kept.map(f => f()).join(" ")`)
+			if said != kept {
+				t.Errorf("compared %s\nkept     %s", said, kept)
+			}
+			if n := len(strings.Fields(said)); n < 6 {
+				t.Errorf("%d comparisons: %s", n, said)
+			}
+		})
+	}
+}
+
 // sort takes the elements out, sorts them and puts them back, because a
 // comparator is arbitrary code: it may shorten the array, replace its elements
 // or throw, and none of that may corrupt what is being sorted.

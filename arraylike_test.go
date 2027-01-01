@@ -457,3 +457,49 @@ func TestJoinCycle(t *testing.T) {
 		checkEval(t, src, want)
 	}
 }
+
+// TestArrayFromFillsRoom has Array.from and Array.of define the elements of an
+// array that has its length, and holes, before the first: each hole becomes an
+// element, and an array that has something else at an index, or takes nothing
+// new, is defined into as any object is.
+func TestArrayFromFillsRoom(t *testing.T) {
+	t.Parallel()
+	const setup = `function show(a) {
+		return a.length + ":" + Object.getOwnPropertyNames(a).map(k => {
+			var d = Object.getOwnPropertyDescriptor(a, k);
+			return k + "=" + ("value" in d ? String(d.value) : "accessor") + (d.writable ? "w" : "") + (d.enumerable ? "e" : "") + (d.configurable ? "c" : "");
+		}).join();
+	}
+	var like = { length: 3, 0: "a", 1: "b", 2: "c" };
+	function into(make, map) {
+		try { return show(Array.from.call(function (n) { return make(n) }, like, map)) } catch (e) { return e.name }
+	}
+	`
+	const plain = "3:0=awec,1=bwec,2=cwec,length=3w"
+	for _, tc := range []struct{ src, want string }{
+		{`show(Array.from(like))`, plain},
+		{`show(Array.from({ length: 3, 1: "b" }))`, "3:0=undefinedwec,1=bwec,2=undefinedwec,length=3w"},
+		{`into(n => new Array(n))`, plain},
+		{`into(n => new Array(n + 2))`, plain},
+		{`into(n => [, "old"])`, plain},
+		{`var m = n => [, "old", ,]; for (var i = 0; i < 5; i++) into(m); show(m())`, "3:1=oldwec,length=3w"},
+		{`into(n => new Array(5000))`, plain},
+		{`into(n => { var a = new Array(n); Object.defineProperty(a, 1, { get() { return 9 }, configurable: true }); return a })`, plain},
+		{`into(n => { var a = new Array(n); Object.defineProperty(a, 1, { value: 9, configurable: true }); return a })`, plain},
+		{`into(n => { var a = new Array(n); Object.defineProperty(a, 1, { value: 9 }); return a })`, "TypeError"},
+		{`into(n => Object.freeze(new Array(n)))`, "TypeError"},
+		{`into(n => Object.preventExtensions(new Array(n)))`, "TypeError"},
+		{`into(n => Object.defineProperty(new Array(n), "length", { writable: false }))`, "TypeError"},
+		{`var out; into(n => out = new Array(n), (v, i) => { if (i === 1) out.length = 0; return v + i })`, "3:1=b1wec,2=c2wec,length=3w"},
+		{`var out; into(n => out = new Array(n), (v, i) => { if (i === 1) Object.preventExtensions(out); return v })`, "TypeError"},
+		{`var out; into(n => out = new Array(n), (v, i) => { if (i === 0) out[1] = "met"; return v })`, plain},
+		{`var set = 0; Object.defineProperty(Array.prototype, 1, { set(v) { set++ }, configurable: true });
+		  var s = show(Array.from(like)); delete Array.prototype[1]; s + set`, plain + "0"},
+		{`class A extends Array {} var a = Array.from.call(A, like); show(a) + (a instanceof A)`, plain + "true"},
+		{`show(Array.of.call(function (n) { return new Array(n) }, "a", "b", "c"))`, plain},
+		{`var a = Array.from({ length: 3000 }, (_, i) => i), b = Array.from({ length: 70000 }, (_, i) => i);
+		  [a.length, a[0], a[2999], Object.keys(a).length, b.length, b[69999], Object.keys(b).length].join()`, "3000,0,2999,3000,70000,69999,70000"},
+	} {
+		checkEval(t, setup+tc.src, tc.want)
+	}
+}

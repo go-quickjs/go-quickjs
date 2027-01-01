@@ -487,8 +487,11 @@ func (b *partsBuilder) WriteString(s string) {
 
 func (b *partsBuilder) WriteStr(s String) {
 	r := b.meter.r
-	if r.strLen(s) != 0 {
-		b.write(r.strFlatView(s), r.strEndsHigh(s), r.strStartsLow(s))
+	if s == 0 {
+		return
+	}
+	if n, _, f := r.refs.StringMeta(heap.Ref(s)); n != 0 {
+		b.write(r.strFlatView(s), f&heap.StrFlagEndsHigh != 0, f&heap.StrFlagStartsLow != 0)
 	}
 }
 
