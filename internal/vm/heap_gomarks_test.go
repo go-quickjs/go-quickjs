@@ -85,6 +85,9 @@ func TestDroppedGoThoughLookedForInMarksAlone(t *testing.T) {
 	const (
 		cycles = 60
 		turn   = 64 // values given in a turn
+		// turns is how many a mark has at the most. What is kept makes the next mark longer:
+		// on one CPU, where the marking and this share it, each had more turns than the last.
+		turns = 500
 	)
 	for _, tc := range []struct {
 		name string
@@ -112,7 +115,15 @@ func TestDroppedGoThoughLookedForInMarksAlone(t *testing.T) {
 			var kept []*heap.RootCell
 			var given []int // by the look, how many had been given and dropped by then
 			n, freed, worst := 0, 0, 0
+			last, had := int32(0), 0 // the cycle of the last turn, and how many it has had
 			for c := began.Load(); c < cycles || len(given) < 2*tc.most && c < 20*cycles; c = began.Load() {
+				if c != last {
+					last, had = c, 0
+				}
+				if had++; had > turns {
+					runtime.Gosched()
+					continue
+				}
 				for !nativeWB.enabled {
 					runtime.Gosched()
 				}
