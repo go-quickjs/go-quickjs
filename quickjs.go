@@ -124,6 +124,9 @@ type Runtime struct {
 	uncaught func(err error)
 	// heapSampler is WithHeapProfileRate's, nil without it.
 	heapSampler *vm.HeapSampler
+	// looseEquals is looseEqualsFn's function, the zero Value before its first use
+	// and once the runtime is closed.
+	looseEquals Value
 }
 
 // Option configures a Runtime.
@@ -705,7 +708,7 @@ func (r *Runtime) Close() error {
 		rt.BeginClose()
 		defer func() {
 			rt.ReleaseClosed()
-			r.rt, r.heapSampler = nil, nil
+			r.rt, r.heapSampler, r.looseEquals = nil, nil, Value{}
 			rt.EndUse()
 		}()
 	}

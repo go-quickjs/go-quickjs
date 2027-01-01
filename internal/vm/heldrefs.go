@@ -119,6 +119,14 @@ func (r *Runtime) newHeldList() heldList {
 	return heldList{r, len(r.held) - 1}
 }
 
+// newHeldListFor is newHeldList with room for n values. n is what a script says it is
+// and may be 2**53-1, so that the room made at once is for 1024 at most.
+func (r *Runtime) newHeldListFor(n int64) heldList {
+	l := r.newHeldList()
+	r.held[l.i].values = make([]Value, 0, min(n, 1024))
+	return l
+}
+
 func (l heldList) add(v Value) {
 	e := &l.r.held[l.i]
 	e.values = append(e.values, v)

@@ -989,9 +989,10 @@ func (r *Runtime) arrayLikeToSlice(v Value, limit int64) ([]Value, error) {
 	sc := r.openHeld()
 	defer r.closeHeld(sc)
 	r.heap.PinRef(heap.Ref(o))
-	held := r.newHeldList()
-	// The list is in no value the memory meter's walk can reach, so it is
-	// charged as a builder's output is.
+	held := r.newHeldListFor(n)
+	// The memory meter's walk finds the list, which is held. It is charged as
+	// a builder's output is too, for a measurement to come as it grows and not
+	// at an interrupt check alone.
 	meter := heldMeter{r: r}
 	for i := int64(0); i < n; i++ {
 		// A length is whatever the object says it is, and may be 2**53-1 with

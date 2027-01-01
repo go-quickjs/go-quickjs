@@ -137,6 +137,9 @@ func (r *Runtime) RunIn(re *Realm, fn *bytecode.Function) (Value, error) {
 	return r.Run(fn)
 }
 
+// InOwnRealm reports whether the current realm is the one the runtime was made with.
+func (r *Runtime) InOwnRealm() bool { return r.Realm == r.mainRealm }
+
 // InRealm runs fn with re as the current realm, so that what it makes -- a
 // function, an error -- is re's.
 func (r *Runtime) InRealm(re *Realm, fn func()) {

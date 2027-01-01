@@ -491,7 +491,7 @@ func (v Value) Equal(other Value) (_ bool, err error) {
 	defer g.ExitTo(&err)
 	v.keep()
 	other.keep()
-	res, err := rt.Call(rt.NewFunction("", 2, looseEqualsNative), vm.Undefined,
+	res, err := rt.Call(host.looseEqualsFn(rt), vm.Undefined,
 		[]vm.Value{v.v, other.v})
 	if host != nil && host.closed {
 		rt.ReleaseClosed()
@@ -517,6 +517,21 @@ func (v Value) equalUnconverted(rt *vm.Runtime, other Value) (bool, error) {
 	other.keep()
 	res, err := rt.LooseEquals(v.v, other.v)
 	return res.Truthy(), wrapThrown(rt, err)
+}
+
+// looseEqualsFn is looseEqualsNative as a function of rt's current realm, whose errors
+// it throws. The one of the runtime's own realm, which lives as long as the runtime, is
+// made once and kept; in another a new one is made, which keeps no realm.
+func (r *Runtime) looseEqualsFn(rt *vm.Runtime) vm.Value {
+	if r == nil || !rt.InOwnRealm() {
+		return rt.NewFunction("", 2, looseEqualsNative)
+	}
+	if r.looseEquals.rt == nil {
+		r.looseEquals = wrapValue(rt, rt.NewFunction("", 2, looseEqualsNative))
+	}
+	fn := r.looseEquals.v
+	r.looseEquals.keep()
+	return fn
 }
 
 // looseEqualsNative exposes the interpreter's == so that Equal can reuse it
