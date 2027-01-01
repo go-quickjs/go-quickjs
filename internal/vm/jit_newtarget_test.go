@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -108,22 +109,52 @@ func TestJITNewTargetLeft(t *testing.T) {
 }
 
 // TestJITNewTargetOutOfStack has constructions of functions that read
-// new.target nested until there is no stack for the next, which Go then
-// refuses: a call after it has no new.target, and a construction its own.
+// new.target nested until there is no room for the next, which Go then
+// refuses: a call after it has no new.target, and a construction its own. Once
+// for the end of the stack and once for the deepest call, each near: a
+// recursion to where a runtime has them by default took a hundred times as
+// long and met nothing else.
 func TestJITNewTargetOutOfStack(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
-	jitLevelWordsAgree(t, jitNewTargetForms+`
-		function R(k) { if (new.target === undefined) return 'c' + k; this.a = k; if (k !== 0) this.r = new R(k - 1) }
-		class Q { constructor(k) { this.a = nt(new.target); if (k !== 0) this.r = new Q2(k - 1) } }
-		class Q2 extends Q { constructor(k) { super(k); this.b = nt(new.target) } }
-		function run(k) {
-			let s = ''
-			for (const f of [R, Q, Q2]) try { new f(k); s += 'made' } catch (e) { s += e.name }
-			return s + R(1) + F(2) + new F(3).t + Loop(4) + new Q2(0).a + R(5)
-		}`, `run(300)`, `run(300)`, `run(300)`, `run(1e6)`, `run(300)`, `run(1e6)`, `run(1e6)`)
+	for _, c := range []struct {
+		name string
+		cfg  Config
+	}{{"stack", Config{StackSize: 1 << 13}}, {"depth", Config{MaxCallDepth: 200}}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			regBothMarkingParallel(t, func(t *testing.T) {
+				for _, stress := range jitLevelWordsStress {
+					r := jitAgreesForTestIn(t, c.cfg, stress, jitNewTargetForms+`
+					function R(k) { let j = 0; for (let i = 0; i < 3; i++) j += i * k; if (new.target === undefined) return 'c' + j; this.a = k; if (k !== 0) this.r = new R(k - 1) }
+					class Q { constructor(k) { this.a = nt(new.target); if (k !== 0) this.r = new Q2(k - 1) } }
+					class Q2 extends Q { constructor(k) { super(k); this.b = nt(new.target) } }
+					function plain(k) { return R(k) + ' ' }
+					function run(k) {
+						let s = ''
+						for (let i = 0; i < 40; i++) s = plain(1)
+						s = ''
+						for (const f of [R, Q, Q2]) {
+							try { new f(k); s += 'made ' } catch (e) { s += e.name + ' ' }
+							s += plain(1)
+						}
+						return s + F(2) + new F(3).t + Loop(4) + new Q2(0).a + R(5)
+					}`, `run(50)`, `run(50)`, `run(50)`, `run(50)`, `run(1e6)`, `run(50)`, `run(1e6)`, `run(1e6)`)
+					for src, want := range map[string]string{`run(50)`: "made c3 made c3 made c3 ", `run(1e6)`: "RangeError c3 RangeError c3 RangeError c3 "} {
+						v, err := r.Run(compileForTest(t, src))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if got := r.strGo(v.String()); !strings.HasPrefix(got, want) {
+							t.Fatalf("%+v %s: got %q, want %q first", stress, src, got, want)
+						}
+					}
+				}
+			})
+		})
+	}
 }
 
 // TestJITNewTargetOfNoCode has native code construct with functions that

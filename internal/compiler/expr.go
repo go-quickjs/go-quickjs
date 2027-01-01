@@ -572,6 +572,11 @@ func (c *compiler) compileTaggedTemplate(n *ast.TaggedTemplate) {
 		return
 	}
 
+	if id, ok := n.Tag.(*ast.Ident); ok && c.withDepth > 0 {
+		c.compileWithCallee(id)
+		c.compileTemplateArguments(idx, n.Quasi)
+		return
+	}
 	c.compileExpr(n.Tag)
 	c.compileTemplateArguments(idx, n.Quasi)
 	c.noteTail(n)
@@ -1168,9 +1173,7 @@ func (c *compiler) compileCall(n *ast.Call) {
 	// the whole difference between `with (o) f()` and `f()`. Both paths leave a
 	// receiver and a callee, so the call is the same instruction either way.
 	if id, ok := n.Callee.(*ast.Ident); ok && c.withDepth > 0 {
-		probe := c.withProbe(bytecode.OpWithGetThis, id.Name)
-		c.regWith(id, probe)
-		c.compileIdentReadStatic(id)
+		c.compileWithCallee(id)
 		c.compileArguments(n.Args)
 		return
 	}
@@ -1278,15 +1281,21 @@ func (c *compiler) compileSpreadCall(n *ast.Call) {
 	if id, ok := n.Callee.(*ast.Ident); ok && c.withDepth > 0 {
 		// Through a with object, as a call without a spread: the object
 		// the name is found on is the receiver.
-		probe := c.withProbe(bytecode.OpWithGetThis, id.Name)
-		c.regWith(id, probe)
-		c.compileIdentReadStatic(id)
+		c.compileWithCallee(id)
 		c.compileSpreadArguments(n.Args)
 		return
 	}
 	// A plain call has no receiver, so undefined stands in for one.
 	c.compileExpr(n.Callee)
 	c.compileSpreadArguments(n.Args)
+}
+
+// compileWithCallee compiles the name id of the function that a call of any
+// form in a with statement calls -- plain, with a spread, optional or a tagged
+// template: where a with object has the name, that object is the receiver.
+func (c *compiler) compileWithCallee(id *ast.Ident) {
+	c.regWith(id, c.withProbe(bytecode.OpWithGetThis, id.Name))
+	c.compileIdentReadStatic(id)
 }
 
 // compileChainCallArgs compiles a call's arguments inside an optional chain.
@@ -1407,12 +1416,12 @@ func (c *compiler) compileChainLink(e ast.Expr) {
 			c.compileChainCallArgs(n)
 			return
 		}
-		c.compileChainLink(n.Callee)
-		if hasSpread(n.Args) {
-			c.compileSpreadArguments(n.Args)
-			return
+		if id, ok := n.Callee.(*ast.Ident); ok && c.withDepth > 0 {
+			c.compileWithCallee(id)
+		} else {
+			c.compileChainLink(n.Callee)
 		}
-		c.compileArguments(n.Args)
+		c.compileChainCallArgs(n)
 
 	default:
 		c.compileExpr(e)

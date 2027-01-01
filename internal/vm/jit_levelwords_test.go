@@ -16,13 +16,16 @@ import (
 // settings, idle and while the collector marks, after the nested calls
 // that write the context over.
 
+// jitLevelWordsStress are the stress settings of jitLevelWordsAgree.
+var jitLevelWordsStress = []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}}
+
 // jitLevelWordsAgree runs setup and rounds with the JIT under the stress
 // settings, idle and marking, each answer the interpreter's. The runtimes
 // have eval, which some callees hold so that no native code runs them.
 func jitLevelWordsAgree(t *testing.T, setup string, rounds ...string) {
 	t.Helper()
 	regBothMarkingParallel(t, func(t *testing.T) {
-		for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}, {threshold: true, budget: 1, deopt: 2}} {
+		for _, c := range jitLevelWordsStress {
 			r := jitAgreesForTestMade(t, Config{}, c, func(r *Runtime) { r.SetEvaluator(captureEvaluator) }, setup, rounds...)
 			// An answer, not a throw both runtimes agree on.
 			if _, err := r.Run(compileForTest(t, rounds[0])); err != nil {

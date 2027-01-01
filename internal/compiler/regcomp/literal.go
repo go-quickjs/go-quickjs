@@ -118,6 +118,8 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
+	} else if id, ok := n.Tag.(*ast.Ident); ok && g.withCallee(id, w) {
+		op = bytecode.RCallMW
 	} else {
 		g.into(n.Tag, w)
 	}
@@ -127,6 +129,7 @@ func (g *gen) taggedTemplate(n *ast.TaggedTemplate, dst int) int {
 		d = w
 	}
 	if wide {
+		g.noReceiver(op, w)
 		g.arrayFrom(w+2, n.Quasi.Exprs, w+2)
 		g.at(n.Start)
 		g.cold(bytecode.RCallSpread, w, d, 0)
@@ -338,6 +341,31 @@ func (g *gen) arrayFrom(pre int, els []ast.Expr, dst int) int {
 	return g.place(d, dst)
 }
 
+// withCallee compiles id, the function a call with its window at w calls, where
+// a with object may have the name: the object is then the receiver
+// (with_get_this), which is undefined where none has it. It reports false, and
+// does nothing, for any other name.
+func (g *gen) withCallee(id *ast.Ident, w int) bool {
+	if g.withs[g.rec.keyOf(id)] == nil {
+		return false
+	}
+	g.probeOp(id, bytecode.OpWithGetThis)
+	g.probed(id, bytecode.RWithGetThis, w, func() {
+		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
+		g.into(id, w)
+	})
+	return true
+}
+
+// noReceiver writes undefined for the receiver of a call at window w that op,
+// the operation it has with its arguments in the window, makes with none
+// (call_w): call_spread, which makes it with them in an array, reads one.
+func (g *gen) noReceiver(op bytecode.ROp, w int) {
+	if op == bytecode.RCallW {
+		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
+	}
+}
+
 // spreadCall compiles a call with a spread among its arguments
 // (call_spread): the function, its this -- a method's receiver,
 // or undefined -- and an array of the arguments in a window.
@@ -364,15 +392,7 @@ func (g *gen) spreadCall(n *ast.Call, dst int) int {
 			// At the call's position: the read has none of its own.
 			g.getNamed(bytecode.RGetProp, w, w+1, name)
 		}
-	} else if id, ok := n.Callee.(*ast.Ident); ok && g.withs[g.rec.keyOf(id)] != nil {
-		// Through a with object, which is the receiver where it has the
-		// name (with_get_this), as a call's without a spread.
-		g.probeOp(id, bytecode.OpWithGetThis)
-		g.probed(id, bytecode.RWithGetThis, w, func() {
-			g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
-			g.into(n.Callee, w)
-		})
-	} else {
+	} else if id, ok := n.Callee.(*ast.Ident); !ok || !g.withCallee(id, w) {
 		g.emit(bytecode.MakeR(bytecode.RLoadUndef, 0, r16(w+1), 0, 0))
 		g.into(n.Callee, w)
 	}
@@ -537,6 +557,8 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 			g.getNamed(bytecode.RGetMethod, w, w+1, name)
 		}
 		op = bytecode.RCallMW
+	} else if id, ok := callee.(*ast.Ident); ok && g.withCallee(id, w) {
+		op = bytecode.RCallMW
 	} else {
 		g.into(callee, w)
 	}
@@ -561,6 +583,7 @@ func (g *gen) chainCall(n *ast.Call, dst int) int {
 		d = w
 	}
 	if wide {
+		g.noReceiver(op, w)
 		g.spreadArray(n.Args, w+2)
 		g.at(n.TracePos())
 		g.cold(bytecode.RCallSpread, w, d, 0)
