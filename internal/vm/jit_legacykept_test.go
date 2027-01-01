@@ -130,9 +130,9 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 	// callee in one of the three modes, all three for each call and each callee, and
 	// so has one under the collector's stress, which takes ten times as long, and one
 	// under checkptr, where a pair in its other two modes makes its pointers as other
-	// pairs do in these. Where each compile and each call of Go is checked at length
-	// (quickjs_verify) a pair is also in one of the two orders of calls alone, so that
-	// each call and each callee has the six of a mode and an order.
+	// pairs do in these. Under checkptr, and where each compile and each call of Go is
+	// checked at length (quickjs_verify), a pair is also in one of the two orders of
+	// calls alone, so that each call and each callee has the six of a mode and an order.
 	//
 	// What is not tested is not paid for in each of the 4,000 runs: the interpreter
 	// answers once for all the rounds of as many turns, and show, which took as long to
@@ -149,7 +149,7 @@ func TestJITLegacyKeptArguments(t *testing.T) {
 			t.Run(call.name+first.name, func(t *testing.T) {
 				t.Parallel()
 				for j, g := range legacyKeptCallees {
-					if verifyShapes && l != (i+j/3)%2 {
+					if (verifyShapes || builtWithCheckptr()) && l != (i+j/3)%2 {
 						continue
 					}
 					t.Run(g.name, func(t *testing.T) {

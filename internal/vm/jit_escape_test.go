@@ -3,9 +3,13 @@
 package vm
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -189,26 +193,31 @@ const collectingStack = 1 << 14
 // round that runs out of stack fails the test.
 func jitAgreesForTestIn(t *testing.T, cfg Config, c jitStressConfig, setup string, rounds ...string) *Runtime {
 	t.Helper()
-	return jitAgreesForTestMade(t, cfg, c, func(*Runtime) {}, setup, rounds...)
+	return jitAgreesForTestKept(t, cfg, c, "as it is made", func(*Runtime) {}, setup, rounds...)
 }
 
 // jitAgreesForTestMade is jitAgreesForTestIn with made told of both
 // runtimes before setup runs in them.
 func jitAgreesForTestMade(t *testing.T, cfg Config, c jitStressConfig, made func(*Runtime), setup string, rounds ...string) *Runtime {
 	t.Helper()
-	want := newTestRuntime(t, Config{StackSize: cfg.StackSize, MaxCallDepth: cfg.MaxCallDepth, NodeQuirks: cfg.NodeQuirks})
-	t.Cleanup(func() { want.Close(); want.ReleaseClosed() })
+	return jitAgreesForTestKept(t, cfg, c, "", made, setup, rounds...)
+}
+
+// jitAgreesForTestKept is jitAgreesForTestMade where how names what made does:
+// the interpreter's answers are kept for the next call with the same program,
+// cfg and how (jitInterpreterAnswers).
+func jitAgreesForTestKept(t *testing.T, cfg Config, c jitStressConfig, how string, made func(*Runtime), setup string, rounds ...string) *Runtime {
+	t.Helper()
+	wants := jitInterpreterAnswers(t, cfg, how, made, setup, rounds)
 	r := jitRuntimeForTest(t, Config{JIT: true, StackSize: cfg.StackSize, MaxCallDepth: cfg.MaxCallDepth, NodeQuirks: cfg.NodeQuirks})
 	r.jitStress = c
-	for _, rt := range []*Runtime{want, r} {
-		made(rt)
-		if _, err := rt.Run(compileForTest(t, setup)); err != nil {
-			t.Fatal(err)
-		}
+	made(r)
+	if _, err := r.Run(compileForTest(t, setup)); err != nil {
+		t.Fatal(err)
 	}
 	for i, src := range rounds {
 		src = "''+(" + src + ")"
-		wv, werr := want.Run(compileForTest(t, src))
+		want, werr := wants[i].answer, wants[i].err
 		gv, gerr := r.Run(compileForTest(t, src))
 		if (werr == nil) != (gerr == nil) {
 			t.Fatalf("%+v round %d (%s): error %v, interpreter's %v", c, i, src, gerr, werr)
@@ -222,11 +231,64 @@ func jitAgreesForTestMade(t *testing.T, cfg Config, c jitStressConfig, made func
 			}
 			continue
 		}
-		if got, want := r.strGo(gv.String()), want.strGo(wv.String()); got != want {
+		if got := r.strGo(gv.String()); got != want {
 			t.Fatalf("%+v round %d (%s): got %s, interpreter %s", c, i, src, got, want)
 		}
 	}
 	return r
+}
+
+// jitKeptAnswers has the answers of programs the interpreter has run for
+// jitInterpreterAnswers, by the program and the runtime it ran in.
+var jitKeptAnswers sync.Map // [sha256.Size]byte to *jitKeptAnswer
+
+type jitKeptAnswer struct {
+	once    sync.Once
+	answers []jitAnswer // nil where the run failed its test
+}
+
+// jitAnswer is what a round gives: its answer as a string, or what it throws.
+type jitAnswer struct {
+	answer string
+	err    error
+}
+
+// jitInterpreterAnswers is what the interpreter answers to each of rounds after
+// setup, in a runtime made with cfg and told to made. A program is the
+// interpreter's once in the process, and its answers are those of every setting
+// of the JIT it is compared under, but where how is empty: made is the caller's
+// alone then.
+func jitInterpreterAnswers(t *testing.T, cfg Config, how string, made func(*Runtime), setup string, rounds []string) []jitAnswer {
+	t.Helper()
+	key := sha256.Sum256(fmt.Appendf(nil, "%d %d %t %q %q %q", cfg.StackSize, cfg.MaxCallDepth, cfg.NodeQuirks, how, setup, rounds))
+	v, _ := jitKeptAnswers.LoadOrStore(key, &jitKeptAnswer{})
+	kept := v.(*jitKeptAnswer)
+	if how == "" {
+		kept = &jitKeptAnswer{}
+	}
+	kept.once.Do(func() {
+		want := newTestRuntime(t, Config{StackSize: cfg.StackSize, MaxCallDepth: cfg.MaxCallDepth, NodeQuirks: cfg.NodeQuirks})
+		defer func() { want.Close(); want.ReleaseClosed() }()
+		made(want)
+		if _, err := want.Run(compileForTest(t, setup)); err != nil {
+			t.Fatal(err)
+		}
+		answers := make([]jitAnswer, len(rounds))
+		for i, src := range rounds {
+			v, err := want.Run(compileForTest(t, "''+("+src+")"))
+			if err != nil {
+				// Its text alone: what it throws is the runtime's.
+				answers[i].err = errors.New(err.Error())
+				continue
+			}
+			answers[i].answer = strings.Clone(want.strGo(v.String()))
+		}
+		kept.answers = answers
+	})
+	if kept.answers == nil && len(rounds) != 0 {
+		t.Fatal("the interpreter's run of the program failed")
+	}
+	return kept.answers
 }
 
 // A loop whose objects nothing else sees makes none: its allocations are

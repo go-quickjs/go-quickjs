@@ -114,10 +114,14 @@ func jitAgreeDiffer(t *testing.T, want, r *Runtime, back int) {
 		return regNativeShow(r, v, err)
 	}
 	n, bad := r.maxFrames, 0
+	var wants [5]string // the interpreter's, the same in both rounds
 	for round := range 2 {
 		for how := range 5 {
 			src := fmt.Sprintf("all(%d, %d, 1, %d)", n-back, n+1, how)
-			w, g := strings.Split(show(want, src), ";"), strings.Split(show(r, src), ";")
+			if round == 0 {
+				wants[how] = show(want, src)
+			}
+			w, g := strings.Split(wants[how], ";"), strings.Split(show(r, src), ";")
 			for i := range min(len(w), len(g)) {
 				if w[i] == g[i] {
 					continue
@@ -141,18 +145,25 @@ func jitAgreeDiffer(t *testing.T, want, r *Runtime, back int) {
 
 // TestJITDepthLimitOrdinaryStack has recursions through code that inlines
 // its callees end, on the ordinary value stack, at the depth the
-// interpreter's end at: the frames' limit.
+// interpreter's end at: the frames' limit. Where the build checks
+// (builtToCheck) all code is compiled in the background, where the same code
+// is made.
 func TestJITDepthLimitOrdinaryStack(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
 	}
 	for _, bg := range []bool{false, true} {
+		if builtToCheck() && !bg {
+			continue
+		}
 		t.Run(fmt.Sprintf("bg=%v", bg), func(t *testing.T) {
 			t.Parallel()
 			want, r := jitLimitRuntimesOf(t, Config{MaxCallDepth: 1000}, bg, nil)
 			jitAgreeWarm(t, want, r, jitAgreeStackSrc)
-			jitAgreeDiffer(t, want, r, 40)
+			// The calls below one and other go 20 deep at the most: further from
+			// the limit none meets it.
+			jitAgreeDiffer(t, want, r, 24)
 		})
 	}
 }

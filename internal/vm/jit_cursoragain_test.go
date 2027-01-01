@@ -20,12 +20,19 @@ func TestJITCursorTakenAgain(t *testing.T) {
 			if stress == "" && builtWithCheckptr() {
 				continue // As underCheckptr says.
 			}
+			if verifyShapes && (stress == "") != (name == "plain" || name == "minors" || name == "steps") {
+				continue // As builtToCheck says: each heap has one of the two.
+			}
 			t.Run(name+stress, func(t *testing.T) {
 				t.Parallel()
 				c := c
 				r := jitRuntimeForTest(t, Config{JIT: true, test: &c})
 				r.jitStress = cfg
-				runCursorsAgain(t, r, 40)
+				rounds := 40
+				if cfg.threshold {
+					rounds = 10 // The code is there from the first on, and its second compiles.
+				}
+				runCursorsAgain(t, r, rounds)
 				// These patterns take the longest to compile: they run in one heap
 				// as the tiers come to them and in one compiled at the first call,
 				// each of which finds a cursor taken too early in its first round.

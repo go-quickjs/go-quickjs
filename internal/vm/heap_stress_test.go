@@ -201,17 +201,22 @@ func init() {
 // TestStressedPrograms runs each of stressPrograms with a collection at
 // every safepoint, of either kind, and what is dead overwritten, and so with
 // the blocks filled in the gaps between their objects (heap.Checks.Gaps),
-// where young objects lie on the lines of old ones.
+// where young objects lie on the lines of old ones. Under checkptr a program
+// has each kind of collection once in each mode, one of the two with the gaps
+// filled, by turns: what a pointer is made of does not hang on both.
 func TestStressedPrograms(t *testing.T) {
 	t.Parallel()
-	for _, p := range stressPrograms {
+	for i, p := range stressPrograms {
 		want := p.want
 		if want == "" {
 			want = stressRun(t, newTestRuntime(t, Config{}), p.src)
 		}
-		for _, m := range stressModes {
-			for _, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
+		for j, m := range stressModes {
+			for k, stress := range []heap.Stress{heap.StressMinor, heap.StressMajor} {
 				for _, gaps := range []bool{false, true} {
+					if builtWithCheckptr() && gaps != ((i+j+k)%2 == 1) {
+						continue
+					}
 					t.Run(fmt.Sprintf("%s/%s/%d/gaps=%v", p.name, m.name, stress, gaps), func(t *testing.T) {
 						t.Parallel()
 						r := newTestRuntime(t, m.cfg(Config{}))

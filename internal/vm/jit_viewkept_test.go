@@ -246,8 +246,15 @@ func jitAnswerUnderAView(t *testing.T, src, how string, stress bool, level strin
 			// the level's, from.
 			jitClosureOfForTest(t, r, "outer").closureCode.jitRegRefused = true
 		}
-		for range 3 {
-			for range 20 {
+		for round := range 3 {
+			runs := 20
+			if level == tenThousandLevels && round > 0 {
+				// The first five runs of the second round have few levels still.
+				// Each after has four calls below ten thousand, three runs with views
+				// made and then two without.
+				runs = []int{20, 8, 2}[round]
+			}
+			for range runs {
 				v, err := r.Run(compileForTest(t, "top(10)"))
 				if err != nil {
 					t.Fatal(err)

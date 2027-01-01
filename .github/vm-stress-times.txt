@@ -33,7 +33,10 @@ TestJITCallStateLiveInSets 43 own
 TestJITLazyAnswersOfCalls 43
 TestJITKeepCellsPerValue 42 big
 TestEdgeClockFallsByEdgesRun 39
+TestJITLongCodeCompilesARM64 39 big own
 TestGoCodeHoldsWhatItReads 38
+TestJITLongCode 37 big own
+TestBaselineDifferential 34
 TestJITAnswerUnderADeepView 33 own
 TestJITBreakingFirstCalls 32
 TestJITConversionsBreakCode 32
@@ -103,7 +106,6 @@ TestJITLoopCallbackShown 12 own
 TestJITOperatorSweep 12
 TestNoReferenceInFuncValues 12
 TestJITHeapSamplerStacks 12
-TestJITLongCodeCompilesARM64 11 big own
 TestJITSpreadCallWaysOut 11 own
 TestBaselineTieredStress 10
 TestJITArrowGetterAgrees 10 own
@@ -120,7 +122,6 @@ TestJITRegLongFrameApart 9 own
 TestJITTruncatedIntArithmetic 9 own
 TestJITRetriedLoopJudgedInRunsFromTheStart 9
 TestJITSSAGoCalls 9
-TestBaselineDifferential 8
 TestJITArgumentsElementWrites 8 own
 TestJITCallStatesPastGenerators 8
 TestJITCapturedOfDroppedCallee 8 own
@@ -136,7 +137,6 @@ TestJITComparePlain 7 own
 TestJITCompileWork 7 big own
 TestJITFrameFunctions 7 own
 TestJITFrameGivenBetweenLikes 7
-TestJITLongCode 7 big own
 TestJITRegExpGlueMatchSplitSearchSemantics 7 own
 TestJITTypedOwnLength 7 own
 TestStringCutLoopStaysLinear 7

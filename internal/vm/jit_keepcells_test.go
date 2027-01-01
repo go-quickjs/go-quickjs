@@ -318,7 +318,9 @@ func TestJITKeepCellsAcrossExits(t *testing.T) {
 // frame takes, where it calls itself: Go makes the native levels the
 // interpreter's frames where the stack ends. Below a built-in's callback
 // they stay, with their cells and operands past the registers, and the
-// stack ends at up to a tenth fewer calls.
+// stack ends at up to a tenth fewer calls. Under checkptr 300 cells are of the
+// function that calls itself and 2,500 of the one a callback calls: a frame's
+// size and the way it is called are each met without the other.
 func TestJITKeepCellsRecursionDepth(t *testing.T) {
 	t.Parallel()
 	for _, how := range []struct{ name, call string }{
@@ -326,6 +328,9 @@ func TestJITKeepCellsRecursionDepth(t *testing.T) {
 		{"callback", "Array.from(one, () => f(x + 1))[0]"},
 	} {
 		for _, n := range []int{10, 300, 2500} {
+			if builtWithCheckptr() && n > 10 && (n == 300) != (how.name == "call") {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/%d", how.name, n), func(t *testing.T) {
 				t.Parallel()
 				var b strings.Builder

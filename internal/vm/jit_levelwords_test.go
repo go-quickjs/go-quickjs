@@ -26,7 +26,7 @@ func jitLevelWordsAgree(t *testing.T, setup string, rounds ...string) {
 	t.Helper()
 	regBothMarkingParallel(t, func(t *testing.T) {
 		for _, c := range jitLevelWordsStress {
-			r := jitAgreesForTestMade(t, Config{}, c, func(r *Runtime) { r.SetEvaluator(captureEvaluator) }, setup, rounds...)
+			r := jitAgreesForTestKept(t, Config{}, c, "an evaluator", func(r *Runtime) { r.SetEvaluator(captureEvaluator) }, setup, rounds...)
 			// An answer, not a throw both runtimes agree on.
 			if _, err := r.Run(compileForTest(t, rounds[0])); err != nil {
 				t.Fatalf("%s: %v; want an answer", rounds[0], err)

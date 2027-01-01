@@ -2205,6 +2205,8 @@ func TestJITRegExpFillsCaptures(t *testing.T) {
 	for _, n := range []int{8175, 8176, 8177, 9000} {
 		calls = append(calls, fmt.Sprintf("hot(long, 1, %d, 5, %d)", n, n), fmt.Sprintf("hot(long, 2, 30, %d, 9)", n))
 	}
+	// Where the build checks (builtToCheck) a length is in one of the heaps, by turns.
+	turns := map[string]int{"small collections": 0, "a mark held open": 1, "Go's collector marking": 2}
 	for name, c := range map[string]*testConfig{
 		"small collections": {heapChecks: &heap.Checks{Stress: heap.StressMinor, Every: 1, Remembered: 1}},
 		"a mark held open": {
@@ -2223,7 +2225,10 @@ func TestJITRegExpFillsCaptures(t *testing.T) {
 			if _, err := r.Run(compileForTest(t, src)); err != nil {
 				t.Fatal(err)
 			}
-			for _, call := range calls {
+			for i, call := range calls {
+				if builtToCheck() && i%3 != turns[name] {
+					continue
+				}
 				v, err := r.Run(compileForTest(t, call))
 				if err != nil {
 					t.Fatal(err)

@@ -4057,6 +4057,12 @@ func jitMarkingModes() []bool {
 	return []bool{false, true}
 }
 
+// builtToCheck reports whether the build looks at each compile (quickjs_verify) or
+// at each pointer made (checkptr) at length. A program's settings are shared out
+// there between programs of a kind, or each between two others: what is looked at is
+// the same code, or a part of it, in each, and the ordinary builds have them all.
+func builtToCheck() bool { return verifyShapes || builtWithCheckptr() }
+
 // underCheckptr is all, the settings a test runs its programs under, or
 // under checkptr the last n of them alone: whether a pointer is made
 // rightly one pass over each path answers, and code left part way and
