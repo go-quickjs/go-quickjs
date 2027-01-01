@@ -453,10 +453,26 @@ func TestFoundWhileACycleRuns(t *testing.T) {
 }
 
 // TestCyclesRestNearTheLimit: near the limit the host has set, where one is due at each
-// look, the end of a cycle asks for no other before as long has passed as it took, and nor
-// do the looks that follow, what a heap found alive while it ran being among it.
+// look, a cycle that has marked has no other asked for before as long has passed as that
+// took, neither as it ends nor at the looks that follow, what a heap found alive while it
+// ran being among it. Nor is one asked for beside it while it sweeps, which is not counted
+// with what it took.
 func TestCyclesRestNearTheLimit(t *testing.T) {
 	// Serial: Go's collections, and its memory limit
+	for _, c := range []struct {
+		name   string
+		marked bool
+	}{{"found as it marks", false}, {"found as it sweeps", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			// Serial: as the test
+			restNearTheLimit(t, c.marked)
+		})
+	}
+}
+
+// restNearTheLimit is TestCyclesRestNearTheLimit with what is due found before the cycle
+// has marked, or once it has.
+func restNearTheLimit(t *testing.T, marked bool) {
 	const limit = 1 << 40
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
 	runtime.GC()
@@ -472,11 +488,19 @@ func TestCyclesRestNearTheLimit(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	const took = 200 * time.Millisecond
-	under := make(chan struct{})
+	under, found := make(chan struct{}), make(chan struct{})
+	before := int64(spanclock.Now())
 	for !Collect(func() {
-		close(under)
+		if !marked {
+			close(under)
+		}
+		time.Sleep(took) // as if it marked for so long
 		runtime.GC()
-		time.Sleep(took)
+		if marked {
+			close(under)
+			<-found
+			time.Sleep(took / 4)
+		}
 	}, nil) {
 		runtime.Gosched()
 	}
@@ -489,10 +513,18 @@ func TestCyclesRestNearTheLimit(t *testing.T) {
 		h.Found(kept+grown, kept+grown, 9)
 	}
 	find()
+	seen := int64(spanclock.Now())
+	ended := time.Now() // of the mark
+	close(found)
 	for Collecting() {
-		time.Sleep(time.Millisecond)
+		if time.Sleep(time.Millisecond); !marked {
+			ended = time.Now()
+		}
 	}
-	ended := time.Now()
+	if until := rested.Load(); marked && until > seen+seen-before {
+		t.Errorf("the rest ends %v after the mark was seen to have ended, want %v at most: the sweep is not of it",
+			time.Duration(until-seen), time.Duration(seen-before))
+	}
 	looks := 0
 	for Begun() == begun {
 		find()
@@ -505,6 +537,68 @@ func TestCyclesRestNearTheLimit(t *testing.T) {
 	if rest := time.Since(ended); rest < took*3/4 {
 		t.Errorf("the next cycle began %v after one that took %v, and %d looks", rest, took, looks)
 	}
+}
+
+// TestAsMuchAgainDoesNotRest: near the limit as much as was alive after the last cycle is
+// due one, though the last asked for has marked and is not over yet, nor is its rest.
+func TestAsMuchAgainDoesNotRest(t *testing.T) {
+	// Serial: Go's collections, and its memory limit
+	for range 5 {
+		if asMuchAgain(t) {
+			return
+		}
+	}
+	t.Fatal("no look was made before the rest was over, in 5 tries")
+}
+
+// asMuchAgain is a try of TestAsMuchAgainDoesNotRest. It reports false where the process stood
+// still for so long that the rest was over before a look at what is due was done with, which
+// says nothing.
+func asMuchAgain(t *testing.T) bool {
+	const limit = 1 << 40
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	runtime.GC()
+	for Collecting() { // the try before, or another test
+		time.Sleep(time.Millisecond)
+	}
+	h := NewHeap()
+	defer h.Close()
+	h.Holds(limit, limit)
+	h.Found(limit/16*6, limit/16*6, 1)
+	for Collecting() { // the first look near the limit may have asked for one
+		time.Sleep(time.Millisecond)
+	}
+	marked, over := make(chan struct{}), make(chan struct{})
+	defer close(over)
+	for !Collect(func() {
+		time.Sleep(500 * time.Millisecond) // as if it marked for so long
+		runtime.GC()
+		close(marked)
+		<-over
+	}, nil) {
+		runtime.Gosched()
+	}
+	<-marked
+	begun := Begun() // with it
+	g, until := read(), rested.Load()
+	for looked := false; Begun() == begun; time.Sleep(time.Millisecond) {
+		h.Look(0, 0, true)
+		h.Found(limit/16*13, limit/16*13, 9)
+		if int64(spanclock.Now()) < until {
+			looked = true
+		} else if looked {
+			t.Fatal("none is asked for before the rest is over")
+		} else {
+			return false
+		}
+	}
+	if !g.tired {
+		t.Error("the last cycle has marked and sweeps, and there is no rest")
+	}
+	if !Collecting() {
+		t.Error("the one before was over")
+	}
+	return true
 }
 
 // TestBesideCountsForTheLimit: what neither Go nor a heap counts brings a cycle near the

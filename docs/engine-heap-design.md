@@ -3587,12 +3587,14 @@ collection is due once a heap has grown by a quarter, not once it has doubled,
 and leaves no free blocks committed (`Heap.nearLimit`). Either kind comes for
 the limit's sake only once as long has passed since the last as that one took,
 as Go gives its own collector half the time at most: a host may live near its
-limit (`TestRuntimeNearTheGoLimit`). A cycle of Go's comes before that where as
-much has come to be as was alive after the last, the distance of an ordinary one
-at `GOGC=100`; a heap's major collection, where the heap has doubled. The clock
-alone let dropped runtimes far past the limit on a machine whose CPUs were
-taken, where a cycle is long because it waits. What is alive may pass the limit,
-as it may Go's.
+limit (`TestRuntimeNearTheGoLimit`). Nor is a cycle of Go's asked for while the
+last that was asked for is under way, its sweep included
+(`TestCyclesRestNearTheLimit`). One comes before all that where as much has come
+to be as was alive after the last, the distance of an ordinary one at `GOGC=100`
+(`TestAsMuchAgainDoesNotRest`); a heap's major collection, where the heap has
+doubled. The clock alone let dropped runtimes far past the limit on a machine
+whose CPUs were taken, where a cycle is long because it waits. What is alive may
+pass the limit, as it may Go's.
 
 ---
 

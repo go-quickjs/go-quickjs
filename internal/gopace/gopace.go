@@ -131,7 +131,7 @@ type figures struct {
 	percent uint64 // GOGC; math.MaxUint64 is off
 	memory  uint64 // what Go has of the system's memory, and Beside
 	limit   uint64 // GOMEMLIMIT; math.MaxInt64 is none
-	tired   bool   // the last cycle asked for ended a shorter while ago than it took
+	tired   bool   // the last cycle asked for marks, or has marked a shorter while ago than that took
 	made    uint64 // the bytes allocated, ever
 }
 
@@ -541,8 +541,12 @@ func read() figures {
 	r := samples()
 	metrics.Read(r)
 	total, rel, limit := r[4].Value.Uint64(), r[5].Value.Uint64(), r[6].Value.Uint64()
+	tired := int64(spanclock.Now()) < rested.Load()
+	if since := markingSince.Load(); since != 0 {
+		tired = r[0].Value.Uint64() == asked.Load() || rests(since)
+	}
 	return figures{r[0].Value.Uint64(), r[1].Value.Uint64(), r[2].Value.Uint64(), r[3].Value.Uint64(),
-		withBeside(total-min(total, rel), limit, Beside), limit, int64(spanclock.Now()) < rested.Load(), r[7].Value.Uint64()}
+		withBeside(total-min(total, rel), limit, Beside), limit, tired, r[7].Value.Uint64()}
 }
 
 // withBeside is what counts for limit where Go has memory: that, and what beside tells of.
@@ -760,8 +764,26 @@ func Ended() uint64 { return over.Load() }
 // asked is how many cycles Go's collector had run as the last was asked for.
 var asked atomic.Uint64
 
-// rested is when, after the last cycle asked for, as long has passed as it took.
-var rested atomic.Int64
+// markingSince is when the last cycle asked for began, until it is seen to have marked, and
+// 0 from then on. rested is when as long will have passed since as that took. The rest does
+// not wait for the sweep, which may be the longer part where the CPUs are taken: what is
+// dropped meanwhile only the next cycle finds.
+//
+// That it has marked is seen by Go's count of cycles. Where one of Go's own began just
+// before it, unseen by who asked, or a heap that waits asked though one marked (Collect),
+// that one's end is taken for its: the rest is then short, and one cycle more may come.
+var markingSince, rested atomic.Int64
+
+// rests is that the cycle asked for that has been under way since has marked, and reports
+// whether it is the last, whose rest begins now.
+func rests(since int64) bool {
+	now := int64(spanclock.Now())
+	if !markingSince.CompareAndSwap(since, 0) {
+		return now < rested.Load()
+	}
+	rested.Store(now + now - since)
+	return true
+}
 
 // Collect has gc, which runs a cycle of Go's collector, called on a goroutine
 // of its own, and then done, if it is not nil. It reports false where a cycle
@@ -829,12 +851,12 @@ func start(gc, done func()) <-chan struct{} {
 		defer ended()
 		begins()
 		close(began)
-		start := spanclock.Now()
+		start := int64(spanclock.Now())
+		markingSince.Store(start)
 		begun.Add(1)
 		own.run(gc)
 		over.Add(1)
-		end := spanclock.Now()
-		rested.Store(int64(end + (end - start)))
+		rests(start) // where nobody has looked since it marked
 		if done != nil {
 			done()
 		}
