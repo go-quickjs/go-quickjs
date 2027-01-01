@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"time"
 	"unsafe"
 
@@ -295,6 +296,16 @@ type jitRegEntry struct {
 	// clean is jitLearned's of what the code names. Past the fields the
 	// handlers read.
 	clean uint64
+	// framePrices are the callees inlined at the loop, by closure, for
+	// the compile at the function's next call (jitRegInlinePrice).
+	framePrices []jitFramePrice
+}
+
+// jitFramePrice names a closure by the same word as ssa.Func.Inlined.
+// It is compared alone, never turned back into a pointer.
+type jitFramePrice struct {
+	cl    uintptr
+	price int
 }
 
 // loopEntry is the entry, an instruction of the program, of the loop
@@ -1338,6 +1349,9 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 	} else {
 		need = jit.CodeFootprint(mc)
 	}
+	if e.frameOnly {
+		need += len(f.Inlined) * int(unsafe.Sizeof(jitFramePrice{}))
+	}
 	// And what the compile had its function's state hold besides -- the
 	// pools of the literals, closures and constructions it makes, filled
 	// as it was built -- which regAccount counts once it is placed. Asked
@@ -1386,6 +1400,13 @@ func (r *Runtime) jitRegPlaceWith(e *jitRegEntry, c *regCode, rf *jitRegFeedback
 		r.jitNoteInlineRefusals(e, f.InlineRefusals)
 	}
 	e.code, e.bytes = code, need
+	if e.frameOnly && len(f.Inlined) != 0 {
+		e.framePrices = make([]jitFramePrice, len(f.Inlined))
+		for i, cl := range f.Inlined {
+			e.framePrices[i] = jitFramePrice{cl, f.FramePrices[i]}
+		}
+		sort.Slice(e.framePrices, func(i, j int) bool { return e.framePrices[i].cl < e.framePrices[j].cl })
+	}
 	r.jitWireInSeen(rf.fb.cl, c, code)
 	e.setBridgeWord()
 	s.regCodeAdd(e)
@@ -7604,6 +7625,25 @@ func (r *Runtime) jitRegInlinedOf(cl *closure) int {
 		return e.inlined
 	}
 	return 0
+}
+
+// jitRegInlinePrice caps the estimate of cl's nested calls at what
+// admitted it in the code for root's loop. While that code was being
+// built, cl may itself have compiled and inlined enough to rule it out
+// of the function altogether. The new plan still charges each body it
+// admits and asks for the calls in it of today's feedback.
+func (r *Runtime) jitRegInlinePrice(root, cl *closure) int {
+	n := r.jitRegInlinedOf(cl)
+	if n != 0 && root != nil {
+		if e := r.jitRegCodeNow(root); e != nil && e.frameOnly && !e.invalid && e.code != nil {
+			word := uintptr(unsafe.Pointer(cl))
+			i := sort.Search(len(e.framePrices), func(i int) bool { return e.framePrices[i].cl >= word })
+			if i < len(e.framePrices) && e.framePrices[i].cl == word {
+				return min(n, e.framePrices[i].price)
+			}
+		}
+	}
+	return n
 }
 
 // jitRegCodeNow is the code of cl's function now, for this realm, or nil:

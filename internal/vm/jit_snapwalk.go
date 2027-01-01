@@ -449,7 +449,7 @@ func (w *jitWalkData) fact(r *Runtime, s *jitSnapshot, cl *closure) *jitWalkNode
 		return n
 	}
 	js := r.jitState()
-	n := &jitWalkNode{cl: cl, apart: jitApart(cl), key: r.jitRegKeyOf(cl), reg: cl.reg, rc: cl.fn.RegCompiled(), inlined: r.jitRegInlinedOf(cl)}
+	n := &jitWalkNode{cl: cl, apart: jitApart(cl), key: r.jitRegKeyOf(cl), reg: cl.reg, rc: cl.fn.RegCompiled(), inlined: r.jitRegInlinePrice(s.fb.keep().cl, cl)}
 	n.e = js.regLearned[n.key]
 	rc, e := n.rc, n.e
 	if n.reg != nil && n.reg.rc != nil {

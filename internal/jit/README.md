@@ -2179,8 +2179,13 @@ the function's frames' back edges count a budget of
 `jitInvocationsForOSR` (100) invocations, V8's budget for a function
 with a request for Maglev, and each time they have spent it, a check that
 finds a frame still in a loop raises the function's urgency
-(`jitEntry`'s `osrUrgency`); once that is past the loop's depth, the code
-compiled is the function's built at that loop's header for the frame
+(`jitEntry`'s `osrUrgency`). A first raise at a header before
+the one that asked for code (`osrRequestPC`) counts but waits one
+more budget. An inner loop may have spent most of the work just as
+the outer loop ends, leaving a call to replace the code at once.
+Advancing to the next loop or raising urgency again costs no delay. Once urgency
+is past the loop's depth and the check allows it, the code compiled
+is the function's built at that loop's header for the frame
 (`jitRegEntry`'s `frameOnly`), as top-level code is: entered there, and at
 the function's other loops by code kept beside it, but not by a call,
 whose check compiles the function's code in its place (`jitRegHot`,
@@ -7677,7 +7682,13 @@ by its own size and what its own code inlined when it was compiled
 candidate with its optimized code's inlined bytecode, and charged its own
 size alone (`inlineBudget`'s `fits`, `charge`); the calls in it are planned
 once it is admitted, each against what the budget has left, a call that no
-longer fits made natively from its frame. The plan takes the calls to
+longer fits made natively from its frame. Where code for a loop alone
+(`frameOnly`) gives way to the function's, a closure it inlined is priced
+with at most the nested bytes it was priced with then (`FramePrices`).
+Otherwise a callee compiled while the loop compiled in the background
+could price itself out of the function. The snapshot takes this price
+on the runtime's goroutine. The plan still checks each target and charges
+each body anew. The plan takes the calls to
 inline from one queue (`inlineQueue`), the root's and its callees' at every
 depth, as V8's JSInliningHeuristic keeps one set of candidates: the root's
 calls first; each callee inlined offers the calls in it (`planCall`), as

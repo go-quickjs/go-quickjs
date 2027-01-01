@@ -147,6 +147,7 @@ var vmRawPointerFields = map[string]string{
 	"jitCodeFields.jitBLTypedMap":  "none: baseline typed pc-map pointer",
 	"jitCtxStub.next":              "none: JIT bridge stub chain pointer",
 	"jitDrive.resume":              "none: native resume address",
+	"jitFramePrice.cl":             "none: closure identity for the next compile's inlining estimate, compared and never followed",
 	"jitHintSlot._":                "none: alignment padding",
 	"jitHintSlot.fn":               "none: bytecodeFunc identity",
 	"jitInLeft.resume":             "none: native resume address",

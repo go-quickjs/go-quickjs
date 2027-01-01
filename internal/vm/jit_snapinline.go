@@ -131,7 +131,9 @@ func (l jitInlineLive) inlineability(cl *closure) ir.Inlineability {
 
 func (l jitInlineLive) seenInlined(cl *closure) { l.f.fb.r.jitRegSeenInlined(l.f.fb.keep(), cl) }
 
-func (l jitInlineLive) inlinedOf(cl *closure) int { return l.f.fb.r.jitRegInlinedOf(cl) }
+func (l jitInlineLive) inlinedOf(cl *closure) int {
+	return l.f.fb.r.jitRegInlinePrice(l.f.fb.keep().cl, cl)
+}
 
 func (l jitInlineLive) calleeOf(cl *closure, callee Object, p *ir.Program, fwd *jitForwardFrame) ssa.Feedback {
 	r, k := l.f.fb.r, l.f.fb.keep()

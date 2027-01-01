@@ -1048,14 +1048,21 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		// MaybeOptimizeFrame, TryIncrementOsrUrgency); once past the
 		// loop's depth, the loops it is inside of (the interpreter's
 		// JumpLoop), the code compiled is the function's for that loop's
-		// frames alone (frameOnly). An outermost loop's at the first such
-		// raise; a loop inside another at a later one.
+		// frames alone (frameOnly).
 		if life.osrBudget -= work; life.osrBudget > 0 {
 			return nil
 		}
 		life.osrBudget = r.jitRegOSRBudget(c)
 		if life.osrUrgency < 0xff {
 			life.osrUrgency++
+		}
+		// The budget is the function's. An inner loop can spend nearly
+		// all of it and the outer loop cross its end just as the frame
+		// returns. Wait one more check on a move back to an earlier
+		// header. A later loop can be the next part of the work and
+		// needs no delay. Keep the raise to bound the wait.
+		if life.osrUrgency == 1 && life.osrRequestPC > uint32(r.jitFramePC) {
+			return nil
 		}
 		if int(life.osrUrgency) <= regLoopDepth(c, r.jitFramePC) {
 			return nil
@@ -1109,6 +1116,7 @@ func (r *Runtime) jitRegHot(cl *closure, c *regCode, work int64) *jitRegEntry {
 		// Asked for after a deoptimization too, its fresh budget spent:
 		// warmed up (invalid no more), as V8's tick after a deoptimization
 		// requests the function's code anew.
+		life.osrRequestPC = uint32(r.jitFramePC)
 		life.requested, life.osrUrgency, life.osrBudget = true, 0, r.jitRegOSRBudget(c)
 		life.invalid = false
 		cc.jitEnters = true

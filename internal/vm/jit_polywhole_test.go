@@ -98,3 +98,44 @@ func jitClosureOfForTest(t *testing.T, r *Runtime, src string) *closure {
 	}
 	return r.objFn(v.Object()).closure
 }
+
+// The loop can inline both targets before either has code of its own.
+// Compile both between the loop and the next call, as when they run
+// while the loop compiles in the background. Their inlining of add and
+// dot must not now price them out of sparse.
+func TestJITFrameInlinePrices(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	// Call each target once in sixteen turns, so the loop is hot first.
+	setup := jitPolyWholeSetup() + `
+		function sparse(n) {
+			let s = 0
+			for (let i = 0; i < n; i++) {
+				if ((i & 14) === 0) s = (s + shapes[i & 1].f(ray)) | 0
+			}
+			return s
+		}`
+	both := jitBothForTest(t, setup)
+	jitDefaultsForTest(both.jit)
+	both.agree(t, "sparse(50000)")
+	r := both.jit
+	_, loop := jitNamedForTest(r, "sparse")
+	if loop == nil || !loop.frameOnly || len(loop.framePrices) == 0 {
+		t.Fatalf("no inlining at the loop: %+v", loop)
+	}
+	both.agree(t, "warm(4000)")
+	root := jitGlobalClosure(r, "sparse")
+	for _, target := range []string{"S.prototype.f", "P.prototype.f"} {
+		cl := jitClosureOfForTest(t, r, target)
+		if size, price := r.jitRegInlinedOf(cl), r.jitRegInlinePrice(root, cl); size == 0 || price != 0 {
+			t.Fatalf("%s inlined %d bytes, priced at %d for sparse, want nonzero and zero", target, size, price)
+		}
+	}
+	both.agree(t, "sparse(500)")
+	_, next := jitNamedForTest(r, "sparse")
+	if next == nil || next.frameOnly || next.inlined != loop.inlined || len(next.framePrices) != 0 {
+		t.Fatalf("want the loop's %d bytes inlined at function entry, got %+v", loop.inlined, next)
+	}
+}

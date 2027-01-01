@@ -7842,6 +7842,10 @@ func (b *builder) inlineFrame(site InlineSite, calls, given []int, total *inline
 		}
 		b.enter(cur)
 	}
+	if b.f.FrameAt != 0 {
+		// A plan given up rolls Inlined back. Drop its prices too.
+		b.f.FramePrices = b.f.appendInt(b.f.FramePrices[:len(b.f.Inlined)], site.Inlined)
+	}
 	b.f.Inlined = b.f.appendUintptr(b.f.Inlined, site.Closure)
 	b.inlineAccessors(fr, total)
 	return fr, true
@@ -11375,6 +11379,9 @@ func (b *builder) plan() error {
 	for _, blk := range b.f.Blocks {
 		blk.Backedge = b.f.bools(len(blk.Preds))
 		b.markBackedges(blk)
+	}
+	if b.f.FrameAt != 0 {
+		b.f.FramePrices = b.f.FramePrices[:len(b.f.Inlined)]
 	}
 	b.f.InlinedCode = total.all
 	b.f.InlineWork = b.f.InlineWork[:0]

@@ -1639,6 +1639,9 @@ type Func struct {
 	// (InlineSite's Closure), at every depth, in the order they were
 	// decided.
 	Inlined []uintptr
+	// FramePrices holds the Inlined charge of each accepted callee in
+	// Inlined, for a build entered at a loop alone (FrameAt).
+	FramePrices []int
 	// InlinedCode is the size of the callees the code inlines, at every
 	// depth, the loops' callbacks among them: what inlining's budget
 	// (maxInlineTotal) is spent in, in inlineSize's unit, estimated bytes

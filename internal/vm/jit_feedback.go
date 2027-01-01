@@ -935,7 +935,7 @@ func (f *jitRegFeedback) accessorInline(callee Object, cl *closure, write bool) 
 	k.holders = append(k.holders, callee)
 	k.inlined = append(k.inlined, cl)
 	return ssa.InlineSite{
-		Program: p, Feedback: r.jitRegCalleeOf(k, cl, callee, p), Inlined: r.jitRegInlinedOf(cl),
+		Program: p, Feedback: r.jitRegCalleeOf(k, cl, callee, p), Inlined: r.jitRegInlinePrice(k.cl, cl),
 		Callee: uintptr(callee), Closure: uintptr(unsafe.Pointer(cl)),
 		Argc: argc, Method: true, Params: 2 + int(cl.reg.params), ThisSlot: -1, Window: true,
 		Upvalues: jitUpvalueCells(callee, cl), FunctionCell: uintptr(unsafe.Pointer(cell)),

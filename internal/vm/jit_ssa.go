@@ -770,7 +770,13 @@ func (r *Runtime) jitDeoptSeenOp(e *jitEntry, pc int, op jitPropOp, serial uint3
 		// prototype's, a getter's, or one of a key nothing has -- which
 		// had written o.n++'s NaN over o's first property, Box2D's
 		// broadphase's m_tree at its first proxy -- the store fills as
-		// it adds the property.
+		// it adds the property. Nor one whose write Go is told of (written),
+		// a protected method (shape's pristine) or a constant global
+		// (globalCells): a store that found the entry would tell nothing.
+		// It fills one itself once it has told.
+		if s := r.objShape(o); s != nil && s.pristine || !r.globalVaries(o, key) {
+			return
+		}
 		n := r.scratchOf(*c)
 		n.poly = nil
 		r.fillScratch(n, o, key, op.plain())

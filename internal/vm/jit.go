@@ -1447,10 +1447,11 @@ type jitEntry struct {
 	// limit, as V8 sets none: each widens the site it failed at
 	// (jitRegSiteDeopted), so that they are bounded by the function's
 	// sites.
-	invalid    bool
-	tierBudget int64
-	tierMark   uint64
-	deopts     uint16
+	invalid      bool
+	osrRequestPC uint32 // loop header where the frame asked for code (requested)
+	tierBudget   int64
+	tierMark     uint64
+	deopts       uint16
 	// warming marks an entry made before its function is compiled
 	// (jitRegHot), which holds its budget, tierBudget, and its caches'
 	// mark, tierMark, while the interpreter spends it (jitRegWarmUp).
@@ -1461,7 +1462,8 @@ type jitEntry struct {
 	// and the frame goes on in the interpreter. Until then its frames'
 	// back edges count osrBudget, and each time they have spent it, a
 	// check finding a frame still in a loop raises osrUrgency; once that
-	// is past the loop's depth, the code compiled is the function's built
+	// is past the loop's depth, and the first raise has not gone
+	// back to an earlier header or a later raise has come, code is built
 	// at that loop's header for the frame (jitRegEntry's frameOnly), as
 	// top-level code is. Compiled at the check, the function's code of a
 	// function called once -- an emulator's set-up loop over 65,536
