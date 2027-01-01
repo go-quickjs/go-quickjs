@@ -17,7 +17,6 @@ import (
 // matters: a call of it does far more than the hundred instructions of it.
 var manyReturns = map[string]string{
 	"Runtime.evalModule":                    "a module's evaluation",
-	"Value.Await":                           "runs the runtime's jobs",
 	"Runtime.newDateTimeFormat":             "makes a formatter",
 	"Runtime.numberOptionsFrom":             "reads a formatter's options",
 	"Runtime.proxyDefineProperty":           "calls a trap",

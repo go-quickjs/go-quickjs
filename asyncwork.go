@@ -3,7 +3,6 @@ package quickjs
 import (
 	"context"
 	"errors"
-	"runtime"
 
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
@@ -300,45 +299,44 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// The promise is kept by what the host has of it, which has to last
-	// while the jobs run.
-	defer runtime.KeepAlive(v)
-	var p *Promise
-	pv, err := func() (pv vm.Value, err error) { // gcroot: v or p has it, and each is kept to the end of this
+	// What the call waits for is its own until it returns: p is a Value of
+	// this call's.
+	p, err := func() (_ Value, err error) {
 		var g vm.EntryGuard
 		ok := host.enterHost(true, &g)
 		if !ok {
-			return vm.Undefined, ErrClosed
+			return Value{}, ErrClosed
 		}
 		defer g.ExitTo(&err)
-		pv = v.v
+		pv := v.v
 		if _, _, _, ok := host.rt.PromiseResult(pv); !ok {
 			// What await does with a value: resolve a promise with it.
 			hp := host.rt.NewHostPromise()
 			if hp == nil {
 				g.Complete()
-				return vm.Undefined, ErrClosed
+				return Value{}, ErrClosed
 			}
-			p = &Promise{rt: host, p: hp}
 			hp.Resolve(pv)
 			if host.closed || host.rt == nil {
 				g.Complete()
-				return vm.Undefined, ErrClosed
+				return Value{}, ErrClosed
 			}
 			pv = hp.Value()
 		}
+		p := wrapValue(v.rt, pv)
+		v.keep()
 		g.Complete()
-		return pv, nil // gcroot: as above
+		return p, nil
 	}()
 	if err != nil {
 		return Value{}, err
 	}
-	defer runtime.KeepAlive(p)
+	defer p.Release()
 	for {
 		if host.closed || host.rt == nil {
 			return Value{}, ErrClosed
 		}
-		if out, settled, err := host.settled(pv); settled {
+		if out, settled, err := host.settled(p); settled {
 			return out, err
 		}
 		if !host.Busy() {
@@ -358,11 +356,12 @@ func (v Value) Await(ctx context.Context) (Value, error) {
 	}
 }
 
-// settled is what Await returns for the promise pv, once it has settled.
-func (r *Runtime) settled(pv vm.Value) (_ Value, settled bool, err error) {
+// settled is what Await returns for the promise p, once it has settled.
+func (r *Runtime) settled(p Value) (_ Value, settled bool, err error) {
 	r.rt.BeginUse()
 	defer r.rt.EndUse()
-	res, settled, rejected, _ := r.rt.PromiseResult(pv)
+	res, settled, rejected, _ := r.rt.PromiseResult(p.v)
+	p.keep()
 	switch {
 	case !settled:
 		return Value{}, false, nil

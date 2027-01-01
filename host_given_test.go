@@ -98,7 +98,7 @@ func TestEveryWayAValueComesIsCounted(t *testing.T) {
 		}},
 		{"a callback's arguments", 2, func() { must(rt.Eval(`takes(o, 'another text'); 1`)) }},
 		{"a callback's argument, given back", 1, func() { must(rt.Eval(`passes(o); 1`)) }},
-		{"Await", 1, func() { must(p.Await(ctx)) }},
+		{"Await", 2, func() { must(p.Await(ctx)) }}, // and what it waits for, while it does
 		{"a rejection and its promise", 3, func() { // and what the call gives
 			must(rejected.Call())
 			if err := rt.RunJobs(); err != nil {
