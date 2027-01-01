@@ -1,0 +1,236 @@
+Promise all primitives: true 0 ok [1,s,null,undefined,true,2] 1 2 3 4 5 6 7 8
+Promise all empty: true ok [] 0 1 2 3 4 5 6 7 8
+Promise all promises: true 0 ok [1,2] 1 2 3 4 5 6 7 8
+Promise all rejected: true 0 no 1 1 2 3 4 5 6 7 8
+Promise all mixed: true 0 no r 1 2 3 4 5 6 7 8
+Promise all later: true 0 1 no late 2 3 4 5 6 7 8
+Promise all thenable: true then11| 0 1 ok [t,2] 2 3 4 5 6 7 8
+Promise all thenableRejects: true 0 1 no tr 2 3 4 5 6 7 8
+Promise all thenGetter: get1 true 0 ok [obj,1] 1 2 3 4 5 6 7 8
+Promise all thenGetterThrows: true 0 no RangeError 1 2 3 4 5 6 7 8
+Promise all thenOwn: own then true 0 ok [5,6] 1 2 3 4 5 6 7 8
+Promise all ownCtor: ctor read ctor read true 0 ok [5,6] 1 2 3 4 5 6 7 8
+Promise all ownCtorOther: true 0 1 2 ok [5,6] 3 4 5 6 7 8
+Promise all subItem: true 0 1 2 no 5 3 4 5 6 7 8
+Promise all iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Promise all notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Promise allSettled primitives: true 0 ok [{status:fulfilled,value:1},{status:fulfilled,value:s},{status:fulfilled,value:null},{status:fulfilled,value:undefined},{status:fulfilled,value:true},{status:fulfilled,value:2}] 1 2 3 4 5 6 7 8
+Promise allSettled empty: true ok [] 0 1 2 3 4 5 6 7 8
+Promise allSettled promises: true 0 ok [{status:fulfilled,value:1},{status:fulfilled,value:2}] 1 2 3 4 5 6 7 8
+Promise allSettled rejected: true 0 ok [{status:rejected,reason:1},{status:rejected,reason:2}] 1 2 3 4 5 6 7 8
+Promise allSettled mixed: true 0 1 2 3 4 5 6 7 8
+Promise allSettled later: true 0 1 ok [{status:fulfilled,value:a},{status:rejected,reason:late}] 2 3 4 5 6 7 8
+Promise allSettled thenable: true then11| 0 1 ok [{status:fulfilled,value:t},{status:fulfilled,value:2}] 2 3 4 5 6 7 8
+Promise allSettled thenableRejects: true 0 1 ok [{status:rejected,reason:tr},{status:rejected,reason:tr2}] 2 3 4 5 6 7 8
+Promise allSettled thenGetter: get1 true 0 ok [{status:fulfilled,value:obj},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Promise allSettled thenGetterThrows: true 0 ok [{status:rejected,reason:RangeError},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Promise allSettled thenOwn: own then true 0 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 1 2 3 4 5 6 7 8
+Promise allSettled ownCtor: ctor read ctor read true 0 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 1 2 3 4 5 6 7 8
+Promise allSettled ownCtorOther: true 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Promise allSettled subItem: true 0 1 2 ok [{status:fulfilled,value:4},{status:rejected,reason:5}] 3 4 5 6 7 8
+Promise allSettled iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Promise allSettled notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Promise race primitives: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise race empty: true 0 1 2 3 4 5 6 7 8
+Promise race promises: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise race rejected: true 0 no 1 1 2 3 4 5 6 7 8
+Promise race mixed: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise race later: true 0 1 no late 2 3 4 5 6 7 8
+Promise race thenable: true then11| 0 ok 2 1 2 3 4 5 6 7 8
+Promise race thenableRejects: true 0 1 no tr 2 3 4 5 6 7 8
+Promise race thenGetter: get1 true get2 0 ok obj 1 2 3 4 5 6 7 8
+Promise race thenGetterThrows: true 0 no RangeError 1 2 3 4 5 6 7 8
+Promise race thenOwn: own then true 0 ok 5 1 2 3 4 5 6 7 8
+Promise race ownCtor: ctor read ctor read true 0 ok 5 1 2 3 4 5 6 7 8
+Promise race ownCtorOther: true 0 ok 6 1 2 3 4 5 6 7 8
+Promise race subItem: true 0 1 2 ok 4 3 4 5 6 7 8
+Promise race iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Promise race notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Promise any primitives: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise any empty: true no AE[] 0 1 2 3 4 5 6 7 8
+Promise any promises: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise any rejected: true 0 no AE[1,2] 1 2 3 4 5 6 7 8
+Promise any mixed: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise any later: true 0 1 ok a 2 3 4 5 6 7 8
+Promise any thenable: true then11| 0 ok 2 1 2 3 4 5 6 7 8
+Promise any thenableRejects: true 0 1 no AE[tr,tr2] 2 3 4 5 6 7 8
+Promise any thenGetter: get1 true get2 0 ok obj 1 2 3 4 5 6 7 8
+Promise any thenGetterThrows: true 0 ok 1 1 2 3 4 5 6 7 8
+Promise any thenOwn: own then true 0 ok 5 1 2 3 4 5 6 7 8
+Promise any ownCtor: ctor read ctor read true 0 ok 5 1 2 3 4 5 6 7 8
+Promise any ownCtorOther: true 0 ok 6 1 2 3 4 5 6 7 8
+Promise any subItem: true 0 1 2 ok 4 3 4 5 6 7 8
+Promise any iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Promise any notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Sub all primitives: true 0 ok [1,s,null,undefined,true,2] 1 2 3 4 5 6 7 8
+Sub all empty: true ok [] 0 1 2 3 4 5 6 7 8
+Sub all promises: true 0 1 2 ok [1,2] 3 4 5 6 7 8
+Sub all rejected: true 0 1 2 no 1 3 4 5 6 7 8
+Sub all mixed: true 0 1 2 no r 3 4 5 6 7 8
+Sub all later: true 0 1 2 no late 3 4 5 6 7 8
+Sub all thenable: true then11| 0 1 ok [t,2] 2 3 4 5 6 7 8
+Sub all thenableRejects: true 0 1 no tr 2 3 4 5 6 7 8
+Sub all thenGetter: get1 true 0 ok [obj,1] 1 2 3 4 5 6 7 8
+Sub all thenGetterThrows: true 0 no RangeError 1 2 3 4 5 6 7 8
+Sub all thenOwn: true own then 0 1 2 ok [5,6] 3 4 5 6 7 8
+Sub all ownCtor: ctor read true ctor read 0 1 2 ok [5,6] 3 4 5 6 7 8
+Sub all ownCtorOther: true 0 1 2 ok [5,6] 3 4 5 6 7 8
+Sub all subItem: true 0 1 2 no 5 3 4 5 6 7 8
+Sub all iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Sub all notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Sub allSettled primitives: true 0 ok [{status:fulfilled,value:1},{status:fulfilled,value:s},{status:fulfilled,value:null},{status:fulfilled,value:undefined},{status:fulfilled,value:true},{status:fulfilled,value:2}] 1 2 3 4 5 6 7 8
+Sub allSettled empty: true ok [] 0 1 2 3 4 5 6 7 8
+Sub allSettled promises: true 0 1 2 ok [{status:fulfilled,value:1},{status:fulfilled,value:2}] 3 4 5 6 7 8
+Sub allSettled rejected: true 0 1 2 ok [{status:rejected,reason:1},{status:rejected,reason:2}] 3 4 5 6 7 8
+Sub allSettled mixed: true 0 1 2 3 4 5 6 7 8
+Sub allSettled later: true 0 1 2 ok [{status:fulfilled,value:a},{status:rejected,reason:late}] 3 4 5 6 7 8
+Sub allSettled thenable: true then11| 0 1 ok [{status:fulfilled,value:t},{status:fulfilled,value:2}] 2 3 4 5 6 7 8
+Sub allSettled thenableRejects: true 0 1 ok [{status:rejected,reason:tr},{status:rejected,reason:tr2}] 2 3 4 5 6 7 8
+Sub allSettled thenGetter: get1 true 0 ok [{status:fulfilled,value:obj},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Sub allSettled thenGetterThrows: true 0 ok [{status:rejected,reason:RangeError},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Sub allSettled thenOwn: true own then 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Sub allSettled ownCtor: ctor read true ctor read 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Sub allSettled ownCtorOther: true 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Sub allSettled subItem: true 0 1 2 ok [{status:fulfilled,value:4},{status:rejected,reason:5}] 3 4 5 6 7 8
+Sub allSettled iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Sub allSettled notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Sub race primitives: true 0 ok 1 1 2 3 4 5 6 7 8
+Sub race empty: true 0 1 2 3 4 5 6 7 8
+Sub race promises: true 0 1 2 ok 1 3 4 5 6 7 8
+Sub race rejected: true 0 1 2 no 1 3 4 5 6 7 8
+Sub race mixed: true 0 ok 1 1 2 3 4 5 6 7 8
+Sub race later: true 0 1 2 ok a 3 4 5 6 7 8
+Sub race thenable: true then11| 0 ok 2 1 2 3 4 5 6 7 8
+Sub race thenableRejects: true 0 1 no tr 2 3 4 5 6 7 8
+Sub race thenGetter: get1 true get2 0 ok obj 1 2 3 4 5 6 7 8
+Sub race thenGetterThrows: true 0 no RangeError 1 2 3 4 5 6 7 8
+Sub race thenOwn: true own then 0 ok 6 1 2 3 4 5 6 7 8
+Sub race ownCtor: ctor read true ctor read 0 ok 6 1 2 3 4 5 6 7 8
+Sub race ownCtorOther: true 0 ok 6 1 2 3 4 5 6 7 8
+Sub race subItem: true 0 1 2 ok 4 3 4 5 6 7 8
+Sub race iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Sub race notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Sub any primitives: true 0 ok 1 1 2 3 4 5 6 7 8
+Sub any empty: true no AE[] 0 1 2 3 4 5 6 7 8
+Sub any promises: true 0 1 2 ok 1 3 4 5 6 7 8
+Sub any rejected: true 0 1 2 no AE[1,2] 3 4 5 6 7 8
+Sub any mixed: true 0 ok 1 1 2 3 4 5 6 7 8
+Sub any later: true 0 1 2 ok a 3 4 5 6 7 8
+Sub any thenable: true then11| 0 ok 2 1 2 3 4 5 6 7 8
+Sub any thenableRejects: true 0 1 no AE[tr,tr2] 2 3 4 5 6 7 8
+Sub any thenGetter: get1 true get2 0 ok obj 1 2 3 4 5 6 7 8
+Sub any thenGetterThrows: true 0 ok 1 1 2 3 4 5 6 7 8
+Sub any thenOwn: true own then 0 ok 6 1 2 3 4 5 6 7 8
+Sub any ownCtor: ctor read true ctor read 0 ok 6 1 2 3 4 5 6 7 8
+Sub any ownCtorOther: true 0 ok 6 1 2 3 4 5 6 7 8
+Sub any subItem: true 0 1 2 ok 4 3 4 5 6 7 8
+Sub any iterThrows: true no SyntaxError 0 1 2 3 4 5 6 7 8
+Sub any notIterable: true no TypeError 0 1 2 3 4 5 6 7 8
+Loud all primitives: R T S R T S R T S R T S R T S R T S true S 0 ok [1,s,null,undefined,true,2] 1 2 3 4 5 6 7 8
+Loud all empty: true S ok [] 0 1 2 3 4 5 6 7 8
+Loud all promises: R T S R T S true S 0 1 2 ok [1,2] 3 4 5 6 7 8
+Loud all rejected: R T S R T S true S 0 1 2 no 1 3 4 5 6 7 8
+Loud all mixed: R T S R T S R T S R T S true S 0 1 2 no r 3 4 5 6 7 8
+Loud all later: R T S R T S true S 0 1 2 no late 3 4 5 6 7 8
+Loud all thenable: R T S R T S true S then11| 0 1 ok [t,2] 2 3 4 5 6 7 8
+Loud all thenableRejects: R T S R T S true S 0 1 no tr 2 3 4 5 6 7 8
+Loud all thenGetter: R get1 T S R T S true S 0 ok [obj,1] 1 2 3 4 5 6 7 8
+Loud all thenGetterThrows: R T S R T S true S 0 no RangeError 1 2 3 4 5 6 7 8
+Loud all thenOwn: R T S R T S true S own then 0 1 2 ok [5,6] 3 4 5 6 7 8
+Loud all ownCtor: R ctor read T S R T S true S ctor read 0 1 2 ok [5,6] 3 4 5 6 7 8
+Loud all ownCtorOther: R T S R T S true S 0 1 2 ok [5,6] 3 4 5 6 7 8
+Loud all subItem: R T S R T S true S 0 1 2 no 5 3 4 5 6 7 8
+Loud all iterThrows: R T S true S no SyntaxError 0 1 2 3 4 5 6 7 8
+Loud all notIterable: true S no TypeError 0 1 2 3 4 5 6 7 8
+Loud allSettled primitives: R T S R T S R T S R T S R T S R T S true S 0 ok [{status:fulfilled,value:1},{status:fulfilled,value:s},{status:fulfilled,value:null},{status:fulfilled,value:undefined},{status:fulfilled,value:true},{status:fulfilled,value:2}] 1 2 3 4 5 6 7 8
+Loud allSettled empty: true S ok [] 0 1 2 3 4 5 6 7 8
+Loud allSettled promises: R T S R T S true S 0 1 2 ok [{status:fulfilled,value:1},{status:fulfilled,value:2}] 3 4 5 6 7 8
+Loud allSettled rejected: R T S R T S true S 0 1 2 ok [{status:rejected,reason:1},{status:rejected,reason:2}] 3 4 5 6 7 8
+Loud allSettled mixed: R T S R T S R T S R T S true S 0 1 2 3 4 5 6 7 8
+Loud allSettled later: R T S R T S true S 0 1 2 ok [{status:fulfilled,value:a},{status:rejected,reason:late}] 3 4 5 6 7 8
+Loud allSettled thenable: R T S R T S true S then11| 0 1 ok [{status:fulfilled,value:t},{status:fulfilled,value:2}] 2 3 4 5 6 7 8
+Loud allSettled thenableRejects: R T S R T S true S 0 1 ok [{status:rejected,reason:tr},{status:rejected,reason:tr2}] 2 3 4 5 6 7 8
+Loud allSettled thenGetter: R get1 T S R T S true S 0 ok [{status:fulfilled,value:obj},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Loud allSettled thenGetterThrows: R T S R T S true S 0 ok [{status:rejected,reason:RangeError},{status:fulfilled,value:1}] 1 2 3 4 5 6 7 8
+Loud allSettled thenOwn: R T S R T S true S own then 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Loud allSettled ownCtor: R ctor read T S R T S true S ctor read 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Loud allSettled ownCtorOther: R T S R T S true S 0 1 2 ok [{status:fulfilled,value:5},{status:fulfilled,value:6}] 3 4 5 6 7 8
+Loud allSettled subItem: R T S R T S true S 0 1 2 ok [{status:fulfilled,value:4},{status:rejected,reason:5}] 3 4 5 6 7 8
+Loud allSettled iterThrows: R T S true S no SyntaxError 0 1 2 3 4 5 6 7 8
+Loud allSettled notIterable: true S no TypeError 0 1 2 3 4 5 6 7 8
+Loud race primitives: R T S R T S R T S R T S R T S R T S true S 0 ok 1 1 2 3 4 5 6 7 8
+Loud race empty: true S 0 1 2 3 4 5 6 7 8
+Loud race promises: R T S R T S true S 0 1 2 ok 1 3 4 5 6 7 8
+Loud race rejected: R T S R T S true S 0 1 2 no 1 3 4 5 6 7 8
+Loud race mixed: R T S R T S R T S R T S true S 0 ok 1 1 2 3 4 5 6 7 8
+Loud race later: R T S R T S true S 0 1 2 ok a 3 4 5 6 7 8
+Loud race thenable: R T S R T S true S then11| 0 ok 2 1 2 3 4 5 6 7 8
+Loud race thenableRejects: R T S R T S true S 0 1 no tr 2 3 4 5 6 7 8
+Loud race thenGetter: R get1 T S R T S true S get2 0 ok obj 1 2 3 4 5 6 7 8
+Loud race thenGetterThrows: R T S R T S true S 0 no RangeError 1 2 3 4 5 6 7 8
+Loud race thenOwn: R T S R T S true S own then 0 ok 6 1 2 3 4 5 6 7 8
+Loud race ownCtor: R ctor read T S R T S true S ctor read 0 ok 6 1 2 3 4 5 6 7 8
+Loud race ownCtorOther: R T S R T S true S 0 ok 6 1 2 3 4 5 6 7 8
+Loud race subItem: R T S R T S true S 0 1 2 ok 4 3 4 5 6 7 8
+Loud race iterThrows: R T S true S no SyntaxError 0 1 2 3 4 5 6 7 8
+Loud race notIterable: true S no TypeError 0 1 2 3 4 5 6 7 8
+Loud any primitives: R T S R T S R T S R T S R T S R T S true S 0 ok 1 1 2 3 4 5 6 7 8
+Loud any empty: true S no AE[] 0 1 2 3 4 5 6 7 8
+Loud any promises: R T S R T S true S 0 1 2 ok 1 3 4 5 6 7 8
+Loud any rejected: R T S R T S true S 0 1 2 no AE[1,2] 3 4 5 6 7 8
+Loud any mixed: R T S R T S R T S R T S true S 0 ok 1 1 2 3 4 5 6 7 8
+Loud any later: R T S R T S true S 0 1 2 ok a 3 4 5 6 7 8
+Loud any thenable: R T S R T S true S then11| 0 ok 2 1 2 3 4 5 6 7 8
+Loud any thenableRejects: R T S R T S true S 0 1 no AE[tr,tr2] 2 3 4 5 6 7 8
+Loud any thenGetter: R get1 T S R T S true S get2 0 ok obj 1 2 3 4 5 6 7 8
+Loud any thenGetterThrows: R T S R T S true S 0 ok 1 1 2 3 4 5 6 7 8
+Loud any thenOwn: R T S R T S true S own then 0 ok 6 1 2 3 4 5 6 7 8
+Loud any ownCtor: R ctor read T S R T S true S ctor read 0 ok 6 1 2 3 4 5 6 7 8
+Loud any ownCtorOther: R T S R T S true S 0 ok 6 1 2 3 4 5 6 7 8
+Loud any subItem: R T S R T S true S 0 1 2 ok 4 3 4 5 6 7 8
+Loud any iterThrows: R T S true S no SyntaxError 0 1 2 3 4 5 6 7 8
+Loud any notIterable: true S no TypeError 0 1 2 3 4 5 6 7 8
+then replaced all n3 fulfil same false reject same true ,,1,1,undefined,true,function () { [native code] },length,name,length,name
+then kept all: undefined undefined undefined undefined undefined no x
+then replaced allSettled n3 fulfil same false reject same false ,,1,1,undefined,true,function () { [native code] },length,name,length,name
+then kept allSettled: undefined undefined undefined undefined undefined ok [{status:rejected,reason:y},{status:rejected,reason:x}]
+then replaced race n3 fulfil same true reject same true ,,1,1,undefined,true,function () { [native code] },length,name,length,name
+then kept race: undefined undefined undefined undefined undefined no x
+then replaced any n3 fulfil same true reject same false ,,1,1,undefined,true,function () { [native code] },length,name,length,name
+then kept any: undefined undefined undefined undefined undefined no AE[y,x]
+resolve replaced all 1true,2true
+resolve replaced allSettled 1true,2true
+resolve replaced race 1true,2true
+resolve replaced any 1true,2true
+replaced midway [1,2,3]
+species read 3
+constructor read 3
+replaced by an element all: late then late then late species late species late ctor late ctor
+replaced by an element allSettled: late then late then late species late species late ctor late ctor
+replaced by an element race: late then late then late species late species late ctor late ctor
+replaced by an element any: late then late then late species late species late ctor late ctor
+array adopted: array then 1 ok adopted
+spoken for: function ok adopted
+resolve: G true false true called 11 true 0 v1 1 2 3 4 5
+resolve on undefined TypeError
+reject on undefined TypeError
+all on undefined TypeError
+race on undefined TypeError
+resolve on number TypeError
+reject on number TypeError
+all on number TypeError
+race on number TypeError
+resolve on object TypeError
+reject on object TypeError
+all on object TypeError
+race on object TypeError
+resolve on function TypeError
+reject on function TypeError
+all on function TypeError
+race on function TypeError
+resolve on function TypeError
+reject on function TypeError
+all on function TypeError
+race on function TypeError
+order: t0 all settled race any t1 t2 t3 t4 t5
+try TypeError

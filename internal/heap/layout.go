@@ -65,6 +65,9 @@ const (
 // Function flags stored in FunctionHeader.FuncFlags.
 const (
 	FuncFlagArrow uint32 = 1 << 0
+	// FuncFlagValues says that Extra16 counts Values, which lie after the header
+	// in place of captures' references: what a function of Go's was made with.
+	FuncFlagValues uint32 = 1 << 1
 	// FuncFlagMany says that Extra16 counts the captures by the 1024, the last
 	// ones of which may be none: a function may have more than it can count.
 	FuncFlagMany uint32 = 1 << 2
@@ -344,10 +347,26 @@ func (b *HeapBigIntObj) Words() unsafe.Pointer {
 // FunctionCaptures is how many captures a function has room for, of the given
 // funcFlags and capture count (FuncFlagMany).
 func FunctionCaptures(funcFlags uint32, captures uint16) int {
-	if funcFlags&FuncFlagMany != 0 {
+	switch {
+	case funcFlags&FuncFlagValues != 0:
+		return 0
+	case funcFlags&FuncFlagMany != 0:
 		return int(captures) * funcManyCaptures
 	}
 	return int(captures)
+}
+
+// FunctionValues is how many Values a function has at the end of its captures'
+// region, of the given funcFlags and capture count: the this of an arrow, or
+// what a function of Go's was made with (FuncFlagValues).
+func FunctionValues(funcFlags uint32, captures uint16) int {
+	switch {
+	case funcFlags&FuncFlagValues != 0:
+		return int(captures)
+	case funcFlags&FuncFlagArrow != 0:
+		return 1
+	}
+	return 0
 }
 
 const funcManyCaptures = 1024
@@ -371,10 +390,7 @@ func ArrowThisAt(n int) uint32 {
 // immediately following FunctionHeader for the given funcFlags and capture count.
 func FunctionCaptureBytes(funcFlags uint32, captures uint16) uint64 {
 	n := alignUp64(uint64(FunctionCaptures(funcFlags, captures))*CaptureRefSize, 8)
-	if funcFlags&FuncFlagArrow != 0 {
-		n += ValueSize
-	}
-	return n
+	return n + uint64(FunctionValues(funcFlags, captures))*ValueSize
 }
 
 func ObjectAllocSize(inlineCap uint8) uint64 {

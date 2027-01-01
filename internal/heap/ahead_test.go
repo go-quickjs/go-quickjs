@@ -38,7 +38,7 @@ func aheadGraph(t *testing.T, mode AheadMode, seed int64) (h *Heap, change func(
 	return h, func() {
 		for range 4000 {
 			var v Value
-			switch rng.Intn(6) {
+			switch rng.Intn(7) {
 			case 0:
 				a := stepsArray(t, h, KindValueArray, uint32(1+rng.Intn(20)))
 				for i := range h.ValueArrayHeader(a).InitLen {
@@ -57,6 +57,12 @@ func aheadGraph(t *testing.T, mode AheadMode, seed int64) (h *Heap, change func(
 				f := must(h.AllocFunction(0, 0, 3))
 				for i := range uint16(3) {
 					h.SetFuncCapture(f, i, must(h.AllocCell(some())))
+				}
+				v = ObjectValue(f)
+			case 6:
+				f := must(h.AllocFunctionWithFlags(0, 0, 3, FuncFlagValues))
+				for i := range 3 {
+					h.FuncValues(f)[i] = some()
 				}
 				v = ObjectValue(f)
 			case 3:

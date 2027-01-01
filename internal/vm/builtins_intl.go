@@ -74,7 +74,7 @@ func (e *lazyGlobalEntry) settleNow(rt *Runtime) {
 }
 
 func lazyGlobalGetFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	e := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*lazyGlobalEntry)
+	e := rt.objData(rt.capture(0).Object()).(*lazyGlobalEntry)
 	rt.EnterNoGC()
 	ns := Obj(e.build(rt))
 	e.settle(rt, ns)
@@ -83,7 +83,7 @@ func lazyGlobalGetFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 }
 
 func lazyGlobalSetFn(rt *Runtime, this Value, args []Value) (Value, error) {
-	e := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*lazyGlobalEntry)
+	e := rt.objData(rt.capture(0).Object()).(*lazyGlobalEntry)
 	if this.IsObject() && this.Object() != rt.global {
 		return Undefined, rt.createDataProperty(this.Object(), e.key, arg(args, 0), propDefault)
 	}
@@ -416,7 +416,7 @@ func (r *Runtime) boundWith(o Object, cache *Object, length int, fn NativeFunc) 
 }
 
 func intlNumberFormatBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	o, err := rt.numberFormatOf(rt.objFn(rt.currentCallee()).capture(0), "Intl.NumberFormat.prototype.format")
+	o, err := rt.numberFormatOf(rt.capture(0), "Intl.NumberFormat.prototype.format")
 	if err != nil {
 		return Undefined, err
 	}
@@ -428,7 +428,7 @@ func intlNumberFormatBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) 
 }
 
 func intlDateTimeFormatBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	d, err := rt.dateTimeFormatOf(rt.objFn(rt.currentCallee()).capture(0), "Intl.DateTimeFormat.prototype.format")
+	d, err := rt.dateTimeFormatOf(rt.capture(0), "Intl.DateTimeFormat.prototype.format")
 	if err != nil {
 		return Undefined, err
 	}

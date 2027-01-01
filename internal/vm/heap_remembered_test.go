@@ -138,7 +138,8 @@ func TestPlantedStoresAreFound(t *testing.T) {
 // A function's captures lie in it, and nothing writes one into a function that
 // is made: a store to what it captured is one into the cell (plantedStores'
 // captured variable). The look sees one there all the same, and an arrow's
-// this, given to an old function with no barrier told.
+// this or what a function of Go's captured, given to an old function with no
+// barrier told.
 func TestCapturesAreLookedAt(t *testing.T) {
 	t.Parallel()
 	for _, told := range []bool{false, true} {
@@ -156,11 +157,20 @@ func TestCapturesAreLookedAt(t *testing.T) {
 					*r.heap.FuncArrowThis(heap.Ref(f)) = this
 				}
 			},
+			"value of Go's": func(r *Runtime, f, from Object) {
+				if told {
+					r.heap.ObjectBarrier(heap.Ref(f))
+				}
+				r.heap.FuncValues(heap.Ref(f))[1] = heap.ObjectValue(heap.Ref(from))
+			},
 		} {
 			t.Run(fmt.Sprintf("%s, told %v", name, told), func(t *testing.T) {
 				t.Parallel()
 				r := newTestRuntime(t, Config{test: &testConfig{heapChecks: &heap.Checks{Remembered: 1}}})
-				stressRun(t, r, `function make(v) { return () => { v++; return this } } var f = make.call({}, 1)`)
+				if strings.HasPrefix(name, "value") {
+					r.objSetOwnRaw(r.global, r.atoms.intern("f"), Obj(r.newNativeFuncWith("", 0, nil, Null, Null)), propDefault)
+				}
+				stressRun(t, r, `function make(v) { return () => { v++; return this } } var f = f || make.call({}, 1)`)
 				r.heap.CollectMinor()
 				stressRun(t, r, `var g = make.call({}, 2)`)
 				f, g := globalObject(r, "f"), globalObject(r, "g")

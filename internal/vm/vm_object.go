@@ -412,8 +412,9 @@ func (r *Runtime) newMatchResult(proto Object, n int, indices bool) Object {
 	return Object(ref)
 }
 
-// newFuncObject creates a callable object on Runtime.heap and returns its funcData.
-func (r *Runtime) newFuncObject(proto Object, class Class) (Object, *funcData) {
+// newGoFuncObject creates the object of a function of Go's with the captures
+// given, which lie in it (captured), and returns its funcData.
+func (r *Runtime) newGoFuncObject(captures ...Value) (Object, *funcData) {
 	var fd *funcData
 	if r.building {
 		if len(r.funcSlab) == 0 {
@@ -427,13 +428,29 @@ func (r *Runtime) newFuncObject(proto Object, class Class) (Object, *funcData) {
 	if r.Realm != nil {
 		realm = r.Realm.recordID
 	}
-	sid := r.layoutNumber(r.rootFor(class, proto))
-	ref := r.heap.AllocFunctionWithExtern(sid, uint16(objExtensible|objHasExt|objHasData), realm, fd, unsafe.Sizeof(*fd), funcPayloadSize)
+	sid := r.layoutNumber(r.rootFor(ClassFunction, r.proto.function))
+	ref := r.heap.AllocFunctionWithExtern(sid, uint16(objExtensible|objHasExt|objHasData), uint16(len(captures)), realm, fd, unsafe.Sizeof(*fd), funcPayloadSize)
 	if ref == heap.RefNull {
 		panic("vm: internal slots given an object with no room for them") // as objSetData
 	}
+	if len(captures) != 0 {
+		// It is young, and is told of nothing.
+		at := r.heap.FuncValues(ref)
+		for i, v := range captures {
+			at[i] = v.HeapValue()
+		}
+	}
 	return Object(ref), fd
 }
+
+// captured is what the function of Go's o was made with as its ith capture
+// (newNativeFuncWith).
+func (r *Runtime) captured(o Object, i int) Value {
+	return Value(r.heap.FuncValues(heap.Ref(o))[i])
+}
+
+// capture is captured of the function that runs.
+func (r *Runtime) capture(i int) Value { return r.captured(r.currentCallee(), i) }
 
 // funcSlabSize is how many functions' data are allocated at a time for the
 // built-ins.
@@ -443,11 +460,6 @@ func (r *Runtime) newFuncObject(proto Object, class Class) (Object, *funcData) {
 // after the realm is may be: a function that outlives its neighbours would
 // keep the whole slab.
 const funcSlabSize = 64
-
-// newSlabFuncObject creates a callable object on Runtime.heap.
-func (r *Runtime) newSlabFuncObject(proto Object, class Class) (Object, *funcData) {
-	return r.newFuncObject(proto, class)
-}
 
 // newScriptFuncObjectInParts creates a callable object whose Go side is fd, its
 // own, with room for its captures, none yet, and for room properties, and
@@ -1610,9 +1622,6 @@ func (fd *funcData) TracePayload(v *heap.Visitor) {
 			for _, a := range r.boundArgs {
 				v.VisitValue(a.HeapValue())
 			}
-			for _, c := range r.captures {
-				v.VisitValue(c.HeapValue())
-			}
 		}
 	}
 }
@@ -1695,11 +1704,6 @@ type funcRare struct {
 	boundTarget  Object
 	boundThis    Value
 	boundArgs    []Value
-	captures     []Value
-}
-
-func (fd *funcData) capture(i int) Value {
-	return fd.extra.rare.captures[i]
 }
 
 func (x *funcExtra) with() []Object {

@@ -25,7 +25,7 @@ func shadowRealmCtorFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 	if !rt.Constructing() {
 		return Undefined, rt.throwTypeError("Constructor ShadowRealm requires 'new'")
 	}
-	p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
+	p, err := rt.protoFromNewTargetErr(rt.capture(0).Object())
 	if err != nil {
 		return Undefined, err
 	}
@@ -159,7 +159,7 @@ func (r *Runtime) wrappedValue(re *Realm, v Value) (Value, error) {
 
 func shadowWrapFn(rt *Runtime, this Value, args []Value) (Value, error) {
 	// This runs in the wrapper's realm, which is the caller's.
-	target := rt.objFn(rt.currentCallee()).capture(0).Object()
+	target := rt.capture(0).Object()
 	callerRealm := rt.Realm
 	targetRealm, err := rt.functionRealm(target)
 	if err != nil {
@@ -243,7 +243,7 @@ func (r *Runtime) copyNameAndLength(f, target Object) error {
 }
 
 func shadowImportFulfilledFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	name := rt.strGo(rt.objFn(rt.currentCallee()).capture(0).String())
+	name := rt.strGo(rt.capture(0).String())
 	ns := arg(args, 0)
 	if !ns.IsObject() {
 		return Undefined, rt.throwTypeError("the module has no exports")

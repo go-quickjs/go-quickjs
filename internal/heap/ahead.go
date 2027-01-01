@@ -327,8 +327,8 @@ func (h *Heap) drainAhead(v *Visitor) {
 				v.VisitRef(fn.Elems - (ValueArrayHdrSize >> refShift))
 			}
 			caps := unsafe.Add(ptr, FunctionHdrSize)
-			if fn.FuncFlags&FuncFlagArrow != 0 {
-				v.VisitValue(*(*Value)(unsafe.Add(caps, capBytes-ValueSize)))
+			for i, n := uintptr(1), uintptr(FunctionValues(fn.FuncFlags, fn.Extra16)); i <= n; i++ {
+				v.VisitValue(*(*Value)(unsafe.Add(caps, capBytes-i*ValueSize)))
 			}
 			for i, n := 0, FunctionCaptures(fn.FuncFlags, fn.Extra16); i < n; i++ {
 				if c := *(*Ref)(unsafe.Add(caps, uintptr(i)*CaptureRefSize)); c != RefNull && !(skipsOld && h.inOldBlock(c)) {

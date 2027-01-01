@@ -431,7 +431,7 @@ func (r *Runtime) initStackTraces() {
 				return Undefined, rt.throwTypeError("Error.prototype.stack must be a string")
 			}
 			o := this.Object()
-			if o == rt.objFn(rt.currentCallee()).capture(0).Object() {
+			if o == rt.capture(0).Object() {
 				return Undefined, rt.throwTypeError("cannot assign to a property of Error.prototype")
 			}
 			d, err := rt.ownPropDesc(o, atomStack)

@@ -63,6 +63,14 @@ func TestPromotedCountsAsReached(t *testing.T) {
 			f.Realm, f.Template = p.realm, p.template
 			return fn, err
 		}, shaped: true},
+		"function of Go's": {make: func(h *Heap, p *parts) (Ref, error) {
+			fn, err := h.AllocFunctionWithFlags(p.shape, 0, 2, FuncFlagValues)
+			vals := h.FuncValues(fn)
+			vals[0], vals[1] = ObjectValue(p.old), ObjectValue(p.young)
+			f := h.FunctionHeader(fn)
+			f.Realm, f.Template = p.realm, p.template
+			return fn, err
+		}, shaped: true},
 		"values": {make: func(h *Heap, p *parts) (Ref, error) { return array(h, p.old, p.young) }},
 		"captured variable": {make: func(h *Heap, p *parts) (Ref, error) {
 			v, _ := array(h, p.old, p.young)
@@ -145,7 +153,7 @@ func TestPromotedCountsAsReached(t *testing.T) {
 				if got := h.isRecordReached(RecordShape, p.shape); got != c.shaped {
 					t.Errorf("the layout is reached %v", got)
 				}
-				if fn := name == "arrow function"; h.isRecordReached(RecordRealm, p.realm) != fn || h.isRecordReached(RecordTemplate, p.template) != fn {
+				if fn := strings.Contains(name, "function"); h.isRecordReached(RecordRealm, p.realm) != fn || h.isRecordReached(RecordTemplate, p.template) != fn {
 					t.Errorf("the realm is reached %v, the template %v", h.isRecordReached(RecordRealm, p.realm), h.isRecordReached(RecordTemplate, p.template))
 				}
 				if poison {

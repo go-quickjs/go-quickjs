@@ -1,6 +1,10 @@
 package vm
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-quickjs/go-quickjs/internal/heap"
+)
 
 // TestHeapThenableJob verifies that queued thenable, reaction, and
 // queueMicrotask jobs store all JavaScript references in explicit job struct
@@ -73,9 +77,8 @@ func TestHeapResolverKeepsPromise(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get resolveFn: %v", err)
 	}
-	fd := r.objFn(resVal.Object())
-	if fd == nil || fd.extra == nil || fd.extra.rare == nil || len(fd.extra.rare.captures) != 1 {
-		t.Fatalf("resolveFn missing explicit capture slot: %+v", fd)
+	if n := len(r.heap.FuncValues(heap.Ref(resVal.Object()))); n != 1 {
+		t.Fatalf("resolveFn has %d captures in its object, want 1", n)
 	}
 	if err := r.DrainJobs(); err != nil {
 		t.Fatalf("DrainJobs: %v", err)
@@ -131,7 +134,7 @@ func TestHeapFinallyCallback(t *testing.T) {
 
 // TestHeapCombinatorCaptures verifies Promise.all, Promise.allSettled,
 // Promise.any, Promise.allKeyed, and Promise.allSettledKeyed using explicit
-// capture slots (combinatorState + combinatorElem) with no escaping closures.
+// captures (combinatorState and the element's index) with no escaping closures.
 func TestHeapCombinatorCaptures(t *testing.T) {
 	t.Parallel()
 
@@ -240,8 +243,8 @@ func TestHeapBuiltinsCaptureSlots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get rev.revoke: %v", err)
 	}
-	if !r.objFn(revFn.Object()).capture(0).IsUndefined() {
-		t.Fatalf("revoked proxy capture slot 0 = %v, want Undefined", r.objFn(revFn.Object()).capture(0))
+	if !r.captured(revFn.Object(), 0).IsUndefined() {
+		t.Fatalf("revoked proxy capture slot 0 = %v, want Undefined", r.captured(revFn.Object(), 0))
 	}
 }
 

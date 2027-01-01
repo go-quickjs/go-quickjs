@@ -49,14 +49,7 @@ func (r *Runtime) initPromiseTry() {
 			// capability is made only now, because a callback that returns is
 			// answered with its own value.
 			rt.holdThrown(callErr)
-			cap, err := rt.newPromiseCapability(this)
-			if err != nil {
-				return Undefined, err
-			}
-			if _, err := rt.call(cap.reject, Undefined, []Value{rt.thrownValue(callErr)}); err != nil {
-				return Undefined, err
-			}
-			return Obj(cap.promise), nil
+			return rt.settledPromise(this, rt.thrownValue(callErr), true)
 		}
 		// The receiver is the constructor, so a subclass's Promise.try yields
 		// an instance of the subclass -- and a promise of that very

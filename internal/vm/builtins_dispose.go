@@ -107,7 +107,7 @@ func (r *Runtime) getDisposeMethod(v Value, async bool) (Value, error) {
 }
 
 func asyncDisposeFromSyncFn(rt *Runtime, this Value, _ []Value) (Value, error) {
-	sync := rt.objFn(rt.currentCallee()).capture(0)
+	sync := rt.capture(0)
 	p := rt.newPromise()
 	if _, err := rt.callScriptMethod(sync, this, nil); err != nil {
 		if _, ok := err.(*Thrown); !ok {
@@ -121,14 +121,12 @@ func asyncDisposeFromSyncFn(rt *Runtime, this Value, _ []Value) (Value, error) {
 }
 
 func disposeAdoptSyncFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	_, err := rt.call(fd.capture(0), Undefined, []Value{fd.capture(1)})
+	_, err := rt.call(rt.capture(0), Undefined, []Value{rt.capture(1)})
 	return Undefined, err
 }
 
 func disposeAdoptAsyncFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	return rt.call(fd.capture(0), Undefined, []Value{fd.capture(1)})
+	return rt.call(rt.capture(0), Undefined, []Value{rt.capture(1)})
 }
 
 // getMethod is GetMethod: a property, whose key is a symbol's, that must be
@@ -406,7 +404,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 		if err := rt.requireNew(name); err != nil {
 			return Undefined, err
 		}
-		p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
+		p, err := rt.protoFromNewTargetErr(rt.capture(0).Object())
 		if err != nil {
 			return Undefined, err
 		}
@@ -543,7 +541,7 @@ func (r *Runtime) initDisposableStack(async bool) {
 		if err != nil {
 			return Undefined, err
 		}
-		o := rt.newObjExt(rt.objFn(rt.currentCallee()).capture(0).Object(), ClassObject, objExtensible)
+		o := rt.newObjExt(rt.capture(0).Object(), ClassObject, objExtensible)
 		rt.objSetData(o, &disposableStackData{async: async, cap: d.cap})
 		d.cap = &disposeCapability{}
 		d.disposed = true

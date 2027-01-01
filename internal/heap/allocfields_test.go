@@ -74,6 +74,16 @@ func TestAllocationWritesEveryField(t *testing.T) {
 	// The slot is no payload of a live template's: the heap must not look.
 	h.FunctionHeader(cl).Extern = 0
 
+	at = soil()
+	gofn := h.AllocFunctionWithExtern(5, 3, 2, 7, &testPayload{}, 16, 64)
+	if gofn != at {
+		t.Fatalf("AllocFunctionWithExtern gave %v, want the function at %v", gofn, at)
+	}
+	want = FunctionHeader{ObjectHeader: head(3, 5, RefNull, 0, 2), Extern: h.FunctionHeader(gofn).Extern, FuncFlags: FuncFlagValues, Realm: 7}
+	want.Flags |= FlagHasExtern
+	same("a function of Go's", words(gofn, FunctionHdrSize), bytesOf(unsafe.Pointer(&want), FunctionHdrSize))
+	same("its values", words(gofn, FunctionHdrSize+16)[FunctionHdrSize/8:], []uint64{uint64(Undefined), uint64(Undefined)})
+
 	// A slot given again.
 	handle := slot.handle
 	h.externs.release(slot)

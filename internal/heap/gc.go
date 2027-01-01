@@ -975,8 +975,8 @@ func (h *Heap) drainWorklistFast(v *Visitor) {
 				}
 			}
 			base := unsafe.Add(ptr, FunctionHdrSize)
-			if fn.FuncFlags&FuncFlagArrow != 0 {
-				v.VisitValue(*(*Value)(unsafe.Add(base, capBytes-ValueSize)))
+			for i, n := uintptr(1), uintptr(FunctionValues(fn.FuncFlags, fn.Extra16)); i <= n; i++ {
+				v.VisitValue(*(*Value)(unsafe.Add(base, capBytes-i*ValueSize)))
 			}
 			for i := 0; i < capCount; i++ {
 				capRef := *(*Ref)(unsafe.Add(base, uintptr(i)*CaptureRefSize))
@@ -1202,8 +1202,8 @@ func (h *Heap) scan(ref Ref, v *Visitor) {
 		}
 		capCount := FunctionCaptures(fn.FuncFlags, fn.Extra16)
 		base := unsafe.Add(h.cage.ptrAt(ref), FunctionHdrSize)
-		if fn.FuncFlags&FuncFlagArrow != 0 {
-			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(capBytes)-ValueSize)))
+		for i, n := uintptr(1), uintptr(FunctionValues(fn.FuncFlags, fn.Extra16)); i <= n; i++ {
+			v.VisitValue(*(*Value)(unsafe.Add(base, uintptr(capBytes)-i*ValueSize)))
 		}
 		for i := 0; i < capCount; i++ {
 			capRef := *(*Ref)(unsafe.Add(base, uintptr(i)*CaptureRefSize))

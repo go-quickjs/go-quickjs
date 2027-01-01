@@ -1303,6 +1303,10 @@ func (m *memoryMeter) data(r *Runtime, o Object) {
 				m.function(fd)
 			}
 			return
+		} else if fd != nil && fd.closure == nil {
+			for _, v := range r.heap.FuncValues(heap.Ref(o)) {
+				m.value(Value(v))
+			}
 		}
 		d := r.objData(o)
 		if b, ok := d.(*arrayBufferData); ok && b.block != nil && b.block.host != nil {

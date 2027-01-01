@@ -133,6 +133,42 @@ func TestJITIterCalls(t *testing.T) {
 	}
 }
 
+// TestJITIterOpenHoldsNothing: an iterator that native code opens is let go of as its loop
+// ends, though Go looked its next up by a getter: nothing of it is held until the script
+// has ended.
+func TestJITIterOpenHoldsNothing(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	for name, loop := range map[string]string{
+		"for...of":    `for (const v of from) s += v`,
+		"destructure": `const [a, b] = from; s += a + b`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := jitRuntimeForTest(t, Config{JIT: true})
+			if _, err := r.Run(compileForTest(t, `
+				const from = { [Symbol.iterator]() { let k = 0; const step = () => ({ done: k++ > 1, value: k }); return { get next() { return step } } } };
+				function f(n) { let s = 0; for (let i = 0; i < n; i++) { `+loop+` } return s }`)); err != nil {
+				t.Fatal(err)
+			}
+			for range 4 {
+				was, _ := r.heap.HandleMarks()
+				if v, err := r.Run(compileForTest(t, `f(200)`)); err != nil || v.Number() != 600 {
+					t.Fatalf("%v, %v", v, err)
+				}
+				if n, _ := r.heap.HandleMarks(); n != was {
+					t.Errorf("%d values are held by what has ended", n-was)
+				}
+			}
+			if r.jit.goCalls == 0 {
+				countErrorf(t, "native code opened no iterator")
+			}
+		})
+	}
+}
+
 // A function that only native code calls, compiled before it met an iterator
 // with a return method, is compiled again for it as a close Go makes finds
 // that due, and closes natively from then on: its Go calls had not asked,

@@ -48,7 +48,7 @@ var (
 	// HostConstructor returns a constructor named name, of length length,
 	// whose prototype property is proto, calling fn. It is not made a
 	// global.
-	HostConstructor func(r *Runtime, name string, length int, proto Object, fn NativeFunc) Object
+	HostConstructor func(r *Runtime, name string, length int, proto Object, fn NativeFunc, captures ...Value) Object
 	// HostObject returns an ordinary extensible object of prototype proto
 	// carrying data.
 	HostObject func(r *Runtime, proto Object, data any) Object
@@ -215,8 +215,8 @@ func init() {
 	HostFrameDepth = func(r *Runtime) int { return r.frameDepth }
 	HostUnwoundCheck = func(r *Runtime, depth int) { r.unwoundCheck(depth) }
 	HostSetCanBlock = func(r *Runtime, canBlock bool) { r.cannotBlock = !canBlock }
-	HostConstructor = func(r *Runtime, name string, length int, proto Object, fn NativeFunc) Object {
-		c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
+	HostConstructor = func(r *Runtime, name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
+		c, fd := r.newGoFuncObject(captures...)
 		*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 		r.objSetOwnRaw(c, atomPrototype, Obj(proto), 0)
 		r.objSetOwnRaw(proto, atomConstructor, Obj(c), propWritable|propConfigurable)
@@ -275,7 +275,7 @@ func init() {
 	HostErrorClass = func(r *Runtime, name string) (Object, Object) {
 		proto := r.newObj(r.proto.nativeErrors[errError], ClassObject)
 		ctor := HostConstructor(r, name, 1, proto, func(rt *Runtime, this Value, args []Value) (Value, error) {
-			p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
+			p, err := rt.protoFromNewTargetErr(rt.capture(0).Object())
 			if err != nil {
 				return Undefined, err
 			}
@@ -309,8 +309,7 @@ func init() {
 				}
 			}
 			return Obj(o), nil
-		})
-		r.setNativeCaptures(ctor, Obj(proto))
+		}, Obj(proto))
 		r.objSetOwnRaw(proto, atomName, Str(r.newString(name)), propWritable|propConfigurable)
 		r.objSetOwnRaw(proto, atomMessage, Str(emptyString), propWritable|propConfigurable)
 		r.objSetProto(ctor, r.proto.errorCtors[errError])

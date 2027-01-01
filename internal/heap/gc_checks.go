@@ -453,8 +453,8 @@ func (h *Heap) checkSlots(ref Ref) {
 		if hdr.Kind == KindFunction {
 			fn := h.FunctionHeader(ref)
 			refs = unsafe.Slice((*Ref)(unsafe.Add(p, FunctionHdrSize)), FunctionCaptures(fn.FuncFlags, fn.Extra16))
-			if fn.FuncFlags&FuncFlagArrow != 0 {
-				h.checkSlot(ref, *h.FuncArrowThis(ref))
+			for _, val := range h.FuncValues(ref) {
+				h.checkSlot(ref, val)
 			}
 		}
 	case hdr.Kind == KindValueArray || hdr.Kind == KindPropStore:

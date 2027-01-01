@@ -175,7 +175,7 @@ func (r *Runtime) initDataViewBuiltins() {
 		// Reading the prototype can run a getter, and that getter can detach
 		// the buffer the view was about to describe -- so the check is made
 		// again afterwards.
-		viewProto, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
+		viewProto, err := rt.protoFromNewTargetErr(rt.capture(0).Object())
 		if err != nil {
 			return Undefined, err
 		}

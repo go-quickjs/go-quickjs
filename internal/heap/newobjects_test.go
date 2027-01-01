@@ -36,6 +36,10 @@ func TestNewObjectsAreWhole(t *testing.T) {
 			h.ValueArrayHeader(ref).InitLen = 3
 			return h.ValueArraySlotPtr(ref, 2)
 		},
+		"a value that a function of Go's captured": func(t *testing.T, h *Heap) *Value {
+			ref := h.AllocFunctionWithExtern(0, 0, 3, 0, &testPayload{}, 16, 64)
+			return &h.FuncValues(alloc(t, ref, nil))[1]
+		},
 		"a captured variable": func(t *testing.T, h *Heap) *Value {
 			ref, err := h.AllocCell(Undefined)
 			return &h.CellHeader(alloc(t, ref, err)).Value

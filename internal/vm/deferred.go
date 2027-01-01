@@ -256,7 +256,7 @@ func (r *Runtime) evaluationList(m *Module) []*Module {
 // module, runs what of its graph awaits at the top level, and hands back its
 // deferred namespace.
 func (r *Runtime) importDeferred(request, referrer string, result Object) {
-	r.enqueueImport(jobImportDeferred, request, referrer, result)
+	r.enqueueImport((*Runtime).runImportDeferred, request, referrer, result)
 }
 
 type deferredAsyncDepsState struct {
@@ -335,7 +335,7 @@ func (r *Runtime) runImportDeferredFetched(request, referrer string, result Obje
 // once the module is found, or rejects as linking a static source import of
 // it fails.
 func (r *Runtime) importSource(request, referrer string, result Object) {
-	r.enqueueImport(jobImportSource, request, referrer, result)
+	r.enqueueImport((*Runtime).runImportSource, request, referrer, result)
 }
 
 func (r *Runtime) runImportSource(request, referrer string, result Object) {

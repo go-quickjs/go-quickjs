@@ -885,11 +885,10 @@ func proxyCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 }
 
 func proxyRevokeFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	v := fd.capture(0)
-	if v.IsObject() {
+	if v := rt.capture(0); v.IsObject() {
 		rt.objData(v.Object()).(*proxyData).revoked = true
-		fd.extra.rare.captures[0] = Undefined
+		// Undefined is no reference, and the mark is told of those alone.
+		rt.heap.FuncValues(heap.Ref(rt.currentCallee()))[0] = heap.Undefined
 	}
 	return Undefined, nil
 }

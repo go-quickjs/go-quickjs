@@ -69,13 +69,12 @@ func (r *Runtime) temporalObject(proto Object, v any) Value {
 func (k temporalKind[T]) ctor(ns Object, length int, make func(rt *Runtime, args []Value) (T, error)) Object {
 	proto := k.proto
 	name := k.name
-	c, data := k.r.newSlabFuncObject(k.r.proto.function, ClassFunction)
+	c, data := k.r.newGoFuncObject(Obj(proto))
 	*data = funcData{
 		name:     nameOf(name),
 		length:   int32(length),
 		ctorKind: ctorBase,
 		realm:    k.r.Realm,
-		extra:    &funcExtra{rare: &funcRare{captures: []Value{Obj(proto)}}},
 		native: func(rt *Runtime, this Value, args []Value) (Value, error) {
 			if !rt.Constructing() {
 				return Undefined, rt.throwTypeError("Method invoked on an object that is not Temporal.%s.", name)
@@ -84,7 +83,7 @@ func (k temporalKind[T]) ctor(ns Object, length int, make func(rt *Runtime, args
 			if err != nil {
 				return Undefined, err
 			}
-			p, err := rt.protoFromNewTargetErr(rt.objFn(rt.currentCallee()).capture(0).Object())
+			p, err := rt.protoFromNewTargetErr(rt.capture(0).Object())
 			if err != nil {
 				return Undefined, err
 			}

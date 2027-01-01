@@ -37,9 +37,8 @@ func vmShareRules() shareRules {
 		data:    set("funcData", "funcExtra", "sharedFunc"),
 		ids:     set("funcData", "closure", "sharedFunc"),
 		setters: set("setCtorShape", "setHomeObject", "setSuperCtor", "setFieldInit", "classPart", "setNewTarget"),
-		owns:    set("Runtime.ownFn", "Runtime.newFuncObject", "Runtime.newSlabFuncObject", "Runtime.newNativeFn"),
+		owns:    set("Runtime.ownFn", "Runtime.newGoFuncObject", "Runtime.newNativeFn"),
 		writes: map[string]string{
-			"Runtime.setNativeCaptures": "a built-in's data is its own",
 			"init":                      "a built-in's data is its own",
 			"replaceDeadOf":             "a built-in's data is its own",
 			"regexpLeaves":              "a built-in's data is its own",

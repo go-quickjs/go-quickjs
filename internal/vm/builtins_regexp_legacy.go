@@ -118,7 +118,7 @@ func (r *Runtime) initRegExpLegacyStatics(ctor Object) {
 	r.legacyRegExp.input = emptyString
 	getter := func(prop, which string) Object {
 		return r.newNativeFuncWith("get "+prop, 0, func(rt *Runtime, this Value, args []Value) (Value, error) {
-			if !this.IsObject() || this.Object() != rt.objFn(rt.currentCallee()).capture(0).Object() {
+			if !this.IsObject() || this.Object() != rt.capture(0).Object() {
 				return Undefined, rt.throwTypeError("RegExp.%s is only readable through RegExp itself", prop)
 			}
 			if rt.legacyRegExp.invalid {
@@ -131,7 +131,7 @@ func (r *Runtime) initRegExpLegacyStatics(ctor Object) {
 		var set Object
 		if settable {
 			set = r.newNativeFuncWith("set "+prop, 1, func(rt *Runtime, this Value, args []Value) (Value, error) {
-				if !this.IsObject() || this.Object() != rt.objFn(rt.currentCallee()).capture(0).Object() {
+				if !this.IsObject() || this.Object() != rt.capture(0).Object() {
 					return Undefined, rt.throwTypeError("RegExp.%s is only writable through RegExp itself", prop)
 				}
 				s, err := rt.toString(arg(args, 0))

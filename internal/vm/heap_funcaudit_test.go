@@ -60,7 +60,6 @@ var vmHeapRefTypeNames = map[string]bool{
 	"jsWeakMap":           true,
 	"jsWeakSet":           true,
 	"combinatorState":     true,
-	"combinatorElem":      true,
 	"lazyGlobalEntry":     true,
 	"shadowRealmData":     true,
 }

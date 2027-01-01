@@ -30,7 +30,7 @@ type collatorOptions struct {
 func (o *collatorOptions) TracePayload(v *heap.Visitor) { visitObjRef(v, o.compareFn) }
 
 func intlCollatorCompareBoundFn(rt *Runtime, _ Value, args []Value) (Value, error) {
-	o, err := rt.collatorOf(rt.objFn(rt.currentCallee()).capture(0), "Intl.Collator.prototype.compare")
+	o, err := rt.collatorOf(rt.capture(0), "Intl.Collator.prototype.compare")
 	if err != nil {
 		return Undefined, err
 	}

@@ -139,8 +139,8 @@ func (h *Heap) drainPromoted(v *Visitor) {
 				capBytes := uintptr(FunctionCaptureBytes(fn.FuncFlags, fn.Extra16))
 				size, elems = FunctionHdrSize+capBytes, fn.Elems
 				caps := unsafe.Add(ptr, FunctionHdrSize)
-				if fn.FuncFlags&FuncFlagArrow != 0 {
-					b.value(*(*Value)(unsafe.Add(caps, capBytes-ValueSize)))
+				for i, n := uintptr(1), uintptr(FunctionValues(fn.FuncFlags, fn.Extra16)); i <= n; i++ {
+					b.value(*(*Value)(unsafe.Add(caps, capBytes-i*ValueSize)))
 				}
 				for i, n := 0, FunctionCaptures(fn.FuncFlags, fn.Extra16); i < n; i++ {
 					if c := *(*Ref)(unsafe.Add(caps, uintptr(i)*CaptureRefSize)); c != RefNull {

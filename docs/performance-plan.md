@@ -164,7 +164,7 @@ takes it up, and is not to be taken up apart from it.
   answers indexes and key strings, and the realm's `hasCache` remembers
   only strings (`reg_in.go`).
 - **Object helpers past the inliner.** `noneHas`, `rootFor` and the
-  allocation helpers that call it, `newFuncObject` among them, are not
+  allocation helpers that call it, `newGoFuncObject` among them, are not
   inlinable at v0.45.1 (`-gcflags=-m`), each calling `rootFor` or
   `findOwn`, since the 32-byte objects (`5c26cde5`, which left them so:
   inlining them would save one call, not the call `rootFor` is).

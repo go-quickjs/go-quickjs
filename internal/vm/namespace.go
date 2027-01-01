@@ -115,11 +115,11 @@ type nsBindingGetterData struct {
 }
 
 func nsInnerGetterFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	return rt.objFn(rt.currentCallee()).capture(0), nil
+	return rt.capture(0), nil
 }
 
 func nsBindingGetterFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*nsBindingGetterData)
+	d := rt.objData(rt.capture(0).Object()).(*nsBindingGetterData)
 	return rt.readModuleBinding(d.src, d.key, d.exported)
 }
 

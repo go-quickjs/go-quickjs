@@ -95,7 +95,7 @@ func weakRefCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if !rt.canBeWeak(target) {
 		return Undefined, rt.throwTypeError("a WeakRef target must be an object or an unregistered symbol")
 	}
-	wrProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	wrProto := rt.capture(0).Object()
 	o := rt.newObj(wrProto, ClassWeakRef)
 	rt.objSetData(o, &weakRefData{target: target})
 	rt.weakRefs = append(rt.weakRefs, o)
@@ -111,7 +111,7 @@ func finalizationRegistryCtorFn(rt *Runtime, _ Value, args []Value) (Value, erro
 	if !rt.isCallable(cleanup) {
 		return Undefined, rt.throwTypeError("a FinalizationRegistry requires a cleanup callback")
 	}
-	frProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	frProto := rt.capture(0).Object()
 	o := rt.newObj(frProto, ClassFinalizationRegistry)
 	rt.objSetData(o, &finalizationData{cleanup: cleanup, ctx: rt.asyncCtx})
 	rt.finalizers = append(rt.finalizers, o)

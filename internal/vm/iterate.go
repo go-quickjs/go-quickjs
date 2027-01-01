@@ -560,11 +560,9 @@ func (r *Runtime) startForOf(v Value) (Value, error) {
 }
 
 // openIterator is the cursor of iter, what an iterable's Symbol.iterator
-// returned.
+// returned. It pins nothing: native code comes here with no handle scope open
+// (jitRegIterCallMade), and iter lies on the stack, which a collection reads.
 func (r *Runtime) openIterator(iter Value) (Value, error) {
-	if iter.IsHeapRef() {
-		r.heap.PinValue(iter.HeapValue())
-	}
 	// The method is read now and called later, and only the call requires it
 	// to be callable: an iterator closed before it is ever stepped -- which a
 	// destructuring pattern abandoned part-way through is -- never has to have
@@ -2101,13 +2099,13 @@ type syncToAsyncStepData struct {
 }
 
 func syncToAsyncFulfilledFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*syncToAsyncStepData)
+	d := rt.objData(rt.capture(0).Object()).(*syncToAsyncStepData)
 	rt.resolvePromise(d.out, Obj(rt.iterResult(arg(a, 0), d.isDone)))
 	return Undefined, nil
 }
 
 func syncToAsyncRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	d := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*syncToAsyncStepData)
+	d := rt.objData(rt.capture(0).Object()).(*syncToAsyncStepData)
 	// A synchronous iterator that produced a rejected promise is done with:
 	// the loop will never ask it for another value, so it is closed here
 	// rather than left for the unwinding to reach.

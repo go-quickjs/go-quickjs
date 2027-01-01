@@ -507,25 +507,17 @@ func (r *Runtime) initIntrinsics() {
 
 // newNativeFunc creates a callable object wrapping a Go function.
 func (r *Runtime) newNativeFunc(name string, length int, fn NativeFunc) Object {
-	o, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
+	o, fd := r.newGoFuncObject()
 	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
 // newNativeFuncWith creates a callable object wrapping a non-capturing Go
-// function with explicit capture slots stored in funcData.extra.rare.captures
-// (docs/engine-heap-design.md, "Func values"). Inside fn, the callee reads
-// captures via rt.currentCallee().fn().capture(i).
+// function with explicit captures, which lie in the function's object
+// (docs/engine-heap-design.md, "Func values"). fn reads them by rt.capture(i).
 func (r *Runtime) newNativeFuncWith(name string, length int, fn NativeFunc, captures ...Value) Object {
-	o, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
-	*fd = funcData{
-		native:   fn,
-		name:     nameOf(name),
-		length:   int32(length),
-		ctorKind: ctorNone,
-		realm:    r.Realm,
-		extra:    &funcExtra{rare: &funcRare{captures: captures}},
-	}
+	o, fd := r.newGoFuncObject(captures...)
+	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorNone, realm: r.Realm}
 	return o
 }
 
@@ -535,14 +527,13 @@ func (r *Runtime) currentCallee() Object {
 	return r.frameAt(r.frameDepth - 1).callee
 }
 
-// newNativeFuncPairWith creates two callable objects sharing the same explicit
-// capture slice, with non-capturing package functions.
+// newNativeFuncPairWith creates two callable objects of the same explicit
+// captures, with non-capturing package functions.
 func (r *Runtime) newNativeFuncPairWith(len1, len2 int, fn1, fn2 NativeFunc, captures ...Value) (Object, Object) {
-	extra := &funcExtra{rare: &funcRare{captures: captures}}
-	a, fda := r.newSlabFuncObject(r.proto.function, ClassFunction)
-	*fda = funcData{native: fn1, length: int32(len1), ctorKind: ctorNone, realm: r.Realm, extra: extra}
-	b, fdb := r.newSlabFuncObject(r.proto.function, ClassFunction)
-	*fdb = funcData{native: fn2, length: int32(len2), ctorKind: ctorNone, realm: r.Realm, extra: extra}
+	a, fda := r.newGoFuncObject(captures...)
+	*fda = funcData{native: fn1, length: int32(len1), ctorKind: ctorNone, realm: r.Realm}
+	b, fdb := r.newGoFuncObject(captures...)
+	*fdb = funcData{native: fn2, length: int32(len2), ctorKind: ctorNone, realm: r.Realm}
 	return a, b
 }
 
@@ -620,31 +611,15 @@ func (r *Runtime) newCtor(name string, length int, proto Object, fn NativeFunc) 
 
 // newCtorWith creates a global constructor function with explicit capture slots.
 func (r *Runtime) newCtorWith(name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
-	c := r.newMemberCtor(name, length, proto, fn)
-	r.setNativeCaptures(c, captures...)
+	c := r.newMemberCtor(name, length, proto, fn, captures...)
 	r.defValue(r.global, name, Obj(c))
 	return c
 }
 
-// setNativeCaptures attaches explicit capture slots to a native function object.
-func (r *Runtime) setNativeCaptures(o Object, captures ...Value) {
-	fd := r.objFn(o)
-	r.heap.ObjectBarrier(heap.Ref(o))
-	if fd.extra == nil {
-		fd.extra = &funcExtra{rare: &funcRare{captures: captures}}
-		return
-	}
-	if fd.extra.rare == nil {
-		fd.extra.rare = &funcRare{captures: captures}
-		return
-	}
-	fd.extra.rare.captures = captures
-}
-
 // newMemberCtor is newCtor for a constructor that is not a global but a
 // member of a namespace, as Intl's are, which the caller puts there.
-func (r *Runtime) newMemberCtor(name string, length int, proto Object, fn NativeFunc) Object {
-	c, fd := r.newSlabFuncObject(r.proto.function, ClassFunction)
+func (r *Runtime) newMemberCtor(name string, length int, proto Object, fn NativeFunc, captures ...Value) Object {
+	c, fd := r.newGoFuncObject(captures...)
 	*fd = funcData{native: fn, name: nameOf(name), length: int32(length), ctorKind: ctorBase, realm: r.Realm}
 	// Both are about to be given their methods.
 	r.objReserveProps(c, 8)

@@ -283,13 +283,12 @@ func (r *Runtime) initIteratorHelpers() {
 // the realm reports -- and otherwise creates an own property on the receiver,
 // which is what an ordinary assignment through an instance should do.
 func protoAccessorGetFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	return rt.objFn(rt.currentCallee()).capture(0), nil
+	return rt.capture(0), nil
 }
 
 func protoAccessorSetFn(rt *Runtime, this Value, args []Value) (Value, error) {
-	fd := rt.objFn(rt.currentCallee())
-	proto := fd.capture(0).Object()
-	key := Atom(fd.capture(1).Number())
+	proto := rt.capture(0).Object()
+	key := Atom(rt.capture(1).Number())
 	if !this.IsObject() {
 		return Undefined, rt.throwTypeError("cannot set a property of a non-object")
 	}

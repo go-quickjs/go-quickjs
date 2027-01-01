@@ -901,7 +901,7 @@ func weakMapCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if err := rt.requireNew("WeakMap"); err != nil {
 		return Undefined, err
 	}
-	wmProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	wmProto := rt.capture(0).Object()
 	proto, err := rt.protoFromNewTargetErr(wmProto)
 	if err != nil {
 		return Undefined, err
@@ -918,7 +918,7 @@ func weakSetCtorFn(rt *Runtime, _ Value, args []Value) (Value, error) {
 	if err := rt.requireNew("WeakSet"); err != nil {
 		return Undefined, err
 	}
-	wsProto := rt.objFn(rt.currentCallee()).capture(0).Object()
+	wsProto := rt.capture(0).Object()
 	proto, err := rt.protoFromNewTargetErr(wsProto)
 	if err != nil {
 		return Undefined, err

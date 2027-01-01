@@ -544,14 +544,16 @@ ordinary object with internal slots, marked objHasExt (32 B header)
 
 Function (48 B header)
   +0..23               as an array's
-  +14  captures  u16   how many; by the 1,024 where bit 2 of funcFlags is set
+  +14  captures  u16   how many; by the 1,024 where bit 2 of funcFlags is set;
+                       where bit 1 is, how many values
   +24  extern    u64   address of the slot of its Go side: its template's, or,
                        where the header has hasExtern, its own
   +32  template  u32   template number; 0 for a built-in
-  +36  funcFlags u32   bit 0: arrow
+  +36  funcFlags u32   bit 0: arrow; bit 1: a built-in with captured values
   +44  realm     u32   realm number
   +48  captures  [n]u32   Refs of the cells of its captured bindings
        this      Value    an arrow's, at the next multiple of 8
+  or   values    [n]Value what a built-in captured
 
 Cell (16 B)
   +0   kind      u8
@@ -1126,11 +1128,12 @@ The collector cannot see what a func value captured. So **no func value that
 lives on after the call that made it may capture a `Value`, a `Ref`, or a Go
 structure that holds one.** What it needs is kept where the collector looks:
 
-- **A built-in's function object holds its captured values** in its payload.
-  `newNativeFuncWith(name, length, fn, captures...)` makes one, and `fn` reads
-  them through the running callee (`capture(i)`). State that two functions
-  share, as a promise's resolving functions do, is one structure both have
-  (`TestHeapResolverKeepsPromise`).
+- **A built-in's function object holds its captured values**, after its header
+  where a closure has the references of its captures (`FuncFlagValues`), and has
+  nothing on Go's heap for them. `newNativeFuncWith(name, length, fn,
+  captures...)` makes one, and `fn` reads them through the running callee
+  (`Runtime.capture`). State that two functions share, as a promise's resolving
+  functions do, is one structure both have (`TestHeapResolverKeepsPromise`).
 - **A job is a struct** ([`job`](../internal/vm/promise.go)) with a kind, a
   realm, an async context and its values (`TestHeapThenableJob`). Only a host's
   job is a func, which captures public values.

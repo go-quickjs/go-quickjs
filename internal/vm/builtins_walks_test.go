@@ -14,12 +14,18 @@ import (
 // and what follows does not run; over a few it ends, and what follows does, which
 // shows that nothing else here looks. What follows " of " in a line is made before, as
 // text.
-func testWalksMeetAStop(t *testing.T, walks string) {
+func testWalksMeetAStop(t *testing.T, walks string) { testWalksMeetAStopIn(t, walks, Config{}) }
+
+func testWalksMeetAStopIn(t *testing.T, walks string, cfg Config) {
+	t.Helper()
 	const setup = `
 		var u8 = new Uint8Array(LEN * 9), f32 = new Float32Array(LEN), f64 = new Float64Array(LEN), b64 = new BigUint64Array(LEN),
 			sab = new Uint8Array(new SharedArrayBuffer(LEN * 9)), plain = Array(LEN).fill(1),
 			hex = "00".repeat(LEN), base64 = "AAAA".repeat(LEN), big = -((1n << BigInt(LEN * 64)) + 5n);
 		var sorts = f64.map((x, i) => i * 7919 % 10007), big64 = b64.map((x, i) => BigInt(i * 7919 % 10007));
+		var numbers = Array.from({ length: LEN }, (_, i) => i), set = new Set(numbers), map = new Map(numbers.map(i => [i, i]));
+		var record = Object.fromEntries(map), hidden = Object.defineProperties({}, Object.fromEntries(numbers.map(i => ["k" + i, { value: i }])));
+		var late = Object.defineProperties({ get a() { stop() } }, Object.getOwnPropertyDescriptors(hidden)), promises = numbers.map(i => Promise.resolve(i));
 		var done = false;
 		function json(n, v) { return "[" + (v + ",").repeat(n) + "0]" }`
 	for _, walk := range strings.Split(walks, "\n") {
@@ -27,7 +33,7 @@ func testWalksMeetAStop(t *testing.T, walks string) {
 			t.Parallel()
 			walk, text, _ := strings.Cut(walk, " of ")
 			for _, n := range []string{"8", "8192"} {
-				r := newTestRuntime(t, Config{})
+				r := newTestRuntime(t, cfg)
 				run := func(src string) (Value, error) {
 					return r.Run(compileForTest(t, strings.ReplaceAll(src, "LEN", n)))
 				}
@@ -42,7 +48,11 @@ func testWalksMeetAStop(t *testing.T, walks string) {
 					rt.fillCalls(interruptCheckInterval)
 					return Undefined, nil
 				})
-				_, err := run("stop();" + walk + "\ndone = true")
+				before := "stop();"
+				if strings.Contains(walk, "late") {
+					before = "" // it stops the script itself, at its first element
+				}
+				_, err := run(before + walk + "\ndone = true")
 				if n == "8" && err != nil {
 					t.Errorf("a short walk: %v", err)
 				}
@@ -86,6 +96,34 @@ u8.toReversed()
 sorts.toSorted()
 sorts.sort()
 big64.sort()`)
+}
+
+// A combinator over what its resolve and then need not be called for (plainThen) meets a
+// host's stop: of an array, or a collection, of plain values or of promises.
+func TestPromiseWalksMeetAStop(t *testing.T) {
+	t.Parallel()
+	for name, native := range map[string]bool{"native": true, "table": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testWalksMeetAStopIn(t, `Promise.all(numbers)
+Promise.all(promises)
+Promise.all(set)
+Promise.all(set.values())
+Promise.all(map)
+Promise.all(map.keys())
+Promise.all(f64)
+Promise.allSettled(numbers)
+Promise.allSettled(set)
+Promise.race(numbers)
+Promise.race(promises)
+Promise.race(set)
+Promise.any(numbers)
+Promise.any(map.values())
+Promise.allKeyed(record)
+Promise.allSettledKeyed(record)
+Promise.allKeyed(late)`, Config{}.withNative(native))
+		})
+	}
 }
 
 // A conversion between bytes and text meets a host's stop.

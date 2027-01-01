@@ -798,13 +798,13 @@ func (r *Runtime) executeHostModule(m *Module) error {
 // arranged here: the modules waiting on it are run then, and the promise for
 // the graph settles.
 func asyncModuleFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	m := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*Module)
+	m := rt.objData(rt.capture(0).Object()).(*Module)
 	rt.asyncModuleFulfilled(m)
 	return Undefined, nil
 }
 
 func asyncModuleRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	m := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*Module)
+	m := rt.objData(rt.capture(0).Object()).(*Module)
 	rt.asyncModuleRejected(m, arg(a, 0))
 	return Undefined, nil
 }
@@ -1056,7 +1056,7 @@ func (r *Runtime) importEvaluated(request, referrer string, result Object) {
 	// is observable: the code that asked for the module runs to the end of its
 	// turn before the module is evaluated, so a dynamic import cannot preempt
 	// the evaluation it was written inside.
-	r.enqueueImport(jobImportEvaluated, request, referrer, result)
+	r.enqueueImport((*Runtime).runImportEvaluated, request, referrer, result)
 }
 
 type importEvalState struct {
@@ -1065,7 +1065,7 @@ type importEvalState struct {
 }
 
 func importEvalFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
-	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*importEvalState)
+	st := rt.objData(rt.capture(0).Object()).(*importEvalState)
 	ns, err := rt.namespaceObject(st.mod)
 	if err != nil {
 		rt.rejectPromise(st.result, rt.thrownValue(rt.wrapEvalError(err)))
@@ -1076,7 +1076,7 @@ func importEvalFulfilledFn(rt *Runtime, _ Value, _ []Value) (Value, error) {
 }
 
 func importEvalRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
-	st := rt.objData(rt.objFn(rt.currentCallee()).capture(0).Object()).(*importEvalState)
+	st := rt.objData(rt.capture(0).Object()).(*importEvalState)
 	rt.rejectPromise(st.result, arg(a, 0))
 	return Undefined, nil
 }

@@ -1008,6 +1008,10 @@ type realmLast struct {
 	// arrayWalk is where usesIntrinsicArrayIterator found the realm's array
 	// iteration last, kept while it holds.
 	arrayWalk arrayWalk
+	// promiseThenFn, promiseResolveFn and promiseSpecies are
+	// Promise.prototype.then, Promise.resolve and the getter of Promise's
+	// Symbol.species as the realm made them (plainThen).
+	promiseThenFn, promiseResolveFn, promiseSpecies Object
 	// strSearchFn is String.prototype.search as the realm made it, and
 	// regexpSymSearchProps RegExp.prototype[Symbol.search]; see
 	// regexpArgCall.

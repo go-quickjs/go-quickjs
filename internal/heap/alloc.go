@@ -1683,13 +1683,15 @@ func (h *Heap) AllocWithExtern(kind Kind, shapeID uint32, objFlags uint16, data 
 	return ref
 }
 
-// AllocFunctionWithExtern is AllocWithExtern for a function without captures,
-// of the realm whose record is realm. Its payload is charged at charge bytes.
-func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm uint32, data any, size uintptr, charge uint64) Ref {
+// AllocFunctionWithExtern is AllocWithExtern for a function of Go's, with values
+// Values of its own (FuncValues), undefined yet, and of the realm whose record
+// is realm. Its payload is charged at charge bytes.
+func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags, values uint16, realm uint32, data any, size uintptr, charge uint64) Ref {
 	t := &h.externs
 	young, free := len(h.youngExterns), len(t.freeList)
-	if FunctionHdrSize > h.limit-h.cursor || young == cap(h.youngExterns) || free == 0 && int(t.n/externChunk) == len(t.chunks) {
-		ref, err := h.AllocFunction(shapeID, 0, 0)
+	sz := FunctionHdrSize + uintptr(values)*ValueSize
+	if sz > h.limit-h.cursor || sz > MaxImmixObjSize || young == cap(h.youngExterns) || free == 0 && int(t.n/externChunk) == len(t.chunks) {
+		ref, err := h.AllocFunctionWithFlags(shapeID, 0, values, FuncFlagValues)
 		if err != nil {
 			return RefNull
 		}
@@ -1699,7 +1701,7 @@ func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm ui
 		return ref
 	}
 	addr := h.cursor
-	h.cursor = addr + FunctionHdrSize
+	h.cursor = addr + sz
 	ref := h.cage.refOf(addr)
 	s := t.alloc(ref, data, charge)
 	p := h.cage.ptrAt(ref)
@@ -1710,6 +1712,12 @@ func (h *Heap) AllocFunctionWithExtern(shapeID uint32, objFlags uint16, realm ui
 	*(*uint64)(unsafe.Add(p, 32)) = 0
 	fn := (*FunctionHeader)(p)
 	fn.pad, fn.Realm = 0, realm
+	if values != 0 {
+		fn.Extra16, fn.FuncFlags = values, FuncFlagValues
+		for at := uintptr(FunctionHdrSize); at < sz; at += ValueSize {
+			*(*Value)(unsafe.Add(p, at)) = Undefined
+		}
+	}
 	pages := uint32(0)
 	if h.goStack.on {
 		pages = pagesAt((*[2]uintptr)(unsafe.Pointer(&data))[1], size)
@@ -1820,9 +1828,13 @@ func (h *Heap) AllocFunction(shapeID uint32, inlineCap uint8, captures uint16) (
 }
 
 // AllocFunctionWithFlags allocates a Function object with the specified
-// FuncFlags (plain script function, or FuncFlagArrow with a lexThis Value after its captures).
+// FuncFlags (plain script function, or one with Values at the end of its captures' region,
+// undefined yet: FunctionValues).
 func (h *Heap) AllocFunctionWithFlags(shapeID uint32, inlineCap uint8, captures uint16, funcFlags uint32) (Ref, error) {
-	if funcFlags&(FuncFlagArrow|FuncFlagMany) == 0 {
+	if captures == 0 {
+		funcFlags &^= FuncFlagValues
+	}
+	if funcFlags == 0 {
 		return h.AllocFunction(shapeID, inlineCap, captures)
 	}
 	capBytes := uintptr(FunctionCaptureBytes(funcFlags, captures))
@@ -1845,9 +1857,8 @@ func (h *Heap) AllocFunctionWithFlags(shapeID uint32, inlineCap uint8, captures 
 	fn.FuncFlags = funcFlags
 	fn.pad, fn.Realm = 0, 0
 	zeroRegion(unsafe.Add(ptr, FunctionHdrSize), capBytes)
-	if funcFlags&FuncFlagArrow != 0 {
-		// A Value follows the captures' references, the this it captured.
-		*(*Value)(unsafe.Add(ptr, FunctionHdrSize+capBytes-ValueSize)) = Undefined
+	for i, n := uintptr(1), uintptr(FunctionValues(funcFlags, captures)); i <= n; i++ {
+		*(*Value)(unsafe.Add(ptr, FunctionHdrSize+capBytes-i*ValueSize)) = Undefined
 	}
 	if inlineCap > 0 {
 		fn.Vals = h.cage.refOf(h.cage.addrOf(ref) + FunctionHdrSize + capBytes)
@@ -1905,6 +1916,16 @@ func (h *Heap) FuncCaptures(fn Ref) (unsafe.Pointer, int) {
 func (h *Heap) FuncArrowThis(fn Ref) *Value {
 	hdr := h.FunctionHeader(fn)
 	return (*Value)(unsafe.Add(unsafe.Pointer(hdr), FunctionHdrSize+uintptr(FunctionCaptureBytes(hdr.FuncFlags, hdr.Extra16))-ValueSize))
+}
+
+// FuncValues are the Values that fn has beside its captures' references
+// (FunctionValues). What is stored there after a collection may have come takes
+// the object barrier.
+func (h *Heap) FuncValues(fn Ref) []Value {
+	hdr := h.FunctionHeader(fn)
+	n := FunctionValues(hdr.FuncFlags, hdr.Extra16)
+	end := FunctionHdrSize + uintptr(FunctionCaptureBytes(hdr.FuncFlags, hdr.Extra16))
+	return unsafe.Slice((*Value)(unsafe.Add(unsafe.Pointer(hdr), end-uintptr(n)*ValueSize)), n)
 }
 
 // SetFuncArrowThis writes the lexThis/cell Value word of an arrow function

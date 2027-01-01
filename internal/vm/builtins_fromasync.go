@@ -369,7 +369,7 @@ func awaitStateRejectedFn(rt *Runtime, _ Value, a []Value) (Value, error) {
 // owe word of both. The state is a root while the method runs, so that what is
 // stored in it needs no barrier.
 func settleAwaitState(rt *Runtime, settle func(awaitState, *Runtime, Value), v Value) {
-	o := rt.objFn(rt.currentCallee()).capture(0).Object()
+	o := rt.capture(0).Object()
 	st := rt.objData(o).(awaitState)
 	sc := rt.openHeld()
 	rt.holdPayload(st)

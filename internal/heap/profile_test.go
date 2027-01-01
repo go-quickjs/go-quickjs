@@ -68,8 +68,8 @@ func TestProfileTakesEach(t *testing.T) {
 	if ref := h.AllocWithExtern(KindExotic, 5, 0, new([4]uint64), 32, 1000); ref == RefNull {
 		t.Fatal("no object")
 	}
-	fn := h.AllocFunctionWithExtern(5, 0, 0, new([4]uint64), 32, 500)
-	if n != 4 || bytes != ExoticHdrSize+1000+FunctionHdrSize+500 {
+	fn := h.AllocFunctionWithExtern(5, 0, 2, 0, new([4]uint64), 32, 500)
+	if n != 4 || bytes != ExoticHdrSize+1000+FunctionHdrSize+2*ValueSize+500 {
 		t.Errorf("two objects with a payload each are %d samples of %d bytes", n, bytes)
 	}
 	n = 0
@@ -79,7 +79,7 @@ func TestProfileTakesEach(t *testing.T) {
 		t.Errorf("%d samples of what no object has", n)
 	}
 	h.ObjResizeExtern(fn, 700)
-	if n != 1 || bytes != ExoticHdrSize+1000+FunctionHdrSize+700 {
+	if n != 1 || bytes != ExoticHdrSize+1000+FunctionHdrSize+2*ValueSize+700 {
 		t.Errorf("a payload that grows by 200 bytes is %d samples, %d bytes in all", n, bytes)
 	}
 	p.Stop()

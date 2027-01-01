@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"iter"
 	"math"
 	"sync/atomic"
 	"unsafe"
@@ -556,18 +555,16 @@ func (rec *realmRecord) GoSides(add func(unsafe.Pointer, uintptr)) {
 	add(unsafe.Pointer(rec.re), unsafe.Sizeof(*rec.re))
 }
 
-// templateObjects are the arrays of strings the realm's tagged templates have, of
-// those whose code may still run.
-func (re *Realm) templateObjects() iter.Seq[Object] {
-	return func(yield func(Object) bool) {
-		for _, ts := range re.templateCache {
-			if ts == nil || goneFn(ts.fn, &ts.dead) {
-				continue
-			}
-			for _, o := range ts.objects {
-				if o != 0 && !yield(o) {
-					return
-				}
+// traceTemplateObjects visits the arrays of strings the realm's tagged templates
+// have, of those whose code may still run.
+func (re *Realm) traceTemplateObjects(v *heap.Visitor) {
+	for _, ts := range re.templateCache {
+		if ts == nil || goneFn(ts.fn, &ts.dead) {
+			continue
+		}
+		for _, o := range ts.objects {
+			if o != 0 {
+				v.VisitRef(heap.Ref(o))
 			}
 		}
 	}
@@ -631,6 +628,9 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 		visitObj(re.collectionProtos[k])
 	}
 	visitObj(re.promiseCtor)
+	visitObj(re.promiseThenFn)
+	visitObj(re.promiseResolveFn)
+	visitObj(re.promiseSpecies)
 	visitObj(re.throwTypeErrorFn)
 	visitObj(re.hasInstanceFn)
 	visitObj(re.regexpExecFn)
@@ -741,9 +741,7 @@ func (rec *realmRecord) TraceRecord(v *heap.Visitor) {
 		for o := range re.finalizing {
 			visitObj(o)
 		}
-		for o := range re.templateObjects() {
-			visitObj(o)
-		}
+		re.traceTemplateObjects(v)
 		for _, m := range re.modules {
 			if m != nil && m.recordID != 0 {
 				v.VisitRecord(heap.RecordModule, m.recordID)

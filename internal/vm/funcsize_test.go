@@ -22,12 +22,39 @@ func TestClosureSizes(t *testing.T) {
 	}{
 		{"FunctionHeader", unsafe.Sizeof(heap.FunctionHeader{}), heap.FunctionHdrSize},
 		{"funcExtra", unsafe.Sizeof(funcExtra{}), 24},
+		{"funcRare", unsafe.Sizeof(funcRare{}), 80},
+		{"boundExtra", unsafe.Sizeof(boundExtra{}), 112},
 		{"funcData", unsafe.Sizeof(funcData{}), 96},
 		{"closure", unsafe.Sizeof(closure{}), 48},
 		{"ownFunc", unsafe.Sizeof(ownFunc{}), 128},
 	} {
 		if c.size > c.max {
 			t.Errorf("%s is %d bytes, past %d", c.name, c.size, c.max)
+		}
+	}
+}
+
+// TestPromiseSizes pins what a promise takes of Go's heap in blocks of its own, by the
+// size classes of the allocator there: a program has them by the hundred thousand, a job
+// at each settled then and await.
+func TestPromiseSizes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		size       uintptr
+		on64, on32 uintptr
+	}{
+		{"job", unsafe.Sizeof(job{}), 80, 64},
+		{"reaction", unsafe.Sizeof(reaction{}), 48, 48},
+		{"promiseData", unsafe.Sizeof(promiseData{}), 48, 48},
+		{"combinatorState", unsafe.Sizeof(combinatorState{}), 128, 80},
+	} {
+		most := c.on64
+		if unsafe.Sizeof(uintptr(0)) != 8 {
+			most = c.on32
+		}
+		if c.size > most {
+			t.Errorf("%s is %d bytes, past %d", c.name, c.size, most)
 		}
 	}
 }
