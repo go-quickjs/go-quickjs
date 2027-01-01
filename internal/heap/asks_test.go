@@ -310,6 +310,49 @@ func TestDistanceGoesByTheHeap(t *testing.T) {
 	}
 }
 
+// TestLargeValuesHaveCyclesSooner: where the values a host is given are large, less of what its
+// heap keeps puts off the next cycle for them: half, and no less, of values however large. That
+// goes by what each leads to, and not by what a script has allocated meanwhile.
+func TestLargeValuesHaveCyclesSooner(t *testing.T) {
+	// Serial: forces collections (runtime.GC), and reads Go's goal.
+	a := newAsking(t)
+	h := a.h
+	const own = 128 << 20
+	s, err := h.AllocFlatASCIIString(string(make([]byte, own)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.PinValue(StringValue(s))
+	percent := (gopace.Goal(2<<30, 0) - gopace.Goal(1<<30, 0)) >> 20 // of 1024 MB
+	for _, c := range []struct{ size, want int }{
+		{0, own}, {128, own}, {640, own / 4 * 3}, {1024, own / 2}, {8 << 10, own / 2},
+	} {
+		var given []*RootCell
+		for range 1000 {
+			v := a.v
+			if c.size != 0 {
+				s, err := h.AllocFlatASCIIString(string(make([]byte, c.size-int(StringHdrSize))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				v = StringValue(s)
+			} else if _, err := h.AllocFlatASCIIString(string(make([]byte, 8<<10))); err != nil {
+				t.Fatal(err) // which is the script's own garbage
+			}
+			given = append(given, h.NewHostRoot(v))
+		}
+		a.cycle()
+		h.noteLook()
+		h.CollectMajor()
+		if dist, want := a.distance(), uint64(c.want)/1024*percent; dist < want || dist > want+want/16 {
+			t.Errorf("the distance is %d KB where values of %d bytes are given, want %d or little more", dist>>10, c.size, want>>10)
+		}
+		for _, cell := range given {
+			h.ReleaseHostRoot(cell)
+		}
+	}
+}
+
 // TestEndedCyclesAreReadOnce: how many cycles have ended is not read at each safepoint, for
 // which it takes a lock of the process's and allocates: not while Go marks and there is to be
 // no look, and once where the last look came before its cycle was told of.

@@ -3334,14 +3334,25 @@ drops each result would keep them all. So the engine looks after it:
    costs nor for what it has on the engine's heap (`TestKnownIsKept`). Where the kept are
    replaced within a few cycles, most are never known to be
    (`TestValuesAskForACycle`, `TestKeptValuesPutOffTheNext`,
-   `TestValuesOfAMarkCountForTheNext`, `TestDistanceGoesByTheHeap`). The cycle runs on a
-   goroutine of its own, one at a time in the process, and what it found is freed at the
-   next safepoint. Where the cycles before have found half of the values dropped that there
-   are, the heap is collected as the next is asked for, so that this one frees what those
-   had on Go's heap, and not the one after it. A heap large enough to mark in steps has a
-   mark opened there, or the one that is open goes on: the cycle does not wait for its end,
-   and what those had on Go's heap goes with the one after it there
-   (`TestDroppedGoBeforeTheNextCycle`).
+   `TestValuesOfAMarkCountForTheNext`, `TestDistanceGoesByTheHeap`).
+
+   Where values are large, only half of what the engine's heap keeps counts in that
+   (`counted`): from 1 KB on, by what the youngest led to on the average at the last major
+   collection, all up to 256 bytes, and by a straight line in between
+   (`TestLargeValuesHaveCyclesSooner`). Up to four distances of dropped values lie there
+   before the last is found, and with large ones that is nearly all such a process has in
+   memory. A cycle's cost goes by how many values there are. With small ones it is most of
+   what giving a value takes; a large one has to be made as well, which takes several times
+   as long. `GOGC` holds as for the rest: the distance goes up and down with it, half or
+   not, and with `GOGC=off` is 16 MB, whatever the values are.
+
+   The cycle runs on a goroutine of its own, one at a time in the process, and what it
+   found is freed at the next safepoint. Where the cycles before have found half of the
+   values dropped that there are, the heap is collected as the next is asked for, so
+   that this one frees what those had on Go's heap, and not the one after it. A heap
+   large enough to mark in steps has a mark opened there, or the one that is open goes
+   on: the cycle does not wait for its end, and what those had on Go's heap goes with
+   the one after it there (`TestDroppedGoBeforeTheNextCycle`).
 
    Both are the process's (`gopace.Values`), since the values of all its runtimes lie on
    the one heap of Go's: many runtimes that are given values by turns have a cycle as often

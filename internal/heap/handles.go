@@ -320,6 +320,8 @@ type hostRootTable struct {
 	looks            bool   // the next one, or the mark that is open, is to find that (noteLook)
 	known            uint32 // of the slots made before so many Go's collector has told which were dropped (noteLook)
 	young            reach  // what the last mark found by none but those made since (markYoung)
+	youngs           uint64 // how many those were, and
+	mean             uint64 // how much each had of it in the heap
 	mixed            bool   // or not by them alone: it had been at older ones, which were dropped, before Go told so
 	largeThen        uint64 // the large objects' and the payloads' bytes then (largeInUse)
 	payloads         uint64 // the payloads' bytes at the last collection
@@ -564,6 +566,9 @@ func (h *Heap) noteAlive() {
 		t.own += t.alive - min(was, t.alive)
 	}
 	t.own, t.givenThen = min(t.own, t.alive), t.given
+	if t.youngs != 0 {
+		t.mean = t.young.own / t.youngs
+	}
 	t.heldThen, t.freedThen, t.asked = t.liveCount, t.freed, false
 	t.foundThen, t.unheard, t.told, t.madeThen = t.found, false, false, h.madeAll()
 	h.passedBy = false
@@ -673,14 +678,17 @@ func (t *hostRootTable) isYoung(s *hostRootSlot) bool {
 // that is known.
 func (h *Heap) markYoung(v *Visitor) {
 	t := &h.hostRoots
+	n := uint64(0)
 	for c := range t.chunks {
 		slots := t.chunks[c].slots
 		for i := range slots {
 			if s := &slots[i]; s.inUse && t.isYoung(s) {
 				v.VisitValue(s.val)
+				n++
 			}
 		}
 	}
+	t.youngs = n
 }
 
 // droppedFreed reports whether what the host was found to have dropped may have been
@@ -1176,7 +1184,7 @@ func (h *Heap) tellValues() {
 		Kept:    uint64(t.sure) * (cellBytes + weakBytes),
 		Unknown: t.unknownBytes(),
 		Objects: objectLeast * uint64(max(0, t.liveCount-t.sure)),
-		Own:     t.own,
+		Own:     t.counted(),
 	}, h.GoMarks)
 }
 
@@ -1261,6 +1269,8 @@ func (t *hostRootTable) unknownBytes() uint64 {
 // than the distance each group is broken up that has one, which costs several times what
 // giving a value does; and askLeast.
 //
+// Of what a heap keeps less counts where the values its host is given are large (counted).
+//
 // With GOGC=off it is askLeast, and no cycle is ever late.
 func (h *Heap) valuesDistance() (dist uint64, paced bool) {
 	all := h.values().Held()
@@ -1269,6 +1279,21 @@ func (h *Heap) valuesDistance() (dist uint64, paced bool) {
 		return askLeast, false
 	}
 	return max(goal, 2*all.Kept, askLeast), true
+}
+
+// counted is how much of what the heap keeps counts in the distance: all of it where the values
+// that its host is given are small, half where they are large, and in between by a straight line
+// from the one to the other. How large they are is what the youngest led to at the last major
+// collection, and nothing else did, be it one array or a tree.
+//
+// Several distances of dropped values lie there before the last of them is found: those of the
+// groups that the mark before found alive, those given since, and what the heap's own
+// collection has to come for. A cycle sooner has less of them lie there. What it costs goes by
+// how many values there are: beside giving a large one, which has to be made, that is little,
+// beside giving a small one it is most of all there is.
+func (t *hostRootTable) counted() uint64 {
+	const small, large = 256, 1024
+	return t.own - t.own/2/(large-small)*(min(max(t.mean, small), large)-small)
 }
 
 // spent is what has been allocated, and the values given, by what they cost: a host that
