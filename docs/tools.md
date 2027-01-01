@@ -851,15 +851,17 @@ table), of concurrency, of what the output keeps alive, or of time.
 
 `compilediff native` does the same for the JIT, over two builds' runs
 of a suite with `-jitheld`. `-jitheld` holds the clocks the JIT's cache
-ages code by and turns Go's collector off, so that a program's compiles
-are the same from one build to the next; it runs at a memory limit of 3
-GiB, where the collector does run, unless `GOMEMLIMIT` gives one. The
-engine's heap collects after 1 GiB of allocation, not 4 MiB: what a
-collection finds dead leaves the feedback too. It
-also makes each of the optimizing tier's compiles a second time, for
-arm64 with `-jitcode` and for the machine's own architecture without,
-and throws the second away: a `-jitheld` run's time, instructions and
-allocations are not an ordinary run's.
+ages code by, has a loop of native code that has spent its budget of back
+edges decide by the back edges it ran, not by the processor's clock,
+whether it gives itself another or calls Go (`abi.EdgeClockCredit`), and
+turns Go's collector off, so that a program's compiles are the same from
+one build to the next; it runs at a memory limit of 3 GiB, where the
+collector does run, unless `GOMEMLIMIT` gives one. The engine's heap
+collects after 1 GiB of allocation, not 4 MiB: what a collection finds
+dead leaves the feedback too. It also makes each of the optimizing tier's
+compiles a second time, for arm64 with `-jitcode` and for the machine's
+own architecture without, and throws the second away: a `-jitheld` run's
+time, instructions and allocations are not an ordinary run's.
 
 Each compile's code is compared but for addresses -- the machine's, and
 where a value lies on the engine's heap -- and the code's ids --
@@ -869,7 +871,9 @@ in other orders give apart -- with its marks, SSA listing, spills and
 the descriptions of its calls and exits, and what arm64's backend makes
 of each compile (on any machine, not run), whose call markers are
 compared by the instruction they come after, the loads of addresses
-before them being as long as the addresses need.
+before them being as long as the addresses need. The bytes past a code's
+end, up to where the next may begin, `-jitcode` leaves out: nothing writes
+them, and they are as the memory was.
 Math.random is seeded anew for each run and a program's clock is the
 machine's, so a program they steer -- Octane's Crypto and Typescript, the
 micro-benchmarks -- needs `native -any`, which compares function by
@@ -892,6 +896,12 @@ own time, or of compiling in the background. Nor does it say anything of
 what the held clocks stop: no code is parked or taken back, none is let go
 of for its age, and no look empties the caches of functions that idle. A
 change to one of these can differ in none of a `-jitheld` run's compiles.
+The poll of a loop's back edges (mir's `edgeSpare`) is not the one that
+ships: it reads the count of back edges where that one reads the
+processor's clock, and how often it calls Go goes by that count. A change
+to the poll itself is compared without `-jitheld`, by what `-jitcode`
+alone writes, and the calls of Go at polls that `-jitreport` counts are
+not an ordinary run's.
 
 ## jitdiff
 

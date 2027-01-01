@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
+	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
 	"github.com/go-quickjs/go-quickjs/internal/jit/mir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -73,6 +74,15 @@ func JITHoldClocks() (restore func()) {
 // (abi.CPU's PadJCC): for a tool's runs of padded code on any host
 // (v8bench's -jitpadjcc). Call it before any runtime compiles.
 func JITPadJCC() { jitPadJCCDefault = switchOn }
+
+// JITHoldEdgeClock has the native code of every runtime made from now on go
+// by the back edges it ran, not by the processor's clock, where it gives
+// itself another budget of them (abi.EdgeClockCredit): a loop then calls Go
+// after as many back edges in every run, and what those calls sample, and so
+// when a function is compiled, depends on the program alone. For a tool's
+// runs beside JITHoldClocks (v8bench's -jitheld). It is small enough to be
+// inlined there, and adds no function to a build.
+func JITHoldEdgeClock() { jitEncoding.EdgeClock = abi.EdgeClockCredit }
 
 // SetJITReport has the JIT note why its runs ended in the interpreter and
 // what its calls of Go made (RegNativeStats). What it compiles or refuses,

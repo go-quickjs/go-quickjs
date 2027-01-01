@@ -181,6 +181,8 @@ func reportStart(r runtimeOf) {
 			debug.SetMemoryLimit(jitHeldLimit)
 		}
 		vm.JITHoldClocks()
+		// Before the runtime's JIT state is made, as JITPadJCC above.
+		vm.JITHoldEdgeClock()
 		if !*jitOnceFlag {
 			// The arm64 compiles are its repeats.
 			vm.JITCompileRepeat = 1
@@ -474,6 +476,9 @@ func startCodeDump(path string) *os.File {
 	seq := 0
 	vm.JITCodeHook = func(fn vm.JITFunction, text []byte, c *mir.Code) {
 		seq++
+		// Without the arena's alignment past the code, which nothing
+		// writes: it is as the memory was, new or let go of by other code.
+		text = text[:min(len(text), len(c.Bytes))]
 		rec := jitCode{Seq: seq, Name: fn.Name, Script: fn.Script, Line: fn.Line, Text: c.Text, Bytes: text, Marks: c.Marks, Listing: c.Listing, Spills: c.Spilled(), Data: c.Data(), Self: c.Self()}
 		if runtime.GOARCH == "arm64" {
 			rec.Arch = "arm64"

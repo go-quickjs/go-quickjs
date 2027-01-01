@@ -25,7 +25,9 @@ import (
 )
 
 // Native arm64 dumps select compilediff's arm64 decoder, as the cross
-// compiles do, and omit the arena's trailing alignment bytes.
+// compiles do, and every dump omits the arena's trailing alignment bytes,
+// whatever the memory held: amd64's keeps the constants after the
+// instructions, which arm64's code has none of.
 func TestNativeCodeDump(t *testing.T) {
 	hook, cross, annotate := vm.JITCodeHook, vm.JITCrossHook, mir.Annotate
 	t.Cleanup(func() {
@@ -47,8 +49,9 @@ func TestNativeCodeDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := make([]byte, 64)
-	copy(text, []byte{0xC0, 0x03, 0x5F, 0xD6}) // RET on arm64
+	text := bytes.Repeat([]byte{0xCC}, 64)
+	c.Bytes = []byte{0xC0, 0x03, 0x5F, 0xD6, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8} // RET on arm64
+	copy(text, c.Bytes)
 	c.Text = 4
 	vm.JITCodeHook(vm.JITFunction{Name: "f"}, text, c)
 	b, err := os.ReadFile(path)
@@ -59,7 +62,7 @@ func TestNativeCodeDump(t *testing.T) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		t.Fatal(err)
 	}
-	want, arch := text, ""
+	want, arch := text[:16], ""
 	if runtime.GOARCH == "arm64" {
 		want, arch = text[:4], "arm64"
 	}
