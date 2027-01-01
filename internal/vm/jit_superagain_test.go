@@ -5,7 +5,7 @@ package vm
 import "testing"
 
 // A second super() in code the JIT runs: native code's super() of a this
-// already bound is Go's (superGuards), which constructs the parent's own
+// already bound is Go's (mir's superParent), which constructs the parent's own
 // object and then throws, as the interpreter does. The answers are
 // compared with the interpreter's under the stress settings, CI's among
 // them.

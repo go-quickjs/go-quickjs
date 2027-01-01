@@ -9,6 +9,12 @@ package mir
 // new.target (verifyNoNewTarget).
 const verifyResults = true
 
+// verifyPools is set by the quickjs_verify build tag: before a construction
+// native code makes gives an object of a runtime's pools of blank ones its
+// layout (constructRoot), its code checks that the pool still holds the
+// object its count names, and runs into a trap where it does not.
+const verifyPools = true
+
 // verifyDescribed is set by the quickjs_verify build tag: a native call
 // whose state describes the inlined frames it is made from (callState),
 // of which Go makes frames that script may read while the call runs, is

@@ -134,12 +134,12 @@ type jitTargetHidden struct {
 	bound     bool
 }
 
-// jitTargetSuper is superTarget's answer for active's super() of argc
-// arguments.
+// jitTargetSuper is superTarget's answer, skip and cl, for a super() of argc
+// arguments that finds its parent p, or one of of's code.
 type jitTargetSuper struct {
-	active, p, skip Object
-	argc            int
-	cl              *closure
+	p, skip Object
+	argc    int
+	of, cl  *closure
 }
 
 // jitTargetKey is a target by its function object, closure and register
@@ -177,6 +177,7 @@ type jitTargetReg struct {
 // jitTargetConstruct is a construction's facts with o of argc arguments.
 type jitTargetConstruct struct {
 	o    Object
+	pool *abi.ObjectPool
 	argc int
 	c    jitCallConstruct
 }
@@ -355,21 +356,22 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 				continue
 			}
 			for i := range l.nativeCalls {
-				if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active.set() && !x.dead() {
-					argc := int(w.B())
-					active := x.activeClass()
-					if active == 0 {
-						// Died since: as never learned.
-						continue
+				x := &l.nativeCalls[i]
+				if int(x.pc) != rpc || !x.super {
+					continue
+				}
+				argc := int(w.B())
+				of, p, byCode := x.target()
+				if of == nil || p == 0 && !byCode {
+					// Died since: as never learned.
+					continue
+				}
+				skip, cl := live.superTarget(p, of, argc)
+				t.supers = append(t.supers, jitTargetSuper{p: p, skip: skip, argc: argc, of: of, cl: cl})
+				if cl != nil && cl.reg != nil {
+					if reg := t.regOf(s, r, cl); reg.link == nil {
+						reg.link = s.gatherLink(r.jitState().regLinkOf(cl, cl.reg))
 					}
-					p, skip, cl := live.superTarget(active, argc)
-					t.supers = append(t.supers, jitTargetSuper{active: active, p: p, skip: skip, argc: argc, cl: cl})
-					if cl != nil && cl.reg != nil {
-						if reg := t.regOf(s, r, cl); reg.link == nil {
-							reg.link = s.gatherLink(r.jitState().regLinkOf(cl, cl.reg))
-						}
-					}
-					break
 				}
 			}
 		}
@@ -383,7 +385,7 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// What an array's holes are read as (callSite's Spread).
 			t.protos, t.protosTaken = live.arrayProtos(), true
 		}
-		if !x.obj.set() && !(x.byCode && x.tmpl != nil) || x.forEach || x.active.set() || int(x.pc) >= len(rc.Code) {
+		if !x.obj.set() && !(x.byCode && x.tmpl != nil) || x.forEach || x.super || int(x.pc) >= len(rc.Code) {
 			continue
 		}
 		w := rc.Code[x.pc]
@@ -413,14 +415,21 @@ func jitTargetsGather(s *jitSnapshot, fb *jitRegFeedback) {
 			// (jitCallCtx's callSite, allocSite), and its pool's root
 			// (jitSnapshot's pools).
 			t.rooms = append(t.rooms, jitTargetRoom{x.pool, x.pool.Room})
-			s.root.pools = append(s.root.pools, x.pool)
+			if !byCode {
+				s.root.pools = append(s.root.pools, x.pool)
+			}
 			if xcl == nil {
 				continue
 			}
-			c := r.jitRegConstructOf(o, argc)
-			t.constructs = append(t.constructs, jitTargetConstruct{o, argc, c})
+			var c jitCallConstruct
+			if byCode {
+				c = r.jitRegConstructOfCode(xcl, x.pool, argc)
+			} else {
+				c = r.jitRegConstructOf(o, argc)
+			}
+			t.constructs = append(t.constructs, jitTargetConstruct{o, x.pool, argc, c})
 			reg := t.regOf(s, r, xcl)
-			if reg.rc != nil {
+			if reg.rc != nil && !byCode {
 				t.factsOf(r, reg, o, reg.rc)
 			}
 			if c.ok && c.cl == xcl && c.parent == parent && reg.rc != nil && reg.link == nil {
@@ -743,9 +752,9 @@ func (c jitCallCopy) now(rpc int, w bytecode.RInstr, method bool) (Object, *clos
 	return x.now, x.cl, x.rc
 }
 
-func (c jitCallCopy) construct(o Object, argc int) jitCallConstruct {
+func (c jitCallCopy) construct(o Object, cl *closure, pool *abi.ObjectPool, argc int) jitCallConstruct {
 	for _, x := range c.data().constructs {
-		if x.o == o && x.argc == argc {
+		if x.o == o && (o != 0 || x.c.cl == cl && x.pool == pool) && x.argc == argc {
 			return x.c
 		}
 	}
@@ -799,10 +808,10 @@ func (c jitCallCopy) genMake(rpc int, o Object) jitGenMakeFact {
 	panic("jit: a snapshot's derivation met a generator's call its gather did not take")
 }
 
-func (c jitCallCopy) superTarget(active Object, argc int) (Object, Object, *closure) {
+func (c jitCallCopy) superTarget(p Object, of *closure, argc int) (Object, *closure) {
 	for _, x := range c.data().supers {
-		if x.active == active && x.argc == argc {
-			return x.p, x.skip, x.cl
+		if x.p == p && x.of == of && x.argc == argc {
+			return x.skip, x.cl
 		}
 	}
 	panic("jit: a snapshot's derivation met a super() its gather did not take")

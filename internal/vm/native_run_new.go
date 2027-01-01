@@ -17,8 +17,9 @@ import (
 // with no exit, as closure_w's calls nativeClosure: the construction's
 // with the constructor its site's cache holds (regCallConstruct), which
 // the handler has checked is R[A], made as regCtorThis makes it and put
-// in R[A+1], the frame's this. It reports 1 for the handler to enter the
-// constructor with it; 3 where the handler may first make the stores of
+// in R[A+1], the frame's this -- none, undefined, for a derived class's
+// of a built-in (regCallCache's unmade). It reports 1 for the handler to
+// enter the constructor with it; 3 where the handler may first make the stores of
 // the constructor's initializer plan, or of its forwarder's method's
 // (regCode's initPlan, fwdKind), itself, without a frame -- the JIT not
 // running, whose frames have feedback to give, and
@@ -40,11 +41,19 @@ func nativeNew(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx) 
 	e := &at.regCalls[w.C()]
 	o := e.callee
 	fd := r.objFn(o)
+	a := int(w.A())
+	if e.unmade {
+		// A derived class's of a built-in, which makes the object: the
+		// frame has none, as constructUnmade runs it.
+		regs[a+1] = Undefined
+		ctx.thisRef = r.regThisBinding(e.rc, Undefined)
+		ctx.scratch[sThisRef] = uint64(uintptr(unsafe.Pointer(ctx.thisRef)))
+		return 1
+	}
 	obj := r.regCtorThis(at, e, fd)
 	if obj == 0 {
 		return 0
 	}
-	a := int(w.A())
 	regs[a+1] = Obj(obj)
 	ctx.scratch[sThisRef] = 0
 	if fd.ctorKind == ctorDerived {

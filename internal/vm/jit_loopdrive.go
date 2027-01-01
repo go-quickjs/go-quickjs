@@ -784,6 +784,9 @@ func (r *Runtime) jitLevelEnded(n *nativeCtx, v Value, err error) (Value, bool) 
 		r.frameDepth--
 	}
 	f.regKind = 0
+	if f.thisRef != nil && f.cl.reg != nil {
+		regEndThisRef(f, f.cl.reg)
+	}
 	r.stackTop = l.wb
 	// Ended: its kept header with it, and its view (jitViewEnded).
 	jitHeaderGone(s.ssaCtxs[l.ctx])

@@ -574,7 +574,7 @@ func (q *jitCallCtx) callTargets(t *jitRegTargets, pc int, w bytecode.RInstr, ar
 			// (CallShape's notInline). Asked for a native call of a nil
 			// object, the compile had panicked.
 			x := at.entry(k)
-			if (x.pool != nil) != newW || x.forEach || x.active.set() {
+			if (x.pool != nil) != newW || x.forEach || x.super {
 				continue
 			}
 			// Each read once: one learned by its code, or that has died
@@ -876,8 +876,8 @@ func jitMadeAnew(caller, cl *closure) bool {
 // learned it by its code. Learned by their objects, each run's closures
 // had been a target more, and the code compiled for them had kept each
 // run's closures, and what they captured, for as long as it lived. Not a
-// construction's
-// (pool), a call through Function.prototype.call's (via) or a loop's
+// construction's (pool), a super()'s of a class with no constructor of its own
+// (parent), a call through Function.prototype.call's (via) or a loop's
 // (forEach), whose objects their code reads.
 func jitRegSameTemplate(list []jitInline, rpc int32, o Object, cl *closure) int {
 	if cl == nil {
@@ -885,7 +885,7 @@ func jitRegSameTemplate(list []jitInline, rpc int32, o Object, cl *closure) int 
 	}
 	for i := range list {
 		x := &list[i]
-		if x.pc != rpc || x.pool != nil || x.via || x.forEach {
+		if x.pc != rpc || x.pool != nil || x.via || x.forEach || x.parent.set() {
 			continue
 		}
 		if (x.byCode || !x.obj.is(o)) && x.sameCode(cl) {
@@ -1023,6 +1023,9 @@ func jitRegCallKnown(l *jitEntry, rpc int32, o Object) bool {
 // (jitRegReopt); up to jitCallTargets functions a call. It reports whether
 // it learned one.
 func (r *Runtime) jitRegCallSeen(f *frame, c *regCode, e *jitRegEntry, rpc int, callee Value) bool {
+	if rpc < len(c.rc.Code) && regAt(c.code, rpc).Op() == bytecode.RNewW && r.jitRegNewKnown(e, rpc, callee) {
+		return false
+	}
 	return r.jitRegCallSeenOf(f, c, e, rpc, callee, false)
 }
 
@@ -1251,11 +1254,15 @@ func (r *Runtime) jitRegCallSeenOf(f *frame, c *regCode, e *jitRegEntry, rpc int
 		if cl, parent, ok = r.jitRegConstructTarget(o, int(w.X())); !ok {
 			return false
 		}
+		if learned, done := r.jitRegNewOfCode(f, e, l, rpc, w.C(), o, parent, cl); done {
+			return learned
+		}
 	default:
 		return false
 	}
 	if w.Op() == bytecode.RNewW {
-		// A second constructor of one code: Go's from here on (regNewMet).
+		// A second class of one code with no constructor of its own: Go's
+		// from here on.
 		for i := range l.nativeCalls {
 			if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.pool != nil && !x.obj.is(o) {
 				if p := x.object(); p != 0 && r.jitSameFunction(o, p) && jitRegGenericNew(l, rpc) {
@@ -1458,7 +1465,7 @@ func jitLearnedByCodeAll(list []jitInline, cl *closure, o Object) []jitInline {
 	var out []jitInline
 	for i := range list {
 		x := &list[i]
-		if x.byCode || x.pool != nil || x.via || x.forEach || !x.sameCode(cl) {
+		if x.byCode || x.pool != nil || x.via || x.forEach || x.parent.set() || !x.sameCode(cl) {
 			continue
 		}
 		if out == nil {
@@ -2633,7 +2640,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		}
 	}
 	var facts jitCallFacts
-	protoIndex, protoShape := -1, (*shape)(nil)
+	protoIndex, protoShape, rooms := -1, (*shape)(nil), (*jitRoomPools)(nil)
 	if pool == nil {
 		if facts = src.target(o, cl, rc); !facts.callable(cl, rc, argc, realm.quirks) {
 			return ssa.CallSite{}, false
@@ -2645,18 +2652,20 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// construction was compiled as a call of Go, which fills no pool,
 		// for good: RayTrace's IntersectionInfo's, by the hundred thousand
 		// in a run, at random runs.
-		c := src.construct(o, argc)
+		c := src.construct(o, cl, pool, argc)
 		if !c.ok || c.cl != cl || c.parent != parent || rc != src.reg(cl) {
 			return ssa.CallSite{}, false
 		}
-		facts, protoIndex, protoShape = src.target(o, cl, rc), c.protoIndex, c.protoShape
+		if !byCode {
+			facts = src.target(o, cl, rc)
+		}
+		protoIndex, protoShape, rooms = c.protoIndex, c.protoShape, c.rooms
 	}
 	arrow, this := facts.arrow, cl.fn.UsesThis
 	l := src.link(cl, rc)
 	k := src.keep()
 	k.links = append(k.links, l)
-	checkCode := byCode && pool == nil
-	if !checkCode {
+	if !byCode {
 		k.holders = append(k.holders, o)
 	}
 	site := ssa.CallSite{
@@ -2675,7 +2684,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// another's level (jitRegLevelCallee).
 		ReadsFunction: true, // its captures lie in it
 	}
-	if checkCode {
+	if byCode {
 		// Checked by its code, its environment and its realm, not its
 		// object: the closure is the callee's at run time (mir's byCode).
 		// Nothing of the closure the call was learned from is the code's:
@@ -2723,6 +2732,7 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// the pool's are of (mir's constructGuards).
 		k.pools = append(k.pools, pool)
 		site.Pool, site.ProtoIndex, site.ProtoKey = uintptr(unsafe.Pointer(pool)), protoIndex, uint32(atomPrototype)
+		site.Rooms = uintptr(unsafe.Pointer(rooms))
 		if protoShape != nil {
 			site.ProtoShape = atomic.LoadUint32(&protoShape.recordID)
 			k.shapes = append(k.shapes, protoShape)
@@ -2731,7 +2741,9 @@ func (q *jitCallCtx) callSite(pc int, o Object, cl *closure, rc *regCode, argc i
 		// this unbound until its super() binds it (ssa.CallSite's Derived);
 		// a class's with no constructor of its own, run with its parent's
 		// code, while o's prototype is still that parent (Parent).
+		// One of a built-in makes no object, its super() the one to.
 		site.Derived = cl.fn.Kind == bytecode.KindDerivedConstructor
+		site.Unmade = site.Derived && !byCode && jitPoolUnmade(pool)
 		site.NewTarget = site.Derived || cl.fn.UsesNewTarget
 		if parent != 0 {
 			site.Parent = uintptr(parent)
@@ -2791,15 +2803,18 @@ func (q *jitCallCtx) superSites(pc int, w bytecode.RInstr) []ssa.CallSite {
 		return nil
 	}
 	if l, rpc := q.src.learned(), int32(q.p.Origin[pc]); l != nil && !jitRegArrowBeforeSuper(q.rc, q.fn) {
+		var sites []ssa.CallSite
 		for i := range l.nativeCalls {
 			x := &l.nativeCalls[i]
-			if x.pc != rpc || !x.active.set() || x.dead() {
+			if x.pc != rpc || !x.super || len(sites) == jitCallTargets {
 				continue
 			}
 			if site, ok := q.superSite(pc, x, argc); ok {
-				return []ssa.CallSite{site}
+				sites = append(sites, site)
 			}
-			break
+		}
+		if len(sites) != 0 {
+			return sites
 		}
 	}
 	if argc+1 > abi.MaxGoArgs {
@@ -2810,38 +2825,43 @@ func (q *jitCallCtx) superSites(pc int, w bytecode.RInstr) []ssa.CallSite {
 
 // superSite is the native super() at the program's instruction pc of x,
 // a parent the code learned it constructs with (jitRegSuperSeen), of argc
-// arguments: the code of the class whose prototype it is still -- x.obj,
-// or past one with no constructor of its own, x.parent -- called through
-// its link, while the function running is x.active, the one the code was
-// learned for (mir's superGuards); or false where that code is no longer
-// one native callers construct with.
+// arguments: the parent's code -- x.obj's, checked by that object, or by
+// its code where the super() met two closures of it, or, x.obj a class with
+// no constructor of its own, x.parent's -- called through its link; or
+// false where that code is no longer one native callers construct with.
 func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bool) {
 	src := q.src
 	// Each read once: died since it was learned, as never learned.
-	active, obj, parent := x.activeClass(), x.object(), x.parentClass()
-	if active == 0 || obj == 0 || parent == 0 && x.parent.set() {
+	xcl, obj, byCode := x.target()
+	parent := x.parentClass()
+	if xcl == nil || obj == 0 && !byCode || parent == 0 && x.parent.set() {
 		return ssa.CallSite{}, false
 	}
-	p, skip, cl := src.superTarget(active, argc)
-	if p != obj || skip != parent || cl == nil || !x.cl.is(cl) {
+	skip, cl := src.superTarget(obj, xcl, argc)
+	if skip != parent || cl != xcl {
 		return ssa.CallSite{}, false
 	}
 	rc := src.reg(cl)
 	l := src.link(cl, rc)
 	k := src.keep()
 	k.links = append(k.links, l)
-	k.holders = append(k.holders, obj, active)
 	site := ssa.CallSite{
-		Callee: uintptr(obj), Closure: uintptr(unsafe.Pointer(cl)),
 		Entry: uintptr(unsafe.Pointer(&l.entry)), Count: uintptr(unsafe.Pointer(&l.in)),
 		Argc: argc, Params: 2 + int(rc.params), LocalCount: int(rc.numRegs), ThisSlot: -1,
 		Window: q.p.Code[pc].Left.Slot + 1,
-		Super:  true, Active: uintptr(active), Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
+		Super:  true, Derived: cl.fn.Kind == bytecode.KindDerivedConstructor,
 		NewTarget: cl.fn.UsesNewTarget || cl.fn.Kind == bytecode.KindDerivedConstructor,
 		// A parent that keeps its arguments is given them in its context,
 		// as any native callee (FrameArgs).
 		FrameArgs: rc.args,
 	}
+	if byCode {
+		// As a call's (callSite): nothing of the closure is the code's.
+		site.ByCode, site.Env, site.Realm = jitCodeWord(cl.fn), uintptr(cl.env), uintptr(unsafe.Pointer(cl.realm))
+		return site, true
+	}
+	site.Callee, site.Closure = uintptr(obj), uintptr(unsafe.Pointer(cl))
+	k.holders = append(k.holders, obj)
 	if parent != 0 {
 		site.Parent = uintptr(parent)
 		k.holders = append(k.holders, parent)
@@ -2849,34 +2869,45 @@ func (q *jitCallCtx) superSite(pc int, x *jitInline, argc int) (ssa.CallSite, bo
 	return site, true
 }
 
-// jitRegSuperTarget is the parent d's super() of argc arguments constructs
-// with natively (ssa.CallSite's Super), and the closure whose code it runs,
-// d a derived class, its prototype p a constructor native callers construct
-// with -- a base one, or a derived one's own -- or, p
-// a class with no constructor of its own, the code of the one it extends,
-// skip, as V8 skips a default derived constructor. nil where there is none.
-func (r *Runtime) jitRegSuperTarget(d Object, argc int) (p, skip Object, cl *closure) {
-	dfd := r.objFn(d)
-	if dfd == nil || dfd.closure == nil || dfd.ctorKind != ctorDerived || dfd.superCtor() != d {
-		return 0, 0, nil
-	}
-	code := func(o Object) *closure {
-		fd := r.objFn(o)
-		if fd == nil || fd.native != nil || r.objClass(o) != ClassFunction || !r.jitRegConstructable(o, argc) {
-			return nil
+// jitRegSuperTarget is the closure whose code a super() of argc arguments
+// runs natively that finds its parent p (ssa.CallSite's Super), cl p's
+// closure: a constructor native callers construct with -- a base one, or a
+// derived one's own -- or, p a class with no constructor of its own, the
+// closure of the class it extends, skip, as V8 skips a default derived
+// constructor. With no p, it is of any parent whose closure is of cl's
+// code: cl. nil where there is none.
+func (r *Runtime) jitRegSuperTarget(p Object, cl *closure, argc int) (skip Object, _ *closure) {
+	if p == 0 {
+		if r.jitRegConstructorCode(cl, argc) {
+			return 0, cl
 		}
-		return fd.closure
+		return 0, nil
 	}
-	if p = r.objProto(d); p == 0 {
-		return 0, 0, nil
+	fd := r.objFn(p)
+	if fd == nil || fd.native != nil || fd.closure == nil || r.objClass(p) != ClassFunction {
+		return 0, nil
 	}
-	if cl = code(p); cl != nil {
-		return p, 0, cl
+	if r.jitRegConstructable(p, argc) {
+		return 0, fd.closure
 	}
 	if q := r.jitRegDerivedBase(p, argc); q != 0 {
-		return p, q, r.objFn(q).closure
+		return q, r.objFn(q).closure
 	}
-	return 0, 0, nil
+	return 0, nil
+}
+
+// jitRegConstructorCode reports whether native callers may construct with
+// any closure of cl's code, environment and realm, of argc arguments, as
+// jitRegConstructable says of a function's object: what it asks of the code.
+func (r *Runtime) jitRegConstructorCode(cl *closure, argc int) bool {
+	switch cl.fn.Kind {
+	case bytecode.KindNormal, bytecode.KindConstructor, bytecode.KindDerivedConstructor:
+	default:
+		return false
+	}
+	rc, cc := cl.reg, cl.closureCode
+	return cl.realm == r.Realm && rc != nil && cc != nil && !cc.jitRegRefused && jitRegCalled(cl, rc) &&
+		!cl.fn.HasDirectEval && !cl.fn.NeedsScopes && (!rc.args || argc <= abi.MaxGoArgs) && (!r.nodeQuirks || argc <= int(rc.keep))
 }
 
 // jitRegArrowBeforeSuper reports whether fn, a derived constructor whose
@@ -2923,16 +2954,42 @@ func jitRegArrowBeforeSuper(rc *bytecode.RegCode, fn *bytecode.Function) bool {
 }
 
 // jitRegSuperSeen notes the super() at register pc rpc of f's code, e's,
-// that Go made -- at a host exit, or a call of Go native code made -- the
+// that Go makes -- at a host exit, or a call of Go native code made -- the
 // parent it constructs with, which native code calls from the next compile
-// on (regSuperSites).
+// on (regSuperSites): by its object, or, the second closure of one code the
+// super() met, by its code, as a call's function is (jitRegCallSeenOf), up
+// to jitCallTargets of them. One past those, Go goes on constructing with,
+// called from native code, and the super() learns no more (jitLearned's
+// genericCalls) and asks nothing of a parent no super() has learned
+// (closureCode's superKnown), as it is Go's at every call.
 func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int) {
 	if e == nil || e.invalid || f.callee == 0 || rpc >= len(c.rc.Code) || regAt(c.code, rpc).Op() != bytecode.RSuperCall {
 		return
 	}
-	l := r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
+	p := r.objProto(f.callee)
+	if p == 0 {
+		return
+	}
+	fd := r.objFn(p)
+	if fd == nil || fd.closure == nil {
+		return
+	}
+	l := e.life
+	generic := l != nil && slices.Contains(l.genericCalls, int32(rpc))
+	if cc := fd.closure.closureCode; generic && cc != nil && !cc.superKnown {
+		return
+	}
+	if !generic {
+		l = r.jit.regLearnedOf(r.jitRegKeyOf(f.cl))
+		l.pruneTargets(r.jit)
+	}
+	n := 0
 	for i := range l.nativeCalls {
-		if x := &l.nativeCalls[i]; int(x.pc) == rpc && x.active.set() && !x.dead() {
+		x := &l.nativeCalls[i]
+		if int(x.pc) != rpc || !x.super {
+			continue
+		}
+		if x.obj.is(p) || x.byCode && x.sameCode(fd.closure) {
 			// Known: a super() Go made for want of the parent's code,
 			// which native callers call once it has some.
 			if cl := x.closure(); cl != nil {
@@ -2940,16 +2997,40 @@ func (r *Runtime) jitRegSuperSeen(f *frame, c *regCode, e *jitRegEntry, rpc int)
 			}
 			return
 		}
+		if x.learned() {
+			n++
+		}
 	}
-	p, skip, cl := r.jitRegSuperTarget(f.callee, int(regAt(c.code, rpc).B()))
-	if p == 0 || cl.reg == nil {
+	if generic {
+		return
+	}
+	skip, cl := r.jitRegSuperTarget(p, fd.closure, int(regAt(c.code, rpc).B()))
+	if cl == nil || cl.reg == nil {
+		return
+	}
+	byCode, at := false, -1
+	if skip == 0 {
+		byCode, at = jitLearnsByCode(f.cl, l, int32(rpc), p, cl)
+	}
+	if at < 0 && n >= jitCallTargets {
+		// Learned here, which asks nothing more of the next: the code, whose
+		// misses are Go's calls already, is as it was.
+		jitRegGenericNew(l, rpc)
 		return
 	}
 	r.jitRegNativeCallee(cl, cl.reg, f.cl, -1)
-	x := jitLearn(int32(rpc), cl, p)
-	x.parent, x.active = jitWeakObjOf(skip), jitWeakObjOf(f.callee)
 	l.took()
-	l.nativeCalls = append(l.nativeCalls, x)
+	if at >= 0 {
+		// Written anew, never in place, as a snapshot may hold the list.
+		l.nativeCalls = jitLearnedByCode(l.nativeCalls, at, cl, p)
+	} else {
+		x := jitLearn(int32(rpc), cl, p)
+		x.parent, x.super, x.byCode = jitWeakObjOf(skip), true, byCode && x.tmpl != nil
+		l.nativeCalls = append(l.nativeCalls, x)
+	}
+	if cc := fd.closure.closureCode; cc != nil {
+		cc.superKnown = true
+	}
 	r.jitRegReopt(f.cl, e)
 }
 
@@ -3276,7 +3357,8 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		} else {
 			// Read by the level itself (jitLevelHeader): its code's
 			// frame layout at its operands' first.
-			if p := r.jitLevelHeader(l, abi.LevelNewTarget); p != nil && *p != 0 {
+			h := r.jitLevelHeaders(l)
+			if p := h.at(r, abi.LevelNewTarget); p != nil && *p != 0 {
 				f.newTarget = Obj(Object(*p))
 			} else if l.class != 0 {
 				f.newTarget = Obj(l.class)
@@ -3284,7 +3366,7 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 				f.newTarget = Obj(f.callee)
 			}
 			if l.cl.fn.Kind == bytecode.KindDerivedConstructor {
-				r.jitDerivedFrame(f, l)
+				r.jitDerivedFrame(f, l, h)
 			}
 		}
 	}
@@ -3334,6 +3416,9 @@ func (r *Runtime) jitRegPopLevel(f *frame, wb int, gen bool) {
 	f.regKind = 0
 	if len(f.openUpvalues) != 0 {
 		r.regCloseUpvalues(f)
+	}
+	if f.thisRef != nil && f.cl.reg != nil {
+		regEndThisRef(f, f.cl.reg)
 	}
 	r.frameDepth--
 	if gen {
@@ -3962,6 +4047,9 @@ func (r *Runtime) jitRegLazyDonePin(pin bool) {
 		f.regKind = 0
 		if len(f.openUpvalues) != 0 {
 			r.regCloseUpvalues(f)
+		}
+		if f.thisRef != nil && f.cl.reg != nil {
+			regEndThisRef(f, f.cl.reg)
 		}
 		e := s.regLazyLevels[k].e
 		if e == nil {

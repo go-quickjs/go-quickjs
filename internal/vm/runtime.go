@@ -1183,8 +1183,15 @@ type closureCode struct {
 	// bindings. someFnListed says the next minor collection looks whether it
 	// died (sweepSomeFns). sharedFn is what the functions share.
 	someFnListed bool
-	someFn       Object
-	sharedFn     *sharedFunc
+	// ctorSpare is the most properties, up to spareRoom, that the objects of
+	// the template's closures were found to have past what the constructor's
+	// body and those of the classes it extends name, and ctorSeen how many
+	// times they were looked at, up to slackTracking: the room the JIT gives
+	// the first objects of the next closure (jitCodeRoom). In the
+	// padding before someFn.
+	ctorSpare, ctorSeen uint8
+	someFn              Object
+	sharedFn            *sharedFunc
 	// jitCodeFields is what the JIT keeps for the template's closures
 	// alike: the hint of the code their function has. Second to last, so
 	// that every field before it, which the calls read, is where it is in

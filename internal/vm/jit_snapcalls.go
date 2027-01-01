@@ -574,7 +574,9 @@ type jitCallSrc interface {
 	// construct is jitRegConstructTarget's answer for a construction with
 	// o of argc arguments, with the index of o's own prototype
 	// (jitCallConstruct).
-	construct(o Object, argc int) jitCallConstruct
+	// o 0, with any closure of cl's code, pool the construction's
+	// (jitRegConstructOfCode).
+	construct(o Object, cl *closure, pool *abi.ObjectPool, argc int) jitCallConstruct
 	// poolRoom is the room of the arrays pool's are made with, which
 	// a refill changes (abi.ObjectPool's Room).
 	poolRoom(pool *abi.ObjectPool) uint64
@@ -601,9 +603,9 @@ type jitCallSrc interface {
 	// genMake is what a call at register pc rpc of o, a generator
 	// function its code learned it calls, makes natively (jitGenMakeFact).
 	genMake(rpc int, o Object) jitGenMakeFact
-	// superTarget is jitRegSuperTarget's answer for a super() of active's
-	// of argc arguments.
-	superTarget(active Object, argc int) (p, skip Object, cl *closure)
+	// superTarget is jitRegSuperTarget's answer for a super() of argc
+	// arguments that finds its parent p, or one of cl's code.
+	superTarget(p Object, cl *closure, argc int) (skip Object, _ *closure)
 	// arrayProtos is what a push native code makes reads of the realm's
 	// array prototypes (jitCallProtos), their shapes remembered.
 	arrayProtos() jitCallProtos
@@ -690,11 +692,13 @@ type jitCallProtos struct {
 // index of its own prototype property (protoIndex), which the
 // construction reads, with its layout, remembered, or nil (protoShape).
 type jitCallConstruct struct {
+	_          [0]func()
 	cl         *closure
 	parent     Object
 	protoIndex int
 	protoShape *shape
 	ok         bool
+	rooms      *jitRoomPools
 }
 
 // jitRegConstructOf is o's jitCallConstruct for argc arguments, now.
@@ -705,6 +709,13 @@ func (r *Runtime) jitRegConstructOf(o Object, argc int) jitCallConstruct {
 		c.protoShape = r.rememberObj(o)
 	}
 	return c
+}
+
+// jitRegConstructOfCode is jitRegConstructOf's of a construction known by
+// its function's code, any closure of cl's, its objects from the runtime's
+// pools of blank ones: pool, the construction's, marks it (jitCodePool).
+func (r *Runtime) jitRegConstructOfCode(cl *closure, pool *abi.ObjectPool, argc int) jitCallConstruct {
+	return jitCallConstruct{cl: cl, protoIndex: int((*jitPoolSource)(pool.Source).protoIndex), rooms: r.jit.roomPools, ok: r.jitRegConstructorCode(cl, argc)}
 }
 
 // jitCallCtx is a question of a call's native targets: the function's
@@ -796,7 +807,10 @@ func (l jitCallLive) now(rpc int, w bytecode.RInstr, method bool) (Object, *clos
 	return l.f.regNowTarget(rpc, w, method)
 }
 
-func (l jitCallLive) construct(o Object, argc int) jitCallConstruct {
+func (l jitCallLive) construct(o Object, cl *closure, pool *abi.ObjectPool, argc int) jitCallConstruct {
+	if o == 0 {
+		return l.f.fb.r.jitRegConstructOfCode(cl, pool, argc)
+	}
 	return l.f.fb.r.jitRegConstructOf(o, argc)
 }
 
@@ -823,8 +837,8 @@ func (l jitCallLive) genMake(rpc int, o Object) jitGenMakeFact {
 	return l.f.regGenMakeOf(rpc, o)
 }
 
-func (l jitCallLive) superTarget(active Object, argc int) (Object, Object, *closure) {
-	return l.f.fb.r.jitRegSuperTarget(active, argc)
+func (l jitCallLive) superTarget(p Object, cl *closure, argc int) (Object, *closure) {
+	return l.f.fb.r.jitRegSuperTarget(p, cl, argc)
 }
 
 func (l jitCallLive) arrayProtos() jitCallProtos { return l.f.fb.r.jitArrayProtos() }

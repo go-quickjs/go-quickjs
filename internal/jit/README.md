@@ -4580,17 +4580,18 @@ its object at each closure met, a function a caller makes at each run had
 been a target more a run until the call held its four, all dead: a function
 of 40 such calls was compiled 7 to 12 times.
 
-A construction goes the same way, but that V8's own construction feedback
-has no feedback cell to go to and turns megamorphic at a site's second
-constructor: ours holds up to `jitCallTargets` constructors of different
-codes, each by its object, since a construction takes its object's shape
-from the constructor's own prototype (its pool); a second constructor of one
-code -- a class or a function made anew -- makes the site Go's
-(`jitRegGenericNew`), whether the interpreter meets it, which notes it on
-the site's feedback for the next compile (`regNewMet`, `jitFeedNewMet`,
-`jitRegNewsMet`), or native code does (`jitRegCallSeenOf`). A function of
-40 sites that each derive a class and construct with it had learned one
-constructor a site, dead by the next run, and was compiled 49 times.
+A construction goes the same way, where V8's own construction feedback has no
+feedback cell to go to and turns megamorphic at a site's second constructor:
+ours holds up to `jitCallTargets` constructors of different codes, each by its
+object, whose objects are from a pool of the constructor's own; from the second
+constructor of one code on -- a class or a function made anew -- it knows that
+code's by the code ("A construction by code" below), whether the interpreter
+meets it, which notes it on the site's feedback for the next compile
+(`regNewMet`, `jitFeedNewMet`, `jitRegNewsMet`), or native code does
+(`jitRegNewOfCode`). A second class of one code with no constructor of its own,
+whose parent is another at each, makes the site Go's (`jitRegGenericNew`). A
+function of 40 sites that each derive a class and construct with it had learned
+one constructor a site, dead by the next run, and was compiled 49 times.
 
 Code checked by its callee's code keeps nothing of the closure
 it was learned from but its function, whose register code it compares callees'
@@ -4650,10 +4651,11 @@ it those handlers. A throw from what Go does there -- a call, an operation,
 a throw statement -- is unwound to its handler as the interpreter unwinds it
 (on a register frame, `regCatch`), and native code goes on at the handler,
 an entry of its own, as V8's code goes on at a handler. A throw from a call
-of Go the code's own frame makes -- a call Go makes, a property read or
-write, an instruction run whole, the frame's or a native callee's -- never
-leaves native code where the handler in force at the call takes it: the
-call's description has the offset of its continuation there
+of Go the code's own frame makes -- a call Go makes, a super() that finds
+this bound, a property read or write, an instruction run whole, the frame's
+or a native callee's -- never leaves native code where the handler in force
+at the call takes it: the call's description has the offset of its
+continuation there
 (`abi.GoCallState`'s `Catch`, mir's `catchStub`), Go puts what was thrown
 in the call's keep cell and reports that it did not make the call, with
 `GoStatus` `abi.GoCaught` (`jitRegCaughtValue`) -- the status is asked only
@@ -6973,6 +6975,35 @@ code is compiled at their first call of it through Go
 (`jitRegNativeCallee`): a function of host operations alone is lowered
 for them (`LowerRegInline`).
 
+**A construction by code.** A construction that knows its function by the
+function's code is one target however many closures of the code there are. Its
+objects are from the runtime's pools of blank objects (`jitRoomPools`), one pool
+for each room objects have, whichever constructions take from it: a blank object
+has no layout and no properties, and native code writes on it the layout the
+function the check found starts its objects from (`mir`'s `constructRoot`,
+`Encoding`'s `FuncCtorRoot`), where that is of the prototype the function has
+now. The layout says the pool (`shape`'s `poolRoom`, `ssa.CallSite`'s `Rooms`),
+so that code compiled while the function's objects had another room takes them
+from the pool of the room they have now, and each function's have the room it
+needs, whatever the others of its code or its site do. A function that has no
+such layout yet, or whose layout names no pool, has its next object made by Go,
+which makes both (`jitCodeRoom`), so the first object of each closure is Go's;
+so is every one of a room past `maxBlockRoom`.
+
+Go learns a function's room as a pool is filled again (`jitBlankLearn`): the
+filling counts as one of its first objects does, and until its own have settled
+its room, those of its code's other closures say how much past the properties
+its body names it is given (`closureCode`'s `ctorSpare`). A collection empties
+the pools, as every pool of objects, and one that had no filling since the last
+goes with a flush age (`roomPoolsIdle`).
+
+A code whose closures construct one object each -- a class a function makes,
+constructs with once and drops -- is not known so (`closureCode`'s
+`freshProtos`): each object would be such a first one. The construction is Go's
+then, and is learned again, once, where a closure of the code constructs a
+second object (`jitCodeKept`), as a dozen classes of one code used in turn do
+only after each its first.
+
 **Derived constructions.** A derived class's own constructor is
 constructed natively too, its instance from the class's pool, in the
 callee's register 1 as the interpreter has it, and in its context's
@@ -7001,10 +7032,17 @@ makes it, `load_undef` moved to its register, which the lowering finds
 (`undefinedAt`) -- read it checked, and leave to Go, which throws the
 `ReferenceError`, where it is unbound; `derived_ret` of anything else is
 Go's. Its `super_call` (`ssa.CallSite`'s `Super`, the builder's
-`superCall`) is a window call of the parent the code learned it constructs
-with at its calls of Go and its exits (`jitRegSuperSeen`), checked to be
-the running function's prototype (`mir`'s `superGuards`, of the context's
-`Function`): the parent's window made with the function
+`superCall`) is a window call of a parent the code learned it constructs
+with at its calls of Go and its exits (`jitRegSuperSeen`), up to
+`jitCallTargets` of them: the running function's prototype (`mir`'s
+`superParent`, of the context's `Function`), read at every super(), is
+compared with each in turn, by its object, or, for a parent of which the
+super() has met a second closure of one code -- a mixin's class, made anew at
+each call -- by its code (`ssa.CallSite`'s `ByCode`), the function called then
+the one the check found (`superFunction`). A super() of any other parent is a
+call of Go on the frame, as one of a this already bound is, whose parent
+makes an object of its own before it throws; past `jitCallTargets` parents the
+super() learns no more. The parent's window is made with the function
 whose code runs in register 0 and the instance in 1, its context given the
 instance -- a derived parent's to bind, its this unbound -- new.target and
 that function (`mir`'s `windowSuper`), on both backends. The this it binds
@@ -7017,10 +7055,22 @@ a super() (`jitRegArrowBeforeSuper`), whose binding the arrow shares, one of
 a parent of fields or that reads nothing native callers construct. Go gives
 a derived frame it enters the code with that context at each entry
 (`jitRegDerivedContext`), and binds the frame's this from it after
-(`jitBindThis`). A frame with no instance to give, whose `super()` is to
-make its object (`constructUnmade`, or after a `super()` that threw:
-docs/calls.md), it does not run in the code until `super()` has bound its
-this (`jitRegUnmade`): the interpreter goes on with it at the handler.
+(`jitBindThis`). A frame may have no instance to give: its `super()` is to
+make the object (`constructUnmade`, or after a `super()` that threw:
+docs/calls.md). Its `Instance` is undefined then, which a `super()` hands
+to a derived parent as it is; where one of the parents it may call is a
+base constructor, which would be given it for its receiver, `superParent`
+checks that it is an object, and Go makes the `super()` otherwise.
+
+A construction whose class ended in a built-in when the site learned it
+(`extendsNative`) makes no object (`ssa.CallSite`'s `Unmade`): the built-in
+makes its own, and one from the class's pool had been let go of. Its
+instance is undefined, it takes nothing from its pool, which only marks the
+site a construction (`jitPoolSource`'s `unmade`), and does not check the
+class's prototype property, which the built-in's construction reads. Code
+compiled so stays right for a class given another parent, whose object Go's
+`super()` then makes, as does code compiled before for one with an instance.
+A construction known by its function's code (`ByCode`) still takes an object.
 
 **new.target.** Code that reads `new.target`, or makes an arrow that does,
 keeps the function its construction gave it in its level's header, 0 for none
@@ -9760,7 +9810,7 @@ context's otherwise; amd64.go, arm64 alike):
 |---|---|---|
 | this | slotAddr, runCold, sourceAddr (LevelThisNum); lexThisAt | header: only a derived constructor has a this slot, laid under ssa.Func's This; every other level's this is its window's register 1, which arrows take (LexThisReg, the VM's jit_ops.go) |
 | instance | callSetupSite, windowSuper (LevelInstanceNum) | header: super() only, a derived constructor's |
-| function | superGuards (LevelFunction) | header: a derived constructor's |
+| function | superParent (LevelFunction) | header: a derived constructor's |
 | tail frame, frame's this | tailDeep (LevelTailFrame, LevelFrameThis) | header, under hdrTailsSelf |
 | argument count | call, argRead, frameMade (LevelArgc) | header, under FrameArgs, filled by argsEntry (the count a caller gives with `abi.ArgcInPlace` set, the bit taken off); a level Go entered reads `InWords.RootArgc`/`RootArgs` written by `jitForwardEntry` (ownArgs, loadOwnArgc), separate from `Context.Argc`/`Args` which native calls share as a transit buffer |
 | upvalues, cells, closure, loop, depth | everywhere | header words only |

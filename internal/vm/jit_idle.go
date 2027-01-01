@@ -524,6 +524,11 @@ func (p *jitParked) pool(pool *abi.ObjectPool) {
 	if pool == nil || !p.once(unsafe.Pointer(pool)) {
 		return
 	}
+	if src := (*jitPoolSource)(pool.Source); src != nil && src.byCode {
+		// Nothing to let go of: a mark, which every construction known by
+		// its function's code shares (jitCodePool).
+		return
+	}
 	p.pools = append(p.pools, pool)
 	s := p.s
 	if !p.own || p.inUse[pool] || s.parkedPools[pool] != nil {

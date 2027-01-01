@@ -820,9 +820,10 @@ func (r *Runtime) constructWithTarget(callee Value, args []Value, newTarget Valu
 	// prototype: that of the base or built-in constructor its super() calls
 	// come to does, when they come to it. Where new.target's prototype
 	// cannot change and reading it runs nothing -- every class's -- making
-	// the object now is the same, and is what the rest does.
-	if fd.ctorKind == ctorDerived && target != o {
-		if tfd := r.objFn(target); tfd == nil || !tfd.fixedPrototype() {
+	// the object now is the same, and is what the rest does -- but for a
+	// class of a built-in, which makes an object of its own.
+	if fd.ctorKind == ctorDerived {
+		if tfd := r.objFn(target); r.extendsNative(o) || target != o && (tfd == nil || !tfd.fixedPrototype()) {
 			return constructUnmade(r, o, fd, args, newTarget)
 		}
 	}
@@ -959,13 +960,13 @@ func (r *Runtime) constructNative(o Object, args []Value, newTarget Value, deriv
 	if !res.IsObject() {
 		// Nothing was built, which only a constructor that refuses to be one
 		// reaches. An ordinary object stands in for the `this` a scripted
-		// constructor would have had.
-		return Obj(r.newObj(r.proto.object, ClassObject)), nil
+		// constructor would have had, new.target's.
+		res = Obj(r.newObj(r.proto.object, ClassObject))
 	}
 	if !derived || askedItself {
 		return res, nil
 	}
-	protoVal, err := r.getProp(newTarget.Object(), atomPrototype, newTarget)
+	protoVal, err := r.prototypeOf(newTarget)
 	if err != nil {
 		return Undefined, err
 	}

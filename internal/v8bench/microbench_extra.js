@@ -8309,6 +8309,24 @@ function subclass_live2(n)
     return n;
 }
 
+/* a mixin applied to two classes, whose constructors are of one code, each
+   constructed where its own user does */
+function extra_mixin(B) { return class extends B { constructor(x) { super(x, 1); this.m = 1; } }; }
+class ExtraMixedBase { constructor(x) { this.x = x; this.q = 2; } }
+var ExtraMixedP = extra_mixin(ExtraShape), ExtraMixedQ = extra_mixin(ExtraMixedBase);
+
+function subclass_mixin2(n)
+{
+    var j, p, q, s = 0;
+    for (j = 0; j < n; j++) {
+        p = new ExtraMixedP(j);
+        q = new ExtraMixedQ(j);
+        s += p.x + p.m + q.x + q.q;
+    }
+    global_res = s;
+    return n;
+}
+
 /* new.target read: by a function that constructs itself where it is
    called, by a function that is called, and by a base class no program may
    construct alone, through super() */

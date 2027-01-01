@@ -39,19 +39,17 @@ func TestJITSuperPrototypeOrder(t *testing.T) {
 }
 
 // A derived constructor's frame with no object yet, its loop before its
-// super() hot, stays the interpreter's until super() has bound this: the
-// super() of the loop's code would hand its parent an instance there is
-// none of. For a class's new.target, whose object the frame has, and after
-// super(), such a loop goes on in native code.
+// super() hot, goes on in native code there, as one with an object does and
+// as either does after super(): the super() the loop's code comes to, of a
+// base parent, whose receiver there is none for, is Go's, which makes it.
 func TestJITSuperPrototypeLoop(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name, target, loops string
-		native              bool
+		name, target, loops, want string
 	}{
-		{"before, unmade", "function () {}", "50000, 0", false},
-		{"before, made", "class {}", "50000, 0", true},
-		{"after, unmade", "function () {}", "0, 50000", true},
+		{"before, unmade", "function () {}", "50000, 0", "1249975000,1249975000,true"},
+		{"before, made", "class {}", "50000, 0", "1249975000,1249975000,true"},
+		{"after, unmade", "function () {}", "0, 50000", "0,1249975000,true"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -70,10 +68,12 @@ func TestJITSuperPrototypeLoop(t *testing.T) {
 					return [o.x, o.s, Object.getPrototypeOf(o) === T.prototype].join();
 				}`)
 			for range 4 {
-				run("make(" + c.loops + ")")
+				if got := r.strGo(run("make(" + c.loops + ")").String()); got != c.want {
+					t.Errorf("make(%s) = %s, want %s", c.loops, got, c.want)
+				}
 			}
-			if got := r.jit.osrs > 0; got != c.native {
-				t.Errorf("loops entered by on-stack replacement: %d, want some %v", r.jit.osrs, c.native)
+			if r.jit.osrs == 0 {
+				t.Error("no loop entered by on-stack replacement")
 			}
 		})
 	}

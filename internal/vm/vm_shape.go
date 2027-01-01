@@ -173,7 +173,12 @@ type shape struct {
 	apart bool
 	// Engine heap RecordShape metadata.
 	recordDead bool
-	recordID   uint32
+	// poolRoom is, on a constructor's root, one more than the room its
+	// objects are made with by native code that knows the constructor by
+	// its code (the JIT's jitRoomPools), 0 until Go has made one there. In
+	// the padding before recordID.
+	poolRoom uint8
+	recordID uint32
 }
 
 // number is s's number (num), 0 for no shape.
@@ -1069,6 +1074,12 @@ func (s *shape) noteGrowth(n int) {
 func (root *shape) growRoom(n int) {
 	if n = min(n, root.roomLimit()); n > int(root.slack) {
 		root.slack = uint8(n)
+		if root.poolRoom != 0 {
+			root.poolRoom = max(root.poolRoom, uint8(n+1))
+			if n > maxBlockRoom {
+				root.poolRoom = 0
+			}
+		}
 	}
 }
 

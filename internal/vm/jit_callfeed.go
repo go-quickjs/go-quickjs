@@ -63,8 +63,8 @@ const (
 	jitFeedNew
 	// jitFeedNewMet says the construction at the site met a second
 	// constructor of one function's code, a class or a function made anew
-	// (regNewMet): Go's from native code, whatever it constructs with
-	// (jitRegGenericNew), from the function's next compile on.
+	// (regNewMet): known by its code from the function's next compile on
+	// (jitRegNewsMet).
 	jitFeedNewMet
 	// jitFeedDeep says a call in tail position at the site ran where the
 	// stack was deep, where the interpreter gives the caller's frame up
@@ -258,9 +258,7 @@ func (r *Runtime) regNewRan(caller *closure, c *regCode, site uint16) {
 // function made anew, as V8's construction feedback goes megamorphic at a
 // site's second constructor -- where the site holds constructors of codes
 // apart, as many as it constructs natively (jitCallTargets). It is the rule
-// of a call that meets a second closure of a code (jitLearnsByCode), but
-// that a construction by its code is Go's: its objects are of each
-// constructor's own prototype.
+// of a call that meets a second closure of a code (jitLearnsByCode).
 func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev Object) {
 	if prev == 0 || !r.jitEnabled || caller == nil || c == nil || c.typed || uint(site) >= uint(len(caller.regCalls)) {
 		return
@@ -286,20 +284,6 @@ func (r *Runtime) regNewMet(caller *closure, c *regCode, site uint16, prev Objec
 func (r *Runtime) jitSameFunction(a, b Object) bool {
 	x, y := r.objFn(a), r.objFn(b)
 	return x != nil && y != nil && x.closure != nil && y.closure != nil && jitRegSameClosureCode(x.closure, y.closure)
-}
-
-// jitRegNewsMet has the constructions of c, cl's register code, that met a
-// second constructor of one code in the interpreter (jitFeedNewMet) Go's in
-// the code compiled next (jitRegGenericNew).
-func jitRegNewsMet(cl *closure, c *regCode, l *jitEntry) {
-	if !slices.ContainsFunc(cl.jitCallFB, func(s jitCallFeed) bool { return s.flags&jitFeedNewMet != 0 }) {
-		return
-	}
-	for rpc := range c.rc.Code {
-		if w := regAt(c.code, rpc); w.Op() == bytecode.RNewW && int(w.C()) < len(cl.jitCallFB) && cl.jitCallFB[w.C()].flags&jitFeedNewMet != 0 {
-			jitRegGenericNew(l, rpc)
-		}
-	}
 }
 
 // regTailRan notes that the call in tail position w, at a call site of

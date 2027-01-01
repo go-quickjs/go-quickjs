@@ -259,6 +259,13 @@ code: `nativeReflect` enters the constructor, and `nativeSuper` makes the
 object (`targetThis`) before it enters a base parent, or enters a derived one
 with none. Go does it for the rest (`constructUnmade`, `superConstruct`).
 
+So it is where the class's parents end in a built-in (`extendsNative`),
+`new D` for D a class that extends Map or Error among them: the built-in
+makes an object of its own, and one made early would be let go of. The
+`new` site's entry says so (`regCallCache`'s `unmade`), as the parents were when
+it was written: whether the object is made early or not is the same to a
+script, so an entry a changed parent has made stale is as right.
+
 The object made early is the first `super()`'s. Any other makes one of its
 own, by the parent's whole construction with new.target: a second one after
 one that threw, or one an arrow calls while the parent runs. So

@@ -277,6 +277,7 @@ func TestPrototypeMicrobenchmarks(t *testing.T) {
 		{"ctor_live2", 45},
 		{"ctor_live8", 45},
 		{"subclass_live2", 45},
+		{"subclass_mixin2", 99},
 		{"new_target_plain", 45},
 		{"new_target_called", 45},
 		{"new_target_abstract", 45},

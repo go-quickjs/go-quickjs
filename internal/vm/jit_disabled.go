@@ -296,6 +296,9 @@ func (*Runtime) regTickTailAt(*closureCode, int) {}
 func (*Runtime) regNewRan(*closure, *regCode, uint16) {}
 
 // regNewMet notes nothing: there is no call feedback.
+// jitCodeKept has nothing learn again.
+func (*Runtime) jitCodeKept(*closure) {}
+
 func (*Runtime) regNewMet(*closure, *regCode, uint16, Object) {}
 
 // regTailRan notes nothing: there is no call feedback.

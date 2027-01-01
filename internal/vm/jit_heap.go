@@ -2411,6 +2411,11 @@ func (r *Runtime) traceJITRoots(v *heap.Visitor) {
 			traceObjectPool(s, v, s.copies[i].pool)
 		}
 	}
+	if s.roomPools != nil {
+		for _, pool := range s.roomPools.pools {
+			traceObjectPool(s, v, pool)
+		}
+	}
 	if s.rx != nil && s.rx.inRefill {
 		visitStrRef(v, s.rx.saveOut)
 		visitObjRef(v, s.rx.saveArrObj)
@@ -3405,14 +3410,13 @@ func sweepJITLearnedCalls(list []jitInline, isLive func(uint32) bool, gone func(
 		}
 		in.proto.sweep(isLive)
 		in.parent.sweep(isLive)
-		in.active.sweep(isLive)
 	}
 	return list
 }
 
 // holdsDead says a sweep of in finds something to let go of.
 func (in *jitInline) holdsDead(isLive func(uint32) bool) bool {
-	for _, w := range [...]jitWeakObj{in.obj, in.cbObj, in.proto, in.parent, in.active} {
+	for _, w := range [...]jitWeakObj{in.obj, in.cbObj, in.proto, in.parent} {
 		if w.obj != 0 && !isLive(uint32(w.obj)) {
 			return true
 		}
@@ -3883,7 +3887,6 @@ func (j *jitRegJob) collectRefs() {
 		addObj(x.cbObj.get())
 		addObj(x.typedProto())
 		addObj(x.parentClass())
-		addObj(x.activeClass())
 		addClosure(x.closure())
 		addClosure(x.callback())
 		addClosure((*closure)(x.tmpl))
@@ -4160,9 +4163,9 @@ func (j *jitRegJob) collectRefs() {
 		}
 		for i := range tg.supers {
 			su := &tg.supers[i]
-			addObj(su.active)
 			addObj(su.p)
 			addObj(su.skip)
+			addClosure(su.of)
 			addClosure(su.cl)
 		}
 		addObj(tg.protos.ap)

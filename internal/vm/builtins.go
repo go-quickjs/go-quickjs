@@ -1012,44 +1012,58 @@ func (r *Runtime) arrayLikeToSlice(v Value, limit int64) ([]Value, error) {
 // Array
 // ---------------------------------------------------------------------------
 
+// isArrayLength reports whether n is a length an array may have.
+func isArrayLength(n float64) bool {
+	return n >= 0 && n <= math.MaxUint32 && n == math.Trunc(n)
+}
+
+// arrayOfArgs is what the Array constructor makes of args, an array of proto.
+func (r *Runtime) arrayOfArgs(proto Object, args []Value) (Value, error) {
+	// A single numeric argument gives the length rather than one element.
+	if len(args) == 1 && args[0].IsNumber() {
+		n, err := r.toArrayLength(args[0])
+		if err != nil {
+			return Undefined, err
+		}
+		if n <= 1<<16 {
+			// Its holes in dense storage, up to the modest length
+			// newArrayOfLength preallocates, as V8 makes new Array(n)
+			// holey rather than a dictionary: past a run of holes,
+			// setArrayLength makes the array sparse, and every element
+			// written to it after a property -- AWFY's Havlak sizes its
+			// tables so, and Dictionary its buckets. The storage is
+			// made for n, in the object's allocation up to sixteen
+			// (newArrayStorage): made empty and grown, Storage's new
+			// Array(1..10) had been two.
+			a := r.newArrObj(proto, int(n))
+			e := r.objElems(a)
+			for i := range e {
+				e[i] = elemHole
+			}
+			return Obj(a), nil
+		}
+		a := r.newArrObj(proto, 0)
+		r.objSetArrayLen(a, n)
+		return Obj(a), nil
+	}
+	a := r.newArrObj(proto, len(args))
+	copy(r.objElems(a), args)
+	return Obj(a), nil
+}
+
 func (r *Runtime) initArrayBuiltins() {
 	p := r.proto.array
 
 	ctor := r.newCtor("Array", 1, p, func(rt *Runtime, this Value, args []Value) (Value, error) {
-		// A single numeric argument gives the length rather than one element.
-		if len(args) == 1 && args[0].IsNumber() {
-			n, err := rt.toArrayLength(args[0])
-			if err != nil {
-				// new.target's prototype is read before the length is
-				// refused; of any other arguments the order is not seen,
-				// and construct reads it.
-				if _, perr := rt.protoFromNewTargetErr(rt.proto.array); perr != nil {
-					return Undefined, perr
-				}
+		if len(args) == 1 && args[0].IsNumber() && !isArrayLength(args[0].Number()) {
+			// new.target's prototype is read before the length is refused;
+			// of any other arguments the order is not seen, and construct
+			// reads it.
+			if _, err := rt.protoFromNewTargetErr(rt.proto.array); err != nil {
 				return Undefined, err
 			}
-			if n <= 1<<16 {
-				// Its holes in dense storage, up to the modest length
-				// newArrayOfLength preallocates, as V8 makes new Array(n)
-				// holey rather than a dictionary: past a run of holes,
-				// setArrayLength makes the array sparse, and every element
-				// written to it after a property -- AWFY's Havlak sizes its
-				// tables so, and Dictionary its buckets. The storage is
-				// made for n, in the object's allocation up to sixteen
-				// (newArrayStorage): made empty and grown, Storage's new
-				// Array(1..10) had been two.
-				a := rt.newArrObj(rt.proto.array, int(n))
-				e := rt.objElems(a)
-				for i := range e {
-					e[i] = elemHole
-				}
-				return Obj(a), nil
-			}
-			a := rt.newArrayFrom(nil)
-			rt.objSetArrayLen(a, n)
-			return Obj(a), nil
 		}
-		return Obj(rt.newArrayFrom(args)), nil
+		return rt.arrayOfArgs(rt.proto.array, args)
 	})
 
 	setArrayCtor(r, ctor)

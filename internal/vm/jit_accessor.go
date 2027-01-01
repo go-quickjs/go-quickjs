@@ -363,23 +363,39 @@ func (r *Runtime) jitCacheAccessor(c *propCache, write bool) (jitAccessorCase, b
 		}
 		return jitAccessorCase{}, false
 	}
-	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, up: []Object{c.p1}, shapes: []*shape{c.s1}}
+	fn := r.jitCacheAccessorUp(c, write)
+	if fn == 0 {
+		return jitAccessorCase{}, false
+	}
+	a := jitAccessorCase{shape: c.shape, idx: c.idx, set: write, fn: fn, up: []Object{c.p1}, shapes: []*shape{c.s1}}
 	if c.p2 != 0 {
 		a.up, a.shapes = append(a.up, c.p2), append(a.shapes, c.s2)
 	}
-	holder := a.up[len(a.up)-1]
+	return a, true
+}
+
+// jitCacheAccessorUp is the function of jitCacheAccessor's case, a getter
+// or, write, a setter, where the entry c names a prototype that holds it;
+// or 0. It makes no case: asked after every read of the site Go makes.
+func (r *Runtime) jitCacheAccessorUp(c *propCache, write bool) Object {
+	if !c.getter || c.p1 == 0 || c.shape == nil || c.shape == noShape || c.idx < 0 || write != (c.next == setterNext) || !write && c.next != nil {
+		return 0
+	}
+	holder := c.p1
+	if c.p2 != 0 {
+		holder = c.p2
+	}
 	if int(c.idx) >= int(r.objValn(holder)) {
-		return jitAccessorCase{}, false
+		return 0
 	}
 	getter, setter, ok := r.accessorOf(r.objVals(holder)[c.idx])
-	if !ok {
-		return jitAccessorCase{}, false
+	switch {
+	case !ok:
+		return 0
+	case write:
+		return setter
 	}
-	a.fn = getter
-	if write {
-		a.fn = setter
-	}
-	return a, a.fn != 0
+	return getter
 }
 
 // jitNoteOwnAccessor notes, for a read's site whose cache c has just

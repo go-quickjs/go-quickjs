@@ -400,7 +400,7 @@ func (r *Runtime) jitRegLeftAtSite(x *jitRegInlineLevel) bool {
 		return r.jitRegShapeMiss(x)
 	case bytecode.RNewW:
 		for _, t := range jitTargets(l) {
-			if int(t.pc) == x.pc && t.pool != nil && t.pool.Count == 0 {
+			if int(t.pc) == x.pc && t.pool != nil && !t.byCode && t.pool.Count == 0 {
 				return true
 			}
 		}

@@ -68,6 +68,7 @@ var ContextFieldKinds = map[string]FieldKind{
 	"CallClosure":      FieldGoPtr,
 	"ExitBack":         FieldAddr,
 	"CallLink":         FieldGoPtr,
+	"CallPool":         FieldGoPtr,
 	"CallThis":         FieldAddr,
 	"Hints":            FieldGoPtr,
 	"Mega":             FieldGoPtr,

@@ -708,7 +708,7 @@ func (r *Runtime) jitRegCompile(cl *closure, c *regCode, key jitKey, callee bool
 	// The calls learned whose targets died go before the compile reads
 	// them, and before the entry counts them (learnedCalls).
 	life.pruneTargets(s)
-	jitRegNewsMet(cl, c, life)
+	r.jitRegNewsMet(cl, c, life)
 	e := &jitRegEntry{key: key, life: life, used: s.epoch(), osrAt: osrAt, frameOnly: osrAt == 0 && frameAt != 0 && jitRegCalled(cl, c),
 		learnedCalls: len(life.nativeCalls), learnedSteps: jitGenStepsCount(life.genSteps), fed: jitRegFed(life)}
 	// Its id (jitRegSelf), taken for its compile, given back where the
@@ -3073,15 +3073,6 @@ func (r *Runtime) jitDriveStepBegin(d *jitDrive) (ipc, pc int, v Value, done boo
 	if d.resume == 0 && r.jitArgumentsAliased(d.e, d.f) {
 		return r.jitDriveArgumentsMade(d)
 	}
-	if d.resume == 0 && jitRegUnmade(d.f) {
-		// At the handler of a super() that threw.
-		if r.jit.reporting {
-			r.jit.regEndWhy = "super() threw"
-		}
-		pc := r.jitRegLeaveTo(d.f, d.c, d.e, d.rpc, d.loop)
-		r.jit.regUnhold(d.held)
-		return 0, pc, Undefined, false, nil, true, false
-	}
 	// gone: Go goes on inside a loop d's code peeled, after a call of Go
 	// that left only for a compile due (jitGoPending's due). An entry
 	// there, learned, would leave the loop unpeeled in every compile after
@@ -3336,17 +3327,6 @@ func (r *Runtime) jitRegThisBound(f *frame, wb int) bool {
 // function can: another's frames are asked nothing more.
 func (r *Runtime) jitArgumentsAliased(e *jitRegEntry, f *frame) bool {
 	return e.mapsArgs && r.argumentsAreOut(f)
-}
-
-// jitRegUnmade reports whether f, a derived constructor's frame, has yet to
-// call a super() that is to make its object: none was made for it
-// (constructUnmade), or a super() that threw had it (regCatch). Native code
-// does not run it until super() has bound its this: the super() that code
-// makes hands its parent the frame's instance (jitRegDerivedContext), and
-// there is none.
-func jitRegUnmade(f *frame) bool {
-	b := f.thisRef
-	return b != nil && !b.init && !b.value.IsObject()
 }
 
 // jitArgumentsMade reports whether the frame whose window is at wb has had
@@ -4782,9 +4762,11 @@ func (r *Runtime) jitRegRetrySlow(e *jitRegEntry, n uint64) bool {
 // in, a derived constructor's frame, whose words hdr finds, what a native
 // construction's entry takes into it (ssa.CallSite's Derived, mir's
 // derivedEntry): its this binding, the uninitialized value until its
-// super() binds it (abi.LevelThisNum, the code's this slot), its instance,
-// new.target and function, which its super() reads. Each is a value,
-// written plainly: the frame needs no barrier.
+// super() binds it (abi.LevelThisNum, the code's this slot), its instance
+// -- undefined where super() is to make it (constructUnmade), which a
+// super() native code makes looks at (mir's superParent) -- new.target and
+// function, which its super() reads. Each is a value, written plainly: the
+// frame needs no barrier.
 func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 	if f.thisRef == nil || f.callee == 0 || !f.newTarget.IsObject() || f.cl.fn.Kind != bytecode.KindDerivedConstructor || si < 0 {
 		return
@@ -4792,8 +4774,6 @@ func jitRegDerivedContext(r *Runtime, si int, fr *abi.ExitFrame, f *frame) {
 	this := uninitialized
 	if f.thisRef.init {
 		this = f.thisRef.value
-	} else if verifyShapes && !f.thisRef.value.IsObject() {
-		panic("jit: a derived constructor's frame entered with no object for its super()")
 	}
 	st := r.stack
 	if ns := fr.Header[abi.LevelThisNum]; ns >= 0 {
@@ -5174,7 +5154,7 @@ made:
 			// made at every read and write Go makes for native code, a
 			// number's o.a = 1 at most turns of carried_every_2's loop,
 			// the call cost those loops 4 to 6%.
-			r.jitRegAccessorSeen(f, recv, key, op == bytecode.RSetProp)
+			r.jitRegAccessorSeen(f, &f.cl.ic[w.C()], recv, key, op == bytecode.RSetProp)
 		}
 		if s.ssaSharedGen != shared {
 			r.jitShareContexts(idx, f)
@@ -6779,8 +6759,11 @@ func (r *Runtime) jitRegDefineMade(ctx *abi.Context, idx int, run *jitRegRun, rp
 // binding, and the arguments; the parent constructed by superCall, which
 // binds the frame's this, the this it bound the result, and the context's
 // This, which a native super() binds. The parent it constructed with is
-// learned (jitRegSuperSeen). What threw, or after which the code is
-// invalid, Go finishes at the exit native code then takes (regPending).
+// learned (jitRegSuperSeen). What a super() that found this bound threw
+// goes to the frame's handler in native code (jitRegCaught): this is as it
+// was. What another threw, for which no this was bound, what no handler
+// takes there, and that after which the code is invalid, Go finishes at
+// the exit native code then takes (regPending).
 func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc int, w bytecode.RInstr) bool {
 	s := r.jit
 	f, c := run.f, run.c
@@ -6793,19 +6776,32 @@ func (r *Runtime) jitRegSuperMade(ctx *abi.Context, idx int, run jitRegRun, rpc 
 		// Bound by a super() native code made, which this one finds bound.
 		f.this, f.thisRef.value, f.thisRef.init = this, this, true
 	}
+	bound := f.thisRef.init
 	r.jitRegSuperSeen(f, c, run.e, rpc)
-	args := make([]Value, argc) // gcroot: the context has them, the operands of the call
-	for i := range args {
-		args[i] = jitGoArg(ctx, 1+i)
+	// The arguments past the frame's registers, where a call of the
+	// interpreter's has them in them: no callee keeps the slice it is given.
+	top := r.stackTop
+	end := top + argc
+	if !r.stackRoom(end) {
+		return false
 	}
+	for i := range argc {
+		r.stack[top+i] = jitGoArg(ctx, 1+i)
+	}
+	r.stackTop, r.stackHigh = end, max(r.stackHigh, end)
 	f.pc = uint32(rpc) + 1
 	last, shared := s.ssaCtx, s.ssaSharedGen
 	s.goCalls++
 	r.noteRegGoCall(run.e, rpc, w, false, Value(0))
-	err := r.jitSuperCall(f, args)
+	err := r.jitSuperCall(f, r.stack[top:end:end])
+	jitClearArgs(r.stack, top, end)
+	r.stackTop = top
 	s.ssaCtx = last
 	if s.ssaSharedGen != shared {
 		r.jitShareContexts(idx, f)
+	}
+	if err != nil && bound && r.jitRegCaught(ctx, &run, idx, rpc, err) {
+		return false
 	}
 	v := f.this
 	if err != nil || r.stopped != nil || run.e.invalid || run.leave || r.jitRegCompileDueNow(&run, idx) {
@@ -6888,20 +6884,27 @@ func (r *Runtime) jitRegPropertyMade(f *frame, w bytecode.RInstr, key Atom, obj,
 	return r.getValueProp(obj, key)
 }
 
-// jitRegAccessorSeen asks, after Go made for f's native code the read or
-// the write of recv's key, for code native callers may call of its getter
-// or setter, written in script (jitRegKnownCallee) -- recv's own, not
-// its site's cache's, which holds one of those a site has met -- as a
-// call's callee is asked for: the read's native call of it
-// (ssa.AccessorSite's Call) is Go's while its link has no code, and its
-// runs by Go, which run it in the interpreter, count no native caller's.
-// Only one a native call was compiled for, which made its link: a
-// megamorphic site's misses, which Go reads, call no accessor natively.
-func (r *Runtime) jitRegAccessorSeen(f *frame, recv Value, key Atom, write bool) {
+// jitRegAccessorSeen asks, after Go made for f's native code the read or the
+// write of recv's key, for code native callers may call of its getter or
+// setter, written in script (jitRegKnownCallee) -- recv's own, which its
+// site's cache c names where a prototype holds it and c is of recv's shape,
+// and which is looked up otherwise: c holds one of those a site has met -- as
+// a call's callee is asked for: the read's native call of it
+// (ssa.AccessorSite's Call) is Go's while its link has no code, and its runs
+// by Go, which run it in the interpreter, count no native caller's. Only one
+// a native call was compiled for, which made its link: a megamorphic site's
+// misses, which Go reads, call no accessor natively.
+func (r *Runtime) jitRegAccessorSeen(f *frame, c *propCache, recv Value, key Atom, write bool) {
 	if !recv.IsObject() || key.IsIndex() {
 		return
 	}
 	o := recv.Object()
+	if c.shape != noShape && r.objShape(o) == c.shape {
+		if fn := r.jitCacheAccessorUp(c, write); fn != 0 {
+			r.jitRegKnownAccessor(f, fn)
+			return
+		}
+	}
 	for range jitAddDepth + 1 {
 		if !shapeClass(r.objClass(o)) || r.objSynthesizes(o, key) {
 			return

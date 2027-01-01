@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 
@@ -429,10 +430,12 @@ func jitClassForTest(t *testing.T, r *Runtime, name string) *closure {
 	return r.objFn(v.Object()).closure
 }
 
-// One super() made twice, natively, its second time this bound
-// (mir's superGuards): Go constructs the parent's own object, then it
-// throws, as the interpreter's super() does, the constructor catching it;
-// the instance keeps what its first super() gave it ("a0"), as in Node.
+// One super() made twice: natively the first time, and the second, this
+// bound, by a call of Go (jitRegSuperMade), which constructs the parent's
+// own object and then throws, as the interpreter's super() does. The
+// constructor's handler takes the throw in native code (jitRegCaught): no
+// run of it leaves. The instance keeps what its first super() gave it
+// ("a0"), as in Node.
 func TestJITDerivedNativeSuperTwice(t *testing.T) {
 	if !jitSSABackend {
 		t.Skip("no SSA backend on this architecture")
@@ -450,13 +453,80 @@ func TestJITDerivedNativeSuperTwice(t *testing.T) {
 	for range 10 {
 		rounds = append(rounds, `twice(100)`)
 	}
-	r := jitAgreesForTest(t, setup, rounds...)
+	r := jitAgreesForTestWith(t, jitStressConfig{}, setup, rounds...)
+	made := func() (s jitSSAStats, twice, abs uint64) {
+		for k, x := range r.jit.regLearned {
+			if fn := k.Value(); fn != nil && fn.Name == "Abs" {
+				abs = jitDerivedCalls(x)
+			}
+		}
+		e := jitDerivedForTest(t, r, "Twice")
+		return e.ssaStats, jitDerivedCalls(e), abs
+	}
+	before, twice, abs := made()
 	if v, err := r.Run(compileForTest(t, `''+twice(100)`)); err != nil || r.strGo(v.String()) != `200:{"strength":"a0","k":2,"err":"ReferenceError: super() has already been called"}` {
 		t.Errorf("twice(100) = %q, %v", r.strGo(v.String()), err)
 	}
-	// Its super() native, the second time left to Go, which throws.
-	if e := jitDerivedForTest(t, r, "Twice"); jitDerivedCalls(e) < 500 || e.ssaStats.goCalls > 2 {
-		t.Errorf("Twice's super() was not made natively: %d native calls of it, %d calls of Go", jitDerivedCalls(e), e.ssaStats.goCalls)
+	// Of an evaluation's 100 constructions, each a native call, 20 make
+	// super() a second time.
+	after, twice2, abs2 := made()
+	type counts struct{ constructed, supers, goCalls, caught, exits uint64 }
+	got := counts{twice2 - twice, abs2 - abs, after.goCalls - before.goCalls, after.caught - before.caught,
+		after.hosts - before.hosts + after.guards - before.guards}
+	if want := (counts{constructed: 100, supers: 100, goCalls: 20, caught: 20}); got != want {
+		t.Errorf("twice(100): %+v, want %+v", got, want)
+	}
+}
+
+// What a super() Go makes for native code throws is the constructor's
+// handler's, this as it was: unbound where the parent threw, so that the
+// handler's own super() binds it, and what an earlier super() bound it to
+// where one had, native code then going on at the handler.
+func TestJITSuperThrowsInHandler(t *testing.T) {
+	t.Parallel()
+	if !jitSSABackend {
+		t.Skip("no SSA backend on this architecture")
+	}
+	const setup = `
+		class P { constructor(k, i) { this.k = k; if (k === 't') throw new RangeError('p' + i); this.i = i } }
+		class Again extends P { constructor(k, i) { let e = ''; try { super(k, i) } catch (x) { e = x.message; try { e += this.k } catch (y) { e += y.name } super('ok', i + 1) } this.e = e } }
+		class Bound extends P { constructor(k, i) { let e = ''; try { super('ok', i); super(k, i) } catch (x) { e = x.name + x.message + this.i } this.e = e } }
+		class Loop extends P { constructor(k, i) { let e = ''; for (let j = 0; j < 3; j++) { try { super(j ? 'ok' : k, i + j) } catch (x) { e += x.message } } this.e = e } }
+		class Field extends P { f = 7; constructor(k, i) { let e = ''; try { super(k, i) } catch (x) { e = x.message } if (e) super('ok', i); this.e = e + this.f } }
+		class Finally extends P { constructor(k, i) { let e = 1; try { e = 2; super(k, i); e = 3 } catch (x) { return { e, m: x.message } } finally { e = 9 } this.e = e } }
+		class Arrow extends P { constructor(k, i) { let e = ''; const g = () => this.i; try { super(k, i) } catch (x) { e = x.message; super('ok', i) } this.e = e + g() } }
+		class Pass extends P { constructor(k, i) { super(k, i) } }
+		class Nested extends Pass { constructor(k, i) { let e = ''; try { super(k, i) } catch (x) { e = x.message; try { super(k, i) } catch (y) { e += y.message } super('ok', 5) } this.e = e } }
+		class Moved extends P { constructor(k, i) { let e = ''; try { super(k, i) } catch (x) { e = x.name + x.message } if (e) return { e }; this.e = e } }
+		function go(K, n, m) { let s = ''; for (let i = 0; i < n; i++) { const o = new K(i % m === m - 1 ? 't' : 'n', i); s += JSON.stringify(o) + (o instanceof K) } return s }
+		function moved(n) { let s = ''; Object.setPrototypeOf(Moved, Math.max); for (let i = 0; i < n; i++) s += JSON.stringify(new Moved('n', i)); Object.setPrototypeOf(Moved, P); return s + JSON.stringify(new Moved('n', 1)) }
+	`
+	var rounds []string
+	for range 8 {
+		for _, k := range []string{"Again", "Bound", "Loop", "Field", "Finally", "Arrow", "Nested", "Moved"} {
+			for _, m := range []string{"1", "2", "5"} {
+				rounds = append(rounds, "go("+k+", 100, "+m+")")
+			}
+		}
+		rounds = append(rounds, "moved(50)")
+	}
+	for _, marking := range jitMarkingModes() {
+		for _, c := range []jitStressConfig{{}, {threshold: true, budget: 3, deopt: 7}} {
+			t.Run(fmt.Sprintf("marking=%v/%+v", marking, c), func(t *testing.T) {
+				t.Parallel()
+				jitNativeCountsForTest(t)
+				if marking {
+					jitMarkingForTest(t)
+				}
+				r := jitAgreesForTestWith(t, c, setup, rounds...)
+				if c != (jitStressConfig{}) {
+					return
+				}
+				if e := jitDerivedForTest(t, r, "Bound"); e.ssaStats.caught == 0 {
+					countErrorf(t, "no throw of a second super() went to the handler natively: %+v", e.ssaStats)
+				}
+			})
+		}
 	}
 }
 

@@ -1,9 +1,5 @@
 package vm
 
-import (
-	"math"
-)
-
 // Constructions: constructWithTarget's of a compiled constructor
 // (constructRun) and of a built-in whose construction is a native leaf,
 // applied without a frame (constructNativeAt); super()'s of its parent
@@ -20,10 +16,11 @@ var (
 	constructRun func(r *Runtime, this Value, args []Value, newTarget Value, o Object, fd *funcData) (Value, error)
 
 	// constructUnmade is constructWithTarget's construction with o, a
-	// derived constructor, for a new.target whose prototype a script could
-	// see read or could change before super() reads it: the constructor run
-	// with no object made, its this binding's value Undefined until its
-	// super() binds what superConstruct's construction made.
+	// derived constructor whose parents end in a built-in (extendsNative),
+	// or for a new.target whose prototype a script could see read or could
+	// change before super() reads it: the constructor run with no object
+	// made, its this binding's value Undefined until its super() binds what
+	// superConstruct's construction made.
 	constructUnmade func(r *Runtime, o Object, fd *funcData, args []Value, newTarget Value) (Value, error)
 
 	// superConstruct is super()'s construction of its parent in frame f,
@@ -52,8 +49,7 @@ func init() {
 	// arguments, or of a length, which only throws where it is not one.
 	leafChecks[elemArrayNew] = func(_ *Runtime, _ Value, args []Value) bool {
 		if len(args) == 1 && args[0].IsNumber() {
-			n := args[0].Number()
-			return n >= 0 && n <= math.MaxUint32 && n == math.Trunc(n)
+			return isArrayLength(args[0].Number())
 		}
 		return true
 	}
@@ -65,6 +61,14 @@ func init() {
 
 	constructNativeAt = func(r *Runtime, o Object, args []Value, newTarget Value, derived bool) (Value, error) {
 		fd := r.objFn(o)
+		if derived && fd.elemOp == elemArrayNew && r.meter == nil && (fd.realm == nil || fd.realm == r.Realm) &&
+			leafChecks[elemArrayNew](r, Undefined, args) {
+			// An array of new.target's prototype, a class's that extends
+			// Array, where reading it runs nothing: made so, without a frame.
+			if p, ok := r.ownPrototype(newTarget.Object()); ok && p.IsObject() {
+				return r.arrayOfArgs(p.Object(), args)
+			}
+		}
 		if op := fd.elemOp; op >= elemNewFirst && !derived && r.meter == nil &&
 			(fd.realm == nil || fd.realm == r.Realm) && leafChecks[op](r, Undefined, args) {
 			// A leaf whose construction is its call, by new.target itself:
@@ -98,6 +102,9 @@ func init() {
 			// Nor is the object a super() before this one took, or one made
 			// for it (nativeSuper), this one's.
 			f.this = Undefined
+			if pfd := r.objFn(parent); pfd != nil && pfd.native != nil && !pfd.bound && pfd.ctorKind != ctorNone && r.proxyOf(parent) == nil {
+				return constructNativeAt(r, parent, args, newTarget, newTarget.Object() != parent)
+			}
 			return r.constructWithTarget(Obj(parent), args, newTarget)
 		}
 		f.this, f.thisRef.value = f.thisRef.value, Undefined
@@ -130,6 +137,43 @@ func init() {
 		}
 		return res, nil
 	}
+}
+
+// extendsNative reports whether the constructors a construction with o, a
+// derived constructor, comes to by super() end, as they are now, in a
+// built-in, which makes the object itself: one made for o's frame first
+// would be let go of. It chooses how the construction goes alone: super()
+// reads its parent when it runs, and an object made for a parent that makes
+// its own, or none for one that is given it, is the same to a script.
+func (r *Runtime) extendsNative(o Object) bool {
+	for p := r.objProto(o); p != 0; p = r.objProto(p) {
+		fd := r.objFn(p)
+		if fd == nil || fd.ctorKind != ctorDerived {
+			return fd != nil && fd.native != nil && !fd.bound
+		}
+	}
+	return false
+}
+
+// ownPrototype is o's prototype property where it is a function's own data
+// property, read from its table: a read that runs nothing.
+func (r *Runtime) ownPrototype(o Object) (Value, bool) {
+	if r.objClass(o) != ClassFunction {
+		return Undefined, false
+	}
+	p := r.objGetOwnVisible(o, atomPrototype)
+	if !p.ok() || p.flags()&propAccessor != 0 {
+		return Undefined, false
+	}
+	return p.value(), true
+}
+
+// prototypeOf reads newTarget's prototype property, once.
+func (r *Runtime) prototypeOf(newTarget Value) (Value, error) {
+	if p, ok := r.ownPrototype(newTarget.Object()); ok {
+		return p, nil
+	}
+	return r.getProp(newTarget.Object(), atomPrototype, newTarget)
 }
 
 // fixedPrototype reports whether fd is a class's, whose prototype property

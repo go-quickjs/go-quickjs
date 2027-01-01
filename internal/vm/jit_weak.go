@@ -114,7 +114,6 @@ func (x *jitInline) target() (cl *closure, o Object, byCode bool) {
 }
 func (x *jitInline) typedProto() Object  { return x.proto.get() }
 func (x *jitInline) parentClass() Object { return x.parent.get() }
-func (x *jitInline) activeClass() Object { return x.active.get() }
 
 // sameCode reports whether x's function is a closure of cl's code,
 // environment and realm (jitRegSameClosureCode), alive or not.
@@ -127,7 +126,7 @@ func (x *jitInline) dead() bool {
 	if !(x.byCode && x.tmpl != nil) && (x.cl.dead() || x.obj.dead() || x.cb.dead() || x.cbObj.dead()) {
 		return true
 	}
-	return x.proto.dead() || x.parent.dead() || x.active.dead()
+	return x.proto.dead() || x.parent.dead()
 }
 
 // retirable reports whether x, once what it was learned with has died, is
@@ -141,11 +140,12 @@ func (x *jitInline) dead() bool {
 // DeltaBlue's Vector.forEach, twice as slow in the runs where it did). What
 // it keeps is the function's code, environment and realm, by their
 // addresses (jitWeakClosure's): nothing of a closure, nor of what it
-// captured. Not a construction's (pool), a call through
-// Function.prototype.call's (via), nor a super()'s, which their objects
-// name.
+// captured. Not a construction's learned by its object (pool), whose place
+// the next function takes; a call through
+// Function.prototype.call's (via), nor one of a class with no constructor
+// of its own (parent), which their objects name.
 func (x *jitInline) retirable() bool {
-	if x.pool != nil || x.via || x.active.set() || x.parent.set() || x.tmpl == nil {
+	if x.pool != nil && !x.byCode || x.via || x.parent.set() || x.tmpl == nil {
 		return false
 	}
 	if x.forEach {
@@ -302,7 +302,7 @@ func jitLearnedLive(list []jitInline) []jitInline {
 	// the JIT learns had depended on when the collector ran.
 	superseded := func(i int) bool {
 		x := &list[i]
-		if first == nil || x.forEach || x.pool != nil || x.via || !x.cl.set() {
+		if first == nil || x.forEach || x.pool != nil || x.via || x.parent.set() || !x.cl.set() {
 			return false
 		}
 		// The first by its code of x's key, x's own or one before it where

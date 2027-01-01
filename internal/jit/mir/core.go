@@ -9315,6 +9315,18 @@ func windowGoDisp(i int, method bool, vs int32) int32 {
 	return int32(i+1) * vs
 }
 
+// anyByCode reports whether one of sites, a call's, checks its function by
+// its code (ssa.CallSite's ByCode), which looks into it.
+func anyByCode(sites []*ssa.CallSite) bool {
+	return slices.ContainsFunc(sites, func(t *ssa.CallSite) bool { return t.ByCode != 0 })
+}
+
+// anyBase reports whether one of sites, a super()'s, is a base constructor,
+// native code's to give an object to: made ahead, for the frame.
+func anyBase(sites []*ssa.CallSite) bool {
+	return slices.ContainsFunc(sites, func(t *ssa.CallSite) bool { return !t.Derived })
+}
+
 // givesReceiver reports whether a call of sites may call a base
 // constructor, whose result, if not an object, is its receiver: a
 // construction or a super() of one of them, whichever, a derived

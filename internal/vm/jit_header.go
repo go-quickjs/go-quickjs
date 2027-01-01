@@ -69,23 +69,48 @@ func (r *Runtime) jitHeader(c *abi.Context, w abi.LevelWord) *uint64 {
 // inlined callee's. Where an exit expanded the level's frame, the copy
 // it kept (jitHeaderIn).
 func (r *Runtime) jitLevelHeader(l *jitRegLevel, w abi.LevelWord) *uint64 {
+	return r.jitLevelHeaders(l).at(r, w)
+}
+
+// jitLevelHeaders is where level l's header words are, found once for the
+// several the making of its frame reads (jitRegPushLevel): its code's frame
+// layout, nil where it has none, and the VM stack's slot its operands' first
+// is, or, kept, the context whose copy has them.
+func (r *Runtime) jitLevelHeaders(l *jitRegLevel) (h jitHeaders) {
 	if l == nil || l.inline || l.e == nil || l.e.code == nil {
-		return nil
+		return h
 	}
 	f := l.e.code.Frame()
-	if f == nil || f.Header[w] < 0 {
-		return nil
+	if f == nil {
+		return h
 	}
 	if l.ctx < len(r.jit.ssaCtxs) {
 		if c := r.jit.ssaCtxs[l.ctx]; jitLevelOf(c).Code()&abi.CodeKept != 0 && jitExpanded(c, f) {
-			return jitHeaderIn(c, f, w)
+			return jitHeaders{f: f, kept: c}
 		}
 	}
-	si, ok := r.jitStackIndex(l.stack)
-	if !ok {
-		return nil
+	if si, ok := r.jitStackIndex(l.stack); ok {
+		h.f, h.at0 = f, si
 	}
-	return jitStackHeaderAt(r, si, f, w)
+	return h
+}
+
+// jitHeaders is a level's header, as jitLevelHeaders found it.
+type jitHeaders struct {
+	f    *abi.ExitFrame
+	kept *abi.Context
+	at0  int
+}
+
+// at is the address of h's word w, nil where the level's code keeps none.
+func (h jitHeaders) at(r *Runtime, w abi.LevelWord) *uint64 {
+	switch {
+	case h.f == nil:
+		return nil
+	case h.kept != nil:
+		return jitHeaderIn(h.kept, h.f, w)
+	}
+	return jitStackHeaderAt(r, h.at0, h.f, w)
 }
 
 // jitLevelArgs is the arguments level l's native call gave it, in its

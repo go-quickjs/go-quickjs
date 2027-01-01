@@ -2025,7 +2025,14 @@ func (c *a64Compiler) runCold(i int) {
 		c.a.B(it.l1)
 	case a64ColdPoolRefill:
 		c.a.Bind(it.l0)
-		c.movImm(a64A, it.op)
+		if it.op == 0 {
+			// As amd64's: the one the construction found, and its function.
+			c.a.Load(a64A, c.kvr(), c.hvo(abi.LevelCallCallee))
+			c.storeGoArgPtr(1, a64A)
+			c.a.Load(a64A, a64Ctx, abi.OffCallPool)
+		} else {
+			c.movImm(a64A, it.op)
+		}
 		c.storeGoArgPtr(0, a64A)
 		c.callGo(it.v, uint64(ssa.GoRefill), 0)
 		c.a.Load(a64B, a64Ctx, abi.OffGoStatus)
@@ -4795,25 +4802,10 @@ func (c *a64Compiler) sameCode(t *ssa.CallSite, other, fail a64Guard) {
 	c.a.Cmp(a64A, a64C, true)
 }
 
-// arrowThis is amd64's: the address of the this arrow t captured, the
-// callee in C unless t checks its function, or next, the callee in C again.
-// superGuards is amd64's: the function running and its prototype as the
-// code was compiled for, the this unbound. It uses A and B.
-func (c *a64Compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard a64Guard) {
-	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
-	c.movImm(a64B, uint64(t.Active))
-	c.a.Cmp(a64A, a64B, true)
-	guard.jump(arm64.NE)
-	c.loadProtoPlain(a64A, a64A)
-	c.movImm(a64B, uint64(t.Callee))
-	c.a.Cmp(a64A, a64B, true)
-	guard.jump(arm64.NE)
-	if t.Parent != 0 {
-		c.loadProtoPlain(a64A, a64A)
-		c.movImm(a64B, uint64(t.Parent))
-		c.a.Cmp(a64A, a64B, true)
-		guard.jump(arm64.NE)
-	}
+// superParent is amd64's: the parent of the function running in C, or
+// miss where the this is bound, a base parent would be given no object, or
+// a site that looks into the parent would find none. It uses A and B.
+func (c *a64Compiler) superParent(sites []*ssa.CallSite, x *ssa.Value, miss arm64.Label) {
 	w := a64A
 	if remat(x) {
 		c.materialize(x, a64A)
@@ -4822,7 +4814,36 @@ func (c *a64Compiler) superGuards(t *ssa.CallSite, x *ssa.Value, guard a64Guard)
 	}
 	c.movImm(a64B, c.enc.Uninitialized)
 	c.a.Cmp(w, a64B, true)
-	guard.jump(arm64.NE)
+	c.a.BCond(arm64.NE, miss)
+	if anyBase(sites) {
+		c.a.LoadU32(a64A, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance)+4)
+		c.movImm(a64B, c.enc.TagObject>>32)
+		c.a.Cmp(a64A, a64B, false)
+		c.a.BCond(arm64.NE, miss)
+	}
+	c.a.Load(a64A, c.ownBase(abi.LevelFunction), c.ownDisp(abi.LevelFunction, abi.OffFunction))
+	c.loadProtoPlain(a64C, a64A)
+	if anyByCode(sites) {
+		c.a.Cbz(a64C, miss, true)
+	}
+}
+
+// superFunction is amd64's.
+func (c *a64Compiler) superFunction(t *ssa.CallSite, dst arm64.Reg) {
+	if t.ByCode != 0 {
+		c.siteCallee(t, dst)
+		return
+	}
+	c.movImm(dst, uint64(derivedFunction(t)))
+}
+
+// siteCallee is amd64's.
+func (c *a64Compiler) siteCallee(t *ssa.CallSite, dst arm64.Reg) {
+	if t.ByCode != 0 {
+		c.a.Load(dst, c.kvr(), c.hvo(abi.LevelCallCallee))
+		return
+	}
+	c.movImm(dst, uint64(t.Callee))
 }
 
 // arrowBound is amd64's.
@@ -4843,6 +4864,8 @@ func (c *a64Compiler) arrowBound(ref, extra arm64.Reg, miss, done arm64.Label) {
 	c.a.B(done)
 }
 
+// arrowThis is amd64's: the address of the this arrow t captured, the
+// callee in C unless t checks its function, or next, the callee in C again.
 func (c *a64Compiler) arrowThis(t *ssa.CallSite, next arm64.Label) {
 	miss, done := c.a.NewLabel(), c.a.NewLabel()
 	if t.ByCode == 0 {
@@ -6125,6 +6148,13 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		} else {
 			guard.jump(arm64.EQ)
 		}
+	} else if site.Super {
+		// As amd64's: the parent, by the function running.
+		miss := stub
+		if generic {
+			miss = goCall()
+		}
+		c.superParent(sites, v.Args[0], miss)
 	} else if callee == nil {
 		c.movImm(a64C, uint64(site.Callee))
 	} else {
@@ -6170,7 +6200,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 	// receiver Go coerces, Go's.
 	forwardGo := site.Forward && generic
 	miss := stub
-	if forwardGo && (site.Generic || site.Spread) || site.FromPair && generic {
+	if forwardGo && (site.Generic || site.Spread) || (site.FromPair || site.Super) && generic {
 		miss = goCall()
 	}
 	var grow arm64.Label
@@ -6203,7 +6233,7 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			c.a.BCond(arm64.NE, next)
 		} else if t.ByCode != 0 {
 			again = c.byCode(t, again, byCodeNext(sites, k), next)
-		} else if !(t.Super && len(sites) == 1) {
+		} else {
 			c.movImm(a64B, uint64(want))
 			c.a.Cmp(a64C, a64B, true)
 			c.a.BCond(arm64.NE, next)
@@ -6219,8 +6249,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 		if t.ArrowThis {
 			c.arrowThis(t, next)
 		}
-		if t.Super {
-			c.superGuards(t, v.Args[0], guard)
+		if t.Super && t.Parent != 0 {
+			// As amd64's: the class it extends still that one.
+			c.loadProtoPlain(a64A, a64C)
+			c.movImm(a64B, uint64(t.Parent))
+			c.a.Cmp(a64A, a64B, true)
+			c.a.BCond(arm64.NE, miss)
 		}
 		if t.Pop {
 			c.popGuards(t, v.Args[0], v.Known, guard)
@@ -6303,7 +6337,12 @@ func (c *a64Compiler) call(v *ssa.Value, guard a64Guard) {
 			guard.jump(arm64.NE)
 		}
 		if t.Pool != 0 {
-			c.constructGuards(t, guard)
+			if t.ByCode != 0 && generic {
+				// As amd64's: Go's, from native code.
+				c.constructGuards(t, a64GuardLabel(c, goCall()))
+			} else {
+				c.constructGuards(t, guard)
+			}
 		}
 		done()
 	}
@@ -6738,18 +6777,10 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		if t.Pool != 0 {
 			// As amd64's: a construction's receiver, the pool's last
 			// object, its cell cleared, in the window's register 1 and
-			// the callee's context's This, its new.target there.
+			// the callee's context's This, its new.target there; none
+			// where its super() makes the object (Unmade).
 			c.nextCtx(calleeCtx)
-			c.movImm(tmp, uint64(t.Pool))
-			c.a.Load(top, tmp, abi.OffPoolCount)
-			c.a.AddImm(top, top, -1, true)
-			c.a.Store(tmp, abi.OffPoolCount, top)
-			c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
-			c.a.Op(arm64.Add, top, top, tmp, true)
-			c.a.LoadU32(high2, top, abi.OffPoolRefs)
-			c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
-			c.movImm(tmp, c.enc.TagObject)
-			c.a.Op(arm64.Orr, high2, high2, tmp, true)
+			c.sitePoolTop(t, top, high2, tmp)
 			if t.Derived {
 				// As amd64's: a derived constructor's instance, its
 				// this unbound, the function whose code it is.
@@ -6757,7 +6788,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 				c.a.Store(locals, cs.vs, high2)
 				c.movImm(tmp, c.enc.Uninitialized)
 				c.a.Store(calleeCtx, abi.OffThis, tmp)
-				c.movImm(top, uint64(t.Callee))
+				c.siteCallee(t, top)
 				c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				if t.Parent != 0 {
 					c.movImm(tmp, uint64(t.Parent))
@@ -6771,7 +6802,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 				c.a.Store(calleeCtx, abi.OffThis, high2)
 				c.a.Store(locals, cs.vs, high2)
 				if t.NewTarget {
-					c.movImm(top, uint64(t.Callee))
+					c.siteCallee(t, top)
 					c.a.Store(calleeCtx, abi.OffNewTarget, top)
 				}
 				if t.Parent != 0 {
@@ -6854,31 +6885,22 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 		c.a.Store(calleeCtx, abi.OffFrameThis, arm64.ZR)
 	}
 	if t.Pool != 0 {
-		// As amd64's: the pool's last object, its cell cleared.
-		c.movImm(tmp, uint64(t.Pool))
-		c.a.Load(top, tmp, abi.OffPoolCount)
-		c.a.AddImm(top, top, -1, true)
-		c.a.Store(tmp, abi.OffPoolCount, top)
-		c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
-		c.a.Op(arm64.Add, top, top, tmp, true)
-		c.a.LoadU32(high2, top, abi.OffPoolRefs)
-		c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
-		c.movImm(tmp, c.enc.TagObject)
-		c.a.Op(arm64.Orr, high2, high2, tmp, true)
+		// As amd64's: the pool's last object, or none.
+		c.sitePoolTop(t, top, high2, tmp)
 		if t.Derived {
 			// As amd64's: a derived constructor's instance, its this
 			// unbound, the function whose code it is.
 			c.a.Store(calleeCtx, abi.OffInstance, high2)
 			c.movImm(tmp, c.enc.Uninitialized)
 			c.a.Store(calleeCtx, abi.OffThis, tmp)
-			c.movImm(tmp, uint64(derivedFunction(t)))
+			c.superFunction(t, tmp)
 			c.a.Store(calleeCtx, abi.OffFunction, tmp)
 		} else {
 			c.a.Store(calleeCtx, abi.OffThis, high2)
 		}
 		if t.NewTarget {
 			// A construction's new.target, for its code's header.
-			c.movImm(top, uint64(t.Callee))
+			c.siteCallee(t, top)
 			c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		}
 	} else if t.Super {
@@ -6896,7 +6918,7 @@ func (c *a64Compiler) callSetupSite(cs *a64CallSetup, t *ssa.CallSite) {
 			c.a.Load(top, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))
 			c.a.Store(calleeCtx, abi.OffNewTarget, top)
 		}
-		c.movImm(top, uint64(derivedFunction(t)))
+		c.superFunction(t, top)
 		c.a.Store(calleeCtx, abi.OffFunction, top)
 	} else if t.ArrowThis {
 		// As amd64's: the this it captured.
@@ -7544,9 +7566,101 @@ func (c *a64Compiler) allocLength(v, x *ssa.Value) {
 	c.a.Bind(noElems)
 }
 
+// sitePoolTop is amd64's: the receiver of construction t into obj, the last
+// object of its pool, its cell cleared, or undefined. It uses top and tmp.
+func (c *a64Compiler) sitePoolTop(t *ssa.CallSite, top, obj, tmp arm64.Reg) {
+	if t.Unmade {
+		c.movImm(obj, c.enc.Undefined)
+		return
+	}
+	c.sitePool(t, tmp)
+	c.a.Load(top, tmp, abi.OffPoolCount)
+	c.a.AddImm(top, top, -1, true)
+	c.a.Store(tmp, abi.OffPoolCount, top)
+	c.a.ShiftImm(arm64.Lsl, top, top, 2, true)
+	c.a.Op(arm64.Add, top, top, tmp, true)
+	c.a.LoadU32(obj, top, abi.OffPoolRefs)
+	c.a.Store32(top, abi.OffPoolRefs, arm64.ZR)
+	c.movImm(tmp, c.enc.TagObject)
+	c.a.Op(arm64.Orr, obj, obj, tmp, true)
+}
+
+// constructRoot is amd64's: the pool in the context's CallPool, its next
+// object given the layout of the function met. It uses A, B, C, D and X27.
+func (c *a64Compiler) constructRoot(t *ssa.CallSite, guard a64Guard) {
+	failLbl, _ := guard.label()
+	c.a.Load(a64D, c.kvr(), c.hvo(abi.LevelCallCallee))
+	c.refToPtr(a64D, a64D)
+	c.heapObjPropsLen(a64B, a64D, a64A)
+	c.a.CmpImm(a64B, int64(t.ProtoIndex), true)
+	guard.jump(arm64.LS)
+	c.a.LoadU32(a64B, a64D, c.enc.HeaderAux32)
+	c.heapShapePtr(a64B, a64B, a64A, failLbl)
+	c.a.Load(a64B, a64B, c.enc.ShapeKeys)
+	c.a.LoadU32(a64B, a64B, int32(t.ProtoIndex)*c.enc.KeySize+c.enc.PropertyKey)
+	c.movImm(a64A, uint64(t.ProtoKey))
+	c.a.Cmp(a64B, a64A, false)
+	guard.jump(arm64.NE)
+	c.heapObjPropsPtr(a64B, a64D)
+	c.a.Load(a64B, a64B, int32(t.ProtoIndex)*c.enc.ValueSize)
+	c.a.Load(a64C, a64D, c.enc.FuncExtern)
+	c.a.Load(a64C, a64C, c.enc.ExternSlotData+8)
+	c.a.Load(a64C, a64C, c.enc.FuncCtorRoot)
+	c.a.CmpImm(a64C, 0, true)
+	guard.jump(arm64.EQ)
+	c.a.LoadU32(a64A, a64C, c.enc.ShapeProto)
+	c.movImm(a64D, c.enc.TagObject)
+	c.a.Op(arm64.Orr, a64A, a64A, a64D, true)
+	c.a.Cmp(a64A, a64B, true)
+	guard.jump(arm64.NE)
+	c.a.LoadU8(a64B, a64C, c.enc.ShapePoolRoom)
+	c.movImm(a64A, uint64(t.Rooms))
+	c.a.AddLsl(a64A, a64A, a64B, 3)
+	c.a.Load(a64A, a64A, 0)
+	c.a.CmpImm(a64A, 0, true)
+	guard.jump(arm64.EQ)
+	c.a.Store(a64Ctx, abi.OffCallPool, a64A)
+	c.a.Load(a64B, a64A, abi.OffPoolCount)
+	if c.callV != nil {
+		c.refillOnEmpty(0, c.stubLabel(c.callV.State, exitKind(c.callV.Aux)))
+	} else {
+		c.a.CmpImm(a64B, 0, true)
+		guard.jump(arm64.EQ)
+	}
+	c.a.LoadU32(a64C, a64C, c.enc.ShapeRecordID)
+	c.a.AddLsl(a64A, a64A, a64B, 2)
+	c.a.LoadU32(a64A, a64A, abi.OffPoolRefs-4)
+	if verifyPools {
+		// As amd64's.
+		held := c.a.NewLabel()
+		c.a.Cbnz(a64A, held, true)
+		c.a.Word(0xD4200000) // BRK
+		c.a.Bind(held)
+	}
+	c.refToPtr(a64A, a64A)
+	c.a.Store32(a64A, c.enc.HeaderAux32, a64C)
+	c.heapLayoutBarrier(false)
+}
+
+// sitePool is amd64's.
+func (c *a64Compiler) sitePool(t *ssa.CallSite, dst arm64.Reg) {
+	if t.ByCode != 0 {
+		c.a.Load(dst, a64Ctx, abi.OffCallPool)
+		return
+	}
+	c.movImm(dst, uint64(t.Pool))
+}
+
 // constructGuards checks a construction can take its receiver from its
 // pool, as amd64's does; the function's Ref is in C. It uses A, B, C and D.
 func (c *a64Compiler) constructGuards(t *ssa.CallSite, guard a64Guard) {
+	if t.Unmade {
+		return
+	}
+	if t.ByCode != 0 {
+		c.constructRoot(t, guard)
+		return
+	}
 	c.movImm(a64A, uint64(t.Pool))
 	c.a.Load(a64B, a64A, abi.OffPoolCount)
 	if c.callV != nil {
@@ -7606,7 +7720,6 @@ func (c *a64Compiler) directOperand(v, x *ssa.Value, base arm64.Reg, disp int32)
 // context, ctx, what a super()'s has. It uses a and b.
 func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) {
 	vs := int32(c.enc.ValueSize)
-	fn := derivedFunction(t)
 	c.a.MovRR(ctx, a64Ctx)
 	c.a.Load(a, c.ownBase(abi.LevelInstanceNum), c.ownDisp(abi.LevelInstanceNum, abi.OffInstance))
 	c.a.Store(locals, vs, a)
@@ -7617,9 +7730,10 @@ func (c *a64Compiler) windowSuper(t *ssa.CallSite, locals, ctx, a, b arm64.Reg) 
 	} else {
 		c.a.Store(ctx, abi.OffThis, a)
 	}
-	c.movImm(b, c.enc.TagObject|uint64(uint32(fn)))
-	c.a.Store(locals, 0, b)
-	c.movImm(b, uint64(fn))
+	c.superFunction(t, b)
+	c.movImm(a, c.enc.TagObject)
+	c.a.Op(arm64.Orr, a, a, b, true)
+	c.a.Store(locals, 0, a)
 	c.a.Store(ctx, abi.OffFunction, b)
 	if t.NewTarget {
 		c.a.Load(a, c.ownBase(abi.LevelNewTarget), c.ownDisp(abi.LevelNewTarget, abi.OffNewTarget))

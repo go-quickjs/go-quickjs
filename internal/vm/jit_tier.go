@@ -2755,10 +2755,6 @@ func (r *Runtime) jitRegLoop(st *regState, target int) int {
 		e.handsOn != 0 && r.jitArgumentsMade(e, st.wb, e.ipc(target)) {
 		return target
 	}
-	if jitRegUnmade(f) {
-		// In a loop before its super().
-		return target
-	}
 	r.jitLoopShared = shared
 	e = r.jitRegLoopCode(f, c, e, target, from)
 	r.jitLoopShared = false

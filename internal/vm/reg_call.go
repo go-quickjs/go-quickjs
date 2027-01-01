@@ -623,6 +623,10 @@ type regCallCache struct {
 	ctor       *ctorFast
 	kind       uint8
 	elemOp     uint8
+	// unmade marks a construction's entry whose class ended in a built-in
+	// when it was written (extendsNative): the class's constructor is
+	// entered with no object, which its super() makes.
+	unmade bool
 }
 
 // The kinds of regCallCache: what entering the callee takes of its this.
@@ -1236,8 +1240,10 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 			if cl, rc, ok := r.regCtorEntered(o, fd); ok {
 				// A derived class's, which the native handler enters with
 				// its this binding (nativeNew); its construction here is
-				// construct's, as before.
+				// construct's, as before. One of a built-in makes no
+				// object (regCallCache's unmade).
 				r.regCtorNote(at, site, o, cl, rc)
+				calls[site].unmade = r.extendsNative(o)
 			}
 		}
 		return r.construct(callee, args)

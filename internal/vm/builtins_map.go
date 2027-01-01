@@ -1159,7 +1159,7 @@ func (r *Runtime) protoFromNewTargetErr(fallback Object) (Object, error) {
 	// Recorded so that the construct that called this does not read the same
 	// property again on its way out: a prototype getter would see both.
 	r.usedNewTargetProto = true
-	p, err := r.getProp(nt.Object(), atomPrototype, nt)
+	p, err := r.prototypeOf(nt)
 	if err != nil {
 		return 0, err
 	}

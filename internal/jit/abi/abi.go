@@ -791,15 +791,17 @@ type Context struct {
 	// The room of a word no longer written, kept so that no offset past it
 	// moves.
 	_ uintptr
-	// The room CallCallee had, the level's header word now in its frame
-	// (LevelWord), kept so that no offset past it moves until the
-	// contexts go. CallClosure is the closure of the function a native
+	// CallPool is the pool a construction that checks its function's code
+	// takes its object from (ssa.CallSite's Rooms), its address in a number,
+	// kept between its checks and its frame: in the room CallCallee had, the
+	// level's header word now in its frame (LevelWord), so that no offset
+	// past it moves. CallClosure is the closure of the function a native
 	// call that checks its function (ssa.CallSite's ByCode) found
 	// (LevelCallCallee): what the call gives its callee's context, kept here
 	// between its checks and its frame, while the callee's operands keep the
 	// object alive. The word after it is no longer written: its room is kept
 	// so that no offset past it moves.
-	_              uint64
+	CallPool       uint64
 	CallClosure, _ uintptr
 	// ExitBack is where an exit's code goes on once the code's routine
 	// that keeps the level's header (mir's keepHeader) has: in the room
@@ -2259,6 +2261,7 @@ var (
 	OffInlineFirst = int32(unsafe.Offsetof(Context{}.ExitInlineFirst))
 	OffResumeBase  = int32(unsafe.Offsetof(Context{}.ResumeBase))
 	OffCallClosure = int32(unsafe.Offsetof(Context{}.CallClosure))
+	OffCallPool    = int32(unsafe.Offsetof(Context{}.CallPool))
 	OffCallLink    = int32(unsafe.Offsetof(Context{}.CallLink))
 	OffCallTable   = int32(unsafe.Offsetof(Context{}.CallTable))
 	OffCallThis    = int32(unsafe.Offsetof(Context{}.CallThis))
@@ -2343,7 +2346,12 @@ const ArgcInPlace = 1 << 30
 // blank string: Encoding's HostNumberPool);
 // Proto is the prototype they were made with, which native code compares
 // C's own with first. Go fills it when the site leaves native code for
-// want of one.
+// want of one. A construction known by C's code (ssa.CallSite's ByCode), any
+// closure's, takes its objects from the runtime's pools of blank ones, one
+// for each room (ssa.CallSite's Rooms), which have no prototype: over their
+// layout, that of an object of no prototype and no properties, native code
+// writes the one the closure it constructs with starts its objects from
+// (mir's constructRoot).
 type ObjectPool struct {
 	Objects [PoolCapacity]unsafe.Pointer
 	Count   uint64
@@ -2363,7 +2371,9 @@ type ObjectPool struct {
 	// and makes n its length. Want is 1 plus an n that does not fit, past
 	// Room or at most half a Room past PoolSmallRoom, that native code
 	// asks Go to fill the pool for, at a refill, as V8's code allocates a
-	// holey array of a length it checks; both are 0 in any other pool.
+	// holey array of a length it checks. Room, for a pool of blank objects,
+	// is how many properties each has room for, which native code does not
+	// read. Both are 0 in any other pool.
 	Room, Want uint64
 	// Cells, for a pool of a function's cells (ssa.GoCells), is how many
 	// each block has; 0 in any other pool.
@@ -2790,6 +2800,14 @@ type Encoding struct {
 	FuncBound                                                   uint16
 	FuncData                                                    uint64
 	FuncClosure, ClosureFn, FuncCaptures, ClosureRealm, CodeEnv int32
+	// FuncCtorRoot is where a function's data has the pointer to the layout
+	// the objects it constructs start from, nil for none made yet: of the
+	// prototype at the layout's ShapeProto, which is the function's
+	// prototype property's until that is replaced. ShapePoolRoom is where
+	// such a layout has the byte that says which of the runtime's pools of
+	// blank objects its own are taken from (ssa.CallSite's Rooms): the
+	// pool's index, 0 for none.
+	FuncCtorRoot, ShapePoolRoom int32
 	// A function answers its name and length itself, whatever its layout,
 	// while the byte at FuncOwnProps of its data is 0: its length is the
 	// int32 at FuncLength, and its name the value at FuncName, once that is

@@ -55,6 +55,7 @@ func (r *Runtime) newOrdinary(fd *funcData, root *shape, proto Object, n int) Ob
 				r.objAddFlags(proto, objProtoMet)
 			} else if c.freshProtos {
 				c.freshProtos, c.sharedProtos = false, true
+				r.jitCodeKept(c)
 			}
 		}
 	}

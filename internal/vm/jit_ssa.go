@@ -224,6 +224,8 @@ var jitEncoding = abi.Encoding{
 	GenIterIterIdx:     int32(unsafe.Offsetof(genIterationCache{}.iter) + unsafe.Offsetof(ownProp{}.i)),
 	FuncData:           jitTypeWord((*funcData)(nil)),
 	FuncClosure:        int32(unsafe.Offsetof(funcData{}.closure)),
+	FuncCtorRoot:       int32(unsafe.Offsetof(funcData{}.ctorRoot)),
+	ShapePoolRoom:      int32(unsafe.Offsetof(shape{}.poolRoom)),
 	FuncOwnProps:       int32(unsafe.Offsetof(funcData{}.propsMaterialized)),
 	FuncLength:         int32(unsafe.Offsetof(funcData{}.length)),
 	FuncName:           int32(unsafe.Offsetof(funcData{}.name) + unsafe.Offsetof(funcName{}.v)),
@@ -2666,11 +2668,11 @@ type jitInline struct {
 	// extends, whose constructor cl is: the call checks obj's prototype is
 	// still it (ssa.CallSite's Parent).
 	parent jitWeakObj
-	// active, for a super() native code makes, is the class whose
-	// constructor's super() it is, whose prototype obj is: the parent,
-	// which cl's code -- obj's, or, obj a class with no constructor of its
-	// own, parent's -- constructs with (jitRegSuperTarget).
-	active jitWeakObj
+	// super marks a super() native code makes: obj is the parent it
+	// constructs with, whose code cl's is -- or, obj a class with no
+	// constructor of its own, parent's (jitRegSuperTarget) -- whichever
+	// class's constructor, a closure of the code that learned it, made it.
+	super bool
 	// tmpl is a closure of cl's template -- cb's, a loop's -- that
 	// captures nothing (jitTemplateClosure), held strongly: what a compile
 	// asks of the function a call learned by its code (byCode), whichever
@@ -2792,7 +2794,7 @@ func jitHostCall(ctx *abi.Context) bool {
 				if r.gcYield.on && r.gcMarking() {
 					r.gcYieldNow()
 				}
-				return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+				return r.jitGoRefill(ctx)
 			case ssa.GoAdd:
 				// String concatenation or BigInt addition: reads operands alone,
 				// makes no frames or views.
@@ -3125,8 +3127,7 @@ func (r *Runtime) jitHostCallOf(ctx *abi.Context) bool {
 	case ssa.GoConcat:
 		return r.jitGoConcat(ctx)
 	case ssa.GoRefill:
-		// The pool's address, a constant of the code's, which keeps it.
-		return r.jitRefillPool(*(**abi.ObjectPool)(unsafe.Pointer(&ctx.GoArgs[0].Ref)))
+		return r.jitGoRefill(ctx)
 	case ssa.GoIterResult:
 		// A call of next's result object (mir's genNextCall), of the value
 		// and the done; its pool, the code's, filled again if it ran out.
@@ -5780,6 +5781,12 @@ func (r *Runtime) jitFillPool(pool *abi.ObjectPool, o Object) {
 		pool.Size = abi.PoolSize
 	}
 	n := int(pool.Size)
+	if src != nil && src.unmade {
+		// One, for Go never to find the pool run out; native code takes
+		// none (mir's constructGuards).
+		pool.Count = 1
+		return
+	}
 	if o == r.proto.arrayCtor {
 		// `new Array()`: an empty array, of the realm's prototype, with the
 		// layout a property cache gives an array it meets (ensureShape),
@@ -6014,9 +6021,18 @@ func (r *Runtime) jitPoolRoot(root *shape, proto Object, i int) *shape {
 
 // jitNewPool is a pool of objects for constructions with o, filled.
 func (r *Runtime) jitNewPool(o Object) *abi.ObjectPool {
-	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o})}
+	fd := r.objFn(o)
+	pool := &abi.ObjectPool{Source: unsafe.Pointer(&jitPoolSource{ctor: o,
+		unmade: fd != nil && fd.ctorKind == ctorDerived && r.extendsNative(o)})}
 	r.jitFillPool(pool, o)
 	return pool
+}
+
+// jitPoolUnmade reports whether pool is a construction's that makes no
+// object (jitPoolSource's unmade).
+func jitPoolUnmade(pool *abi.ObjectPool) bool {
+	src := (*jitPoolSource)(pool.Source)
+	return src != nil && src.unmade
 }
 
 // jitPoolSource is what an object pool is filled from (abi.ObjectPool's
@@ -6066,6 +6082,20 @@ type jitPoolSource struct {
 	// sampled says the pool is in the JIT's arraySampled, which lets go of
 	// its samples at the turn's end (jitArraySamplesLetGo).
 	sampled bool
+	// unmade marks a construction's that makes no object before its class's
+	// constructor runs, its super() to make it (ssa.CallSite's Unmade): the
+	// pool, which only marks the site a construction, holds nothing. It is
+	// decided when the pool is made and never again, for the code compiled
+	// for either: a class given another parent since is constructed as
+	// rightly, its super()'s object made by Go.
+	unmade bool
+	// blank marks a pool of blank objects, one of the runtime's
+	// (jitRoomPools); byCode, what a construction known by its function's
+	// code has for its pool (jitCodePool), which holds nothing, protoIndex
+	// being where in the table of every closure of the code its prototype
+	// property is.
+	blank, byCode bool
+	protoIndex    int32
 	// gen is the generator function a call's pool of generators is of
 	// (jitFillGens).
 	gen Object
@@ -6117,6 +6147,9 @@ func (r *Runtime) jitRefillPool(pool *abi.ObjectPool) bool {
 	if src != nil && src.numbers {
 		// The runtime's blank strings (jitFillNumbers).
 		return r.jitFillNumbers(pool)
+	}
+	if src != nil && src.blank {
+		return r.jitFillBlank(pool)
 	}
 	if src != nil && src.made != ssa.MadeNone {
 		// A rest parameter's arrays, or arguments objects (mir's
@@ -6208,7 +6241,8 @@ func (r *Runtime) jitRefillPoolsOf(e *jitEntry, pc int, o Object) (refilled bool
 	// Both lists, without making one of them: this runs at every exit at
 	// a construction.
 	for _, x := range jitTargets(e) {
-		if int(x.pc) != pc || x.pool == nil || !x.obj.is(o) {
+		if int(x.pc) != pc || x.pool == nil || !x.obj.is(o) || x.byCode {
+			// One by its code native code fills again itself.
 			continue
 		}
 		if x.pool.Count == 0 {
@@ -7844,17 +7878,18 @@ func (r *Runtime) jitDerivedResult(v Value, err error) (Value, error) {
 
 // jitDerivedFrame gives f, a frame Go makes for a derived constructor's
 // level l, which a native construction called (ssa.CallSite's Derived),
-// what runFD gives a derived construction's frame, from its header, read
-// by the level itself (jitLevelHeader): its function (abi.LevelFunction),
+// what runFD gives a derived construction's frame, from its header h, read
+// by the level itself (jitLevelHeaders): its function (abi.LevelFunction),
 // new.target, instance, and a binding of its this, bound if its super()
-// bound it (LevelThisNum).
-func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
-	pfn, pnt := r.jitLevelHeader(l, abi.LevelFunction), r.jitLevelHeader(l, abi.LevelNewTarget)
+// bound it (LevelThisNum): the runtime's cell for f's depth, the newest
+// frame's, where nothing keeps it past the frame (regThisBinding).
+func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel, h jitHeaders) {
+	pfn, pnt := h.at(r, abi.LevelFunction), h.at(r, abi.LevelNewTarget)
 	if pfn == nil || pnt == nil || *pfn == 0 || *pnt == 0 {
 		return
 	}
 	value := func(num abi.LevelWord) Value {
-		n := r.jitLevelHeader(l, num)
+		n := h.at(r, num)
 		if n == nil {
 			return Undefined
 		}
@@ -7862,18 +7897,22 @@ func (r *Runtime) jitDerivedFrame(f *frame, l *jitRegLevel) {
 	}
 	f.callee = Object(*pfn)
 	f.newTarget = Obj(Object(*pnt))
-	if this := value(abi.LevelThisNum); !this.IsUninitialized() {
-		f.this, f.thisRef = this, &thisBinding{value: this, init: true}
-		return
+	this := value(abi.LevelThisNum)
+	bound := !this.IsUninitialized()
+	if !bound {
+		this = value(abi.LevelInstanceNum)
 	}
-	f.this = value(abi.LevelInstanceNum)
-	f.thisRef = &thisBinding{value: f.this}
+	// f, made, is one below the depth now, a call's from it.
+	r.frameDepth--
+	f.this, f.thisRef = this, r.regThisBinding(l.c, this)
+	r.frameDepth++
+	f.thisRef.init = bound
 }
 
 // jitSuperBound binds f's this to what a super() native code made gave
 // (ssa.CallSite's Super), its parent finished by Go: its result if an
 // object, else the instance, as superCall binds it -- a second super()
-// native code does not make (mir's superGuards), and the class has no
+// native code does not make (mir's superParent), and the class has no
 // fields for it to give (jitRegSuperTarget). The binding is the result.
 func jitSuperBound(f *frame, v Value) Value {
 	if f.thisRef == nil {

@@ -32,7 +32,7 @@ var templateCodeForms = []templateCodeForm{
 	{"some", true, "", `function hot(g, a) { var s = 0; a.some(function (x) { return x < 0 }); a.filter(g); return a.find(g) + a.findIndex(g) }`},
 	{"forwarded", true, "", `function by() { return by.g.apply(this, arguments) } by.g = null; function hot(g, a) { by.g = g; var s = 0; for (var i = 0; i < a.length; i++) s += by(a[i]); return s }`},
 	{"loop", true, `function (x) { var s = 0; for (var i = 0; i < 200; i++) s += x > 100 ? i * k : i; return s + id - id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += g(a[i]); return s }`},
-	{"new", false, `function (x) { this.v = x > 100 ? id * 1000 + k : x + id - id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += new g(a[i]).v; return s }`},
+	{"new", true, `function (x) { this.v = x > 100 ? id * 1000 + k : x + id - id }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += new g(a[i]).v; return s }`},
 	{"getter", true, `{ x: 0, get v() { return this.x > 100 ? id * 1000 + k : this.x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.x = a[i]; s += g.v } return s }`},
 	{"setter", true, `{ x: 0, set v(x) { this.x = x > 100 ? id * 1000 + k : x + id - id } }`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) { g.v = a[i]; s += g.x } return s }`},
 	{"bound", false, `(function (x) { if (x > 100) return id * 1000 + k; return x + id - id }).bind(null)`, `function hot(g, a) { var s = 0; for (var i = 0; i < a.length; i++) s += g(a[i]); return s }`},
@@ -62,11 +62,10 @@ func templateCodeOf(t *testing.T, r *Runtime, i string) *closure {
 // has called those of three runs, and so knows the function by its code,
 // calls a kept one of a fourth, which none has called: natively, inlined, as
 // a loop's callback, in tail position or forwarded to, its body a loop's
-// too, the answer is the interpreter's; and so in the ways native code
-// knows its callee by the object -- a construction -- or
-// leaves the call to Go or the handlers, a bound function's, a generator's
-// and the baseline tier's. A run gives no template register code, a call
-// does.
+// too, the answer is the interpreter's; and so where native
+// code leaves the call to Go or the handlers, a bound function's, a
+// generator's and the baseline tier's. A run gives no template register
+// code, a call does.
 func TestJITCallsTemplateWithoutCode(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -224,6 +223,13 @@ func TestJITTemplateWithoutCodeCountsForNothing(t *testing.T) {
 				got, exits := count(false)
 				if got != want {
 					t.Errorf("the first calls' %+v; of functions called before, %+v", got, want)
+				}
+				if form.name == "new" {
+					// A function called before, or constructed by other
+					// code, is Go's too the first time a construction that
+					// knows its code meets it: Go says there which pool
+					// its objects are from (jitCodeRoom).
+					base -= 90
 				}
 				// One exit, or one call of Go, a template.
 				if exits < base+90 || exits > base+2*90 {

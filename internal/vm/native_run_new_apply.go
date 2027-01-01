@@ -187,7 +187,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	this := Undefined
-	if fd.ctorKind != ctorDerived || nt == o || nfd.fixedPrototype() {
+	if fd.ctorKind != ctorDerived || (nt == o || nfd.fixedPrototype()) && !r.extendsNative(o) {
 		p := r.objGetOwnVisible(nt, atomPrototype)
 		if !p.ok() || p.flags()&propAccessor != 0 || !p.value().IsObject() {
 			return 0

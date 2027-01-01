@@ -299,9 +299,10 @@ func jitInlineTarget(q *jitCallCtx, src jitInlineSrc, pre jitInlinePre, t *jitRe
 	site, o, cl := t.sites[k], t.objs[k], t.cls[k]
 	pc := pre.pc
 	l := q.src.learned()
-	if site.ArrowThis || site.Via != 0 || cl == nil {
+	if site.ArrowThis || site.Via != 0 || cl == nil || site.Pool != 0 && site.ByCode != 0 {
 		// One through Function.prototype.call, G.call(x, ...), is called
-		// natively, never inlined.
+		// natively, never inlined; so is a construction known by its
+		// function's code, whose receiver's layout is each function's own.
 		return pre, false
 	}
 	if site.ByCode != 0 && (q.rc.Typed || !jitByCodeInlinable(cl.fn)) {

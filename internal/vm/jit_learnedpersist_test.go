@@ -69,16 +69,15 @@ type jitLearnedCall struct {
 	// once for each (jitWeakObj): the same while the call holds them.
 	cl, cb                      uintptr
 	obj, cbObj, proto, parent   uintptr
-	active                      uintptr
 	exits                       uint32
 	via, forEach, byCode, isNew bool
-	cbLeft                      bool
+	cbLeft, super               bool
 }
 
 func jitLearnedCalls(v []jitInline) []jitLearnedCall {
 	out := make([]jitLearnedCall, len(v))
 	for i, x := range v {
-		out[i] = jitLearnedCall{x.pc, x.cl.at, x.cb.at, uintptr(x.obj.obj), uintptr(x.cbObj.obj), uintptr(x.proto.obj), uintptr(x.parent.obj), uintptr(x.active.obj), x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft}
+		out[i] = jitLearnedCall{x.pc, x.cl.at, x.cb.at, uintptr(x.obj.obj), uintptr(x.cbObj.obj), uintptr(x.proto.obj), uintptr(x.parent.obj), x.exits, x.via, x.forEach, x.byCode, x.pool != nil, x.cbLeft, x.super}
 	}
 	return out
 }

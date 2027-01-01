@@ -166,8 +166,9 @@ func TestJITSitesMadeAnewCompileOnce(t *testing.T) {
 
 // A construction that holds its constructor, or meets several of codes
 // apart, is made natively as before, each constructor's objects from its
-// pool: only a second constructor of one code makes the site Go's
-// (regNewMet), whether the interpreter meets it or native code does.
+// pool; a site that meets a second constructor of one code knows them by
+// their code (jitRegNewOfCode), whether the interpreter meets it or native
+// code does.
 func TestJITConstructorsOfCodesApartStayNative(t *testing.T) {
 	t.Parallel()
 	if !jitSSABackend {
@@ -185,12 +186,21 @@ func TestJITConstructorsOfCodesApartStayNative(t *testing.T) {
 		both.agree(t, `make(A, 500) + ":" + apart(500) + ":" + anew(500)`)
 	}
 	for _, c := range []struct {
-		name    string
-		generic bool
-	}{{"make", false}, {"apart", false}, {"anew", true}} {
+		name            string
+		objects, byCode int
+	}{{"make", 1, 0}, {"apart", 2, 0}, {"anew", 0, 1}} {
 		l := jitNativeForTest(t, both.jit, c.name)
-		if got := len(l.genericCalls) != 0; got != c.generic {
-			t.Errorf("%s's construction is Go's: %v, want %v", c.name, got, c.generic)
+		objects, byCode := 0, 0
+		for i := range l.nativeCalls {
+			if x := &l.nativeCalls[i]; x.pool != nil && x.byCode {
+				byCode++
+			} else if x.pool != nil {
+				objects++
+			}
+		}
+		if len(l.genericCalls) != 0 || objects != c.objects || byCode != c.byCode {
+			t.Errorf("%s's construction knows %d constructors by their objects and %d by their code, and is Go's: %v; want %d, %d, false",
+				c.name, objects, byCode, len(l.genericCalls) != 0, c.objects, c.byCode)
 		}
 	}
 }

@@ -23,7 +23,7 @@ func init() {
 		unsafe.Offsetof((*abi.Context)(nil).CageBase) != 120 ||
 		unsafe.Offsetof((*abi.Context)(nil).ElemBarrier) != 20400 ||
 		unsafe.Offsetof((*abi.Context)(nil).RememberObj) != 20392 ||
-		unsafe.Offsetof((*abi.Encoding)(nil).LeafFast) != 936 ||
+		unsafe.Offsetof((*abi.Encoding)(nil).LeafFast) != 944 ||
 		unsafe.Offsetof((*heap.ExoticHeader)(nil).Extern) != 24 ||
 		unsafe.Offsetof((*heap.ExternSlot)(nil).Data) != 0 ||
 		unsafe.Offsetof((*heap.ExternStringObj)(nil).DataPtr) != 16 ||
@@ -181,8 +181,8 @@ func init() {
 		unsafe.Offsetof((*jitRxPiece)(nil).kind) != 0 ||
 		unsafe.Offsetof((*jitRxPiece)(nil).lo) != 8 ||
 		unsafe.Offsetof((*jitState)(nil).enc) != 9064 ||
-		unsafe.Offsetof((*jitState)(nil).rx) != 11072 ||
-		unsafe.Offsetof((*jitState)(nil).rxNative) != 11080 ||
+		unsafe.Offsetof((*jitState)(nil).rx) != 11080 ||
+		unsafe.Offsetof((*jitState)(nil).rxNative) != 11088 ||
 		unsafe.Offsetof((*jitTestConfig)(nil).goCallWork) != 80 ||
 		unsafe.Offsetof((*jitTestConfig)(nil).rxStop) != 104 ||
 		unsafe.Offsetof((*legacyRegExpStatics)(nil).bufs) != 16 ||

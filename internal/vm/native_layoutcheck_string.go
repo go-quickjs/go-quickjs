@@ -63,8 +63,8 @@ func init() {
 		unsafe.Offsetof((*concatMemo)(nil).seen) != 1064 ||
 		unsafe.Offsetof((*concatMemo)(nil).slots) != 0 ||
 		unsafe.Offsetof((*jitState)(nil).appended) != 2576 ||
-		unsafe.Offsetof((*jitState)(nil).str) != 11088 ||
-		unsafe.Offsetof((*jitState)(nil).strNative) != 11096 ||
+		unsafe.Offsetof((*jitState)(nil).str) != 11096 ||
+		unsafe.Offsetof((*jitState)(nil).strNative) != 11104 ||
 		unsafe.Offsetof((*jitStringScratch)(nil).cageBase) != 56 ||
 		unsafe.Offsetof((*jitStringScratch)(nil).commaStr) != 72 ||
 		unsafe.Offsetof((*jitStringScratch)(nil).emptyStr) != 64 ||
