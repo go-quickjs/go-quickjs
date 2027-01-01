@@ -18,6 +18,9 @@ import (
 // How much more is made while one is marked in steps goes by how much a step gets
 // done, so the heap has a clock of the test's: on one a collection takes next to no
 // time and is made at a stroke, on the other every step is over as it begins.
+// On that one it hears of no cycle of Go's: after each a small heap is collected that
+// has made as much as it had, before it has grown enough for a mark in steps to be due,
+// and under the stress of collections that is at a stroke.
 func TestDeadTemplatesAreCollected(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -46,6 +49,9 @@ func TestDeadTemplatesAreCollected(t *testing.T) {
 			cfg.test = &testConfig{heapSteps: &heap.StepMode{On: true}}
 		}
 		r := newTestRuntime(t, cfg)
+		if slow {
+			noGoCycles(t, r)
+		}
 		fn := compileForTest(t, `
 			var o = {a: 1, b: 2};
 			function f(p) { return p.a + p.b + o.a }
