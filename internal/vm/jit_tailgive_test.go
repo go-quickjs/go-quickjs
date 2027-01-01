@@ -217,7 +217,7 @@ func TestJITTailGivenFrames(t *testing.T) {
 				}
 				got, _ := tailGiveRun(t, rts, "both", tc.entry, Float(8))
 				if given == 0 {
-					t.Errorf("no frame given natively (%s)", got)
+					countErrorf(t, "no frame given natively (%s)", got)
 				}
 				if tc.name == "stack" && (!strings.Contains(got, "at boom") || !strings.Contains(got, "at sOdd")) {
 					t.Errorf("%q names no boom or no sOdd", got)
@@ -239,7 +239,7 @@ func TestJITTailGivenFrames(t *testing.T) {
 			guards := rts[0].RegNativeStats().Guards
 			tailGiveRun(t, rts, "bothD", Float(8), Bool(true))
 			if given == 0 || rts[0].RegNativeStats().Guards == guards {
-				t.Errorf("%d frames given natively, and no guard failed for another shape", given)
+				countErrorf(t, "%d frames given natively, and no guard failed for another shape", given)
 			}
 		})
 	}

@@ -106,9 +106,9 @@ func TestJITCallsTemplateWithoutCode(t *testing.T) {
 				}
 				if mode != "baseline" && form.name != "bound" {
 					if got, code := templateCodeKnown(r, templateCodeOf(t, r, "0").fn); !code {
-						t.Errorf("no native code but the function's own")
+						countErrorf(t, "no native code but the function's own")
 					} else if got != form.byCode {
-						t.Errorf("native code knows the function by its code: %v, want %v", got, form.byCode)
+						countErrorf(t, "native code knows the function by its code: %v, want %v", got, form.byCode)
 					}
 				}
 				for _, i := range []string{"3", "4", "5"} {

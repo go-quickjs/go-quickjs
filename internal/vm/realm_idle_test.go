@@ -282,6 +282,9 @@ func TestIdleListWaitsForNoMark(t *testing.T) {
 		}
 		r := newTestRuntime(t, Config{JIT: jit})
 		defer r.Close()
+		if jit && !r.heap.ScansStack() {
+			continue // where no stack is read there is no JIT (QJS_NOSTACKSCAN)
+		}
 		marks := true
 		r.heap.GoMarks = func() bool { return marks }
 		k := &r.weakMapRegistry().idle

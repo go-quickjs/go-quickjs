@@ -144,7 +144,7 @@ func TestJITOuterLoopRefusedOnce(t *testing.T) {
 				}
 				s := rts[0].jit
 				if refused == 0 {
-					t.Fatal("no loop's code was refused")
+					countFatalf(t, "no loop's code was refused")
 				}
 				// Three loops at most, by the function's code for its first
 				// frame's loop and its own after.

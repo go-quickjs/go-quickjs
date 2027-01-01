@@ -6,7 +6,6 @@ import (
 
 	"github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/internal/hostaccess"
-	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/vm"
 )
 
@@ -24,10 +23,11 @@ func init() {
 // tests, its crash named.
 func TestJITCrashFailsTests(t *testing.T) {
 	t.Parallel()
-	if !jit.Supported() {
-		t.Skip("no JIT in this build")
-	}
 	r := quickjs.New(quickjs.WithJIT(), quickjs.WithJITBackground(false))
+	if !jitRuns(r) {
+		r.Close()
+		t.Skip("no JIT in this build, or none where the stack is not read")
+	}
 	hostaccess.VM(r).SetJITWarmUp(8, 8)
 	hostaccess.VM(r).CrashJITForTest()
 	if got := evalString(t, r, `function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s } hot(10000) + hot(10000)`); got != "99990000" {

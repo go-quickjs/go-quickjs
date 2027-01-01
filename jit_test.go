@@ -146,13 +146,14 @@ func TestJITBaselineOption(t *testing.T) {
 	plain := quickjs.New()
 	defer plain.Close()
 	want := evalString(t, plain, src)
+	has := jitRuns(plain)
 	for _, tc := range []struct {
 		name     string
 		opts     []quickjs.Option
 		baseline bool
 	}{
-		{"jit", []quickjs.Option{quickjs.WithJIT()}, jit.Supported()},
-		{"jit with the baseline tier", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBaseline(true)}, jit.Supported()},
+		{"jit", []quickjs.Option{quickjs.WithJIT()}, has},
+		{"jit with the baseline tier", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBaseline(true)}, has},
 		{"jit without the baseline tier", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBaseline(false)}, false},
 		{"baseline without jit", []quickjs.Option{quickjs.WithJITBaseline(true)}, false},
 		{"jit, debugger", []quickjs.Option{quickjs.WithJIT(), quickjs.WithDebugger()}, false},
@@ -168,6 +169,13 @@ func TestJITBaselineOption(t *testing.T) {
 	}
 }
 
+// jitRuns reports whether a runtime like r has the JIT if it asks for it: the build
+// has one, and r's heap reads the goroutine's stack, without which there is none
+// (QJS_NOSTACKSCAN).
+func jitRuns(r *quickjs.Runtime) bool {
+	return jit.Supported() && hostaccess.VM(r).Heap().ScansStack()
+}
+
 // WithJIT compiles in the background by default where GOMAXPROCS is more
 // than 1, WithJITBackground(true) whatever it is, and
 // WithJITBackground(false) on the spot; WithJITBackground does nothing
@@ -180,15 +188,16 @@ func TestJITBackgroundOption(t *testing.T) {
 	plain := quickjs.New()
 	defer plain.Close()
 	want := evalString(t, plain, src)
+	has := jitRuns(plain)
 	stressed := strings.Contains(os.Getenv("QJS_JIT_STRESS"), "background")
 	for _, tc := range []struct {
 		name       string
 		opts       []quickjs.Option
 		background bool
 	}{
-		{"jit in the background", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(true)}, jit.Supported()},
-		{"jit", []quickjs.Option{quickjs.WithJIT()}, jit.Supported() && (runtime.GOMAXPROCS(0) > 1 || stressed)},
-		{"jit on the spot", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(false)}, jit.Supported() && stressed},
+		{"jit in the background", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(true)}, has},
+		{"jit", []quickjs.Option{quickjs.WithJIT()}, has && (runtime.GOMAXPROCS(0) > 1 || stressed)},
+		{"jit on the spot", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(false)}, has && stressed},
 		{"background without jit", []quickjs.Option{quickjs.WithJITBackground(true)}, false},
 		{"jit in the background, debugger", []quickjs.Option{quickjs.WithJIT(), quickjs.WithJITBackground(true), quickjs.WithDebugger()}, false},
 	} {
