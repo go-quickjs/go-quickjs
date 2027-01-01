@@ -396,8 +396,15 @@ func TestFoundWhileACycleRuns(t *testing.T) {
 	if s[0].Value.Uint64() == math.MaxUint64 {
 		t.Skip("Go's collector is off")
 	}
+	// One that has ended is under way no more a moment before the one that was due by then
+	// is asked for, which is done with the lock (ended).
+	busy := func() bool {
+		pace.mu.Lock()
+		defer pace.mu.Unlock()
+		return Collecting() || pace.waits
+	}
 	cycles := func() uint64 {
-		for Collecting() {
+		for end := time.Now().Add(20 * time.Second); busy() && time.Now().Before(end); {
 			time.Sleep(time.Millisecond)
 		}
 		metrics.Read(s)
@@ -417,7 +424,7 @@ func TestFoundWhileACycleRuns(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			// Serial: Go's collections
 			runtime.GC()
-			cycles()
+			quiet(t)
 			metrics.Read(s)
 			enough := (s[2].Value.Uint64()*s[0].Value.Uint64()/100 + goMinHeap) * 4
 			h := NewHeap()
