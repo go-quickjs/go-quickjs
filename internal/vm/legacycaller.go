@@ -27,7 +27,12 @@ func isLegacyFunc(fd *funcData) bool {
 	if fd == nil || fd.closure == nil || fd.bound || fd.arrow {
 		return false
 	}
-	fn := fd.closure.fn
+	return legacyCode(fd.closure.fn)
+}
+
+// legacyCode reports whether functions of fn's code answer caller and
+// arguments (isLegacyFunc).
+func legacyCode(fn *bytecode.Function) bool {
 	return fn.Kind == bytecode.KindNormal && !fn.Strict && !fn.Generator && !fn.Async
 }
 
@@ -211,8 +216,7 @@ func (r *Runtime) legacyCaller(o Object) Value {
 // innermost activation, or null. It is a copy, which nothing written to it
 // or to the parameters afterwards reaches, with the arguments as the call
 // passed them -- but for a parameter kept in the frame alone, which V8 reads
-// as it is now: one of a plain parameter list, in a function that uses
-// neither arguments nor a direct eval, and that no closure captures.
+// as it is now (legacyReadsNow).
 func (r *Runtime) legacyArguments(o Object) Value {
 	i := r.activationOf(o)
 	if i < 0 {
@@ -221,18 +225,17 @@ func (r *Runtime) legacyArguments(o Object) Value {
 	f := r.frameAt(i)
 	fn := f.cl.fn
 	args := append([]Value(nil), f.args...)
-	if f.args == nil && (f.regKind == regFrameCall || f.regKind == regFrameEnter || f.regKind == regFrameConstruct || f.regKind == regFrameSuper) {
+	if f.args == nil && (f.regKind == regFrameCall || f.regKind == regFrameEnter || f.regKind == regFrameThrough || f.regKind == regFrameConstruct || f.regKind == regFrameSuper) {
 		// A register frame, whose arguments are its window's and its
 		// caller's instruction's (regLegacyArgs).
 		if a, ok := r.regLegacyArgs(i, f); ok {
 			args = a
 		}
-	} else if fn.HasSimpleParams && !fn.UsesArguments && !fn.HasDirectEval {
+	} else {
 		for k := 0; k < fn.ParamCount && k < len(args) && k < len(f.locals); k++ {
-			if k < len(fn.Locals) && fn.Locals[k].Captured {
-				continue
+			if legacyReadsNow(fn, k) {
+				args[k] = f.locals[k]
 			}
-			args[k] = f.locals[k]
 		}
 	}
 	a := r.newObj(r.proto.object, ClassArguments)
@@ -241,6 +244,30 @@ func (r *Runtime) legacyArguments(o Object) Value {
 	r.objSetOwnRaw(a, atomCallee, Obj(o), propWritable|propConfigurable)
 	r.objSetOwnRaw(a, r.atoms.internSymbol(r.wellKnown.iterator), Obj(r.arrayValuesFn), propWritable|propConfigurable)
 	return Obj(a)
+}
+
+// legacyReadsNow reports whether f.arguments reads parameter k of fn as it is
+// now, not as the call passed it: one kept in the frame alone, of a plain
+// parameter list, in a function that uses neither arguments nor a direct
+// eval, and that no closure captures.
+func legacyReadsNow(fn *bytecode.Function, k int) bool {
+	return fn.HasSimpleParams && !fn.UsesArguments && !fn.HasDirectEval &&
+		(k >= len(fn.Locals) || !fn.Locals[k].Captured)
+}
+
+// legacyKept reports whether a call of a function of fn's code, whose
+// register code is rc -- nil for none made yet -- that the interpreter makes
+// through Function.prototype.call or apply, or a built-in makes, keeps its
+// arguments for f.arguments. quirks is the runtime's WithNodeQuirks. An
+// ordinary call's count is its caller's instruction's (regLegacyCount),
+// which through call counts the receiver too and at an apply is none; so a
+// call through either is callThrough's or callDirect's, which keep every
+// argument (regDirectLegacy), and no handler or call cache enters the
+// function in the caller's window. The arguments of a function that has no
+// f.arguments (legacyCode) nothing reads, and one that keeps them in its frame
+// (regCode's args) answers from there.
+func legacyKept(quirks bool, fn *bytecode.Function, rc *regCode) bool {
+	return quirks && legacyCode(fn) && (rc == nil || !rc.args)
 }
 
 // isEvalFn reports whether a function is some realm's %eval%.

@@ -315,19 +315,29 @@ func (r *Runtime) callThrough(call Object, f Value, args []Value) (Value, error)
 }
 
 // applyCall is target.apply(this, arguments) by the built-in apply, given
-// the arguments themselves: apply's frame is pushed, as the built-in would
-// have it, and target called with them -- as a call from the interpreter's
-// loop is made, by callDirect, so that a function called this way is
-// planned (planCall) like any other.
+// the arguments themselves: target called with them as a call from the
+// interpreter's loop is made, by callDirect, so that a function called this
+// way is planned (planCall) like any other. A function of the script's is
+// called without apply's frame, as nativeApply enters one: nothing shows
+// that frame but the depth at which the call is refused, which is to be the
+// same whichever of the two makes it. Another target has apply's frame, as
+// the built-in would have it.
 func (r *Runtime) applyCall(target, this Value, args []Value) (Value, error) {
-	// apply's own arguments are what its frame records, which is all they
-	// are for: they are kept on the runtime's argument stack rather than
+	// What the frame records, and what holds the target and its this where
+	// there is none: kept on the runtime's argument stack rather than
 	// allocated.
 	i := len(r.argStack)
 	r.argStack = append(r.argStack, this, Undefined)
+	var fd *funcData
+	if target.IsObject() {
+		fd = r.objFn(target.Object())
+	}
 	var v Value
-	err := r.pushNativeFrame(r.applyFn, target, r.argStack[i:i+2:i+2], Undefined)
-	if err == nil {
+	var err error
+	if fd != nil && fd.closure != nil && !fd.bound {
+		r.argStack[i+1] = target
+		v, err = r.callDirect(target, this, args)
+	} else if err = r.pushNativeFrame(r.applyFn, target, r.argStack[i:i+2:i+2], Undefined); err == nil {
 		v, err = r.callDirect(target, this, args)
 		r.frameDepth--
 	}

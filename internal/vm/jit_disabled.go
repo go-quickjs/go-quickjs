@@ -409,6 +409,9 @@ func (r *Runtime) JITNoEntryRefusals() uint64 { return 0 }
 // JIT.
 func (r *Runtime) jitScopeChanged(*Realm) {}
 
+// jitLoopPasses is -1: no loop is native code's.
+func (*Realm) jitLoopPasses(Object) int { return -1 }
+
 // CrashJITForTest does nothing without the JIT, which crashes nothing.
 func (r *Runtime) CrashJITForTest() {}
 

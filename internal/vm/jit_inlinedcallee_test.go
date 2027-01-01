@@ -17,17 +17,17 @@ import (
 //
 // Two kinds have no inlined level to leave, and hold the answers alone:
 // loop, under NodeQuirks, where a loop's three arguments are more than a
-// sloppy callback has parameters (jitRegTarget), and whole, whose arguments
-// object needs a frame of its own.
+// sloppy callback has parameters, which its f.arguments may read
+// (jitRegTarget), and whole, whose arguments object needs a frame of its own.
 var inlinedCalleeForms = []struct {
 	name        string
 	loop, whole bool
 	src         string
 }{
 	{"map", true, false, `return a.map(function (x) { if (x === -1) return id; if (x > 100) who(); return x })`},
-	{"mapArrow", true, false, `return a.map(x => { if (x === -1) return id; if (x > 100) who(); return x })`},
+	{"mapArrow", false, false, `return a.map(x => { if (x === -1) return id; if (x > 100) who(); return x })`},
 	{"mapNamed", true, false, `return a.map(function g(x) { if (x === -1) return id; if (x > 100) { who(); own = g; g(1) } return x })`},
-	{"mapStrict", true, false, `return a.map(function (x) { "use strict"; if (x === -1) return id; if (x > 100) who(); return x })`},
+	{"mapStrict", false, false, `return a.map(function (x) { "use strict"; if (x === -1) return id; if (x > 100) who(); return x })`},
 	{"mapThrow", true, false, `try { return a.map(function (x) { if (x === -1) return id; if (x > 100) { who(); throw new Error("m") } return x }) } catch (e) { own = e }`},
 	{"mapDeep", false, false, `return a.map(function (x) { if (x === -1) return 0; var h = y => { if (y === -1) return id; if (y > 100) who(); return y }; return h(x) })`},
 	{"forEach", true, false, `var s = 0; a.forEach(function (x) { if (x === -1) return id; if (x > 100) who(); s += x }); return s`},

@@ -737,17 +737,11 @@ func jitForEachOf(q *jitCallCtx, pc int, src jitInlineSrc) (ssa.ForEachSite, boo
 			k.holders = append(k.holders, typed)
 		}
 		reg := src.reg(cb)
-		argc := 3
-		switch kind & abi.LoopKindMask {
-		case abi.LoopReduce:
-			argc = 4
-		case abi.LoopSort:
-			// A comparator, called with two elements; native code sorts
-			// only with one it may call again at will.
-			argc = 2
-			if !jitRegSortComparator(cb.fn, reg.rc) {
-				return ssa.ForEachSite{}, false
-			}
+		argc := jitLoopArgc(kind)
+		if kind&abi.LoopKindMask == abi.LoopSort && !jitRegSortComparator(cb.fn, reg.rc) {
+			// Native code sorts only with a comparator it may call again at
+			// will.
+			return ssa.ForEachSite{}, false
 		}
 		site, ok := q.callSite(pc, cbObj, cb, reg, argc, true, nil, 0, byCode, false)
 		if !ok {

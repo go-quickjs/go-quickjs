@@ -2,6 +2,7 @@ package vm
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"unsafe"
 
@@ -186,7 +187,7 @@ func (r *Runtime) regTailRecordCall(cl *closure, c *regCode, w bytecode.RInstr, 
 			if (rfd.realm == nil || rfd.realm == r.Realm) && ro != r.callFn {
 				*e = regCallCache{callee: ro, kind: regCallNative | regCallThrough}
 			}
-		case rfd.closure != nil && !r.nodeQuirks:
+		case rfd.closure != nil && !legacyKept(r.nodeQuirks, rfd.closure.fn, rfd.closure.reg):
 			rcl, rrc, kind, this, enter := r.regCallKind(ro, rfd, true, c)
 			if enter && kind != 0 && !regTypedCross(rrc, c) {
 				e.callee, e.cl, e.rc, e.this, e.kind = ro, rcl, rrc, this, kind|regCallThrough
@@ -545,7 +546,7 @@ type regExtra struct {
 //
 //go:noinline
 func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value) (Value, error) {
-	if cl.fn.Strict || c.args {
+	if !legacyKept(true, cl.fn, c) {
 		// No f.arguments, or the arguments kept in the frame's args.
 		return r.regEnterW(o, cl, c, base, m, args, Undefined)
 	}
@@ -567,6 +568,9 @@ func (r *Runtime) regDirectLegacy(o Object, cl *closure, c *regCode, base, m int
 // regScopedLegacy is regDirectLegacy for a frame regRunFD enters: every
 // argument kept for f.arguments (regLegacyArgs) while the frame runs.
 func (r *Runtime) regScopedLegacy(o Object, cl *closure, c *regCode, base, m int, args []Value, newTarget Value, thisRef *thisBinding, with []Object, evalVars Object) (Value, error) {
+	if !legacyKept(true, cl.fn, c) {
+		return r.regEnterScoped(o, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
+	}
 	d := r.frameDepth
 	for len(r.regExtras) <= d {
 		r.regExtras = append(r.regExtras, regExtra{})
@@ -594,59 +598,166 @@ func (r *Runtime) regExtrasLetGo() {
 }
 
 // regLegacyArgs is the arguments f.arguments reads of register frame f, at
-// depth i, made by regCallW or regEnterW, which keep no slice of them: the
-// count from its caller's call instruction -- the one call of the caller's
-// register code its pc is past, which is where a call sets it -- the parameters from the window, as they are now,
-// and the arguments past them from what regKeepWindow kept. A frame
-// regDirectLegacy entered has every argument kept, its parameters read
-// from the window as well. It reports false where the caller runs no
-// register code or names no one call: a construct.
+// depth i, made by regCallW or regEnterW, which keep no slice of them, or a
+// construction's: the count from its caller's instruction (regLegacyCount),
+// the parameters from the window, and the arguments past those the window
+// keeps (regCode.keep) from what regKeepWindow kept. A frame
+// regDirectLegacy entered has every argument kept, and one native code
+// entered for an apply its caller's (regLegacyApplied). Of any, a parameter
+// kept in the frame alone is read as it is now (legacyReadsNow). It reports
+// false where neither says how many there were.
 func (r *Runtime) regLegacyArgs(i int, f *frame) ([]Value, bool) {
-	if i < len(r.regExtras) && f.cl.reg != nil {
-		if e := &r.regExtras[i]; e.all && e.base == f.base && e.callee == f.callee {
-			args := append([]Value(nil), e.vals...)
-			for k := 0; k < len(args) && k < int(f.cl.reg.keep); k++ {
-				args[k] = r.stack[f.base+2+k]
-			}
-			return args, true
-		}
-	}
-	if i == 0 {
+	c := f.cl.reg
+	if c == nil {
 		return nil, false
 	}
-	caller := r.frameAt(i - 1)
-	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 || f.cl.reg == nil {
-		return nil, false
+	if c.args {
+		// It keeps its arguments itself, and has none: it was given none,
+		// whatever the instruction counts.
+		return nil, true
 	}
-	cc := caller.cl.reg
-	argc := -1
-	if pc := int(caller.pc - 1); pc < len(cc.rc.Code) {
-		switch w := regAt(cc.code, pc); w.Op() {
-		case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT:
-			argc = int(w.X())
+	var kept []Value
+	all := false
+	if i < len(r.regExtras) {
+		if e := &r.regExtras[i]; e.base == f.base && e.callee == f.callee {
+			kept, all = e.vals, e.all
 		}
 	}
-	if argc < 0 {
-		return nil, false
-	}
-	params := int(f.cl.reg.keep)
-	args := make([]Value, argc)
-	for k := 0; k < argc && k < params; k++ {
-		args[k] = r.stack[f.base+2+k]
-	}
-	if argc > params {
-		var extra []Value
-		if i < len(r.regExtras) {
-			if e := &r.regExtras[i]; e.base == f.base && e.callee == f.callee {
-				extra = e.vals
-			}
+	var args []Value
+	if all {
+		args = append(args, kept...)
+	} else if applied, ok := r.regLegacyApplied(i); ok {
+		args = append(args, applied...)
+	} else {
+		argc := r.regLegacyCount(i, f)
+		if argc < 0 {
+			return nil, false
 		}
-		for k := params; k < argc; k++ {
+		args = make([]Value, argc)
+		in := min(argc, int(c.keep))
+		copy(args, r.stack[f.base+2:f.base+2+in])
+		n := copy(args[in:], kept)
+		for k := in + n; k < argc; k++ {
 			args[k] = Undefined
-			if k-params < len(extra) {
-				args[k] = extra[k-params]
-			}
+		}
+	}
+	for k := 0; k < len(args) && k < int(c.params); k++ {
+		if legacyReadsNow(f.cl.fn, k) {
+			args[k] = r.stack[f.base+2+k]
 		}
 	}
 	return args, true
+}
+
+// regLegacyApplied is the arguments of the frame at depth i where native code
+// called it as its caller handed on its own, g.apply(x, arguments)
+// (apply_args): the caller's, which its frame has as they were passed. Native
+// code makes such a call only where no assignment to a parameter would show in
+// them (compile's ForwardsNatively); Go makes any other, and keeps them.
+func (r *Runtime) regLegacyApplied(i int) ([]Value, bool) {
+	c, pc := r.regLegacyCaller(i)
+	if c == nil || regAt(c.code, pc).Op() != bytecode.RApplyArgs {
+		return nil, false
+	}
+	caller := r.frameAt(i - 1)
+	if fn := caller.cl.fn; verifyWindows && fn.MappedArguments && fn.ParamCount > 0 && fn.AssignsParams {
+		panic("vm: Go's call of an apply_args kept no arguments for f.arguments")
+	}
+	return caller.args, true
+}
+
+// regLegacyCaller is the register code of the caller of the frame at depth i
+// and the instruction its pc is past, which is where a call sets it; or nil.
+func (r *Runtime) regLegacyCaller(i int) (*regCode, int) {
+	if i == 0 {
+		return nil, 0
+	}
+	caller := r.frameAt(i - 1)
+	if caller.cl == nil || caller.cl.reg == nil || caller.pc == 0 || int(caller.pc-1) >= len(caller.cl.reg.rc.Code) {
+		return nil, 0
+	}
+	return caller.cl.reg, int(caller.pc - 1)
+}
+
+// regConverts reports whether op is an operator or a comparison that converts
+// its operands to primitives, which native code may have its routine make
+// (compile's Operate, and a branch's comparison): one whose instruction does
+// nothing else that calls a function.
+func regConverts(op bytecode.ROp) bool {
+	switch op {
+	case bytecode.RAdd, bytecode.RSub, bytecode.RMul, bytecode.RBin, bytecode.RAppend,
+		bytecode.RBitAnd, bytecode.RBitOr, bytecode.RBitXor, bytecode.RShl, bytecode.RShr, bytecode.RUShr,
+		bytecode.RAddI, bytecode.RSubI, bytecode.RMulI,
+		bytecode.RAndI, bytecode.ROrI, bytecode.RXorI, bytecode.RShlI, bytecode.RShrI, bytecode.RUShrI,
+		bytecode.RAddI32, bytecode.RSubI32, bytecode.RAddII32,
+		bytecode.RUnary, bytecode.RInc, bytecode.RDec, bytecode.RPostInc, bytecode.RPostDec,
+		bytecode.RJLt, bytecode.RJNLt, bytecode.RJLe, bytecode.RJNLe, bytecode.RJGt, bytecode.RJNGt, bytecode.RJGe, bytecode.RJNGe,
+		bytecode.RJLtI, bytecode.RJNLtI, bytecode.RJLeI, bytecode.RJNLeI, bytecode.RJGtI, bytecode.RJNGtI, bytecode.RJGeI, bytecode.RJNGeI,
+		bytecode.RJLtU, bytecode.RJNLtU, bytecode.RJLeU, bytecode.RJNLeU,
+		bytecode.RJEq, bytecode.RJNe, bytecode.RJEqI, bytecode.RJNeI,
+		bytecode.RStepJLt, bytecode.RStepJLe, bytecode.RStepJLtI, bytecode.RStepJGtI, bytecode.RStepJGeI, bytecode.RStepJLeU:
+		return true
+	}
+	return false
+}
+
+// regLegacyCount is how many arguments the caller of the frame at depth i
+// passed it, by the one instruction of the caller's register code its pc is
+// past: a call's or a construction's own count, for a derived class's
+// constructor that passes its arguments on theirs, a setter's one, and a
+// getter's and a conversion's (regConverts) none. A built-in whose callback
+// has no arguments kept is one native code makes a loop of, which passes as
+// many as it is said to (jitLoopPasses). It is -1 where the caller is
+// neither or the instruction is none of these: every other call has its
+// arguments kept, or the verifier's build panics.
+//
+// A frame called through Function.prototype.call (regFrameThrough) was
+// given one less than the instruction counts, which is call's receiver.
+func (r *Runtime) regLegacyCount(i int, f *frame) int {
+	c, pc := r.regLegacyCaller(i)
+	if c == nil {
+		if i == 0 || r.frameAt(i-1).cl != nil {
+			return -1
+		}
+		n := -1
+		if caller := r.frameAt(i - 1); caller.callee != 0 {
+			if re := r.frameRealm(caller); re != nil {
+				n = re.jitLoopPasses(caller.callee)
+			}
+		}
+		if verifyWindows && n < 0 {
+			panic("vm: a built-in's call of a function kept no arguments for f.arguments")
+		}
+		return n
+	}
+	switch w := regAt(c.code, pc); w.Op() {
+	case bytecode.RCallW, bytecode.RCallMW, bytecode.RCallWT, bytecode.RCallMWT, bytecode.RNewW:
+		n := int(w.X())
+		if f.regKind == regFrameThrough {
+			n = max(n-1, 0)
+		}
+		return n
+	case bytecode.RSuperCall:
+		return int(w.B())
+	case bytecode.RSuperForward:
+		return len(r.frameAt(i - 1).args)
+	case bytecode.RSetProp, bytecode.RAddProp, bytecode.RAddPropI:
+		// A setter's, native code's call (jitRegFeedback's accessorAt):
+		// Go's keeps them. An addition's read it leaves to Go.
+		return 1
+	case bytecode.RGetProp, bytecode.RGetPropNext, bytecode.RGetMethod, bytecode.RGetMethodW, bytecode.RGetIndex:
+		// A getter's, native code's call.
+		return 0
+	default:
+		if regConverts(w.Op()) {
+			// An operand's valueOf or toString, the comparison's routine's
+			// call (nativegen's jitCompare). Symbol.toPrimitive, which is
+			// given a hint, it leaves to Go (jitCmpFindWay).
+			return 0
+		}
+		if verifyWindows {
+			panic(fmt.Sprintf("vm: the call of a function at %v kept no arguments for f.arguments", w.Op()))
+		}
+		return -1
+	}
 }

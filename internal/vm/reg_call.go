@@ -526,9 +526,9 @@ func (r *Runtime) regCallThrough(f *frame, c *regCode, w bytecode.RInstr, base, 
 				return Undefined, nil, false
 			}
 			*e = regCallCache{callee: o, kind: regCallNative | regCallThrough}
-		case fd.closure == nil || r.nodeQuirks:
-			// With Node's quirks, f.arguments reads the arguments as call
-			// passed them (regDirectLegacy): callThrough's.
+		case fd.closure == nil || legacyKept(r.nodeQuirks, fd.closure.fn, fd.closure.reg):
+			// f.arguments reads the arguments as call passed them
+			// (regDirectLegacy): callThrough's.
 			return Undefined, nil, false
 		default:
 			cl, rc, kind, this, enter := r.regCallKind(o, fd, true, c)
@@ -862,7 +862,9 @@ func (r *Runtime) regRunFD(cl *closure, this Value, args []Value, newTarget Valu
 	var v Value
 	var err error
 	if r.nodeQuirks && !fn.Strict && !c.args {
-		// f.arguments reads the arguments as they were passed.
+		// f.arguments may read the arguments as they were passed: kept
+		// where legacyKept says so, which regScopedLegacy asks. The test
+		// here is as it is for the call path's code to stay as it is.
 		v, err = r.regScopedLegacy(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
 	} else {
 		v, err = r.regEnterScoped(callee, cl, c, base, m, args, newTarget, thisRef, with, evalVars)
@@ -1313,6 +1315,10 @@ func (r *Runtime) regConstruct(at *closure, site uint16, callee Value, base, arg
 		}
 	}
 	r.stack[base+1] = this
+	if argc > int(rc.keep) && !rc.args {
+		// As regCallSlow keeps a call's.
+		r.regKeepWindow(base, int(rc.keep), argc)
+	}
 	res, err := r.regEnterW(o, cl, rc, base, argc, args, Obj(o))
 	if err != nil {
 		return Undefined, err
@@ -1955,6 +1961,13 @@ const (
 	// regFrameEnter is regEnterW's: its this is its window's, its
 	// new.target the frame's.
 	regFrameEnter
+	// regFrameThrough is regFrameEnter of a frame Go makes of a native
+	// level called through Function.prototype.call, WithNodeQuirks: the
+	// caller's instruction counts its receiver too, which f.arguments leaves
+	// out (regLegacyCount). It keeps no arguments and is no construction's.
+	// Before regFrameGenStep, from which on the call handlers' return takes
+	// a frame's kind for one it does not end.
+	regFrameThrough
 	// regFrameAwaitJob is an async function's, resumed by its await's
 	// job from the job queue, its this and new.target the frame's
 	// (regColdGen).
@@ -1985,7 +1998,7 @@ func (r *Runtime) regFrameThis(f *frame) (this, newTarget Value) {
 	}
 	this = r.stack[f.base+1]
 	newTarget = Undefined
-	if f.regKind == regFrameEnter || f.regKind == regFrameConstruct || f.regKind == regFrameSuper {
+	if f.regKind == regFrameEnter || f.regKind == regFrameThrough || f.regKind == regFrameConstruct || f.regKind == regFrameSuper {
 		newTarget = f.newTarget
 	}
 	return this, newTarget

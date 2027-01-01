@@ -222,7 +222,9 @@ exit runs reflection too, while the parameters are in machine
 registers: where such a function assigns a parameter
 (`ir.Program.HomeParams`), each assignment is written to the
 parameter's frame slot as well, as a captured local's is where it has no
-cell of its own, and Function.arguments reads it there. An entry reads such
+cell of its own, and Function.arguments reads it there. How many arguments
+the function was given is read from its caller's call (docs/calls.md, "What
+`f.arguments` reads"). An entry reads such
 a parameter as it does such a local too, from its slot as from a cell
 (`loadHome`): a reference read there is held by the slot, and
 one copied before the assignment and still used after it is kept

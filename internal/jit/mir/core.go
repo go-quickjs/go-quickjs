@@ -8006,6 +8006,22 @@ func genericMask(site *ssa.CallSite) uint64 {
 	return m
 }
 
+// throughCall reports whether sites, one call's, call their functions through
+// Function.prototype.call (ssa.CallSite's Via), all of them where the first
+// does: the call's state says one thing of every callee (abi.CallState's
+// Through), which the quickjs_verify build checks here.
+func throughCall(sites []*ssa.CallSite) bool {
+	through := sites[0].Via != 0
+	if verifyBudgets {
+		for i := range sites {
+			if (sites[i].Via != 0) != through {
+				panic("mir: a call of functions through Function.prototype.call and of others")
+			}
+		}
+	}
+	return through
+}
+
 // genericVia reports whether site, a call's first, is a generic call
 // through Function.prototype.call (ssa.CallSite's Generic and Via) of no
 // function of its own: G.call(x, ...) at a site that met more than one G,

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"sync/atomic"
 	"unsafe"
 
@@ -147,15 +148,16 @@ func regBuild(fn *bytecode.Function, rc *bytecode.RegCode) *regCode {
 	c.callIn = c.jitIn
 	c.applyFast = !c.suspends && !isClassConstructorKind(fn.Kind) && !fn.HasDirectEval && !fn.HasRegTyped()
 	c.keep = uint16(rc.Params)
-	if !fn.Strict {
-		if !fn.HasSimpleParams {
-			c.keep = 0
-		} else {
-			for k := 0; k < rc.Params && k < len(fn.Locals); k++ {
-				if fn.Locals[k].Captured {
-					c.keep = uint16(k)
-					break
-				}
+	switch {
+	case c.args || !legacyCode(fn):
+		c.keep = math.MaxUint16
+	case !fn.HasSimpleParams:
+		c.keep = 0
+	default:
+		for k := 0; k < rc.Params && k < len(fn.Locals); k++ {
+			if fn.Locals[k].Captured {
+				c.keep = uint16(k)
+				break
 			}
 		}
 	}

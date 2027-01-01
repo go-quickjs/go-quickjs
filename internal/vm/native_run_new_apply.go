@@ -47,9 +47,9 @@ func nativeApply(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeCtx
 		r.jitRegApplyMet(f, ctx.st.c, pc, o)
 	}
 	fd := r.objFn(o)
-	if fd == nil || fd.closure == nil || fd.bound || r.nodeQuirks {
-		// With Node's quirks, f.arguments reads the arguments as apply
-		// passed them (regDirectLegacy): Go's.
+	if fd == nil || fd.closure == nil || fd.bound || r.nodeQuirks && legacyKept(true, fd.closure.fn, fd.closure.reg) {
+		// f.arguments reads the arguments as apply passed them
+		// (regDirectLegacy): Go's.
 		return 0
 	}
 	cl, rc, kind, ethis, enter := r.regCallKind(o, fd, true, ctx.st.c)
@@ -155,7 +155,7 @@ func nativeReflect(regs *[1 << 16]Value, w bytecode.RInstr, pc int, ctx *nativeC
 		return 0
 	}
 	cl, rc, ok := r.regCtorEntered(o, fd)
-	if !ok || r.nodeQuirks && !cl.fn.Strict && !rc.args {
+	if !ok || legacyKept(r.nodeQuirks, cl.fn, rc) {
 		// With Node's quirks, a sloppy f.arguments reads the arguments as
 		// passed (regScopedLegacy): Go's.
 		return 0

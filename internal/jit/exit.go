@@ -853,6 +853,16 @@ func CalledFunctionOf(st *abi.CallState, stack unsafe.Pointer) (held unsafe.Poin
 	return nil, st.Callees[k]
 }
 
+// CalledThrough reports whether the native call ctx's code is making calls
+// its function through Function.prototype.call (abi.CallState's Through).
+func CalledThrough(ctx *abi.Context) bool {
+	at := &ctx.CallState
+	if *at == 0 {
+		at = &ctx.CallLast
+	}
+	return *at != 0 && (*abi.CallState)(asPointer((*uint64)(unsafe.Pointer(at)))).Through
+}
+
 // ConstructedOf is the class that the construction whose state is st, made
 // by a level whose operands' first is stack, constructs with, where its
 // callee runs another's code -- the class it extends, it having no

@@ -245,6 +245,12 @@ func (g *nativeGen) inPlaceCheck() {
 	a.Load(RCX, RDI, scr(sE))
 	a.Load(RSI, RDI, scr(sWin))
 	a.Load(R9, RDI, scr(sKind))
+	// Whether this callee keeps its arguments (sEnt): a call that knew it
+	// keeps none (enter's entFast) came here without a word of it, and the
+	// word was the call's before it.
+	a.Load(R8, RCX, offERC)
+	a.LoadU8(R8, R8, offRCArgs)
+	a.Store(RDI, scr(sEnt), R8)
 	a.Load(RAX, RBX, 0)
 	a.MovImm(RDX, 2)
 	a.JmpMem(RDI, scr(sTop))

@@ -88,7 +88,7 @@ func (s *jitState) jitEntryFrom(f *frame, cl *closure, c *regCode, start int, na
 		return jitFromNew
 	case f.regKind == regFrameCall:
 		return jitFromCallW
-	case f.regKind == regFrameEnter:
+	case f.regKind == regFrameEnter || f.regKind == regFrameThrough:
 		return jitFromEnter
 	}
 	return jitFromOther

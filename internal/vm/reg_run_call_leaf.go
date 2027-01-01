@@ -18,6 +18,12 @@ func (r *Runtime) regDirect(o Object, fd *funcData, c *regCode, this Value, args
 	// A body answered without a frame is answered here, as callDirect
 	// answers one without register code and rhCallW one a register call
 	// makes: a built-in's callback is most often such a body.
+	// Not at the depth limit, where the call is refused as one with a frame
+	// is, and as a kept callback is (regCallback's call): one depth has one
+	// answer, whichever way the callback's calls go.
+	if r.frameDepth >= r.maxFrames {
+		return Undefined, r.throwRangeError("maximum call stack size exceeded")
+	}
 	switch c.leaf {
 	case regLeafArg:
 		if p := int(c.leafArg); p < len(args) {

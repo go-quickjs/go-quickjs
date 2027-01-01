@@ -683,17 +683,17 @@ function probe(C) {
 }
 function Via(a, b) { Defaults.apply(this, arguments) }
 [probe(Pair), probe(Defaults), probe(Forward), probe(ForwardCall), probe(ForwardCallDefaults), probe(Via)].join()`
-	// Via's apply_args: the Go table counts apply's frame
-	// (regApplyArgs), which the native handler, entering the target
-	// itself (nativeApply), makes none of, with the plan or without.
-	const table, native = "none,0,1,1,1,2", "none,0,1,1,1,1"
-	if got := nativeRunSrc(t, src, false); got != table {
-		t.Fatalf("Go table: got %q, want %q", got, table)
+	// Via's and Forward's apply_args: neither the native handler, entering
+	// the target itself (nativeApply), nor Go (applyCall) counts a frame of
+	// apply's, with the plan or without.
+	const want = "none,0,1,1,1,1"
+	if got := nativeRunSrc(t, src, false); got != want {
+		t.Fatalf("Go table: got %q, want %q", got, want)
 	}
 	for _, marking := range []bool{false, true} {
 		nativeMarking(t, marking)
-		if got := nativeRunSrc(t, src, true); got != native {
-			t.Fatalf("marking %v: got %q, want %q", marking, got, native)
+		if got := nativeRunSrc(t, src, true); got != want {
+			t.Fatalf("marking %v: got %q, want %q", marking, got, want)
 		}
 	}
 }

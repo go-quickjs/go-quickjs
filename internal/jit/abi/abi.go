@@ -1523,6 +1523,12 @@ type CallState struct {
 	// to the context's CallTarget; with one function and no other, they
 	// write none, and it is the first.
 	Which bool
+	// Through says the call calls its function through
+	// Function.prototype.call (ssa.CallSite's Via): the frame Go makes of
+	// the callee's level was given one argument less than the call's
+	// instruction counts, its receiver among them. In the word's padding,
+	// as RecordSlot.
+	Through bool
 	// RecordSlot is where the call's frame record lies, in slots past the
 	// frame's operands' first (Context's Stack): the frame's last four, which
 	// nothing the call's state reads may be (jit.ExpandCall checks); which

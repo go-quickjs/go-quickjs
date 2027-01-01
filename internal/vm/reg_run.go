@@ -42,7 +42,10 @@ type regCode struct {
 	// the call passed it, which the call keeps if the frame may overwrite
 	// it (regKeepWindow): params, but in a sloppy function whose
 	// parameter list is not plain (0) or one of whose parameters a
-	// closure captures (the first such). It fills the padding after wide.
+	// closure captures (the first such), and the greatest there is,
+	// math.MaxUint16, in one that has no f.arguments (legacyCode) or
+	// whose frame keeps its arguments (args). It fills the padding after
+	// wide.
 	keep  uint16
 	inits int32
 	// ncap is how many of the function's stack slots a closure captures,

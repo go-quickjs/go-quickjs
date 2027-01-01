@@ -18,6 +18,7 @@ document is the design of the calls they share.
 - [What a returned call leaves](#what-a-returned-call-leaves)
 - [The plain call handlers](#the-plain-call-handlers)
 - [Go's frames from the records](#gos-frames-from-the-records)
+- [What `f.arguments` reads](#what-farguments-reads)
 - [Exits during calls](#exits-during-calls)
 - [Calls baseline code makes](#calls-baseline-code-makes)
 - [The entry word](#the-entry-word)
@@ -356,6 +357,48 @@ loop or a resumption entered in the middle, and no call's target
 (`internal/jit/README.md`, "Refusals"). In the verifier's build each
 function object made is checked to have scopes exactly where its code says
 it needs them (`checkScopes`).
+
+## What `f.arguments` reads
+
+Under `WithNodeQuirks` a sloppy function's `f.arguments` is its innermost
+call's arguments, as many as the call passed (`legacyArguments`). A frame
+keeps no list of them unless its code needs one (`regCode`'s `args`), and no
+call pays for the count, so both are found when they are asked for.
+
+- **How many** the caller's instruction says, the one before the caller's
+  `pc` (`regLegacyCount`): a call's or a construction's own count; for a
+  derived class's constructor that passes its arguments on, theirs; for a
+  setter native code calls, one; for a getter, and for an operand's `valueOf`
+  or `toString` an operator or a comparison converts by (`regConverts`),
+  none. `Symbol.toPrimitive` is given a hint no instruction says, so under
+  `WithNodeQuirks` native code leaves an operator that converts by it to Go
+  (`jitCmpFindWay`). A call at any other instruction has its arguments
+  kept: the verifier's build panics where one has not. A call Go makes for a
+  built-in, or through `call`, `apply` or a bound function, has no such
+  instruction and keeps every argument at its depth while it runs
+  (`regDirectLegacy`, `regScopedLegacy`); the call handlers leave a sloppy
+  function called so to Go (`legacyKept`).
+  Native code calls it itself, and through `call` the instruction counts the
+  receiver too: the call's state says so (`abi.CallState`'s `Through`), and the
+  frame Go makes of the level is marked with it, by its kind
+  (`regFrameThrough`), when it is made. For an apply that hands the caller's
+  arguments on (`apply_args`) they are the caller's, which its frame has as
+  they were passed (`regLegacyApplied`): native code makes such a call only
+  where no assignment to a parameter would show in them. A built-in's callback
+  with nothing kept is one of a loop native code makes, and has as many as the
+  built-in passes (`jitLoopPasses`). Nothing is kept for any of these, and the
+  call pays nothing.
+- **Each value**: a parameter only the function's frame keeps is read from the
+  window, as it is now. One a closure captures, and every one of a function
+  whose parameter list is not simple or that has `arguments` or a direct
+  eval, is as the call passed it (`legacyReadsNow`). So is an argument past
+  the parameters. From the first captured parameter on (`regCode`'s `keep`)
+  the window may be written before anything asks, so a call with more
+  arguments than `keep` is Go's, which keeps the rest (`regKeepWindow`).
+  A function no `f.arguments` reads so -- a strict one, an arrow, a method
+  (`legacyCode`), or one whose frame has its arguments -- has the greatest
+  `keep`, 65,535: only a call with more arguments than that is Go's for
+  their count.
 
 ## Exits during calls
 

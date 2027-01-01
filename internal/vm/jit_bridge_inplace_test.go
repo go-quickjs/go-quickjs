@@ -116,3 +116,97 @@ function g(n) { var s = 0; for (var i = 0; i < n; i++) s += f(i, 2); return s }`
 		})
 	}
 }
+
+// TestBridgeInPlaceKeepsItsOwnArguments has the handlers run in place a
+// function that keeps no arguments of its own after a call of one that does,
+// and one that does after a call of one that does not: each frame keeps
+// arguments where its own function does, not where the call before it did.
+func TestBridgeInPlaceKeepsItsOwnArguments(t *testing.T) {
+	// Serial: counts native exits (nativeCounting), which holds the
+	// collector off.
+	const src = `
+function own(a, b) { return arguments[a & 1] }
+function none(a, b) { for (var k = 0; k < 1; k++) b += a; return b }
+function f(a, b) { for (var k = 0; k < 1; k++) probe(); return a }
+function h(a, b) { for (var k = 0; k < 1; k++) probe(); return arguments[0] }
+function afterOwn(n) { var s = 0; for (var i = 0; i < n; i++) { own(i, 2, 3); s += f(i, 7) } return s }
+function afterNone(n) { var s = 0; for (var i = 0; i < n; i++) { none(i, 2); s += h(i, 7) } return s }`
+	made := func(t *testing.T) int64 { return atomic.LoadInt64(&nativeCountsOf(t).calls) }
+	for _, c := range []struct {
+		name, f, g string
+		kept       int
+	}{{"none after its own", "f", "afterOwn", 0}, {"its own after none", "h", "afterNone", 2}} {
+		t.Run(c.name, func(t *testing.T) {
+			regBothMarkingNative(t, func(t *testing.T) {
+				nativeCounting(t)
+				r := newTestRuntime(t, Config{JIT: true}.withNative(true))
+				t.Cleanup(func() { r.Close(); r.ReleaseClosed() })
+				jitDefaultsForTest(r)
+				r.jitStress.background = false
+				probed, wrong := 0, 0
+				r.objSetOwnRaw(r.global, r.atoms.intern("probe"), Obj(r.newNativeFunc("probe", 0, func(r *Runtime, _ Value, _ []Value) (Value, error) {
+					f := r.frameAt(r.frameDepth - 1)
+					if f.cl == nil {
+						f = r.frameAt(r.frameDepth - 2)
+					}
+					if probed++; len(f.args) != c.kept || f.cl == nil || f.cl.fn.Name != c.f {
+						wrong++
+					}
+					return Undefined, nil
+				})), propWritable|propConfigurable)
+				if _, err := r.Run(compileForTest(t, src)); err != nil {
+					t.Fatal(err)
+				}
+				at := func(name string) (Value, *closure) {
+					v, _ := r.GetProp(Obj(r.Global()), r.Intern(name))
+					cl := r.objFn(v.Object()).closure
+					if cl.reg == nil {
+						r.regOf(cl)
+					}
+					return v, cl
+				}
+				for _, name := range []string{"own", "none", c.g} {
+					_, cl := at(name)
+					cl.closureCode.jitRegRefused = true
+				}
+				gv, _ := at(c.g)
+				run := func(n int) {
+					t.Helper()
+					v, err := r.Call(gv, Undefined, []Value{Float(float64(n))})
+					if got, want := regNativeShow(r, v, err), itoaForTest(n*(n-1)/2); got != want {
+						t.Fatalf("%s(%d) = %s, want %s", c.g, n, got, want)
+					}
+				}
+				// The sites fed, then the code, which the site's cache enters
+				// in place from its next call on.
+				run(2)
+				_, fcl := at(c.f)
+				e := r.jitRegFor(fcl, fcl.reg)
+				if e == nil || e.code == nil || e.life == nil {
+					t.Fatalf("%s not compiled: %+v", c.f, e)
+				}
+				fcl.closureCode.setJITReg(e)
+				e.life.entrySlow = true
+				r.jitBridgeWordsForTest()
+				e.life.retryAfterForTest(2)
+				run(2)
+				const n = 100
+				x, starts := made(t), e.life.starts
+				probed, wrong = 0, 0
+				run(n)
+				if d := made(t) - x; d != 2*n {
+					t.Errorf("%d of %d calls made by the handlers", d, 2*n)
+				}
+				if d := e.life.starts - starts; d != 0 {
+					t.Errorf("%s's code entered %d times", c.f, d)
+				}
+				if e.invalid || e.life.slowCalls < n {
+					t.Errorf("%s's code invalid %v, %d calls counted toward its retry, want %d at least", c.f, e.invalid, e.life.slowCalls, n)
+				}
+				if probed != n || wrong != 0 {
+					t.Errorf("%d of %d frames of %s do not keep the %d arguments its code asks for", wrong, probed, c.f, c.kept)
+				}
+			})
+		})
+	}
+}

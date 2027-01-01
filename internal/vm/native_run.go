@@ -851,6 +851,8 @@ func (r *Runtime) nativeEndFrame(s *regState, ctx *nativeCtx, v Value) (Value, b
 			}
 			parent = nf.callee
 			kind = regFrameEnter
+		case regFrameThrough:
+			kind = regFrameEnter
 		}
 		if (rc.ncap != 0 || kind == regFrameEnter) && len(nf.openUpvalues) != 0 {
 			r.regCloseUpvalues(nf)

@@ -197,6 +197,10 @@ func (g *armGen) inPlaceCheck() {
 	a.Load(rC, rCtx, scr(sE))
 	a.Load(rS, rCtx, scr(sWin))
 	a.Load(r9, rCtx, scr(sKind))
+	// Whether this callee keeps its arguments (sEnt), as amd64's.
+	a.Load(rT, rC, offERC)
+	a.LoadU8(rT, rT, offRCArgs)
+	a.Store(rCtx, scr(sEnt), rT)
 	a.Load(rW, rIP, 0)
 	a.MovImm(rD, 2)
 	a.Load(rJ, rCtx, scr(sTop))

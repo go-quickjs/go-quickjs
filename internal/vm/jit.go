@@ -1002,7 +1002,7 @@ func (r *Runtime) recordJITSubstrings() {
 // (abi.LoopForEach and those after it): the realm's Array.prototype.forEach,
 // or another of jitLoops; abi.LoopTyped with it for one of jitTypedLoops;
 // or 0.
-func (r *Runtime) jitLoopKind(o Object) int {
+func (r *Realm) jitLoopKind(o Object) int {
 	if o != 0 {
 		for kind, fn := range r.jitLoops {
 			if fn == o {
@@ -1016,6 +1016,29 @@ func (r *Runtime) jitLoopKind(o Object) int {
 		}
 	}
 	return 0
+}
+
+// jitLoopArgc is how many arguments a loop of kind gives its callback, as the
+// built-in gives it.
+func jitLoopArgc(kind int) int {
+	switch kind & abi.LoopKindMask {
+	case abi.LoopReduce:
+		return 4
+	case abi.LoopSort:
+		return 2
+	}
+	return 3
+}
+
+// jitLoopPasses is how many arguments the loop native code makes of a call of
+// o, a built-in of the realm (jitLoopKind), gives its callback, or -1 for a
+// function no such loop is of.
+func (r *Realm) jitLoopPasses(o Object) int {
+	kind := r.jitLoopKind(o)
+	if kind == 0 {
+		return -1
+	}
+	return jitLoopArgc(kind)
 }
 
 // jitLoopFn is the built-in whose call a loop of kind is (jitLoopKind), or

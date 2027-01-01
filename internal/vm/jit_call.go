@@ -2925,6 +2925,10 @@ type jitRegLevel struct {
 	// construct marks a construction's callee; inline marks an inlined
 	// callee's level; records marks a level made from its frame record.
 	construct, inline, records bool
+	// through marks, WithNodeQuirks, the level of a function called through
+	// Function.prototype.call whose f.arguments is to count one argument
+	// less than the call's instruction (regFrameThrough).
+	through bool
 }
 
 // jitRegConstructs marks l, the level whose caller's code c makes the call
@@ -2947,7 +2951,12 @@ type jitRegLevel struct {
 // Babel's parser, the closure allowInAnd calls plainly calls
 // r.parseExpressionBase(t) in tail position, and parseExpressionBase, its
 // code left at a call, went on in the interpreter with this undefined.
-func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int) {
+//
+// One called through Function.prototype.call, as the state of the call says
+// (abi.CallState's Through), whose f.arguments reads the call's count is
+// marked too (jitRegLevel's through).
+func (r *Runtime) jitRegConstructs(l *jitRegLevel, c *regCode, rpc int, through bool) {
+	l.through = through && legacyKept(r.nodeQuirks, l.cl.fn, l.c)
 	if rpc >= len(c.rc.Code) {
 		return
 	}
@@ -3225,6 +3234,9 @@ func (r *Runtime) jitRegPushLevel(l *jitRegLevel, pc uint32) *frame {
 		f.locals = r.stack[l.wb+2 : l.wb+2+p : l.wb+2+p]
 	}
 	f.regKind = regFrameEnter
+	if l.through {
+		f.regKind = regFrameThrough
+	}
 	if l.gen != nil {
 		// Its this, function and arguments the generator's, as regGenRun
 		// makes a resumption's frame.
@@ -3373,7 +3385,7 @@ func (r *Runtime) jitRegNestedBeginAt(idx, root int, depth uint64, n *jitNestedC
 		return false
 	}
 	run.f.pc = uint32(rpc) + 1
-	r.jitRegConstructs(&n.l, caller, at)
+	r.jitRegConstructs(&n.l, caller, at, jit.CalledThrough(s.ssaCtxs[ci]))
 	loop, arr := uint64(0), Undefined
 	if s.jitInLoopBelow(idx) != 0 {
 		loop = r.jitHeaderWord(s.ssaCtxs[ci], abi.LevelLoop)
@@ -3539,13 +3551,15 @@ func (r *Runtime) jitRegGoCallLevels(ctx *abi.Context, idx, root int) bool {
 		// Each level's caller's call: its code's, or the innermost inlined
 		// frame's it is made from (jitRegCallSite).
 		caller, at := r.jitRegCallSite(root, run.c)
+		through := jit.CalledThrough(s.ssaCtxs[root])
 		for k := range levels {
 			l := &levels[k]
 			if caller != nil {
-				r.jitRegConstructs(l, caller, at)
+				r.jitRegConstructs(l, caller, at, through)
 			}
 			if k < len(levels)-1 {
 				caller, at = r.jitRegCallSite(l.ctx, l.c)
+				through = jit.CalledThrough(s.ssaCtxs[l.ctx])
 			}
 		}
 		// The frames of the inlined frames each level's call is made from,
@@ -3667,13 +3681,15 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 		// own, kept with the levels'.
 		n := len(s.regLazyFrames)
 		var caller *regCode
-		at := 0
+		at, through := 0, false
 		if st != nil {
+			through = st.Through
 			s.regLazyFrames = r.jitRegCallFramesOf(runCtx, st, win, stk, c, s.regLazyFrames)
 			if c != nil {
 				caller, at = r.jitRegCallSiteOf(st, stk, c)
 			}
 		} else {
+			through = jit.CalledThrough(ctxs[i])
 			s.regLazyFrames = r.jitRegCallFrames(i, c, s.regLazyFrames)
 			if c != nil {
 				caller, at = r.jitRegCallSite(i, c)
@@ -3729,7 +3745,7 @@ func (r *Runtime) jitRegMakeLazy(lz *jitLazyLevels) {
 			continue
 		}
 		if caller != nil {
-			r.jitRegConstructs(&l, caller, at)
+			r.jitRegConstructs(&l, caller, at, through)
 		}
 		// A built-in loop's callback, called by i's code from no inlined
 		// frame: the built-in's frame below the level's, as the call of Go
@@ -4241,12 +4257,14 @@ func (r *Runtime) jitRegUnwindLevelsTo(idx int, top *jitTopAnswer) *jitUnwind {
 		// Each level's caller's call: its code's, or, made from a callee
 		// it inlined, the innermost inlined frame's (jitRegCallSite).
 		caller, at := r.jitRegCallSite(idx, s.regRuns[idx].c)
+		through := jit.CalledThrough(s.ssaCtxs[idx])
 		for k := range levels {
 			if caller != nil {
-				r.jitRegConstructs(&levels[k], caller, at)
+				r.jitRegConstructs(&levels[k], caller, at, through)
 			}
 			if k < n-1 {
 				caller, at = r.jitRegCallSite(levels[k].ctx, levels[k].c)
+				through = jit.CalledThrough(s.ssaCtxs[levels[k].ctx])
 			}
 		}
 	}
@@ -5521,7 +5539,7 @@ func (r *Runtime) jitRegNestedCaller(root int, rootWin uintptr, l *jitRegLevel) 
 		l.class = Object(jit.ConstructedOf(wst, cstack))
 	}
 	rr.f.pc = uint32(cwSt.PC) + 1
-	r.jitRegConstructs(l, caller, at)
+	r.jitRegConstructs(l, caller, at, wst.Through)
 	// A built-in loop's callback, its caller the level just below it, as
 	// jitInLoopBelow reads it: the caller's index in the run one less than
 	// its own, and a loop's header word in the caller's header.
