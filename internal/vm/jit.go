@@ -2840,6 +2840,10 @@ type jitState struct {
 	// freshNews are constructions given up at a class that looked made for
 	// one object (jitRegFreshNew).
 	freshNews []jitFreshNew
+	// snapMissed counts, while a report is asked for, the compiles
+	// regSnapMisses does, by the question and the function compiled
+	// (jitCountSnapMiss).
+	snapMissed map[string]uint64
 }
 
 func (r *Runtime) initJIT(enabled bool, memoryLimit int64, noBaseline bool) {

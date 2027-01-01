@@ -136,13 +136,15 @@ type jitRegJob struct {
 	// entries at (jitRegShape).
 	looped map[uint32]bool
 	// mc is the backend's code, or err its refusal; buildErr the build's
-	// refusal; missed marks a build that asked what snap was not asked;
-	// panicked a refusal the worker made of a panic, allocErr the panic
-	// where it was a failed check of the register allocation's.
+	// refusal; missed marks a build that asked what snap was not asked, and
+	// question is what it asked; panicked a refusal the worker made of a
+	// panic, allocErr the panic where it was a failed check of the register
+	// allocation's.
 	mc       *mir.Code
 	err      error
 	buildErr error
 	missed   bool
+	question jitSnapMiss
 	panicked bool
 	allocErr *mir.AllocationError
 	// took is what the worker's build and compile took (jitRegEntry's
@@ -434,8 +436,8 @@ func (j *jitRegJob) workRecovering() {
 	defer func() { j.took = spanclock.Now() - from }()
 	defer func() {
 		if v := recover(); v != nil {
-			if _, ok := v.(jitSnapMiss); ok {
-				j.missed, j.f = true, nil
+			if m, ok := v.(jitSnapMiss); ok {
+				j.missed, j.question, j.f = true, m, nil
 				return
 			}
 			j.mc, j.panicked = nil, true
@@ -819,6 +821,9 @@ func (r *Runtime) jitRegInstall(j *jitRegJob) {
 		// had inlined callees its keep did not name, which an exit inside
 		// one could not find (jitRegInlined).
 		s.regSnapMisses++
+		if s.reporting {
+			r.jitCountSnapMiss(j)
+		}
 		s.compileBegin()
 		j.rf, j.asks = r.jitRegFeedbackFor(j.cl, j.p), e.life.reoptAsks
 		f, err := r.jitSSABuild(jitSiteMiss, &j.w.SSA, j.p, j.rf, j.frameAt)

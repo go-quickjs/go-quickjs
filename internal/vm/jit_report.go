@@ -193,6 +193,9 @@ type JITTierEvent struct {
 	// among them, and Compiles the compiles of it placed before this
 	// event's.
 	Deopts, Compiles int
+	// Inlined is, for a compile, how many bytes of bytecode it inlined of
+	// its callees.
+	Inlined int
 	// At is, for a deoptimization, the function whose instruction failed
 	// -- Func, or a callee inlined in its code -- and PC that
 	// instruction's register pc, -1 where none is known: a site's
@@ -289,6 +292,32 @@ func (r *Runtime) TakeJITGoroutineTimes() JITGoroutineTimes {
 	t := s.goroutineTimes
 	s.goroutineTimes = JITGoroutineTimes{}
 	return t
+}
+
+// TakeJITSnapshotMisses is how many of r's compiles in the background asked
+// what their snapshot was not asked (jitSnapMiss) and were built again on the
+// runtime's goroutine, since it was last asked, by the question and the
+// function compiled; counted while the JIT's report is on (SetJITReport).
+func (r *Runtime) TakeJITSnapshotMisses() map[string]uint64 {
+	if r.jit == nil {
+		return nil
+	}
+	m := r.jit.snapMissed
+	r.jit.snapMissed = nil
+	return m
+}
+
+// jitCountSnapMiss counts j, whose build asked what its snapshot was not asked
+// (TakeJITSnapshotMisses).
+func (r *Runtime) jitCountSnapMiss(j *jitRegJob) {
+	if r.jit.snapMissed == nil {
+		r.jit.snapMissed = map[string]uint64{}
+	}
+	what := jitSnapNames[j.question.method]
+	if j.miss {
+		what = "a test's miss"
+	}
+	r.jit.snapMissed[what+" in "+jitReportName(j.cl.fn)]++
 }
 
 // TakeJITNotGathered is how many callees the background compiles' builds
@@ -392,7 +421,7 @@ func (r *Runtime) jitTierPlaced(h func(JITTierEvent), cl *closure, c *regCode, e
 		why += "+osr"
 	}
 	h(JITTierEvent{Func: jitFunctionOf(cl.fn), Reason: why, Length: len(c.rc.Code),
-		Invocations: r.jitTierInvocations(cl, life), Deopts: int(life.deopts), Compiles: int(life.ssaSerial)})
+		Invocations: r.jitTierInvocations(cl, life), Deopts: int(life.deopts), Compiles: int(life.ssaSerial), Inlined: e.inlined})
 }
 
 // jitTierInvalidated tells the tier trace of e, the code of cl's function
@@ -508,6 +537,13 @@ func (r *Runtime) jitTierDeoptWhy(f *frame, c *regCode, wb, rpc int, site int64,
 	return kind + "/poly"
 }
 
+// jitReportName is fn as the report's counts by function name it: its script,
+// its line and its name.
+func jitReportName(fn *bytecode.Function) string {
+	f := jitFunctionOf(fn)
+	return fmt.Sprintf("%s:%d %s", f.Script, f.Line, f.Name)
+}
+
 // jitNoteInlineRefusals counts, while the runtime reports, the calls the
 // code just placed for e did not inline, by why (RegNativeStats'
 // InlineRefused, InlineRefusedIn).
@@ -521,8 +557,7 @@ func (r *Runtime) jitNoteInlineRefusals(e *jitRegEntry, rs []ssa.InlineRefusal) 
 	}
 	in := ""
 	if fn := e.key.Value(); fn != nil {
-		f := jitFunctionOf(fn)
-		in = fmt.Sprintf("%s:%d %s", f.Script, f.Line, f.Name)
+		in = jitReportName(fn)
 	}
 	for _, x := range rs {
 		s.inlineRefused[x.Why]++

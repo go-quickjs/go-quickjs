@@ -440,9 +440,15 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 			}
 		}
 	})()`, suites))
-	// The functions the global object reaches, through properties, prototypes
-	// and functions' own properties: what the warm-up ran is among them.
-	run("collect.js", `var __corpus = (() => {
+	return r, jitReachedForTest(t, r)
+}
+
+// jitReachedForTest is a closure of each function the global object of r
+// reaches, through properties, prototypes and functions' own properties --
+// what a warm-up ran is among them -- in the order of their sources.
+func jitReachedForTest(t *testing.T, r *Runtime) []*closure {
+	t.Helper()
+	collect := `var __corpus = (() => {
 		const seen = new Set(), fns = [], todo = [globalThis];
 		while (todo.length) {
 			const o = todo.shift();
@@ -459,7 +465,18 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 			todo.push(Object.getPrototypeOf(o));
 		}
 		return fns;
-	})();`)
+	})();`
+	prog, err := parser.Parse(collect, parser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, err := compiler.Compile(prog, compiler.Options{Source: "collect.js", Text: collect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(fn); err != nil {
+		t.Fatal(err)
+	}
 	arr := r.objGetOwn(r.global, r.atoms.intern("__corpus")).value().Object()
 	var cls []*closure
 	seen := map[*bytecode.Function]bool{}
@@ -482,7 +499,7 @@ func jitOctaneCorpusForTest(t *testing.T, dir string) (*Runtime, []*closure) {
 	slices.SortFunc(cls, func(a, b *closure) int {
 		return cmp.Or(strings.Compare(a.fn.Script.Name, b.fn.Script.Name), cmp.Compare(a.fn.Start, b.fn.Start))
 	})
-	return r, cls
+	return cls
 }
 
 // TestJITCodeHashSees holds jitCodeHash, which takes the addresses a code

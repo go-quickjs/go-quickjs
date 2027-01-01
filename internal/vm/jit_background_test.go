@@ -4,6 +4,7 @@ package vm
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -352,9 +353,10 @@ func TestJITBackgroundBuildsFromSnapshot(t *testing.T) {
 
 // A build that asks what its snapshot was not asked misses, and the compile
 // is built on the runtime's goroutine at its install instead, its code
-// installed as any other.
+// installed as any other; and the report says what it asked, in which function.
 func TestJITBackgroundSnapshotMiss(t *testing.T) {
 	r := jitBackgroundForTest(t, 0)
+	r.SetJITReport(true)
 	cl := jitGlobalClosureForTest(r, "sum")
 	stress := r.jitStress
 	r.jitBackground, r.jitStress = jitOnSpot, jitStressConfig{}
@@ -373,6 +375,10 @@ func TestJITBackgroundSnapshotMiss(t *testing.T) {
 	if !j.missed || r.jit.regSnapMisses != 1 || r.jit.regPendingJobs[j.key] != nil || jitRegOfForTest(r, cl) == old {
 		t.Fatalf("missed %v, counted %d, pending %v, same code %v: want it built on the runtime's goroutine and installed",
 			j.missed, r.jit.regSnapMisses, r.jit.regPendingJobs[j.key] != nil, jitRegOfForTest(r, cl) == old)
+	}
+	want := map[string]uint64{"HasCache in " + jitReportName(cl.fn): 1}
+	if got := r.TakeJITSnapshotMisses(); !maps.Equal(got, want) || r.TakeJITSnapshotMisses() != nil {
+		t.Errorf("reported %v, want %v, once", got, want)
 	}
 	jitCallForTest(t, r, `sum(100)`, 4950)
 }

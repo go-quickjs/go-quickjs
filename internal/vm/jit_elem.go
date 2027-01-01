@@ -108,14 +108,15 @@ func (r *Runtime) regKeepLoweredAt(cl *closure, rc *bytecode.RegCode, h *jitcomp
 
 // jitRegHintsCopy is the hints cl's function's register code rc would be
 // lowered with now -- what jitRegLowering would take, KeepParams among
-// them, taken by the same code (jitHintsTake) -- in a copy of their own,
-// its lists the learned ones' headers where nothing is taken past them,
-// which no write changes (an entry is appended past a list's length, and
-// a list sorted or inserted into anew is a copy: jitHintInsert,
-// jitHintSortIfGrown), the function's key, and its lowering's programs
-// (cached) where they were lowered with those hints, nil where not: nothing of the runtime's
-// written -- no state made for the function, nothing lowered again or
-// anew -- for a snapshot's gather to hand a worker.
+// them, taken by the same code (jitHintsTake, jitLoopCallsTake) -- in a
+// copy of their own, its lists the learned ones' headers where nothing is
+// taken past them, which no write changes (an entry is appended past a
+// list's length, and a list sorted or inserted into anew is a copy:
+// jitHintInsert, jitHintSortIfGrown), the function's key, and its
+// lowering's programs (cached) where they were lowered with those hints,
+// nil where not: nothing of the runtime's written -- no state made for the
+// function, nothing lowered again or anew -- for a snapshot's gather to
+// hand a worker.
 func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey, h jitcompile.Hints, cached *jitLowered) {
 	h.KeepParams = r.nodeQuirks && !cl.fn.Strict
 	s := r.jit
@@ -131,12 +132,15 @@ func (r *Runtime) jitRegHintsCopy(cl *closure, rc *bytecode.RegCode) (key jitKey
 		x := &e.regHints
 		h.StringAdds, h.ElementReads = slices.Clip(x.StringAdds), slices.Clip(x.ElementReads)
 		h.StringReads, h.WholeOps = slices.Clip(x.StringReads), slices.Clip(x.WholeOps)
-		h.BigInts = slices.Clip(x.BigInts)
+		h.BigInts, h.LoopCalls = slices.Clip(x.BigInts), slices.Clip(x.LoopCalls)
 	}
 	// What the copy's taking looks at is counted nowhere: the learned
 	// hints' taking (jitRegLowering) is the same work, and counted.
 	var steps int
 	jitHintsTake(&h, cl, rc, &steps)
+	if calls := r.jitLoopCallsHeld(cl); calls != nil {
+		r.jitLoopCallsTake(&h, rc, calls, &steps)
+	}
 	if l := s.regLowered[key]; l != nil {
 		lh := l.hints
 		lh.KeepParams = h.KeepParams
@@ -315,7 +319,10 @@ func (r *Runtime) jitRegLowering(cl *closure, rc *bytecode.RegCode) (jitKey, *ji
 		l := s.regLearnedOf(key)
 		jitHintsTake(&l.regHints, cl, rc, &l.hintSteps)
 	}
-	r.jitLoopCallsTake(key, cl, rc)
+	if calls := r.jitLoopCallsHeld(cl); calls != nil {
+		l := s.regLearnedOf(key)
+		r.jitLoopCallsTake(&l.regHints, rc, calls, &l.hintSteps)
+	}
 	if w := r.jitTest.wholeBranches; w != nil && w(cl.fn) {
 		l := s.regLearnedOf(key)
 		for rpc, in := range rc.Code {
@@ -359,8 +366,8 @@ func (s *jitState) jitHintsOnce() func() {
 // regLowering is the register lowering of the function whose key is key,
 // made if the runtime has none, and found used now: its programs lowered
 // with the hints its code has learned (jitLearned's regHints), dropped
-// (relower) once it has learned more. The hints only grow, each list
-// appended to, so their lengths say whether the programs are of them all.
+// (relower) once those are others (jitHintsSame): they only grow, but for a
+// function whose learning was let go of (regDropLife) and began again.
 func (s *jitState) regLowering(key jitKey) *jitLowering {
 	var h jitcompile.Hints
 	if l := s.regLearned[key]; l != nil {
@@ -375,9 +382,7 @@ func (s *jitState) regLowering(key jitKey) *jitLowering {
 		l = &jitLowering{bytes: jitLoweringFixed, made: s.serial}
 		s.regLowered[key] = l
 		s.lowerBytes += l.bytes
-	} else if len(l.hints.StringAdds) != len(h.StringAdds) || len(l.hints.ElementReads) != len(h.ElementReads) ||
-		len(l.hints.StringReads) != len(h.StringReads) || len(l.hints.WholeOps) != len(h.WholeOps) ||
-		len(l.hints.LoopCalls) != len(h.LoopCalls) || len(l.hints.BigInts) != len(h.BigInts) {
+	} else if !jitHintsSame(&l.hints, &h) {
 		s.relower(l)
 	}
 	// The learned lists themselves, which their entry owns and counts:
@@ -1251,10 +1256,14 @@ func (st *regState) addPropMark(pc int, w bytecode.RInstr, obj, b Value) error {
 	return st.r.regAddProp(st.cl, st.c, pc, w, obj, b)
 }
 
-// jitHintsSame reports whether a and b are the same hints, list by list.
+// jitHintsSame reports whether a and b are the same hints, every field of
+// them: what is lowered with the one is what the other would have lowered. A
+// field left out here has a compile in the background take a program lowered
+// before the function learned what the field says (TestJITHintsEachField).
 func jitHintsSame(a, b *jitcompile.Hints) bool {
 	return a.KeepParams == b.KeepParams && slices.Equal(a.StringAdds, b.StringAdds) && slices.Equal(a.ElementReads, b.ElementReads) &&
-		slices.Equal(a.StringReads, b.StringReads) && slices.Equal(a.WholeOps, b.WholeOps)
+		slices.Equal(a.StringReads, b.StringReads) && slices.Equal(a.WholeOps, b.WholeOps) &&
+		slices.Equal(a.BigInts, b.BigInts) && slices.Equal(a.LoopCalls, b.LoopCalls)
 }
 
 // jitOddExits is how often an element access leaves one code before what

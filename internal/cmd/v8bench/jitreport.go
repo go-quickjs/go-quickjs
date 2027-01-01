@@ -173,7 +173,6 @@ func reportStart(r runtimeOf) {
 		vm.JITCompileClock = v8bench.Clock
 	}
 	if *jitHeldFlag && vm.JITCompileRepeat == 0 {
-		// Held for the first runtime: the arm64 compiles are its repeats.
 		debug.SetGCPercent(-1)
 		if debug.SetMemoryLimit(-1) == math.MaxInt64 {
 			// GOMEMLIMIT sets none: the collector off held Octane's Game
@@ -182,7 +181,10 @@ func reportStart(r runtimeOf) {
 			debug.SetMemoryLimit(jitHeldLimit)
 		}
 		vm.JITHoldClocks()
-		vm.JITCompileRepeat = 1
+		if !*jitOnceFlag {
+			// The arm64 compiles are its repeats.
+			vm.JITCompileRepeat = 1
+		}
 	}
 	if *jitTimeFlag > 0 && mir.Timing == nil {
 		mir.Timing = &mir.Times{Clock: func() int64 { return int64(v8bench.Clock()) }}
@@ -904,7 +906,8 @@ const tierEarly = 600
 // the reason, its length, its invocations, then for a deoptimization the
 // code's age and the budget before the next compile, both in invocations'
 // worth, the function's deoptimizations and compiles so far, and last, for
-// a deoptimization, the function whose instruction failed -- its own or a
+// a compile, the bytes of bytecode it inlined of its callees, and for a
+// deoptimization, the function whose instruction failed -- its own or a
 // callee inlined in its code -- and that instruction's register pc, with
 // "top" after them where the site was at the top of its ladder.
 func startTierTrace(path string) {
@@ -948,6 +951,7 @@ func startTierTrace(path string) {
 			}
 		} else {
 			tierCounts.compiles[e.Reason]++
+			site = fmt.Sprintf("\t%d", e.Inlined)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d%s\n", kind, fn,
 			e.Reason, e.Length, e.Invocations, e.Age, e.Budget, e.Deopts, e.Compiles, site)
@@ -980,6 +984,16 @@ func reportGoroutineTimes(r runtimeOf) {
 	fmt.Printf("  jit tier: the background's callees: %d gathered, %d taken, %d untaken whose learning the gather changed, %d asked anew on the goroutine; %d compiles missed one; inline sites asked on the goroutine: %d forwarder, %d parked, %d typed, %d sites, %d callees late\n",
 		gt.GatheredCallees, gt.TakenCallees, gt.UntakenLearned, gt.NodesAskedAnew, gt.CalleeMisses, gt.EagerForwarders, gt.EagerParked, gt.EagerTyped, gt.EagerSites, gt.EagerLate)
 	fmt.Printf("  jit tier: %d callees not inlined: not gathered\n", notGathered)
+	missed := hostaccess.VM(r.rt).TakeJITSnapshotMisses()
+	n := uint64(0)
+	for _, c := range missed {
+		n += c
+	}
+	fmt.Printf("  jit tier: %d background compiles built again on the goroutine: asked what their snapshot was not", n)
+	for i, what := range slices.Sorted(maps.Keys(missed)) {
+		fmt.Printf("%s %s %d", [2]string{":", ";"}[min(i, 1)], what, missed[what])
+	}
+	fmt.Println()
 }
 
 // reportTier prints, for -jittier, the compiles and deoptimizations since

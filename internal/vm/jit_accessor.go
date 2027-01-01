@@ -663,7 +663,12 @@ func (fb *jitFeedback) accessorSiteOf(cases []jitAccessorCase, fns []jitAccessor
 		k.holders = append(k.holders, fns[0].fn)
 	}
 	jitVerifyChainLayouts(&site)
-	return ssa.AccessorSite{Property: site, Function: uintptr(fns[0].fn), Setter: write, Leaf: !write && !jitAccessorSpread(fns) && fb.r.jitGetterLeaf(fns[0].fn)}, true
+	a := ssa.AccessorSite{Property: site, Function: uintptr(fns[0].fn), Setter: write}
+	if !write && !jitAccessorSpread(fns) && fb.r.jitGetterLeaf(fns[0].fn) {
+		a.Leaf = true
+		_, a.LeafWrites = fb.LeafKind(a.Function)
+	}
+	return a, true
 }
 
 // jitGetterLeaf reports whether o, a getter, is a leaf native code calls

@@ -200,3 +200,120 @@ func TestRandomSeed(t *testing.T) {
 		line(c.line)
 	}
 }
+
+// spotRun and backgroundRun are one binary's output in -modes' two modes: in
+// the background a reason calls are refused for that the spot has not, in a
+// function both compiled; one by design; one in a function that the
+// background alone compiled; a function that inlines less; and a compile
+// built again.
+const spotRun = `go-quickjs, octane, fixed
+RayTrace           24.9 ms      25.4 cpu        8.3 MB       31135 allocs
+  jit tier: the runtime goroutine's part: 16 compiles on the spot 3.6 ms (511 us each); in the background 0 prepared 0.0 ms (0 us each), 0 installed 0.0 ms (0 us each), 0 taken back 0.0 ms, 0 derived there when thrown away
+  jit tier: 0 background compiles built again on the goroutine: asked what their snapshot was not
+  jit: 16 compiled, 0 compiled again, 6264 entries, 0 guard failures, 21 exits to Go, 17 finished in the interpreter
+  jit: 112 callees inlined, 4314 instructions of them
+  jit: inline refusals: size budget 6; frame's slots 9;
+  jit: inline refusals by function: size budget in raytrace.js:709 rayTrace 6; frame's slots in raytrace.js:709 rayTrace 9;
+TOTAL              30.0 ms      30.3 cpu        9.4 MB       35130 allocs
+heap: 0 minor and 0 major collections, 0 for a cycle of Go's, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 9.2 MB committed
+`
+
+const backgroundRun = `go-quickjs, octane, fixed
+RayTrace           24.9 ms      25.4 cpu        8.3 MB       31135 allocs
+  jit tier: the runtime goroutine's part: 0 compiles on the spot 0.0 ms (0 us each); in the background 21 prepared 5.6 ms (804 us each), 21 installed 0.0 ms (0 us each), 0 taken back 0.0 ms, 0 derived there when thrown away
+  jit tier: 3 callees not inlined: not gathered
+  jit tier: 1 background compiles built again on the goroutine: asked what their snapshot was not: Operands in raytrace.js:709 rayTrace 1
+  jit: 21 compiled, 0 compiled again, 6264 entries, 0 guard failures, 21 exits to Go, 17 finished in the interpreter
+  jit: 62 callees inlined, 3142 instructions of them
+  jit: inline refusals: size budget 12; its calls not made 18; callee's feedback not made 2; loop too large 1; several functions: not made past them 1;
+  jit: inline refusals by function: size budget in raytrace.js:709 rayTrace 12; its calls not made in raytrace.js:709 rayTrace 11; its calls not made in raytrace.js:426 intersect 7; callee's feedback not made in raytrace.js:709 rayTrace 2; loop too large in raytrace.js:35 (anonymous) 1; several functions: not made past them in raytrace.js:709 rayTrace 1;
+TOTAL              30.0 ms      30.3 cpu        9.4 MB       35130 allocs
+heap: 0 minor and 0 major collections, 0 for a cycle of Go's, gaps filled after 0; 0.0 MB of lines in use, 0.0 MB live at the last major, 13.2 MB committed
+`
+
+// What -modes flags of two such runs, each with its cause where it has one
+// by design; and nothing of two runs of one mode.
+func TestModeFlags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	b := bench{"octane", "RayTrace"}
+	write(t, filepath.Join(dir, "spot"), spotRun, "C\trayTrace raytrace.js:709\tfirst\t22\t1053\t0\t0\t0\t0\t90\n"+
+		"C\trayTrace raytrace.js:709\tagain\t22\t1053\t0\t0\t0\t0\t1241\nC\tintersect raytrace.js:426\tcallee\t22\t1053\t0\t0\t0\t0\t355\n")
+	write(t, filepath.Join(dir, "bg"), backgroundRun, "C\trayTrace raytrace.js:709\tfirst\t22\t1053\t0\t0\t0\t0\t946\n"+
+		"C\tintersect raytrace.js:426\tcallee\t22\t1053\t0\t0\t0\t0\t350\nC\t(anonymous) raytrace.js:35\tfirst\t22\t1053\t0\t0\t0\t0\t30\n")
+	spot, bg := parseFile(b, filepath.Join(dir, "spot")), parseFile(b, filepath.Join(dir, "bg"))
+	for _, r := range []*report{spot, bg} {
+		if len(r.problems) != 0 || r.missing {
+			t.Fatalf("report: problems %q, missing %v", r.problems, r.missing)
+		}
+	}
+	var got []string
+	for _, f := range modeFlags(b, spot, bg) {
+		got = append(got, f.kind+": "+f.what+": "+f.base+" -> "+f.tip+" ["+f.known+"]")
+	}
+	want := []string{
+		"refused in one mode only: callee's feedback not made: 0 -> 2 (in raytrace.js:709 rayTrace 2) [the walk's budget ran out]",
+		"refused in one mode only: frame's slots: 9 (in raytrace.js:709 rayTrace 9) -> 0 []",
+		"refused in one mode only: its calls not made: 0 -> 18 (in raytrace.js:709 rayTrace 11, raytrace.js:426 intersect 7) []",
+		"refused in one mode only: loop too large: 0 -> 1 (in raytrace.js:35 (anonymous) 1) [in functions that mode alone compiled]",
+		"refused in one mode only: several functions: not made past them: 0 -> 1 (in raytrace.js:709 rayTrace 1) [a callee of theirs not gathered, the walk's budget ran out]",
+		"refused: size budget: 6 -> 12 (2.0x) []",
+		"inlined, bytes of the last code: raytrace.js:709 rayTrace: 1241 -> 946 (-24%) []",
+		"allocated: kB the heap took: 9200 -> 13200 (+43%) []",
+		"missed: background compiles built again on the goroutine: 0 -> 1 (Operands in raytrace.js:709 rayTrace 1) []",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("flags:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if rows := modeFlags(b, spot, spot); len(rows) != 0 {
+		t.Errorf("a run against itself: %v", rows)
+	}
+	if ps := modeProblems(spot, bg); len(ps) != 0 {
+		t.Errorf("problems of the two modes: %q", ps)
+	}
+	if ps := modeProblems(bg, spot); len(ps) != 2 {
+		t.Errorf("problems of the modes the wrong way round: %q, want two", ps)
+	}
+	totals := modeTotals{}
+	totals.add(b, spot, bg)
+	var w strings.Builder
+	totals.write(&w)
+	if want := "| octane | 16 → 21 (+31.2%) | 1596 → 1296 (-18.8%) | 112 → 62 (-44.6%) |"; !strings.Contains(w.String(), want) {
+		t.Errorf("sums:\n%s\nwant a line of %s", w.String(), want)
+	}
+}
+
+// A run of -modes in the background has every compile there, installed at
+// the next check, and none of either is made twice; the table says how the
+// background was scheduled.
+func TestModeArgs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		background, held bool
+		stress, want     string
+	}{
+		{false, true, "background=1", "-jitonce;"},
+		{true, true, "background=1", "-jitonce -jitbackground;QJS_JIT_STRESS=background=1"},
+		{true, false, "none", "-jitbackground;"},
+	} {
+		args, env := modeArgs(c.background, c.held, c.stress)
+		if got := strings.Join(args, " ") + ";" + strings.Join(env, " "); got != c.want {
+			t.Errorf("background %v, held %v, stress %s: %q, want %q", c.background, c.held, c.stress, got, c.want)
+		}
+	}
+	if *stressFlag != "background=1" {
+		t.Errorf("the default stress is %q, want background=1", *stressFlag)
+	}
+	dir := t.TempDir()
+	if got := stressLine(dir); got != "The background's setting was not recorded." {
+		t.Errorf("no setting kept: %q", got)
+	}
+	for stress, want := range map[string]string{"none": "The background: real workers (-stress none).", "background=1": "The background: QJS_JIT_STRESS=background=1 (-stress)."} {
+		if err := keepStress(dir, stress); err != nil {
+			t.Fatal(err)
+		}
+		if got := stressLine(dir); !strings.HasPrefix(got, want) {
+			t.Errorf("setting %s: %q, want %q first", stress, got, want)
+		}
+	}
+}

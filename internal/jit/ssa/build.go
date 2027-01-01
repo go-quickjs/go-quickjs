@@ -129,8 +129,10 @@ type AccessorSite struct {
 	Call     *CallSite
 	// Leaf says that Function, a getter, is a leaf (GoLeaf), a built-in that
 	// runs no script and throws nothing: the read is its call, Function
-	// checked, where the code may call Go.
-	Leaf bool
+	// checked, where the code may call Go. LeafWrites is what it
+	// writes, as LeafKindFeedback says of a leaf among the operands.
+	Leaf       bool
+	LeafWrites Writes
 	// Calls are, at a site that has met accessors of more than one function
 	// -- the classes' of a hierarchy, each its own, or an object literal's,
 	// whose getter each object is given a closure of -- the native calls of
@@ -14400,7 +14402,7 @@ func (b *builder) instruction(blk *Block, pc int) {
 		}
 		c := f.newValue(blk, OpConstCell, Source)
 		c.Const = ir.Value{Bits: uint64(cell)}
-		if sf := b.strContentFB(); sf != nil {
+		if sf := b.strContentFB(); sf != nil && in.Op == ir.StringConst {
 			if s, ok := sf.StringContent(pc); ok {
 				ic := f.cache(c)
 				ic.Str, ic.HasStr, ic.StrWord = s, true, word

@@ -52,6 +52,15 @@
 // micro-benchmarks by default) are run a second time on each build, and a
 // flag that the two runs of one build show as well is marked noise.
 //
+// -modes takes -tip alone and compares its compiles made on the spot, the
+// table's base, with those made in the background, its tip: what is inlined,
+// what is refused and why, what the heap collects, and the compiles that
+// asked what their snapshot was not asked (modes.go). Each is flagged, as a
+// function inlined in one mode only is slow in the other whatever both cost
+// at the base; a reason that one mode alone can have is known by name:
+//
+//	go run ./internal/cmd/v8bench/jitdiff -modes -tip tip.exe -out /tmp/jm
+//
 // The binaries run with V8BENCH_JITREPORTALL=1, which has -jitreport list
 // every function and every kind of exit and call. A binary older than it
 // lists the busiest; jitdiff then marks what it cannot see as truncated,
@@ -63,7 +72,6 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -100,11 +108,11 @@ var (
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: jitdiff -base BIN|REV -tip BIN|REV -out DIR [flags]\n       jitdiff -diff -out DIR\n")
+		fmt.Fprintf(os.Stderr, "usage: jitdiff -base BIN|REV -tip BIN|REV -out DIR [flags]\n       jitdiff -modes -tip BIN|REV -out DIR [flags]\n       jitdiff -diff -out DIR\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *outFlag == "" || (!*diffFlag && (*baseFlag == "" || *tipFlag == "")) {
+	if *outFlag == "" || !*diffFlag && (*tipFlag == "" || (*baseFlag == "") != *modesFlag) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -115,8 +123,16 @@ func main() {
 		if err := keepSeed(*outFlag, *seedFlag, *resumeFlag); err != nil {
 			fatal(err)
 		}
-		base := binary("base", *baseFlag)
+		if *modesFlag {
+			if err := keepStress(*outFlag, *stressFlag); err != nil {
+				fatal(err)
+			}
+		}
 		tip := binary("tip", *tipFlag)
+		base := tip
+		if !*modesFlag {
+			base = binary("base", *baseFlag)
+		}
 		benches := benchmarks()
 		for _, b := range benches {
 			for _, side := range []struct{ label, bin string }{{"base", base}, {"tip", tip}} {
@@ -333,6 +349,12 @@ func run(label, bin string, b bench, i int) {
 			args = append(args, "-jitheld")
 		}
 		args = append(args, seedArgs(*seedFlag)...)
+		var env []string
+		if *modesFlag {
+			var mode []string
+			mode, env = modeArgs(label == "tip", *heldFlag, *stressFlag)
+			args = append(args, mode...)
+		}
 		switch b.suite {
 		case "v8":
 			args = append(args, "-dir", *v8Flag)
@@ -348,7 +370,7 @@ func run(label, bin string, b bench, i int) {
 		args = append(args, "-suite", suite)
 		args = append(args, strings.Fields(*extraFlag)...)
 		c := exec.Command(bin, args...)
-		c.Env = append(os.Environ(), "V8BENCH_JITREPORTALL=1")
+		c.Env = append(append(os.Environ(), "V8BENCH_JITREPORTALL=1"), env...)
 		o, err := c.CombinedOutput()
 		if err != nil {
 			o = append(o, fmt.Sprintf("\njitdiff: exit: %v\n", err)...)
@@ -422,6 +444,11 @@ type report struct {
 	compiled  map[string]int            // the tier trace's compiles, by function
 	why       map[string]map[string]int // and by their reasons
 	deopted   map[string]int            // its deoptimizations, by function
+	refused   map[string]uint64         // calls not inlined, by reason
+	refusedIn map[string]uint64         // and by "reason in function"
+	modes     map[string]uint64         // what -modes alone compares
+	asked     []string                  // what the compiles built again asked, "question in function n; ..."
+	inlined   map[string]uint64         // the bytes the last code of a function inlined
 }
 
 type fn struct {
@@ -512,7 +539,8 @@ func parseFile(b bench, path string) *report {
 		counters: map[string]uint64{}, hostExits: map[string]uint64{}, goCalls: map[string]uint64{},
 		ended: map[string]uint64{}, compiles: map[string]uint64{}, deopts: map[string]uint64{},
 		funcs: map[string]*fn{}, compiled: map[string]int{}, deopted: map[string]int{},
-		why: map[string]map[string]int{},
+		why: map[string]map[string]int{}, refused: map[string]uint64{}, refusedIn: map[string]uint64{}, modes: map[string]uint64{},
+		inlined: map[string]uint64{},
 	}
 	txt, err := os.ReadFile(path + ".txt")
 	if err != nil {
@@ -523,6 +551,9 @@ func parseFile(b bench, path string) *report {
 	for _, l := range strings.Split(string(txt), "\n") {
 		l = strings.TrimRight(l, "\r")
 		num := func(s string) uint64 { n, _ := strconv.ParseUint(s, 10, 64); return n }
+		if r.modeLine(l) {
+			continue
+		}
 		switch m := reStats.FindStringSubmatch(l); {
 		case m != nil:
 			for j, k := range []string{"compiled", "compiled again", "entries", "guard failures", "exits to Go", "finished in the interpreter"} {
@@ -550,7 +581,7 @@ func parseFile(b bench, path string) *report {
 			continue
 		}
 		if m := reGather.FindStringSubmatch(l); m != nil {
-			r.counters["not inlined: not gathered"] += num(m[1])
+			r.counters[notGathered] += num(m[1])
 			continue
 		}
 		if m := reInlined.FindStringSubmatch(l); m != nil {
@@ -776,6 +807,9 @@ func parseFile(b bench, path string) *report {
 					r.why[k] = map[string]int{}
 				}
 				r.why[k][t[2]]++
+				if len(t) > 9 {
+					r.inlined[k], _ = strconv.ParseUint(t[9], 10, 64)
+				}
 			case "D":
 				r.deopted[k]++
 			}
@@ -900,6 +934,7 @@ type flagRow struct {
 	base, tip  string
 	noise      bool
 	id         string
+	known      string // why -modes has it by design, or empty
 }
 
 // grew says whether tip is more than twice base and more than -min above it.
@@ -925,6 +960,9 @@ func compiledAt(r *report, k string) bool {
 // flags are the differences of tip from base.
 func flags(b bench, base, tip *report) []flagRow {
 	var rows []flagRow
+	if *modesFlag {
+		rows = modeFlags(b, base, tip)
+	}
 	add := func(kind, what, bv, tv string) {
 		rows = append(rows, flagRow{bench: b, kind: kind, what: what, base: bv, tip: tv, id: kind + "|" + what})
 	}
@@ -1111,6 +1149,7 @@ func changes(base, tip *report) []string {
 	list("compiles", base.compiles, tip.compiles)
 	list("deopts", base.deopts, tip.deopts)
 	list("counters", base.counters, tip.counters)
+	list("calls not inlined", base.refused, tip.refused)
 	// Invalidated functions, and those deoptimized much more.
 	var inv []string
 	for _, k := range slices.Sorted(keysOf(intMap(base.deopted), intMap(tip.deopted))) {
@@ -1134,16 +1173,20 @@ func intMap(m map[string]int) map[string]uint64 {
 
 // table writes the report of every benchmark's runs to w, and returns how
 // many compiles crashed in them, at the base and at the tip.
-func table(w io.Writer) (crashed uint64) {
+func table(w *strings.Builder) (crashed uint64) {
 	benches := listedBenchmarks()
 	fmt.Fprintf(w, "# jitdiff: base %s, tip %s\n\n", sideName("base"), sideName("tip"))
 	fmt.Fprintf(w, "A count is flagged where it grew more than twofold and by %d or more. Noise: the two runs of one build differ there too.\n", *minFlag)
 	fmt.Fprintf(w, "%s\n", seedLine(*outFlag))
+	if *modesFlag {
+		fmt.Fprintf(w, "%s\n", stressLine(*outFlag))
+	}
 	var problems []string
 	var all []flagRow
 	var notes []string
 	perSuite := map[string][]string{}
 	inside := map[string]*[4]uint64{} // by suite, the tip's insideCounters
+	totals := modeTotals{}
 	for _, b := range benches {
 		base, tip := parse(b, "base", 1), parse(b, "tip", 1)
 		for _, side := range []struct {
@@ -1168,6 +1211,12 @@ func table(w io.Writer) (crashed uint64) {
 			notes = append(notes, fmt.Sprintf("%s/%s: run with the tests whose names begin with its own", b.suite, b.name))
 		}
 		align(base, tip)
+		if *modesFlag {
+			for _, p := range modeProblems(base, tip) {
+				problems = append(problems, fmt.Sprintf("%s/%s: %s", b.suite, b.name, p))
+			}
+			totals.add(b, base, tip)
+		}
 		if inside[b.suite] == nil {
 			inside[b.suite] = new([4]uint64)
 		}
@@ -1199,6 +1248,9 @@ func table(w io.Writer) (crashed uint64) {
 			perSuite[b.suite] = append(perSuite[b.suite], fmt.Sprintf("- %s: %s", b.name, c))
 		}
 	}
+	if *modesFlag {
+		totals.write(w)
+	}
 	fmt.Fprintf(w, "\n## Layouts code relied on at the tip, for values inside their objects\n\n")
 	fmt.Fprintf(w, "| suite | relied on | broke | share | cases without the pointer | with it |\n|---|---:|---:|---:|---:|---:|\n")
 	for _, s := range slices.Sorted(maps.Keys(inside)) {
@@ -1225,6 +1277,9 @@ func table(w io.Writer) (crashed uint64) {
 		if f.noise {
 			n = "noise"
 		}
+		if f.known != "" {
+			n = strings.TrimPrefix(n+"; known: "+f.known, "; ")
+		}
 		fmt.Fprintf(w, "| %s | %s | %s | `%s` | %s | %s | %s |\n", f.bench.suite, f.bench.name, f.kind, strings.ReplaceAll(f.what, "|", "\\|"), esc(f.base), esc(f.tip), n)
 	}
 	fmt.Fprintf(w, "\n## Compiles, deoptimizations and counters that changed\n")
@@ -1243,6 +1298,13 @@ func table(w io.Writer) (crashed uint64) {
 func esc(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
 
 func sideName(label string) string {
+	if *modesFlag {
+		how := spotSide
+		if label == "tip" {
+			how = backgroundSide
+		}
+		return strings.TrimPrefix(*tipFlag+", compiled "+how, ", ")
+	}
 	if label == "base" && *baseFlag != "" {
 		return *baseFlag
 	}

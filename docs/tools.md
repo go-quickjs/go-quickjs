@@ -106,6 +106,9 @@ With `-jit` (a build with `-tags quickjs_jit`):
   32-byte boundaries.
 - `-jitheld` makes a program's compiles the same from one build to the
   next (see compilediff native below).
+- `-jitonce`, with `-jitheld`, leaves out the second making of each compile
+  that `-jitheld` adds, which has all of them made on the spot, so that
+  `-jitbackground` takes effect beside it: `jitdiff -modes` runs so.
 - `-randomseed N` starts every runtime's Math.random at the state the seed
   gives (`WithRandomSeed`, node's `--random-seed`). It changes the
   program's Math.random sequence, so its results, and what the JIT makes
@@ -753,6 +756,75 @@ pointer.
 Every run has the same seed for Math.random (v8bench's `-randomseed`), 1
 unless `-randomseed N` names another or `-randomseed 0` none, and the table
 names it, so a count that differs is the change's or the clock's.
+
+### jitdiff -modes
+
+A compile in the background builds from a snapshot of the function's
+feedback, whose questions are asked before the build asks them. One asked
+otherwise than the build does, or not at all, has the background inline
+less than a compile on the spot does, with no wrong answer, no failure and,
+on one mode's benchmarks, no difference between two builds.
+
+```sh
+go build -tags quickjs_jit -o tip.exe ./internal/cmd/v8bench
+go run ./internal/cmd/v8bench/jitdiff -modes -tip tip.exe -out /tmp/jm
+```
+
+runs every suite twice on the one binary, its compiles made on the spot
+(the table's base) and in the background (its tip), and lists beside
+jitdiff's other flags:
+
+- **refused in one mode only**: a reason calls were not inlined for that one
+  mode alone has, with the functions. This is a fault, but where the last
+  column says it is known: the walk that asks ahead has a budget of its own
+  ("callee's feedback not made"), and a function that one mode alone
+  compiled is refused calls in that one alone.
+- **refused**: a reason both have, more than a fifth apart.
+- **inlined, bytes of the last code**: a function both compiled, whose last
+  code inlines more than a tenth more in one of them.
+- **allocated**: the engine heap's collections, or what it took where
+  nothing was collected, grown: objects an inlined callee need not make.
+- **missed**: compiles that asked what their snapshot was not asked, made
+  a second time on the runtime's goroutine, with each question and the
+  function that was compiled.
+
+The first table has the suites' sums. Which functions are compiled, and
+when, goes with when the code of their callers is there, so read the sums of
+"bytes inlined where both compiled" before those of all compiles.
+
+How the background is scheduled decides what its counts serve, and the
+table's head says which it was:
+
+- `-stress background=1`, the default, is `QJS_JIT_STRESS=background=1`: each
+  compile is installed at the check after the one that asked for it, so that
+  two runs compile alike. It is for comparing the modes, not for amounts.
+- `-stress none` leaves the workers their own time, as a program has it. Take
+  amounts and rates -- compiles, snapshots, compiles made again -- from it.
+- `QJS_JIT_STRESS=background` without a number is for neither: it installs a
+  compile while it is being asked for, and a loop's is then asked for again at
+  every check. Are We Fast Yet's Sieve makes 1,590 compiles so, and 7 with
+  real workers and on the spot.
+
+`-repeat` runs a benchmark twice in each mode and marks as noise what the two
+runs show as well. The micro-benchmarks run until a time has passed, so what
+they count goes with it.
+
+`TestJITMicroSuiteInlinesTheSameInBackground` (internal/vm) is the small
+form, which every run of the package's tests has: it builds each function of
+the micro-benchmarks from its snapshot and from the live feedback, of one
+state, and compares what is inlined, what is refused and why, and what was
+asked. Unlike the whole runs, nothing is compiled at another time there, so
+that any difference is a fault; what is known to differ it lists by name.
+`QUICKJS_JIT_CORPUS=/tmp/octane` has it build Octane's functions instead.
+
+No micro-benchmark calls two functions made by one, so
+`TestJITBackgroundInlinesAsOnTheSpot` compares programs of its own that do,
+in one table, `jitModePrograms`: forwarders of other counts of arguments,
+accessors, methods, constructors, functions that captured other values. It
+builds each program's caller from the snapshot and from the feedback, and
+runs the program in both modes, comparing what they inlined, refused and
+left native code for. A kind of callee that the JIT treats in its own way is
+added to that table, and is compared in both modes with no more code.
 
 ## Package vm's generators
 

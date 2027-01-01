@@ -8,6 +8,7 @@ import (
 	"github.com/go-quickjs/go-quickjs/internal/bytecode"
 	"github.com/go-quickjs/go-quickjs/internal/jit"
 	"github.com/go-quickjs/go-quickjs/internal/jit/abi"
+	jitcompile "github.com/go-quickjs/go-quickjs/internal/jit/compile"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ir"
 	"github.com/go-quickjs/go-quickjs/internal/jit/ssa"
 )
@@ -369,34 +370,34 @@ func (r *Runtime) jitRegLoopArray(run *abi.Context, st *abi.CallState, window, s
 	return jitLoopArray(jit.CallSlotOf(run, st, unsafe.Pointer(&r.stack[wi]), unsafe.Pointer(&r.stack[si]), int(loop&0xffffffff)-1))
 }
 
-// jitLoopCallsTake takes into the hints of cl's function, its key key, the
-// method calls of its register code rc whose call caches hold a built-in
-// native code makes a loop of (jitLoopKind), which the host-only rule
-// counts as loops (compile.Hints' LoopCalls): a function whose work is a
-// forEach's or a map's callbacks is compiled, and its calls of Go learn the
-// loop (jitRegForEachSeen) for its next compile. The caches are read as a
-// compile's feedback reads them (regCallsRestored), and the code walked
-// only where one of them holds such a built-in.
-func (r *Runtime) jitLoopCallsTake(key jitKey, cl *closure, rc *bytecode.RegCode) {
+// jitLoopCallsHeld is the call caches of cl's register code where one of them
+// holds a built-in native code makes a loop of (jitLoopKind), and nil where
+// none does. The caches are read as a compile's feedback reads them
+// (regCallsRestored).
+func (r *Runtime) jitLoopCallsHeld(cl *closure) []regCallCache {
 	calls := r.regCallsRestored(cl, -1)
-	held := false
 	for i := range calls {
 		if o := calls[i].callee; o != 0 && r.jitLoopKind(o) != 0 {
-			held = true
-			break
+			return calls
 		}
 	}
-	if !held {
-		return
-	}
-	l := r.jit.regLearnedOf(key)
+	return nil
+}
+
+// jitLoopCallsTake takes into h, the hints of a function whose register code
+// is rc and whose call caches are calls (jitLoopCallsHeld), the method calls
+// whose caches hold a built-in native code makes a loop of, which the
+// host-only rule counts as loops (compile.Hints' LoopCalls): a function whose
+// work is a forEach's or a map's callbacks is compiled, and its calls of Go
+// learn the loop (jitRegForEachSeen) for its next compile.
+func (r *Runtime) jitLoopCallsTake(h *jitcompile.Hints, rc *bytecode.RegCode, calls []regCallCache, steps *int) {
 	for rpc, w := range rc.Code {
 		if w.Op() != bytecode.RCallMW || uint(w.C()) >= uint(len(calls)) {
 			continue
 		}
 		if o := calls[w.C()].callee; o != 0 && r.jitLoopKind(o) != 0 {
-			jitHintInsert(&l.regHints.LoopCalls, int32(rpc), &l.hintSteps)
+			jitHintInsert(&h.LoopCalls, int32(rpc), steps)
 		}
 	}
-	l.hintSteps += len(rc.Code)
+	*steps += len(rc.Code)
 }

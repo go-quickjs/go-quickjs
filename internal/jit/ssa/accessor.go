@@ -165,8 +165,7 @@ func (b *builder) accessorCalls(a *AccessorSite) []*CallSite {
 		return nil
 	}
 	if a.Leaf {
-		_, writes := b.leafKind(a.Function)
-		return b.f.oneSite(CallSite{Go: GoLeaf, Method: true, ThisSlot: -1, Leaf: a.Function, LeafWrites: writes})
+		return b.f.oneSite(CallSite{Go: GoLeaf, Method: true, ThisSlot: -1, Leaf: a.Function, LeafWrites: a.LeafWrites})
 	}
 	return b.f.oneSite(CallSite{Go: GoCall, Accessor: kind, Key: a.Property.Key, Argc: b2i(a.Setter), ThisSlot: -1})
 }
