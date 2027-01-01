@@ -312,10 +312,20 @@ func TestJITLearnedStaysWhileALoopsCodeRuns(t *testing.T) {
 			warm := false
 			var code *jitRegEntry // long's, from the first look that finds its loop's code run
 			var learned *jitLearned
-			looks := 0
+			own := func() bool { // whether long has code that its calls enter
+				e := r.jit.regCache[regKeyNamedForTest(t, r, "long")]
+				return e != nil && e.code != nil && !e.invalid && !e.frameOnly
+			}
+			looks, rounds := 0, 0
 			for name, f := range map[string]func(){
 				"installed": func() { learnedLeftWait(r) },
-				"warmed":    func() { warm = true },
+				"warmed": func() {
+					if warm = own(); !warm {
+						if rounds++; rounds == 50 {
+							t.Fatal("long has no code of its own after 50 rounds more of calls")
+						}
+					}
+				},
 				"look": func() {
 					if !warm {
 						return
@@ -360,19 +370,22 @@ func TestJITLearnedStaysWhileALoopsCodeRuns(t *testing.T) {
 			} {
 				r.objSetOwnRaw(r.global, r.atoms.intern(name), Obj(r.newNativeFunc(name, 0, func(*Runtime, Value, []Value) (Value, error) {
 					f()
-					return Undefined, nil
+					return Bool(warm), nil
 				})), propDefault)
 			}
 			// The outer call of long begins in the interpreter, and the calls of it
 			// made in its first round give the function its code, which has no entry at
-			// a loop.
+			// a loop. Where compiles are slow, what the last calls had compiled may be
+			// code for a frame's loop alone: the outer call would go on in that, which
+			// is the function's code and no code beside it. A call has the function's
+			// own compiled in its place, so that they go on until it is there.
 			v, err := r.Run(compileForTest(t, `(function () {
 				const os = [{a: 1, b: 2}, {b: 2, a: 1}, {c: 3, a: 1}, {d: 4, e: 5, a: 1}, {f: 0, a: 1}, {g: 0, h: 0, a: 1}]
 				function get(o) { return o.a }
 				let first = () => {
 					first = () => {}
 					for (let m = 1; m <= 6; m++) { for (let i = 0; i < 400; i++) long(2, m); installed() }
-					warmed()
+					while (!warmed()) { for (let i = 0; i < 400; i++) long(2, 6); installed() }
 				}
 				function long(rounds, m) {
 					let s = 0, kept = []
