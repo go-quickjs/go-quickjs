@@ -131,6 +131,12 @@ func MissedLooks() uint64 { return missedLooks.Load() }
 // missed calls tell once marks no longer says that the cycle marks: it looks once d has
 // gone by, then twice that, and so on, so that it is for as long again as it marks at the
 // most. No goroutine waits for it, and there is no timer once it has told.
+//
+// It is not inlined: in the copy of it in its own closure the counter's Add is a call of
+// the function, which the linker then lays before every package of this module, 32 bytes
+// that no pad takes back from those without one.
+//
+//go:noinline
 func missed(marks func() bool, tell func(), d time.Duration) {
 	time.AfterFunc(d, func() {
 		missedLooks.Add(1)
